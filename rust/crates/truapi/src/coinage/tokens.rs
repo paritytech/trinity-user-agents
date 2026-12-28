@@ -28,37 +28,64 @@ use crate::{
 /// period.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
 pub struct TokenId {
+	collection: PersonhoodCollection,
+	period: u32,
+	slot: u32,
+}
+
+impl TokenId {
+	/// The token of `collection` at `slot` in `period`.
+	pub fn new(collection: PersonhoodCollection, period: u32, slot: u32) -> Self {
+		Self { collection, period, slot }
+	}
+
 	/// The collection whose key signs for the token.
-	pub collection: PersonhoodCollection,
+	pub fn collection(&self) -> PersonhoodCollection {
+		self.collection
+	}
+
 	/// The period.
-	pub period: u32,
+	pub fn period(&self) -> u32 {
+		self.period
+	}
+
 	/// The slot, that is the counter value, within the period.
-	pub slot: u32,
+	pub fn slot(&self) -> u32 {
+		self.slot
+	}
 }
 
 /// The free unload tokens that the user has in one period, as the chain last
 /// showed them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnloadQuota {
-	/// The period.
-	pub period: u32,
+	period: u32,
 	/// The tokens of the collection the user is a member of. None when no personhood
 	/// ring holds the user, who then has no free token.
-	pub member_tokens: Option<MemberTokens>,
+	member_tokens: Option<MemberTokens>,
 }
 
 /// The tokens that a personhood collection gives one of its members in a period.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberTokens {
-	/// The collection.
-	pub collection: PersonhoodCollection,
+	collection: PersonhoodCollection,
 	/// How many tokens each member has in the period.
-	pub allowance: u32,
+	allowance: u32,
 	/// The slots whose token is used.
-	pub used_slots: BTreeSet<u32>,
+	used_slots: BTreeSet<u32>,
 }
 
 impl MemberTokens {
+	/// The `allowance` tokens that `collection` gives the user in a period, of which the
+	/// chain lists those in `used_slots` as used.
+	pub fn new(
+		collection: PersonhoodCollection,
+		allowance: u32,
+		used_slots: BTreeSet<u32>,
+	) -> Self {
+		Self { collection, allowance, used_slots }
+	}
+
 	/// The tokens of `period` that the chain does not show as used, the lowest slot
 	/// first.
 	fn unused_tokens(&self, period: u32) -> impl Iterator<Item = TokenId> {
@@ -70,6 +97,23 @@ impl MemberTokens {
 }
 
 impl UnloadQuota {
+	/// The quota of a user who has `tokens` in `period`.
+	pub fn of_member(period: u32, tokens: MemberTokens) -> Self {
+		Self { period, member_tokens: Some(tokens) }
+	}
+
+	/// The quota in `period` of a user that no personhood ring holds.
+	pub fn without_membership(period: u32) -> Self {
+		Self { period, member_tokens: None }
+	}
+
+	/// Counts `picked`, which a build took from this quota, as used.
+	fn mark_used(&mut self, picked: &[TokenId]) {
+		if let Some(tokens) = &mut self.member_tokens {
+			tokens.used_slots.extend(picked.iter().map(|token| token.slot));
+		}
+	}
+
 	/// The tokens that can still be spent, the lowest slot first. The chain does not
 	/// show them as used, and no record in `view` may have used them.
 	pub fn free_tokens(&self, view: &Snapshot) -> impl Iterator<Item = TokenId> {

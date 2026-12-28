@@ -118,22 +118,7 @@ pub struct EntryOnChain {
 	pub unloaded: Option<u32>,
 }
 
-/// A ring at one revision of its root.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct RingRevision {
-	/// The ring's index.
-	pub ring: u32,
-	/// The revision.
-	pub revision: u32,
-}
-
 impl EntryOnChain {
-	/// The ring and its revision. Entries of one denomination that share both
-	/// can be unloaded together, because their proofs verify against one root.
-	pub fn ring_revision(&self) -> RingRevision {
-		RingRevision { ring: self.ring, revision: self.revision }
-	}
-
 	/// How full its ring is, when a full ring has `size` members.
 	pub fn occupancy(&self, size: u32) -> RingOccupancy {
 		RingOccupancy { size, included: self.included, unloaded: self.unloaded }

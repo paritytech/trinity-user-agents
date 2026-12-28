@@ -1,5 +1,7 @@
-//! The writes of installations as durable transactions, one group for each
-//! installation and contract.
+//! The writes of installations as durable transactions.
+//!
+//! [`store_write`] stores the write of one installation into one contract, and the engine
+//! sends it. All tries of one write are in the same group of transactions.
 
 mod oracle;
 mod policy;
@@ -12,7 +14,7 @@ use rusqlite::Connection;
 use subxt::utils::H256;
 
 use self::{oracle::ContractListOracle, policy::RegistryWritePolicy};
-use super::{RegisteredInstallations, RegistryWriter};
+use super::{RegisteredInstallations, RegistryCallBuilder};
 use crate::{
 	durable::{
 		self, DeferredSubmission, DomainId, DurableRegistry, DurableRequest, DurableTxEngine,
@@ -59,8 +61,8 @@ pub struct RegistryDomainDeps {
 	pub db: Db,
 	/// Asset Hub's genesis.
 	pub genesis: H256,
-	/// Builds the writes.
-	pub writer: Arc<dyn RegistryWriter>,
+	/// Builds the contract calls of the writes.
+	pub call_builder: Arc<dyn RegistryCallBuilder>,
 	/// The contract's list, which proves that a write succeeded.
 	pub registered: Arc<RegisteredInstallations>,
 	/// Says whether this installation is the active one.
@@ -75,9 +77,9 @@ pub fn with_installation_registry(
 	registry: DurableRegistry,
 	deps: RegistryDomainDeps,
 ) -> DurableRegistry {
-	let RegistryDomainDeps { db, genesis, writer, registered, host } = deps;
+	let RegistryDomainDeps { db, genesis, call_builder, registered, host } = deps;
 	let oracle = Arc::new(ContractListOracle::new(registered));
-	let policy = Arc::new(RegistryWritePolicy::new(db, writer, host));
+	let policy = Arc::new(RegistryWritePolicy::new(db, call_builder, host));
 	registry.with_domain(registry_domain(), genesis, oracle, policy)
 }
 
@@ -94,8 +96,11 @@ pub enum StoreWriteError {
 }
 
 /// Stores `write` in the ledger of `engine`, which must serve
-/// [`with_installation_registry`]. It is built once `claim`, which pays for it,
-/// has taken effect or failed, and at once without one.
+/// [`with_installation_registry`].
+///
+/// `claim` is the PGAS claim that pays for the write, and none when the payer can afford
+/// it already. The engine starts to build the write once the claim has taken effect or
+/// failed.
 pub async fn store_write(
 	engine: &Arc<DurableTxEngine>,
 	write: RegistryWrite,
@@ -103,7 +108,7 @@ pub async fn store_write(
 ) -> Result<(), RegistrationError<StoreWriteError>> {
 	let group = Some(write.group());
 	let request = DurableRequest::deferred_in(registry_domain(), group, move |tx| {
-		if is_write_stored(tx, &write)? {
+		if has_open_or_successful_write(tx, &write)? {
 			return Err(StoreWriteError::AlreadyStored);
 		}
 		let depends_on = claim.into_iter().map(TransactionDependency::new).collect();
@@ -113,8 +118,11 @@ pub async fn store_write(
 	Ok(())
 }
 
-/// Whether the ledger holds `write`, open or succeeded.
-pub fn is_write_stored(conn: &Connection, write: &RegistryWrite) -> Result<bool, DbError> {
+/// Whether the ledger holds a try of `write` that has not failed.
+pub fn has_open_or_successful_write(
+	conn: &Connection,
+	write: &RegistryWrite,
+) -> Result<bool, DbError> {
 	let writes = durable::group(conn, &registry_domain(), &write.group())?;
 	Ok(writes
 		.iter()

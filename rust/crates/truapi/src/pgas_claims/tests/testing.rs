@@ -15,7 +15,7 @@ use crate::{
 		Unobservable, block, block_hash, engine_with, extrinsic,
 	},
 	pgas_claims::{
-		PgasClaimRetryTimeout, PgasClaims,
+		PgasClaimRetryLimit, PgasClaims,
 		builder::{ClaimBuildError, PgasClaimBuilder},
 		claim_extrinsic::{BuiltClaim, ClaimSlot},
 		pgas_domain,
@@ -34,8 +34,8 @@ pub fn transient() -> ClaimBuildError {
 }
 
 /// The timeout of an NFT transfer's claim that is registered now.
-pub fn in_ten_minutes() -> PgasClaimRetryTimeout {
-	PgasClaimRetryTimeout::Until(current_unix_secs() + 600)
+pub fn in_ten_minutes() -> PgasClaimRetryLimit {
+	PgasClaimRetryLimit::Until(current_unix_secs() + 600)
 }
 
 /// A destination with a distinct byte.

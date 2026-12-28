@@ -31,9 +31,9 @@ pub fn balance(facts: WalletFacts<'_>, purse: PurseId) -> Balance {
 
 fn sum_buckets(assets: &[ClassifiedAsset]) -> Balance {
 	let mut balance = Balance::default();
-	for ClassifiedAsset { record, state } in assets {
-		let value = record.exponent.value();
-		match state.selectability {
+	for asset in assets {
+		let value = asset.record().exponent.value();
+		match asset.selectability() {
 			Selectability::Now => balance.spendable += value,
 			Selectability::HeldBack(_) => balance.held_back += value,
 			Selectability::Arriving(_) => balance.arriving += value,
@@ -78,13 +78,14 @@ pub struct Holding {
 /// The holdings of `purse`.
 pub fn holdings(facts: WalletFacts<'_>, purse: PurseId) -> Holdings {
 	let assets = classify_purse(facts, purse);
-	let counted = assets.iter().filter(|asset| asset.state.selectability != Selectability::Never);
+	let counted = assets.iter().filter(|asset| asset.selectability() != Selectability::Never);
 	let rows = counted.map(|asset| build_holding(asset, facts)).collect();
 	Holdings { balance: sum_buckets(&assets), rows }
 }
 
 fn build_holding(asset: &ClassifiedAsset, facts: WalletFacts<'_>) -> Holding {
-	let ClassifiedAsset { record: AssetRecord { asset, exponent }, state } = asset;
+	let is_ready = asset.selectability() == Selectability::Now;
+	let AssetRecord { asset, exponent } = asset.record();
 	let view = facts.view;
 	let age = view.coin_on_chain(asset).map(|coin| coin.age);
 	let quality_ring = find_source_entry(view, asset).and_then(|entry| view.entry_in_ring(&entry));
@@ -92,7 +93,7 @@ fn build_holding(asset: &ClassifiedAsset, facts: WalletFacts<'_>) -> Holding {
 	Holding {
 		asset: *asset,
 		exponent: *exponent,
-		ready: state.selectability == Selectability::Now,
+		ready: is_ready,
 		age,
 		batch_unloaded: is_created_by_unload(view, asset) && age == Some(1),
 		fungibility: occupancy.and_then(fungibility),

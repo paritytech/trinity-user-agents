@@ -5,12 +5,11 @@ fn exponent(raw: u8) -> Exponent {
 	Exponent::new(raw).unwrap()
 }
 
-/// The coins of one holding, one count per exponent from 0.
-fn holding(counts: &[u32]) -> Vec<(Exponent, u32)> {
-	counts
-		.iter()
-		.enumerate()
-		.map(|(raw, count)| (exponent(raw as u8), *count))
+/// The coins of one holding, given as one count per exponent from 0.
+fn holding(counts: &[u32]) -> Vec<Exponent> {
+	let coins = counts.iter().enumerate();
+	coins
+		.flat_map(|(raw, count)| core::iter::repeat_n(exponent(raw as u8), *count as usize))
 		.collect()
 }
 

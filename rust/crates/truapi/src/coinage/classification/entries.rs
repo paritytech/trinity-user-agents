@@ -12,8 +12,8 @@ use crate::coinage::{Asset, ledger::EntryOnChain};
 enum Readiness {
 	/// Some rule holds.
 	Ready,
-	/// No rule holds yet, and one will once enough time has passed.
-	DwellPending,
+	/// No rule holds yet, and one will once the entry has waited long enough.
+	Waiting,
 	/// No rule holds, and none will by time alone.
 	BelowEveryRule,
 }
@@ -71,7 +71,7 @@ fn unspent_entry_selectability(entry: &Asset, facts: WalletFacts<'_>) -> Selecta
 	}
 	match readiness(on_chain, observation.included_at, facts) {
 		Readiness::Ready => Selectability::Now,
-		Readiness::DwellPending => Selectability::HeldBack(HeldBack::Dwell),
+		Readiness::Waiting => Selectability::HeldBack(HeldBack::MinimumWait),
 		Readiness::BelowEveryRule => Selectability::HeldBack(HeldBack::RingBelowThreshold),
 	}
 }
@@ -108,6 +108,6 @@ fn readiness(entry: &EntryOnChain, included_at: Option<u64>, facts: WalletFacts<
 	if included_at.is_some_and(|at| at.saturating_add(wait.as_secs()) <= facts.now) {
 		Readiness::Ready
 	} else {
-		Readiness::DwellPending
+		Readiness::Waiting
 	}
 }

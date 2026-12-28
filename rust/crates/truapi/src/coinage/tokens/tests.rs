@@ -27,8 +27,8 @@ fn token(slot: u32) -> TokenId {
 fn present(db: &Db, id: u8, token: TokenId) -> DurableTxId {
 	let engine = unbuilt_engine(db.clone());
 	let operation = OpKey { scope: b"p".to_vec(), id: [id; 32] };
-	let picked = UnloadToken::Picked(token);
-	let unload = RecordParams { call: Call::UnloadToCoins, retry: Retry::Never, token: picked };
+	let unload = RecordParams::unbuilt(Call::UnloadToCoins, Retry::Never);
+	let unload = unload.with_token(UnloadToken::Picked(token));
 	let records = vec![(RecordAssets::default(), unload.to_params())];
 	register_records(&engine, &operation, Admission::Ordinary, records).unwrap()[0]
 }

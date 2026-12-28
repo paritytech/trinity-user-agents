@@ -6,17 +6,18 @@
 //! seed's encrypted records and decrypts them through [`DataStoreKeys`],
 //! which keeps the seed in the signing host.
 //!
-//! The core writes a record through the durable engine.
-//! [`with_installation_registry`] adds the domain of these writes, which
-//! [`ContractRegistryWriter`] builds. [`is_registered`] tells whether one succeeded,
-//! and [`observe_registered`] also tells it after every change.
+//! The core writes a record through the durable engine. [`store_write`] stores the
+//! write of one installation, [`ContractRegistryCallBuilder`] builds its contract call,
+//! and [`is_registered`] and [`observe_registered`] tell whether it succeeded. The engine
+//! serves these writes once [`with_installation_registry`] added their domain.
 
-mod writer;
-mod writes;
+mod call_builder;
+mod durable_writes;
 
-pub use writer::{ContractRegistryWriter, RegistryWriter};
-pub use writes::{
-	RegistryDomainDeps, RegistryWrite, StoreWriteError, is_registered, is_write_stored,
+pub use call_builder::{ContractRegistryCallBuilder, RegistryCallBuilder};
+pub use durable_writes::{
+	RegistryDomainDeps, RegistryWrite, StoreWriteError, has_open_or_successful_write,
+	is_registered,
 	observe_registered, store_write, with_installation_registry,
 };
 

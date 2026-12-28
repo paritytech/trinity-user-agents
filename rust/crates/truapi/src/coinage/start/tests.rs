@@ -1,24 +1,30 @@
-use futures::executor::block_on;
+use std::{assert_matches, collections::BTreeSet};
 
-use super::*;
+use futures::executor::block_on;
+use subxt::utils::AccountId32;
+
+use super::{export::derive_exported_coins, *};
 use crate::{
 	coinage::{
-		PeerCoin, PolicyValues, PrivacyPolicy, PrivacyPreset, PrivacyThresholds, RecycleAge,
-		Snapshot,
+		Asset, Exponent, PeerCoin, PolicyValues, PrivacyPolicy, PrivacyPreset, PrivacyThresholds,
+		RecycleAge, Snapshot,
 		classification::{AssetClass, CoinClass, classify_purse},
-		ledger::{self, CoinRead, Disclosure, EntryOnChain, EntryRead, ReadFailed},
-		planning::LARGEST_LOAD,
+		ledger::{
+			self, AssetRecord, CoinRead, Disclosure, EntryOnChain, EntryRead, ReadFailed,
+			total_value,
+		},
+		planning::LARGEST_TOP_UP_CENTS,
 		record_params::{Call, RecordParams},
-		registration::RegisterError,
 		selection::Selection,
 		testing::{
 			NOW, ScriptedQuotaSource, TestWallet, chain_params, entry_in_ring, hold_coin,
 			hold_entry, mint, observe_coin, peer_coin, present_coin, register_with_status, spend,
-			unbuilt_engine, unused_quota,
+			unbuilt_engine,
 		},
-		tokens::token_period_number,
+		tokens::{MemberTokens, UnloadQuota, token_period_number},
 	},
 	durable::DurableTxStatus,
+	runtime::personhood::PersonhoodCollection,
 };
 
 const ENTROPY: [u8; 16] = [3; 16];
@@ -29,17 +35,29 @@ fn key(id: u8) -> OpKey {
 
 /// A quota of the period of [`NOW`] with `free` tokens, none of them used.
 fn quota_now(free: u32) -> UnloadQuota {
-	UnloadQuota { period: token_period_number(NOW, &chain_params()), ..unused_quota(free) }
+	let period = token_period_number(NOW, &chain_params());
+	let tokens = MemberTokens::new(PersonhoodCollection::People, free, BTreeSet::new());
+	UnloadQuota::of_member(period, tokens)
 }
 
-/// Runs `run` on a start context over `wallet` whose chain gives `source`'s answers.
+/// A tracker that has already read the first of `answers`. A read that is not scripted
+/// panics.
+fn tracker_after_first_read(
+	answers: impl IntoIterator<Item = Result<UnloadQuota, ReadFailed>>,
+) -> UnloadQuotaTracker {
+	let tracker = UnloadQuotaTracker::new(ScriptedQuotaSource::new(answers));
+	block_on(tracker.current_quota(NOW, &chain_params()));
+	tracker
+}
+
+/// Runs `run` on a start context over `wallet` with the free tokens that `quota_tracker`
+/// knows.
 fn with_context<Output>(
 	wallet: &TestWallet,
-	source: Arc<ScriptedQuotaSource>,
+	quota_tracker: UnloadQuotaTracker,
 	run: impl AsyncFnOnce(&StartContext<'_>) -> Output,
 ) -> Output {
 	let engine = unbuilt_engine(wallet.db.clone());
-	let quota_tracker = UnloadQuotaTracker::new(source);
 	let context = StartContext {
 		engine: &engine,
 		quota_tracker: &quota_tracker,
@@ -50,69 +68,85 @@ fn with_context<Output>(
 }
 
 /// Starts `request` as a step of the operation `key`, while 20 unload tokens are free.
-fn started(wallet: &TestWallet, key: &OpKey, request: Request) -> Result<Registered, StartError> {
-	let source = ScriptedQuotaSource::new([Ok(quota_now(20))]);
-	with_context(wallet, source, async |context| {
-		start(context, key, Retry::Until(NOW + 60), request, NOW).await
+fn start_step(
+	wallet: &TestWallet,
+	key: &OpKey,
+	request: StartRequest,
+) -> Result<StartedOperation, StartError> {
+	let tracker = tracker_after_first_read([Ok(quota_now(20))]);
+	with_context(wallet, tracker, async |context| {
+		start_next_step(context, key, Retry::Until(NOW + 60), request, NOW).await
 	})
 }
 
-/// Begins the operation `key` with `request`, while 20 unload tokens are free.
-fn begun(wallet: &TestWallet, key: &OpKey, request: Request) -> Result<StartOutcome, StartError> {
-	begun_with_quota(wallet, ScriptedQuotaSource::new([Ok(quota_now(20))]), key, request)
+/// Starts the new operation `key` with `request`, while 20 unload tokens are free.
+fn start_operation(
+	wallet: &TestWallet,
+	key: &OpKey,
+	request: StartRequest,
+) -> Result<StartOutcome, StartError> {
+	let tracker = tracker_after_first_read([Ok(quota_now(20))]);
+	start_operation_with_tokens(wallet, tracker, key, request)
 }
 
-/// Begins the operation `key` with `request`, while `source` answers how many tokens are
-/// free.
-fn begun_with_quota(
+/// Starts the new operation `key` with `request`, with the free tokens that
+/// `quota_tracker` knows.
+fn start_operation_with_tokens(
 	wallet: &TestWallet,
-	source: Arc<ScriptedQuotaSource>,
+	quota_tracker: UnloadQuotaTracker,
 	key: &OpKey,
-	request: Request,
+	request: StartRequest,
 ) -> Result<StartOutcome, StartError> {
 	let operation = NewOperation { kind: OpKind::Export, arguments: Vec::new() };
-	with_context(wallet, source, async |context| {
-		begin_and_start(context, key, operation, Retry::Never, request, NOW).await
+	with_context(wallet, quota_tracker, async |context| {
+		start_new_operation(context, key, operation, Retry::Never, request, NOW).await
 	})
 }
 
 /// Whether the user is asked before `request` starts, while `free_tokens` are free.
-fn is_confirmation_needed(view: &Snapshot, request: &Request, free_tokens: u32) -> bool {
+fn is_confirmation_needed(view: &Snapshot, request: &StartRequest, free_tokens: u32) -> bool {
 	let (params, quota) = (chain_params(), quota_now(free_tokens));
 	let facts = WalletFacts { view, quota: Some(&quota), now: NOW, params: &params };
 	needs_confirmation(facts, request)
 }
 
-fn payment(amount: u64, to: Destination) -> SpendRequest {
-	SpendRequest { from: PurseId::MAIN, amount, to, kind: SpendKind::User, confirmed: false }
+fn payment(amount: u64, to: SpendDestination) -> SpendRequest {
+	SpendRequest {
+		from: PurseId::MAIN,
+		amount,
+		to,
+		kind: SpendKind::User,
+		held_back_confirmed: false,
+	}
 }
 
-fn pay(amount: u64, to: Destination) -> Request {
-	Request::Select(payment(amount, to))
+fn pay(amount: u64, to: SpendDestination) -> StartRequest {
+	StartRequest::SelectInputs(payment(amount, to))
 }
 
 /// The payment of [`pay`] after the user confirmed that it may take held-back
 /// value.
-fn confirmed_pay(amount: u64, to: Destination) -> Request {
-	Request::Select(SpendRequest { confirmed: true, ..payment(amount, to) })
+fn confirmed_pay(amount: u64, to: SpendDestination) -> StartRequest {
+	StartRequest::SelectInputs(SpendRequest { held_back_confirmed: true, ..payment(amount, to) })
 }
 
 #[test]
 fn a_spend_registers_its_transactions_holding_their_inputs() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let coin = wallet.coin(5);
-	let registered = started(&wallet, &key(1), pay(27, Destination::Purse(PurseId(4)))).unwrap();
-	assert_eq!(registered.records.len(), 1, "one split of the 32 cent coin");
+	let coin = wallet.add_coin(5);
+	let registered =
+		start_step(&wallet, &key(1), pay(27, SpendDestination::Purse(PurseId(4)))).unwrap();
+	assert_eq!(registered.transactions.len(), 1, "one split of the 32 cent coin");
 	let view = wallet.view();
-	let record = view.registrations().record(registered.records[0]).unwrap();
+	let record = view.registrations().record(registered.transactions[0]).unwrap();
 	assert_eq!(record.assets.inputs, [coin]);
 	assert_eq!(record.state.status, DurableTxStatus::PendingSubmission);
 	assert_eq!(record.params(), Some(RecordParams::unbuilt(Call::Split, Retry::Until(NOW + 60))));
 	let (params, quota) = (chain_params(), quota_now(20));
 	let facts = WalletFacts { view: &view, quota: Some(&quota), now: NOW, params: &params };
 	let assets = classify_purse(facts, PurseId::MAIN);
-	let paid = assets.iter().find(|asset| asset.record.asset == coin).unwrap();
-	assert_eq!(paid.state.class, AssetClass::Coin(CoinClass::InUse(key(1))));
+	let paid = assets.iter().find(|asset| asset.record().asset == coin).unwrap();
+	assert_eq!(*paid.class(), AssetClass::Coin(CoinClass::InUse(key(1))));
 	let delivered: u64 = record
 		.assets
 		.outputs
@@ -126,13 +160,13 @@ fn a_spend_registers_its_transactions_holding_their_inputs() {
 #[test]
 fn an_export_hands_out_its_coins_with_their_secrets_and_marks_them() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let four = wallet.coin(2);
-	let two = wallet.coin(1);
-	wallet.coin(4);
-	let registered = started(&wallet, &key(1), pay(6, Destination::Export(PurseId::MAIN))).unwrap();
+	let four = wallet.add_coin(2);
+	let two = wallet.add_coin(1);
+	wallet.add_coin(4);
+	let registered = start_step(&wallet, &key(1), pay(6, SpendDestination::Export)).unwrap();
 	let total: u64 = registered.exported.iter().map(|coin| coin.exponent.value()).sum();
 	assert_eq!(total, 6);
-	assert!(registered.records.is_empty(), "coins already in shape need no transaction");
+	assert!(registered.transactions.is_empty(), "coins already in shape need no transaction");
 	let view = wallet.view();
 	assert_eq!(view.disclosure(&four), Some(Disclosure::Uncommitted));
 	assert_eq!(view.disclosure(&two), Some(Disclosure::Uncommitted));
@@ -145,8 +179,8 @@ fn an_export_hands_out_its_coins_with_their_secrets_and_marks_them() {
 #[test]
 fn a_start_that_cannot_be_covered_writes_nothing() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	wallet.coin(1);
-	let refused = started(&wallet, &key(1), pay(3, Destination::Purse(PurseId(4))));
+	wallet.add_coin(1);
+	let refused = start_step(&wallet, &key(1), pay(3, SpendDestination::Purse(PurseId(4))));
 	assert!(matches!(refused, Err(StartError::InsufficientFunds { available: 2 })));
 	assert_eq!(wallet.view().registrations().records().count(), 0);
 }
@@ -154,36 +188,40 @@ fn a_start_that_cannot_be_covered_writes_nothing() {
 #[test]
 fn an_input_a_caller_chose_is_refused_once_another_registration_took_it() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let coin = wallet.coin(3);
-	let recycle = || Request::Given(PlanInput::Recycle { coins: vec![coin], into: PurseId::MAIN });
-	assert!(started(&wallet, &key(1), recycle()).is_ok());
+	let coin = wallet.add_coin(3);
+	let recycle = || {
+		StartRequest::InputsChosen(PlanInput::Recycle { coins: vec![coin], into: PurseId::MAIN })
+	};
+	assert!(start_step(&wallet, &key(1), recycle()).is_ok());
 	assert!(
-		matches!(started(&wallet, &key(2), recycle()), Err(StartError::Refused(RegisterError::InputTaken(taken))) if taken == coin)
+		matches!(start_step(&wallet, &key(2), recycle()), Err(StartError::InputTaken(taken)) if taken == coin)
 	);
 }
 
-#[test]
-fn held_back_value_needs_the_users_confirmation_under_balanced() {
+/// *Balanced*, but every coin is due for recycling.
+fn recycles_every_coin() -> PrivacyPolicy {
 	let balanced = PrivacyPreset::Balanced.policy(&PrivacyThresholds::default());
-	let recycles_at_once = PolicyValues {
+	let values = PolicyValues {
 		recycle_at: RecycleAge::Age(0),
 		max_unavailable_share: 100,
 		..balanced.values().clone()
 	};
-	let wallet = TestWallet::new(PrivacyPolicy::new(recycles_at_once).unwrap());
-	wallet.coin(3);
+	PrivacyPolicy::new(values).unwrap()
+}
+
+#[test]
+fn held_back_value_needs_the_users_confirmation_under_balanced() {
+	let wallet = TestWallet::new(recycles_every_coin());
+	wallet.add_coin(3);
 	let view = wallet.view();
-	let request = pay(8, Destination::Purse(PurseId(4)));
+	let request = pay(8, SpendDestination::Purse(PurseId(4)));
 	assert!(is_confirmation_needed(&view, &request, 20), "the only coin is due for recycling");
-	let unconfirmed = started(&wallet, &key(1), request);
-	assert!(
-		matches!(unconfirmed, Err(StartError::InsufficientFunds { available: 0 })),
-		"{unconfirmed:?}"
-	);
-	let confirmed = confirmed_pay(8, Destination::Purse(PurseId(4)));
+	let unconfirmed = start_step(&wallet, &key(1), request);
+	assert!(matches!(unconfirmed, Err(StartError::NeedsConfirmation)), "{unconfirmed:?}");
+	let confirmed = confirmed_pay(8, SpendDestination::Purse(PurseId(4)));
 	assert!(!is_confirmation_needed(&view, &confirmed, 20));
 	assert!(
-		started(&wallet, &key(1), confirmed).is_ok(),
+		start_step(&wallet, &key(1), confirmed).is_ok(),
 		"confirmed, it spends the held-back coin"
 	);
 }
@@ -199,15 +237,15 @@ fn hold_waiting_voucher(wallet: &TestWallet) {
 /// gaining, but only after a confirmation. On *Most private* nobody can.
 #[test]
 fn a_voucher_inside_its_waiting_time_is_spent_only_as_the_setting_allows() {
-	let spend = |preset: PrivacyPreset, request: Request| {
+	let spend = |preset: PrivacyPreset, request: StartRequest| {
 		let wallet = TestWallet::new(preset.policy(&PrivacyThresholds::default()));
 		hold_waiting_voucher(&wallet);
-		started(&wallet, &key(1), request)
+		start_step(&wallet, &key(1), request)
 	};
-	let to = Destination::Purse(PurseId(4));
+	let to = SpendDestination::Purse(PurseId(4));
 
 	let unconfirmed = spend(PrivacyPreset::Balanced, pay(8, to));
-	assert!(matches!(unconfirmed, Err(StartError::InsufficientFunds { .. })), "{unconfirmed:?}");
+	assert!(matches!(unconfirmed, Err(StartError::NeedsConfirmation)), "{unconfirmed:?}");
 	let confirmed = spend(PrivacyPreset::Balanced, confirmed_pay(8, to));
 	assert!(confirmed.is_ok(), "{confirmed:?}");
 	let most_private = spend(PrivacyPreset::MostPrivate, confirmed_pay(8, to));
@@ -220,17 +258,17 @@ fn a_voucher_inside_its_waiting_time_is_spent_only_as_the_setting_allows() {
 fn a_product_cannot_start_a_spend_of_held_back_value_on_most_private() {
 	let wallet = TestWallet::new(PrivacyPreset::MostPrivate.policy(&PrivacyThresholds::default()));
 	hold_waiting_voucher(&wallet);
-	let to = Destination::Purse(PurseId(4));
+	let to = SpendDestination::Purse(PurseId(4));
 
 	let unconfirmed = SpendRequest { kind: SpendKind::Product, ..payment(8, to) };
-	assert!(!is_confirmation_needed(&wallet.view(), &Request::Select(unconfirmed), 20));
-	let confirmed = SpendRequest { confirmed: true, ..unconfirmed };
-	let refused = started(&wallet, &key(1), Request::Select(confirmed));
+	assert!(!is_confirmation_needed(&wallet.view(), &StartRequest::SelectInputs(unconfirmed), 20));
+	let confirmed = SpendRequest { held_back_confirmed: true, ..unconfirmed };
+	let refused = start_step(&wallet, &key(1), StartRequest::SelectInputs(confirmed));
 	assert!(matches!(refused, Err(StartError::InsufficientFunds { available: 0 })), "{refused:?}");
 }
 
-/// Both shipped wallets offer held-back value whenever the ready value does not
-/// cover the amount. They do not wait for change that is still being minted.
+/// Nobody knows when change that is still being minted can be spent, so the user can
+/// decide not to wait for it.
 #[test]
 fn held_back_value_is_offered_while_change_is_still_being_minted() {
 	let wallet = TestWallet::new(PrivacyPreset::Balanced.policy(&PrivacyThresholds::default()));
@@ -238,7 +276,7 @@ fn held_back_value_is_offered_while_change_is_still_being_minted() {
 	let change = hold_coin(&wallet.db, 5, CoinRead::Absent, NOW - 100);
 	register_with_status(&wallet.db, 9, mint(change), "PENDING", None);
 
-	let request = pay(8, Destination::Purse(PurseId(4)));
+	let request = pay(8, SpendDestination::Purse(PurseId(4)));
 
 	assert!(is_confirmation_needed(&wallet.view(), &request, 20));
 }
@@ -250,11 +288,11 @@ fn held_back_value_is_offered_while_change_is_still_being_minted() {
 fn a_payment_from_waiting_vouchers_without_a_free_token_names_the_token() {
 	let wallet = TestWallet::new(PrivacyPreset::Balanced.policy(&PrivacyThresholds::default()));
 	hold_waiting_voucher(&wallet);
-	let request = pay(8, Destination::Purse(PurseId(4)));
+	let request = pay(8, SpendDestination::Purse(PurseId(4)));
 
 	assert!(!is_confirmation_needed(&wallet.view(), &request, 0));
-	let no_token = ScriptedQuotaSource::new([Ok(quota_now(0)), Ok(quota_now(0))]);
-	let refused = begun_with_quota(&wallet, no_token, &key(1), request);
+	let no_token = tracker_after_first_read([Ok(quota_now(0)), Ok(quota_now(0))]);
+	let refused = start_operation_with_tokens(&wallet, no_token, &key(1), request);
 	assert!(matches!(refused, Err(StartError::NoUnloadToken)), "{refused:?}");
 }
 
@@ -264,14 +302,14 @@ fn a_payment_from_waiting_vouchers_without_a_free_token_names_the_token() {
 #[test]
 fn a_repeated_start_of_an_operation_registers_nothing_more() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	wallet.coin(5);
-	wallet.coin(5);
-	let payment = || pay(27, Destination::Export(PurseId::MAIN));
-	let first = begun(&wallet, &key(1), payment()).unwrap();
+	wallet.add_coin(5);
+	wallet.add_coin(5);
+	let payment = || pay(27, SpendDestination::Export);
+	let first = start_operation(&wallet, &key(1), payment()).unwrap();
 	assert!(matches!(first, StartOutcome::New(_)), "{first:?}");
 	let after_first = wallet.view();
 
-	let second = begun(&wallet, &key(1), payment()).unwrap();
+	let second = start_operation(&wallet, &key(1), payment()).unwrap();
 
 	assert_eq!(second, StartOutcome::Existing);
 	assert_eq!(wallet.view(), after_first);
@@ -284,11 +322,11 @@ fn a_top_up_above_the_largest_one_is_refused_and_writes_nothing() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	let before = wallet.view();
 	let top_up = |amount| {
-		let load = PlanInput::Load { from: [7; 32], amount, into: PurseId::MAIN };
-		begun(&wallet, &key(1), Request::Given(load))
+		let load = PlanInput::TopUp { from: AccountId32([7; 32]), amount, into: PurseId::MAIN };
+		start_operation(&wallet, &key(1), StartRequest::InputsChosen(load))
 	};
 
-	for amount in [LARGEST_LOAD + 1, u64::MAX] {
+	for amount in [LARGEST_TOP_UP_CENTS + 1, u64::MAX] {
 		let refused = top_up(amount).expect_err("the amount is above the largest top-up");
 		assert_eq!(
 			refused.to_string(),
@@ -305,14 +343,14 @@ fn a_top_up_above_the_largest_one_is_refused_and_writes_nothing() {
 #[test]
 fn an_export_whose_keys_cannot_be_derived_writes_nothing() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	wallet.coin(2);
+	wallet.add_coin(2);
 	let before = wallet.view();
 
-	let export = pay(4, Destination::Export(PurseId::MAIN));
-	let source = ScriptedQuotaSource::new([Ok(quota_now(20))]);
-	let refused = with_context(&wallet, source, async |context| {
+	let export = pay(4, SpendDestination::Export);
+	let tracker = tracker_after_first_read([Ok(quota_now(20))]);
+	let refused = with_context(&wallet, tracker, async |context| {
 		let no_phrase = StartContext { entropy: &[3; 15], ..*context };
-		start(&no_phrase, &key(1), Retry::Never, export, NOW).await
+		start_next_step(&no_phrase, &key(1), Retry::Never, export, NOW).await
 	});
 
 	assert!(matches!(refused, Err(StartError::InvalidEntropy(_))), "{refused:?}");
@@ -325,26 +363,27 @@ fn an_export_whose_keys_cannot_be_derived_writes_nothing() {
 #[test]
 fn a_send_with_too_few_tokens_is_refused_and_writes_nothing() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let earlier_send = spend(wallet.entry(2, 0));
+	let earlier_send = spend(wallet.add_entry(2, 0));
 	register_with_status(&wallet.db, 9, earlier_send, "PENDING_SUBMISSION", None);
-	let coin = wallet.coin(1);
-	let voucher = wallet.entry(3, 0);
+	let coin = wallet.add_coin(1);
+	let voucher = wallet.add_entry(3, 0);
 	let before = wallet.view();
-	let one_token = || ScriptedQuotaSource::new([Ok(quota_now(1)), Ok(quota_now(1))]);
+	let one_token = || tracker_after_first_read([Ok(quota_now(1)), Ok(quota_now(1))]);
 
-	let payment = pay(10, Destination::Export(PurseId::MAIN));
-	let selected = begun_with_quota(&wallet, one_token(), &key(1), payment);
+	let payment = pay(10, SpendDestination::Export);
+	let selected = start_operation_with_tokens(&wallet, one_token(), &key(1), payment);
 	assert!(matches!(selected, Err(StartError::NoUnloadToken)), "{selected:?}");
 	assert_eq!(wallet.view(), before);
 
-	let selection = Selection {
-		purse: PurseId::MAIN,
-		inputs: vec![coin, voucher],
-		splits: Vec::new(),
-		outputs: vec![exponent(1), exponent(3)],
-	};
-	let chosen = PlanInput::Spend { selection, to: Destination::Export(PurseId::MAIN) };
-	let given = begun_with_quota(&wallet, one_token(), &key(2), Request::Given(chosen));
+	let outputs = vec![exponent(1), exponent(3)];
+	let selection = Selection::of_whole_assets(PurseId::MAIN, vec![coin, voucher], outputs);
+	let chosen = PlanInput::Spend { selection, to: Destination::Export };
+	let given = start_operation_with_tokens(
+		&wallet,
+		one_token(),
+		&key(2),
+		StartRequest::InputsChosen(chosen),
+	);
 	assert!(matches!(given, Err(StartError::NoUnloadToken)), "{given:?}");
 	assert_eq!(wallet.view(), before);
 }
@@ -354,13 +393,15 @@ fn a_send_with_too_few_tokens_is_refused_and_writes_nothing() {
 #[test]
 fn a_payment_starts_when_a_second_read_shows_enough_tokens() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	wallet.entry(3, 0);
+	wallet.add_entry(3, 0);
 	let source = ScriptedQuotaSource::new([Ok(quota_now(0)), Ok(quota_now(20))]);
+	let tracker = UnloadQuotaTracker::new(source.clone());
+	block_on(tracker.current_quota(NOW, &chain_params()));
 
-	let payment = pay(8, Destination::Export(PurseId::MAIN));
-	let begun = begun_with_quota(&wallet, source.clone(), &key(1), payment);
+	let payment = pay(8, SpendDestination::Export);
+	let started = start_operation_with_tokens(&wallet, tracker, &key(1), payment);
 
-	assert!(matches!(begun, Ok(StartOutcome::New(_))), "{begun:?}");
+	assert!(matches!(started, Ok(StartOutcome::New(_))), "{started:?}");
 	assert_eq!(source.reads().len(), 2);
 }
 
@@ -369,11 +410,11 @@ fn a_payment_starts_when_a_second_read_shows_enough_tokens() {
 #[test]
 fn a_payment_from_vouchers_starts_while_the_tokens_cannot_be_read() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let voucher = wallet.entry(3, 0);
-	let source = ScriptedQuotaSource::new([Err(ReadFailed)]);
+	let voucher = wallet.add_entry(3, 0);
+	let tracker = tracker_after_first_read([Err(ReadFailed)]);
 
-	let payment = pay(8, Destination::Export(PurseId::MAIN));
-	begun_with_quota(&wallet, source, &key(1), payment).unwrap();
+	let payment = pay(8, SpendDestination::Export);
+	start_operation_with_tokens(&wallet, tracker, &key(1), payment).unwrap();
 
 	let view = wallet.view();
 	let record = view.registrations().records().next().unwrap();
@@ -381,16 +422,152 @@ fn a_payment_from_vouchers_starts_while_the_tokens_cannot_be_read() {
 	assert_eq!(record.state.status, DurableTxStatus::PendingSubmission);
 }
 
+/// A read takes up to ten seconds without a connection. The payment is not stored
+/// meanwhile, so it would be lost when the user closes the app. Nothing may read here.
+#[test]
+fn a_start_does_not_wait_for_the_tokens_while_they_are_not_known() {
+	let wallet = TestWallet::new(PrivacyPolicy::fastest());
+	wallet.add_coin(2);
+	wallet.add_entry(3, 0);
+	let start_without_reads = |id, request| {
+		let tracker = UnloadQuotaTracker::new(ScriptedQuotaSource::new([]));
+		start_operation_with_tokens(&wallet, tracker, &key(id), request).unwrap()
+	};
+	let from_coins = pay(4, SpendDestination::Export);
+	let from_vouchers = pay(8, SpendDestination::Export);
+	let import = PlanInput::Import { coins: vec![peer_coin(8)], into: PurseId::MAIN };
+
+	assert_matches!(start_without_reads(1, from_coins.clone()), StartOutcome::New(_));
+	assert_matches!(start_without_reads(2, from_vouchers), StartOutcome::New(_));
+	let import = StartRequest::InputsChosen(import);
+	assert_matches!(start_without_reads(3, import), StartOutcome::New(_));
+	assert_eq!(start_without_reads(1, from_coins), StartOutcome::Existing);
+}
+
+/// Few free tokens stop the recycling, and the coin that was due for it can be spent.
+/// So a start that finds too little money has to know how many tokens are free.
+#[test]
+fn a_start_that_finds_too_little_value_reads_the_unknown_tokens() {
+	let start_with_due_coin = |spend: SpendRequest| {
+		let wallet = TestWallet::new(recycles_every_coin());
+		wallet.add_coin(3);
+		let tracker = UnloadQuotaTracker::new(ScriptedQuotaSource::new([Ok(quota_now(0))]));
+		let request = StartRequest::SelectInputs(spend);
+		start_operation_with_tokens(&wallet, tracker, &key(1), request)
+	};
+	let payment = payment(8, SpendDestination::Export);
+	let to = SpendDestination::Purse(PurseId(4));
+	let purse_move = SpendRequest { kind: SpendKind::PurseMove, to, ..payment };
+
+	assert_matches!(start_with_due_coin(payment), Ok(StartOutcome::New(_)));
+	assert_matches!(start_with_due_coin(purse_move), Ok(StartOutcome::New(_)));
+}
+
+/// The question came first, and the answer was no, because a coin covered the amount.
+/// Then another payment took the coin. The app has to ask now, and not to say that the
+/// money is missing.
+#[test]
+fn a_payment_asks_for_the_confirmation_when_another_one_took_its_coin() {
+	let wallet = TestWallet::new(PrivacyPreset::Balanced.policy(&PrivacyThresholds::default()));
+	wallet.add_coin(3);
+	hold_waiting_voucher(&wallet);
+	let payment = || pay(8, SpendDestination::Export);
+	assert!(!is_confirmation_needed(&wallet.view(), &payment(), 20));
+	start_step(&wallet, &key(1), payment()).unwrap();
+
+	assert_matches!(start_step(&wallet, &key(2), payment()), Err(StartError::NeedsConfirmation));
+}
+
+/// The value of the coins in `assets`.
+fn value_of(assets: &[Asset], view: &Snapshot) -> u64 {
+	total_value(assets.iter().filter_map(|asset| view.asset(asset)))
+}
+
+fn accounts_of(coins: &[ExportedCoin]) -> Vec<[u8; 32]> {
+	coins.iter().map(|coin| coin.account).collect()
+}
+
+/// The payee gets the key of each coin that the payment creates for them. Without a key
+/// the money would be lost, and with the key of the change they would get too much.
+#[test]
+fn an_export_hands_out_the_coins_it_creates_and_keeps_the_change() {
+	let export_27_cents = |wallet: &TestWallet| {
+		let started = start_step(wallet, &key(1), pay(27, SpendDestination::Export)).unwrap();
+		let view = wallet.view();
+		let record = view.registrations().record(started.transactions[0]).unwrap();
+		let (exported, change): (Vec<Asset>, Vec<Asset>) = record
+			.assets
+			.outputs
+			.iter()
+			.copied()
+			.partition(|output| view.disclosure(output).is_some());
+		assert_eq!(value_of(&exported, &view), 27);
+		assert_eq!(value_of(&change, &view), 5);
+		let coins = exported.iter().filter_map(|coin| view.asset(coin)).copied();
+		let coins: Vec<AssetRecord> = coins.collect();
+		let expected = derive_exported_coins(&ENTROPY, &coins).unwrap();
+		assert_eq!(accounts_of(&started.exported), accounts_of(&expected));
+	};
+	let with_coin = TestWallet::new(PrivacyPolicy::fastest());
+	with_coin.add_coin(5);
+	let with_voucher = TestWallet::new(PrivacyPolicy::fastest());
+	with_voucher.add_entry(5, 0);
+
+	export_27_cents(&with_coin);
+	export_27_cents(&with_voucher);
+}
+
+/// Nobody but the payee may spend a coin that was handed out. A reclaim is the only
+/// exception, and without it no payment could be taken back.
+#[test]
+fn only_a_reclaim_takes_a_coin_back_that_was_handed_out() {
+	let wallet = TestWallet::new(PrivacyPolicy::fastest());
+	let coin = wallet.add_coin(2);
+	start_step(&wallet, &key(1), pay(4, SpendDestination::Export)).unwrap();
+	block_on(wallet.db.write(move |tx| ledger::commit_marks(tx, &[coin]))).unwrap();
+	let (coins, into) = (vec![coin], PurseId::MAIN);
+	let recycling = PlanInput::Recycle { coins: coins.clone(), into };
+	let reclaim = PlanInput::Reclaim { coins, into };
+
+	let refused = start_step(&wallet, &key(2), StartRequest::InputsChosen(recycling));
+	assert_matches!(refused, Err(StartError::InputDisclosed(disclosed)) if disclosed == coin);
+	let started = start_step(&wallet, &key(3), StartRequest::InputsChosen(reclaim)).unwrap();
+	let view = wallet.view();
+	let record = view.registrations().record(started.transactions[0]).unwrap();
+	assert_eq!(record.assets.inputs, [coin]);
+}
+
+/// The key of a payment names one payment. An app that uses it for another one by
+/// mistake must not get the answer that the second one was sent.
+#[test]
+fn a_key_that_names_another_operation_is_refused() {
+	let wallet = TestWallet::new(PrivacyPolicy::fastest());
+	wallet.add_coin(2);
+	let start_with_arguments = |arguments: Vec<u8>| {
+		let operation = NewOperation { kind: OpKind::Export, arguments };
+		let tracker = tracker_after_first_read([Ok(quota_now(20))]);
+		let request = pay(4, SpendDestination::Export);
+		with_context(&wallet, tracker, async |context| {
+			start_new_operation(context, &key(1), operation, Retry::Never, request, NOW).await
+		})
+	};
+	start_with_arguments(vec![1]).unwrap();
+	let after_first = wallet.view();
+
+	assert_matches!(start_with_arguments(vec![2]), Err(StartError::KeyReused));
+	assert_eq!(wallet.view(), after_first);
+}
+
 /// Without a transaction the operation would never get an end.
 #[test]
 fn a_request_without_anything_to_do_is_refused_and_records_no_operation() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	wallet.coin(1);
-	let nothing = begun(&wallet, &key(1), pay(0, Destination::Export(PurseId::MAIN)));
+	wallet.add_coin(1);
+	let nothing = start_operation(&wallet, &key(1), pay(0, SpendDestination::Export));
 	assert!(matches!(nothing, Err(StartError::EmptyRequest)), "{nothing:?}");
 
 	let no_coins = PlanInput::Import { coins: Vec::new(), into: PurseId::MAIN };
-	let no_coins = begun(&wallet, &key(1), Request::Given(no_coins));
+	let no_coins = start_operation(&wallet, &key(1), StartRequest::InputsChosen(no_coins));
 	assert!(matches!(no_coins, Err(StartError::EmptyRequest)), "{no_coins:?}");
 	assert_eq!(wallet.view().operations().count(), 0);
 }
@@ -401,9 +578,10 @@ fn a_request_without_anything_to_do_is_refused_and_records_no_operation() {
 fn a_move_between_purses_never_takes_held_back_value() {
 	let wallet = TestWallet::new(PrivacyPreset::Balanced.policy(&PrivacyThresholds::default()));
 	hold_waiting_voucher(&wallet);
-	let to = Destination::Purse(PurseId(4));
-	let purse_move = SpendRequest { kind: SpendKind::PurseMove, confirmed: true, ..payment(8, to) };
-	let refused = started(&wallet, &key(1), Request::Select(purse_move));
+	let to = SpendDestination::Purse(PurseId(4));
+	let purse_move =
+		SpendRequest { kind: SpendKind::PurseMove, held_back_confirmed: true, ..payment(8, to) };
+	let refused = start_step(&wallet, &key(1), StartRequest::SelectInputs(purse_move));
 	assert!(matches!(refused, Err(StartError::InsufficientFunds { available: 0 })), "{refused:?}");
 }
 
@@ -412,20 +590,20 @@ fn a_move_between_purses_never_takes_held_back_value() {
 #[test]
 fn a_coin_that_this_wallet_handed_out_can_be_claimed_in_the_same_wallet() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let own_coin = wallet.coin(2);
-	let export = pay(4, Destination::Export(PurseId::MAIN));
-	let exported = started(&wallet, &key(1), export).unwrap().exported;
+	let own_coin = wallet.add_coin(2);
+	let export = pay(4, SpendDestination::Export);
+	let exported = start_step(&wallet, &key(1), export).unwrap().exported;
 	block_on(wallet.db.write(move |tx| ledger::commit_marks(tx, &[own_coin]))).unwrap();
 	let handed_out = PeerCoin::try_from(exported[0].secret.clone()).unwrap();
 	let as_peer_coin = Asset::PeerCoin(exported[0].account);
 	observe_coin(&wallet.db, as_peer_coin, present_coin(2, 0, None), NOW);
 
 	let import = PlanInput::Import { coins: vec![handed_out], into: PurseId::MAIN };
-	let claimed = started(&wallet, &key(2), Request::Given(import)).unwrap();
+	let claimed = start_step(&wallet, &key(2), StartRequest::InputsChosen(import)).unwrap();
 
 	let view = wallet.view();
 	assert_eq!(view.disclosure(&own_coin), Some(Disclosure::Committed { claimed_at: None }));
-	let claim = view.registrations().record(claimed.records[0]).unwrap();
+	let claim = view.registrations().record(claimed.transactions[0]).unwrap();
 	assert_eq!(claim.assets.inputs, [as_peer_coin]);
 	let received = view.asset(&claim.assets.outputs[0]).unwrap();
 	assert_eq!(received.exponent, exponent(2));
@@ -437,7 +615,7 @@ fn a_coin_that_this_wallet_handed_out_can_be_claimed_in_the_same_wallet() {
 fn a_claim_of_an_unseen_coin_adds_no_value() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	let import = PlanInput::Import { coins: vec![peer_coin(8)], into: PurseId::MAIN };
-	started(&wallet, &key(1), Request::Given(import)).unwrap();
+	start_step(&wallet, &key(1), StartRequest::InputsChosen(import)).unwrap();
 	assert_eq!(wallet.view().assets(PurseId::MAIN).count(), 0);
 }
 
@@ -449,7 +627,7 @@ fn an_import_keeps_the_keys_of_its_coins_under_its_operation() {
 	let coin = peer_coin(8);
 	let account = coin.account();
 	let import = PlanInput::Import { coins: vec![coin.clone()], into: PurseId::MAIN };
-	started(&wallet, &key(1), Request::Given(import)).unwrap();
+	start_step(&wallet, &key(1), StartRequest::InputsChosen(import)).unwrap();
 	let stored = |operation: u8| {
 		block_on(
 			wallet

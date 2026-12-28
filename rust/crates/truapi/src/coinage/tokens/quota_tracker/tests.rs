@@ -1,6 +1,6 @@
-use core::iter;
+use core::{iter, pin::pin};
 
-use futures::{executor::block_on, future::pending, join};
+use futures::{FutureExt, executor::block_on, future::pending, join};
 
 use super::*;
 use crate::{
@@ -89,14 +89,46 @@ fn a_failed_read_leaves_no_answer_and_the_next_question_reads_again() {
 	assert_eq!(chain.reads(), [3, 4, 4]);
 }
 
-/// Without a connection each read can take ten seconds. Five questions at once would
-/// otherwise wait for one read after the other.
+/// The connection can come back meanwhile, so a failed read says nothing about the next.
 #[test]
-fn questions_that_wait_for_a_read_share_its_failure() {
-	let chain = ScriptedQuotaSource::new([Err(ReadFailed)]);
+fn a_question_that_waited_for_a_failed_read_reads_again() {
+	let chain = ScriptedQuotaSource::new([Err(ReadFailed), Ok(unused_quota(20))]);
 	let tracker = UnloadQuotaTracker::new(chain.clone());
-	assert_eq!(ask_twice_at_once(&tracker), (None, None));
-	assert_eq!(chain.reads(), [3]);
+	assert_eq!(ask_twice_at_once(&tracker), (None, Some(unused_quota(20))));
+	assert_eq!(chain.reads(), [3, 3]);
+}
+
+/// Five payments that are refused at once would otherwise read the same tokens five
+/// times, one after the other.
+#[test]
+fn of_two_requests_for_a_newer_quota_only_one_reads() {
+	let used_up = quota_after_uses(20);
+	let chain = ScriptedQuotaSource::new([Ok(used_up.clone()), Ok(unused_quota(20))]);
+	let tracker = UnloadQuotaTracker::new(chain.clone());
+	ask(&tracker, NOW);
+
+	let (first, second) =
+		block_on(async { join!(tracker.read_again(&used_up), tracker.read_again(&used_up)) });
+
+	assert_eq!(first, unused_quota(20));
+	assert_eq!(second, unused_quota(20));
+	assert_eq!(chain.reads(), [3, 3]);
+}
+
+/// A payment starts with what is known. If it waited for a read without a connection, it
+/// would be lost when the user closes the app meanwhile.
+#[test]
+fn the_known_quota_is_answered_without_a_read_also_while_one_runs() {
+	let tracker = UnloadQuotaTracker::new(Arc::new(SilentChain));
+	let params = chain_params();
+	assert_eq!(tracker.known_quota(NOW, &params), None);
+	block_on(tracker.record_build(unused_quota(20), &[]));
+	let outdated = unused_quota(20);
+	let mut running_read = pin!(tracker.read_again(&outdated));
+	assert_eq!(running_read.as_mut().now_or_never(), None, "the chain does not answer");
+
+	assert_eq!(tracker.known_quota(NOW, &params), Some(unused_quota(20)));
+	assert_eq!(tracker.known_quota(4 * DAY, &params), None);
 }
 
 /// A build of unloads passes on what it read, and must not wait without end.
@@ -114,11 +146,10 @@ fn a_read_without_an_answer_ends_at_the_time_limit() {
 #[test]
 fn reading_again_replaces_a_quota_that_is_out_of_date() {
 	let used_up = quota_with_used(PersonhoodCollection::LitePeople, 20, 0..20);
-	let chain = ScriptedQuotaSource::new([Ok(used_up), Ok(unused_quota(20))]);
+	let chain = ScriptedQuotaSource::new([Ok(used_up.clone()), Ok(unused_quota(20))]);
 	let tracker = UnloadQuotaTracker::new(chain.clone());
 	ask(&tracker, NOW);
-	let read_again = block_on(tracker.read_again(NOW, &chain_params()));
-	assert_eq!(read_again, Some(unused_quota(20)));
+	assert_eq!(block_on(tracker.read_again(&used_up)), unused_quota(20));
 	assert_eq!(ask(&tracker, NOW), Some(unused_quota(20)));
 	assert_eq!(chain.reads(), [3, 3]);
 }
@@ -130,8 +161,7 @@ fn a_failed_second_read_keeps_the_quota_of_the_period() {
 	let chain = ScriptedQuotaSource::new([Ok(quota_after_uses(20)), Err(ReadFailed)]);
 	let tracker = UnloadQuotaTracker::new(chain.clone());
 	ask(&tracker, NOW);
-	let read_again = block_on(tracker.read_again(NOW, &chain_params()));
-	assert_eq!(read_again, Some(quota_after_uses(20)));
+	assert_eq!(block_on(tracker.read_again(&quota_after_uses(20))), quota_after_uses(20));
 	assert_eq!(ask(&tracker, NOW), Some(quota_after_uses(20)));
 	assert_eq!(chain.reads(), [3, 3]);
 }

@@ -1,5 +1,6 @@
-//! Transaction planning: an ordered list of transactions that do what an operation
-//! is asked to do, each with its call, its inputs and the outputs it creates.
+//! Transaction planning. [`plan`] turns what an operation is asked to do into an
+//! ordered list of transactions, each with its call, its inputs and the outputs it
+//! creates.
 //!
 //! The same request on the same state always gives the same plan. A plan names no
 //! unload token. It only says how many it needs ([`Plan::tokens_needed`]), and each
@@ -9,6 +10,7 @@ mod spend;
 mod unloads;
 
 use parity_scale_codec::{Decode, Encode};
+use subxt::utils::AccountId32;
 
 use self::spend::plan_spend;
 use super::{
@@ -24,10 +26,10 @@ use super::{
 pub enum Destination {
 	/// Fresh accounts of this purse.
 	Purse(PurseId),
-	/// Fresh accounts of the payer's purse, whose secrets are handed out.
-	Export(PurseId),
+	/// Fresh accounts of the paying purse, whose secrets are handed out.
+	Export,
 	/// An account of the external asset.
-	External([u8; 32]),
+	External(AccountId32),
 }
 
 /// What an operation is asked to do.
@@ -54,10 +56,10 @@ pub enum PlanInput {
 		/// The purse that receives them.
 		into: PurseId,
 	},
-	/// Load entries from an external account: a top-up.
-	Load {
+	/// Load entries from an external account.
+	TopUp {
 		/// The account that pays.
-		from: [u8; 32],
+		from: AccountId32,
 		/// How many cents.
 		amount: u64,
 		/// The purse that receives the entries.
@@ -154,8 +156,10 @@ impl PlannedTransaction {
 pub struct Plan {
 	/// The transactions, in order.
 	pub transactions: Vec<PlannedTransaction>,
-	/// The coins that an export hands out as they are, without a transaction.
-	pub handed_out: Vec<Asset>,
+	/// The coins that an export hands out without a transaction, because they already
+	/// have the right denomination. An export also hands out the coins that its
+	/// transactions deliver.
+	pub coins_exported_as_is: Vec<Asset>,
 }
 
 impl Plan {
@@ -166,7 +170,7 @@ impl Plan {
 
 	/// Whether it neither makes a transaction nor hands out a coin.
 	pub fn is_empty(&self) -> bool {
-		self.transactions.is_empty() && self.handed_out.is_empty()
+		self.transactions.is_empty() && self.coins_exported_as_is.is_empty()
 	}
 }
 
@@ -178,34 +182,35 @@ pub fn plan(input: &PlanInput, view: &Snapshot, params: &ChainParams) -> Plan {
 			coins.iter().map(|coin| PlannedTransaction::claim(coin, *into, view)).collect()
 		},
 		PlanInput::Reclaim { coins, into } => {
-			let coins = find_records(coins, view);
+			let coins = find_asset_records(coins, view);
 			coins.iter().map(|coin| PlannedTransaction::transfer(coin, *into)).collect()
 		},
 		PlanInput::Recycle { coins, into } => {
-			let coins = find_records(coins, view);
+			let coins = find_asset_records(coins, view);
 			coins.iter().map(|coin| PlannedTransaction::recycle(coin, *into)).collect()
 		},
-		PlanInput::Load { from, amount, into } => plan_load(*from, *amount, *into, params),
+		PlanInput::TopUp { from, amount, into } => plan_top_up(*from, *amount, *into, params),
 	};
-	Plan { transactions, handed_out: Vec::new() }
+	Plan { transactions, coins_exported_as_is: Vec::new() }
 }
 
-/// The records of those `assets` that the ledger knows.
-fn find_records(assets: &[Asset], view: &Snapshot) -> Vec<AssetRecord> {
+/// The records of `assets`. An asset whose denomination the ledger does not know is left
+/// out, because the denomination of its output is not known then either.
+fn find_asset_records(assets: &[Asset], view: &Snapshot) -> Vec<AssetRecord> {
 	assets.iter().filter_map(|asset| view.asset(asset)).copied().collect()
 }
 
-/// The largest top-up, in cents. It is a million dollars.
+/// The largest top-up, a million dollars.
 ///
 /// One load creates a limited number of entries, so the number of transactions grows
 /// with the amount. A product chooses the amount, and an unlimited one would exhaust
 /// the memory of the device.
-pub const LARGEST_LOAD: u64 = 100_000_000;
+pub const LARGEST_TOP_UP_CENTS: u64 = 100_000_000;
 
-/// The loads that turn `amount` cents of `from` into entries, cut at the cap of
-/// one load.
-fn plan_load(
-	from: [u8; 32],
+/// The loads that turn `amount` cents of the account `from` into the fewest entries.
+/// Each load creates as many of them as the chain allows in one transaction.
+fn plan_top_up(
+	from: AccountId32,
 	amount: u64,
 	into: PurseId,
 	params: &ChainParams,
@@ -214,9 +219,9 @@ fn plan_load(
 		let value = OutputValue::Delivered(*exponent);
 		PlannedOutput { kind: AssetKind::Entry, purse: into, value }
 	};
-	let cap = params.max_load_entries().max(1) as usize;
+	let entries_per_load = params.max_load_entries().max(1) as usize;
 	denominations(amount, params)
-		.chunks(cap)
+		.chunks(entries_per_load)
 		.map(|chunk| PlannedTransaction {
 			call: Call::Load(from),
 			inputs: Vec::new(),

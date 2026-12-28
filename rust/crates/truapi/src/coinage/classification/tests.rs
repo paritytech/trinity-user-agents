@@ -333,7 +333,7 @@ fn an_entry_walks_from_arriving_through_held_back_to_ready() {
 		Selectability::HeldBack(HeldBack::RingBelowThreshold)
 	);
 	let eight_unclaimed = || with_unloaded(in_ring(40, 40, false, None), 32);
-	assert_eq!(at(eight_unclaimed(), NOW + 599), Selectability::HeldBack(HeldBack::Dwell));
+	assert_eq!(at(eight_unclaimed(), NOW + 599), Selectability::HeldBack(HeldBack::MinimumWait));
 	assert_eq!(at(eight_unclaimed(), NOW + 600), Selectability::Now, "ten minutes among eight");
 	assert_eq!(
 		at(in_ring(154, 154, false, None), later),

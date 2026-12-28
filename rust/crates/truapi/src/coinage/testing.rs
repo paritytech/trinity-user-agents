@@ -269,12 +269,12 @@ impl TestWallet {
 	}
 
 	/// A coin that can be spent.
-	pub fn coin(&self, exponent: u8) -> Asset {
+	pub fn add_coin(&self, exponent: u8) -> Asset {
 		hold_coin(&self.db, exponent, present_coin(exponent, 0, None), NOW - 100)
 	}
 
 	/// An entry in `ring`, whose root includes its key.
-	pub fn entry(&self, exponent: u8, ring: u32) -> Asset {
+	pub fn add_entry(&self, exponent: u8, ring: u32) -> Asset {
 		hold_entry(&self.db, exponent, EntryRead::Included(entry_in_ring(ring)), NOW - 100)
 	}
 
@@ -297,15 +297,12 @@ pub fn quota_with_used(
 	used_slots: impl IntoIterator<Item = u32>,
 ) -> UnloadQuota {
 	let used_slots = used_slots.into_iter().collect();
-	UnloadQuota {
-		period: 3,
-		member_tokens: Some(MemberTokens { collection, allowance, used_slots }),
-	}
+	UnloadQuota::of_member(3, MemberTokens::new(collection, allowance, used_slots))
 }
 
 /// The quota in period 3 of a user that no personhood ring holds.
 pub fn quota_without_membership() -> UnloadQuota {
-	UnloadQuota { period: 3, member_tokens: None }
+	UnloadQuota::without_membership(3)
 }
 
 /// An [`UnloadQuotaSource`] that gives the scripted answers in their order, and notes

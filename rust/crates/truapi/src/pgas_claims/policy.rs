@@ -14,7 +14,7 @@ use self::recent_slots::RecentSlots;
 use super::{
 	builder::{ClaimBuildError, PgasClaimBuilder},
 	claim_extrinsic::{BuiltClaim, ClaimSlot},
-	params::{ClaimParams, PgasClaimRetryTimeout},
+	params::{ClaimParams, PgasClaimRetryLimit},
 };
 use crate::{
 	durable::{
@@ -44,12 +44,12 @@ struct PlannedClaim {
 
 impl PlannedClaim {
 	/// Whether no further attempt of the claim is built at unix time `now`.
-	fn has_timed_out(&self, now: u64) -> bool {
-		match self.params.retry_timeout {
-			PgasClaimRetryTimeout::Until(deadline) => {
+	fn has_reached_retry_limit(&self, now: u64) -> bool {
+		match self.params.retry_limit {
+			PgasClaimRetryLimit::Until(deadline) => {
 				self.attempts >= MAX_ATTEMPTS || now >= deadline
 			},
-			PgasClaimRetryTimeout::Indefinite => false,
+			PgasClaimRetryLimit::Indefinite => false,
 		}
 	}
 }
@@ -90,7 +90,7 @@ impl PgasClaimPolicy {
 		excluded: &BTreeSet<ClaimSlot>,
 		now: u64,
 	) -> PreparedClaim {
-		if claim.has_timed_out(now) {
+		if claim.has_reached_retry_limit(now) {
 			return PreparedClaim::GiveUp;
 		}
 		match self.builder.build_claim(claim.params.target, excluded).await {
@@ -151,7 +151,7 @@ impl SubmissionPolicy for PgasClaimPolicy {
 /// Whether the claim stored with `params` is tried without a limit.
 fn is_indefinite(params: &PolicyParams) -> bool {
 	ClaimParams::try_from(params)
-		.is_ok_and(|params| params.retry_timeout == PgasClaimRetryTimeout::Indefinite)
+		.is_ok_and(|params| params.retry_limit == PgasClaimRetryLimit::Indefinite)
 }
 
 /// What `claim` comes to when it could not be built for `error`. A lost session
@@ -163,7 +163,7 @@ fn unbuilt_claim(claim: &PlannedClaim, error: &ClaimBuildError) -> PreparedClaim
 	let is_retried = match error {
 		ClaimBuildError::NoSession | ClaimBuildError::Transient(_) => true,
 		ClaimBuildError::NoPersonhood | ClaimBuildError::NoFreeSlot { .. } => {
-			claim.params.retry_timeout == PgasClaimRetryTimeout::Indefinite
+			claim.params.retry_limit == PgasClaimRetryLimit::Indefinite
 		},
 	};
 	if is_retried { PreparedClaim::Retry } else { PreparedClaim::GiveUp }

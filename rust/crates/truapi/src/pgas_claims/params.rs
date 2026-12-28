@@ -5,36 +5,39 @@ use subxt::utils::AccountId32;
 
 use crate::durable::PolicyParams;
 
-/// How long a claim is tried before it is given up.
+/// What ends the tries of a claim.
+///
+/// It is stored as one `u64`, the deadline, and not as the encoding of the enum. Claims
+/// that were stored when each one had a deadline still decode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PgasClaimRetryTimeout {
-	/// Until this unix time in seconds, and in at most five attempts. The claim
-	/// also ends when the person cannot claim at all today.
+pub enum PgasClaimRetryLimit {
+	/// This unix time in seconds, or five attempts. The claim also ends when the person
+	/// cannot claim at all today.
 	Until(u64),
-	/// Until the claim succeeds. It waits while the person is in no ring and
-	/// while the day has no free slot.
+	/// Nothing but its success. It waits while the person is in no ring and while the day
+	/// has no free slot.
 	Indefinite,
 }
 
-/// The stored time that stands for [`PgasClaimRetryTimeout::Indefinite`].
+/// The stored time that stands for [`PgasClaimRetryLimit::Indefinite`].
 const NO_DEADLINE: u64 = u64::MAX;
 
-impl From<u64> for PgasClaimRetryTimeout {
+impl From<u64> for PgasClaimRetryLimit {
 	fn from(stored: u64) -> Self {
 		if stored == NO_DEADLINE { Self::Indefinite } else { Self::Until(stored) }
 	}
 }
 
-impl From<PgasClaimRetryTimeout> for u64 {
-	fn from(timeout: PgasClaimRetryTimeout) -> Self {
+impl From<PgasClaimRetryLimit> for u64 {
+	fn from(timeout: PgasClaimRetryLimit) -> Self {
 		match timeout {
-			PgasClaimRetryTimeout::Until(deadline) => deadline,
-			PgasClaimRetryTimeout::Indefinite => NO_DEADLINE,
+			PgasClaimRetryLimit::Until(deadline) => deadline,
+			PgasClaimRetryLimit::Indefinite => NO_DEADLINE,
 		}
 	}
 }
 
-impl Encode for PgasClaimRetryTimeout {
+impl Encode for PgasClaimRetryLimit {
 	fn using_encoded<Returned, Use: FnOnce(&[u8]) -> Returned>(
 		&self,
 		use_encoded: Use,
@@ -43,7 +46,7 @@ impl Encode for PgasClaimRetryTimeout {
 	}
 }
 
-impl Decode for PgasClaimRetryTimeout {
+impl Decode for PgasClaimRetryLimit {
 	fn decode<Source: Input>(input: &mut Source) -> Result<Self, CodecError> {
 		u64::decode(input).map(Self::from)
 	}
@@ -54,9 +57,9 @@ impl Decode for PgasClaimRetryTimeout {
 pub struct ClaimParams {
 	/// The account the claim mints into.
 	pub target: AccountId32,
-	/// How long attempts of the claim are built, by the host's clock. Fixed at
-	/// registration, so a restart never extends it.
-	pub retry_timeout: PgasClaimRetryTimeout,
+	/// What ends the tries of the claim, by the host's clock. Fixed at registration, so a
+	/// restart never extends it.
+	pub retry_limit: PgasClaimRetryLimit,
 }
 
 impl From<ClaimParams> for PolicyParams {

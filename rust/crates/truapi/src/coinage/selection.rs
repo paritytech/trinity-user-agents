@@ -81,23 +81,61 @@ pub struct SelectRequest {
 /// The assets an operation consumes, and what it delivers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
+	purse: PurseId,
+	inputs: Vec<Asset>,
+	splits: Vec<CoinSplit>,
+	outputs: Vec<Exponent>,
+}
+
+impl Selection {
+	/// The selection of whole assets of `purse`, none of which is split, that delivers
+	/// `outputs`. For a caller that has chosen the assets itself.
+	pub fn of_whole_assets(purse: PurseId, inputs: Vec<Asset>, outputs: Vec<Exponent>) -> Self {
+		Self { purse, inputs, splits: Vec::new(), outputs }
+	}
+
 	/// The purse selected from.
-	pub purse: PurseId,
+	pub fn purse(&self) -> PurseId {
+		self.purse
+	}
+
 	/// The inputs, in the order chosen.
-	pub inputs: Vec<Asset>,
+	pub fn inputs(&self) -> &[Asset] {
+		&self.inputs
+	}
+
 	/// The coins to split.
-	pub splits: Vec<CoinSplit>,
-	/// The denominations delivered to the destination.
-	pub outputs: Vec<Exponent>,
+	pub fn splits(&self) -> &[CoinSplit] {
+		&self.splits
+	}
+
+	/// What is delivered to the destination.
+	///
+	/// For the coins these are the denominations that the destination gets. For the entries
+	/// only the sum counts. The planning divides them into unloads, and that decides which
+	/// coins are created.
+	pub fn outputs(&self) -> &[Exponent] {
+		&self.outputs
+	}
 }
 
 /// A coin to split, and what it is split into.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CoinSplit {
+	coin: Asset,
+	produce: Vec<Exponent>,
+}
+
+impl CoinSplit {
 	/// The coin.
-	pub coin: Asset,
+	pub fn coin(&self) -> Asset {
+		self.coin
+	}
+
 	/// The exponents of the coins it becomes.
-	pub produce: Vec<Exponent>,
+	pub fn produce(&self) -> &[Exponent] {
+		&self.produce
+	}
 }
 
 /// Why nothing was selected.
@@ -154,7 +192,7 @@ fn select_amount(
 	};
 	// A spend that takes a locked coin has to wait, so it takes one only when the assets
 	// usable now do not cover the amount.
-	let usable_now = Pool::new(candidates.usable_now, unload_limits, facts);
+	let usable_now = Pool::new(candidates.usable_now(), unload_limits, facts);
 	let with_locked_coins = Pool::new(all, unload_limits, facts);
 	for pool in [usable_now, with_locked_coins] {
 		match pool.cover(amount, request.kind) {
@@ -170,14 +208,11 @@ fn select_amount(
 /// unloaded into the fewest coins of their value.
 fn drain(purse: PurseId, all: &[Candidate], params: &ChainParams) -> Selection {
 	let (entries, coins): (Vec<Candidate>, Vec<Candidate>) =
-		all.iter().copied().partition(|candidate| candidate.record.asset.is_entry());
+		all.iter().copied().partition(Candidate::is_entry);
 	let unloaded = denominations(candidates_value(&entries), params);
-	Selection {
-		purse,
-		inputs: all.iter().map(|candidate| candidate.record.asset).collect(),
-		splits: Vec::new(),
-		outputs: coins.iter().map(|coin| coin.record.exponent).chain(unloaded).collect(),
-	}
+	let inputs = all.iter().map(|candidate| candidate.record().asset).collect();
+	let outputs = coins.iter().map(|coin| coin.record().exponent).chain(unloaded).collect();
+	Selection::of_whole_assets(purse, inputs, outputs)
 }
 
 #[cfg(test)]
