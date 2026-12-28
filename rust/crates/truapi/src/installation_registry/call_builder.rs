@@ -1,5 +1,5 @@
-//! [`RegistryWriter`]: builds the contract call that adds an installation to the
-//! seed's list.
+//! [`RegistryCallBuilder`]: builds the contract call that adds an installation to the
+//! seed's list, and says whether the account that pays for the call can afford it.
 
 use std::sync::Weak;
 
@@ -23,29 +23,29 @@ alloy_sol_types::sol! {
 	function registerCoinageInstallation(bytes record) external;
 }
 
-/// How far the limits of a write are above what its simulation needed, in
-/// percent, as in both apps. Other accounts write to the contract between the
-/// simulation and the block that includes the write.
+/// How far the limits of a call are above what its simulation needed, in percent. Other
+/// accounts write to the contract between the simulation and the block that includes the
+/// call, and it can need a little more then.
 const LIMIT_MARGIN_PERCENT: u32 = 20;
 
-/// Whether an account can pay for a write.
+/// Whether the paying account can afford a write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PayerFunds {
 	/// Whether its balance covers the write.
 	pub covers_write: bool,
-	/// The number of a block that the balance is not older than.
+	/// The balance was read at this block or at a later one.
 	pub block: u64,
 }
 
-/// Writes installations into the contract's list, paid by the account that owns
-/// the list.
+/// Builds the calls that write installations into the contract's list. The account that
+/// owns the list signs them and pays for them.
 #[async_trait::async_trait]
-pub trait RegistryWriter: Send + Sync {
-	/// The account that signs and pays for the writes. Fails without a session.
+pub trait RegistryCallBuilder: Send + Sync {
+	/// The account that owns the list. Fails without a session.
 	fn payer(&self) -> anyhow::Result<AccountId32>;
 
-	/// Whether the payer can pay now for writing `installation` into the list
-	/// that `contract` keeps.
+	/// Whether the payer can afford now to write `installation` into the list that
+	/// `contract` keeps. Fails when that is not known, for example without a connection.
 	async fn read_funds(
 		&self,
 		contract: [u8; 20],
@@ -61,9 +61,9 @@ pub trait RegistryWriter: Send + Sync {
 	) -> anyhow::Result<MortalExtrinsic>;
 }
 
-/// [`RegistryWriter`] over the contract on Asset Hub, paid in PGAS by the seed's
+/// [`RegistryCallBuilder`] over the contract on Asset Hub, paid in PGAS by the seed's
 /// `//datastore` account.
-pub struct ContractRegistryWriter {
+pub struct ContractRegistryCallBuilder {
 	/// Simulates and signs the calls on Asset Hub.
 	pub caller: EvmContractCaller,
 	/// Asset Hub, where the payer's balance is read.
@@ -72,7 +72,7 @@ pub struct ContractRegistryWriter {
 	pub keys: Weak<dyn DataStoreKeys>,
 }
 
-impl ContractRegistryWriter {
+impl ContractRegistryCallBuilder {
 	/// The number of the best block of Asset Hub.
 	async fn read_best_block(&self) -> anyhow::Result<u64> {
 		let connection = self.asset_hub.legacy_connection().await?;
@@ -80,31 +80,28 @@ impl ContractRegistryWriter {
 		Ok(header.context("the node has no best block")?.number)
 	}
 
-	/// The PGAS that `payer` holds now.
-	async fn read_balance(&self, payer: &AccountId32) -> anyhow::Result<u128> {
-		let connection = self.asset_hub.legacy_connection().await?;
-		let rpc = RpcClient::new(connection.raw_rpc_client);
-		let metadata = statement_allowance::fetch_metadata(&rpc).await?;
-		let balance = read_pgas_balance(&rpc, &metadata, &payer.0).await?;
-		Ok(balance.unwrap_or(0))
-	}
-
-	/// Whether the balance of the payer covers the write of `installation` now.
+	/// Whether the balance of the payer covers the write of `installation` now: its
+	/// storage deposit and its fee.
 	async fn covers_write(
 		&self,
 		contract: [u8; 20],
 		installation: InstallationId,
 	) -> anyhow::Result<bool> {
 		let signer = upgrade_data_store_keys(&self.keys)?.data_store_signer()?;
-		let balance = self.read_balance(&signer.account_id()).await?;
-		if balance == 0 {
-			return Ok(false);
-		}
-		let prepared = match self.prepare_write(&signer, contract, installation).await {
+		let connection = self.asset_hub.legacy_connection().await?;
+		let rpc = RpcClient::new(connection.raw_rpc_client);
+		let metadata = statement_allowance::fetch_metadata(&rpc).await?;
+		let balance = read_pgas_balance(&rpc, &metadata, &signer.account_id().0).await?;
+		// An account without PGAS can pay for nothing, so the simulation is not needed.
+		let Some(balance) = balance.filter(|balance| *balance > 0) else { return Ok(false) };
+		let uncovered_deposit = metadata.error_indices("Revive", "StorageDepositNotEnoughFunds")?;
+		let prepared = match self.simulate_write(&signer, contract, installation).await {
 			Ok(prepared) => prepared,
-			// The simulation reserves the storage deposit from the payer, so it
-			// ends in a dispatch error when the balance does not cover it.
-			Err(WriteError::Contract(EvmContractError::Dispatch { .. })) => return Ok(false),
+			// The simulation reserves the storage deposit from the payer. Any other error
+			// says nothing about the balance.
+			Err(SimulationError::Contract(error)) if error.is_module_error(uncovered_deposit) => {
+				return Ok(false);
+			},
 			Err(error) => return Err(error.into()),
 		};
 		Ok(balance >= prepared.required_balance().await?)
@@ -112,12 +109,12 @@ impl ContractRegistryWriter {
 
 	/// The simulated call that writes `installation`, with its limits raised by
 	/// [`LIMIT_MARGIN_PERCENT`].
-	async fn prepare_write<'a>(
+	async fn simulate_write<'a>(
 		&'a self,
 		signer: &'a Sr25519Signer,
 		contract: [u8; 20],
 		installation: InstallationId,
-	) -> Result<PreparedEvmTransaction<'a>, WriteError> {
+	) -> Result<PreparedEvmTransaction<'a>, SimulationError> {
 		let keys = upgrade_data_store_keys(&self.keys)?;
 		let record = keys.encrypt_installation_record(installation)?;
 		let call = registerCoinageInstallationCall { record: record.into() }.abi_encode();
@@ -126,9 +123,9 @@ impl ContractRegistryWriter {
 	}
 }
 
-/// Why the call that writes an installation could not be prepared.
+/// Why the call that writes an installation could not be simulated.
 #[derive(Debug, thiserror::Error)]
-enum WriteError {
+enum SimulationError {
 	/// The seed's keys are not available.
 	#[error(transparent)]
 	Keys(#[from] AuthorityError),
@@ -138,7 +135,7 @@ enum WriteError {
 }
 
 #[async_trait::async_trait]
-impl RegistryWriter for ContractRegistryWriter {
+impl RegistryCallBuilder for ContractRegistryCallBuilder {
 	fn payer(&self) -> anyhow::Result<AccountId32> {
 		Ok(upgrade_data_store_keys(&self.keys)?.data_store_signer()?.account_id())
 	}
@@ -148,7 +145,7 @@ impl RegistryWriter for ContractRegistryWriter {
 		contract: [u8; 20],
 		installation: InstallationId,
 	) -> anyhow::Result<PayerFunds> {
-		// Read before the balance, which is then at least as new.
+		// The block is read first, so the balance is never older than it.
 		let block = self.read_best_block().await?;
 		let covers_write = self.covers_write(contract, installation).await?;
 		Ok(PayerFunds { covers_write, block })
@@ -160,7 +157,7 @@ impl RegistryWriter for ContractRegistryWriter {
 		installation: InstallationId,
 	) -> anyhow::Result<MortalExtrinsic> {
 		let signer = upgrade_data_store_keys(&self.keys)?.data_store_signer()?;
-		let prepared = self.prepare_write(&signer, contract, installation).await?;
+		let prepared = self.simulate_write(&signer, contract, installation).await?;
 		Ok(prepared.sign().await?)
 	}
 }

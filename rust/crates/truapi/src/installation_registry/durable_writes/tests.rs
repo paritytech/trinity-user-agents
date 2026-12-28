@@ -11,11 +11,11 @@ use crate::{
 	},
 	installation::InstallationStatus,
 	installation_registry::testing::{
-		FakeRegistryWriter, Funds, PAYER, registered_installations, registry_engine,
-		registry_write, stored_writes,
+		FakeRegistryCallBuilder, Funds, PAYER, registered_installations,
+		registered_installations_by_block, registry_engine, registry_write, stored_writes,
 	},
 	nft::TestInstallation,
-	pgas_claims::{PgasClaimRetryTimeout, PgasClaims},
+	pgas_claims::{PgasClaimRetryLimit, PgasClaims},
 	store::open_memory_core_db,
 	test_support::next,
 };
@@ -58,7 +58,7 @@ fn waiting(attempts: u32, claims: &[DurableTxId]) -> DeferredDurableTx {
 
 /// A policy over a payer with `funds`, on the installation `host`.
 fn policy(db: Db, funds: Funds, host: TestInstallation) -> RegistryWritePolicy {
-	RegistryWritePolicy::new(db, FakeRegistryWriter::with_funds(funds), Arc::new(host))
+	RegistryWritePolicy::new(db, FakeRegistryCallBuilder::with_funds(funds), Arc::new(host))
 }
 
 fn active() -> TestInstallation {
@@ -103,6 +103,43 @@ fn the_list_proves_a_registration_whose_block_is_gone() {
 	assert!(!pass.proven_not_completed(not_listed, HeadKind::Finalized));
 }
 
+/// A reorganisation can still drop a write that only the best block shows. If it counted
+/// as final, coins would be placed under an installation that a reinstall does not find.
+#[test]
+fn a_registration_that_only_the_best_block_lists_is_not_final() {
+	let head = |byte, number| HashAndNumber { hash: H256([byte; 32]), number };
+	let heads = Heads { finalized: head(1, 100), best: head(2, 105) };
+	let best = heads.best.hash;
+	let (_keys, registered) =
+		registered_installations_by_block(
+			move |at| {
+				if at == best { vec![INSTALLATION] } else { Vec::new() }
+			},
+		);
+	let oracle = ContractListOracle::new(Arc::new(registered));
+	let write = sent(registry_write(INSTALLATION));
+
+	let pass = block_on(oracle.open_pass(core::slice::from_ref(&write), &heads)).ok().unwrap();
+
+	assert!(pass.proven_completed(&write, HeadKind::Best));
+	assert!(!pass.proven_completed(&write, HeadKind::Finalized));
+}
+
+/// The contract cannot tell that a record is of the wrong installation, and the wallet
+/// would count as registered.
+#[test]
+fn a_write_is_built_for_the_installation_and_the_contract_it_names() {
+	let call_builder = FakeRegistryCallBuilder::with_funds(Funds::Enough);
+	let policy =
+		RegistryWritePolicy::new(open_memory_core_db(), call_builder.clone(), Arc::new(active()));
+	let write = RegistryWrite { installation: InstallationId([7; 32]), contract: [0x59; 20] };
+
+	let built = answer(&policy, DeferredDurableTx { plan: plan(write), ..waiting(0, &[]) });
+
+	assert!(matches!(built, Preparation::Ready { .. }), "{built:?}");
+	assert_eq!(call_builder.asked_writes(), [write, write]);
+}
+
 /// Every coin transaction waits for the registration, so a write that failed
 /// once must not stay failed until the app starts again.
 #[test]
@@ -126,10 +163,10 @@ fn a_write_with_a_failed_dispatch_is_built_again_by_its_policy() {
 #[test]
 fn an_unpaid_write_ends_only_once_its_claim_is_final() {
 	let db = open_memory_core_db();
-	let writer = FakeRegistryWriter::with_funds(Funds::TooLittle);
-	let engine = registry_engine(db.clone(), writer, Arc::new(active()));
+	let call_builder = FakeRegistryCallBuilder::with_funds(Funds::TooLittle);
+	let engine = registry_engine(db.clone(), call_builder, Arc::new(active()));
 	let claims = PgasClaims::new(engine);
-	let claim = block_on(claims.claim(PAYER, PgasClaimRetryTimeout::Indefinite)).unwrap();
+	let claim = block_on(claims.claim(PAYER, PgasClaimRetryLimit::Indefinite)).unwrap();
 	let policy = policy(db.clone(), Funds::TooLittle, active());
 
 	set_status(&db, claim, "PENDING_SUCCESS", None);
@@ -147,17 +184,17 @@ fn an_unpaid_write_ends_only_once_its_claim_is_final() {
 #[test]
 fn an_unpaid_write_waits_until_the_node_shows_the_block_of_its_claim() {
 	let db = open_memory_core_db();
-	let writer = FakeRegistryWriter::with_funds(Funds::TooLittle);
-	let engine = registry_engine(db.clone(), writer.clone(), Arc::new(active()));
+	let call_builder = FakeRegistryCallBuilder::with_funds(Funds::TooLittle);
+	let engine = registry_engine(db.clone(), call_builder.clone(), Arc::new(active()));
 	let claims = PgasClaims::new(engine);
-	let claim = block_on(claims.claim(PAYER, PgasClaimRetryTimeout::Indefinite)).unwrap();
+	let claim = block_on(claims.claim(PAYER, PgasClaimRetryLimit::Indefinite)).unwrap();
 	set_status(&db, claim, "FINALIZED_SUCCESS", None);
-	let policy = RegistryWritePolicy::new(db, writer.clone(), Arc::new(active()));
+	let policy = RegistryWritePolicy::new(db, call_builder.clone(), Arc::new(active()));
 
 	let block_of_claim = 1;
-	writer.set_block(block_of_claim - 1);
+	call_builder.set_block(block_of_claim - 1);
 	assert_eq!(answer(&policy, waiting(0, &[claim])), still_waiting());
-	writer.set_block(block_of_claim);
+	call_builder.set_block(block_of_claim);
 	let given_up = Preparation::GiveUp(GiveUpReason::default());
 	assert_eq!(answer(&policy, waiting(0, &[claim])), given_up);
 }
@@ -167,12 +204,12 @@ fn an_unpaid_write_waits_until_the_node_shows_the_block_of_its_claim() {
 #[test]
 fn a_write_in_a_best_block_is_not_a_registration_yet() {
 	let db = open_memory_core_db();
-	let writer = FakeRegistryWriter::with_funds(Funds::Unreadable);
-	let engine = registry_engine(db.clone(), writer, Arc::new(active()));
+	let call_builder = FakeRegistryCallBuilder::with_funds(Funds::Unreadable);
+	let engine = registry_engine(db.clone(), call_builder, Arc::new(active()));
 	let write = registry_write(INSTALLATION);
 	block_on(store_write(&engine, write, None)).unwrap();
 	let registered_with_status = |status| {
-		set_status(&db, stored_writes(&db, write)[0].0, status, None);
+		set_status(&db, stored_writes(&db, write)[0].id, status, None);
 		is_registered(&engine, write)
 	};
 
@@ -196,12 +233,12 @@ fn a_write_waits_while_another_installation_is_the_active_one() {
 #[test]
 fn a_new_contract_address_registers_again() {
 	let db = open_memory_core_db();
-	let writer = FakeRegistryWriter::with_funds(Funds::Unreadable);
-	let engine = registry_engine(db.clone(), writer, Arc::new(active()));
+	let call_builder = FakeRegistryCallBuilder::with_funds(Funds::Unreadable);
+	let engine = registry_engine(db.clone(), call_builder, Arc::new(active()));
 	let old = registry_write(INSTALLATION);
 	let new = RegistryWrite { contract: [0x59; 20], ..old };
 	block_on(store_write(&engine, old, None)).unwrap();
-	set_status(&db, stored_writes(&db, old)[0].0, "FINALIZED_SUCCESS", None);
+	set_status(&db, stored_writes(&db, old)[0].id, "FINALIZED_SUCCESS", None);
 
 	assert!(is_registered(&engine, old));
 	assert!(!is_registered(&engine, new));

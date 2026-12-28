@@ -22,11 +22,16 @@ use crate::{
 	durable::{DurableRegistry, live_engine},
 	host_internal::extrinsic::Sr25519Signer,
 	host_logic::{dotns_gateway::account_to_h160, root_entropy::RootEntropy},
-	installation::{ContractRegistryWriter, RegistryDomainDeps, with_installation_registry},
-	installation_registry::{DataStoreKeys, RegisteredInstallations},
+	installation_registry::{
+		ContractRegistryCallBuilder, DataStoreKeys, RegisteredInstallations, RegistryDomainDeps,
+		with_installation_registry,
+	},
 	nft::ASSET_HUB_PIPELINE,
 	pgas_claims::{LivePerson, with_pgas_claims},
-	runtime::AuthorityError,
+	runtime::{
+		AuthorityError,
+		statement_allowance::{fetch_metadata, rpc::RpcClient},
+	},
 	store::open_temporary_core_db,
 	time::RealTimer,
 };
@@ -71,14 +76,21 @@ fn contract(stack: &Descriptor) -> [u8; 20] {
 		.expect("the stack names the contract")
 }
 
-/// The writer of the core on the live `asset_hub`, for the account of `keys`.
-fn live_writer(asset_hub: &ChainAccess, keys: &Arc<FreshAccount>) -> ContractRegistryWriter {
+/// The call builder of the core on the live `asset_hub`, for the account of `keys`.
+fn live_call_builder(
+	asset_hub: &ChainAccess,
+	keys: &Arc<FreshAccount>,
+) -> ContractRegistryCallBuilder {
 	let runtime = asset_hub.runtime.clone();
 	let versions = FixedExtensionVersions::one_chain(asset_hub.genesis, ASSET_HUB_PIPELINE);
 	let extrinsics = ExtrinsicService::over_chain(runtime.clone(), Arc::new(versions));
 	let caller = EvmContractCaller::new(runtime, extrinsics, asset_hub.genesis);
 	let keys: Arc<dyn DataStoreKeys> = keys.clone();
-	ContractRegistryWriter { caller, asset_hub: asset_hub.clone(), keys: Arc::downgrade(&keys) }
+	ContractRegistryCallBuilder {
+		caller,
+		asset_hub: asset_hub.clone(),
+		keys: Arc::downgrade(&keys),
+	}
 }
 
 fn live_asset_hub(stack: &Descriptor) -> ChainAccess {
@@ -94,13 +106,17 @@ fn live_asset_hub(stack: &Descriptor) -> ChainAccess {
 async fn a_fresh_account_cannot_pay_for_its_registration() {
 	let stack = bundled_paseo_next_v2();
 	let (asset_hub, keys) = (live_asset_hub(&stack), FreshAccount::generate());
-	let writer = live_writer(&asset_hub, &keys);
+	let call_builder = live_call_builder(&asset_hub, &keys);
 
-	let funds = writer.read_funds(contract(&stack), ID).await.unwrap();
-	let refused = writer.build_write(contract(&stack), ID).await.unwrap_err();
+	let funds = call_builder.read_funds(contract(&stack), ID).await.unwrap();
+	let refused = call_builder.build_write(contract(&stack), ID).await.unwrap_err();
 
 	assert!(!funds.covers_write);
-	assert!(refused.to_string().contains("ReviveApi_call dispatch failed"), "{refused:?}");
+	let connection = asset_hub.legacy_connection().await.unwrap();
+	let metadata = fetch_metadata(&RpcClient::new(connection.raw_rpc_client)).await.unwrap();
+	let [pallet, error] = metadata.error_indices("Revive", "StorageDepositNotEnoughFunds").unwrap();
+	let module_error = hex::encode([3, pallet, error, 0, 0, 0]);
+	assert!(refused.to_string().contains(&module_error), "{refused:?}");
 }
 
 /// A new wallet whose PGAS `person` claims, and what its registrar runs on.
@@ -109,7 +125,7 @@ struct NewWallet {
 	db: Db,
 	deps: RegistrationDeps,
 	registered: Arc<RegisteredInstallations>,
-	/// The keys, which the writer and the reader only borrow.
+	/// The keys, which the call builder and the reader only borrow.
 	_keys: Arc<dyn DataStoreKeys>,
 }
 
@@ -117,7 +133,8 @@ fn new_wallet(stack: &Descriptor, person: &Arc<LivePerson>, db: Db) -> NewWallet
 	let (id, contract) = (InstallationId(rand::random()), contract(stack));
 	let asset_hub = ChainAccess::new(person.chain.clone(), person.genesis);
 	let account = FreshAccount::generate();
-	let writer: Arc<dyn RegistryWriter> = Arc::new(live_writer(&asset_hub, &account));
+	let call_builder: Arc<dyn RegistryCallBuilder> =
+		Arc::new(live_call_builder(&asset_hub, &account));
 	let keys: Arc<dyn DataStoreKeys> = account;
 	let registered = RegisteredInstallations::new(asset_hub, contract, Arc::downgrade(&keys));
 	let (registered, host) = (Arc::new(registered), Arc::new(TestInstallation::active(id)));
@@ -125,7 +142,7 @@ fn new_wallet(stack: &Descriptor, person: &Arc<LivePerson>, db: Db) -> NewWallet
 	let domain = RegistryDomainDeps {
 		db: db.clone(),
 		genesis: person.genesis,
-		writer: writer.clone(),
+		call_builder: call_builder.clone(),
 		registered: registered.clone(),
 		host: host.clone(),
 	};
@@ -135,7 +152,7 @@ fn new_wallet(stack: &Descriptor, person: &Arc<LivePerson>, db: Db) -> NewWallet
 		contract,
 		claims: PgasClaims::new(engine.clone()),
 		engine,
-		writer,
+		call_builder,
 		host,
 		session_state: signed_in_session(),
 		timer: Arc::new(RealTimer),
@@ -161,7 +178,9 @@ async fn a_new_installation_is_registered_in_the_live_contract() {
 
 	let registrar = InstallationIdRegistrar::start(db, id, Some(deps), 0).await.unwrap();
 	let is_registered = |state: &RegistrationState| *state == RegistrationState::Registered;
-	let mut states = registrar.registration().filter(|state| future::ready(is_registered(state)));
+	let mut states = registrar
+		.observe_registration()
+		.filter(|state| future::ready(is_registered(state)));
 	let settled = tokio::time::timeout(Duration::from_mins(5), states.next()).await;
 
 	assert_eq!(settled.expect("registered in time"), Some(RegistrationState::Registered));

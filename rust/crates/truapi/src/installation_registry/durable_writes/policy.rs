@@ -11,26 +11,26 @@ use crate::{
 		WaitCondition,
 	},
 	installation::InstallationProvider,
-	installation_registry::RegistryWriter,
+	installation_registry::RegistryCallBuilder,
 	store::{Db, DbError},
 };
 
 /// Builds the writes while this installation is the active one.
 pub struct RegistryWritePolicy {
 	db: Db,
-	writer: Arc<dyn RegistryWriter>,
+	call_builder: Arc<dyn RegistryCallBuilder>,
 	host: Arc<dyn InstallationProvider>,
 }
 
 impl RegistryWritePolicy {
-	/// A policy that builds through `writer`, and reads from `db` whether the
+	/// A policy that builds through `call_builder`, and reads from `db` whether the
 	/// claims that pay for the writes are final.
 	pub fn new(
 		db: Db,
-		writer: Arc<dyn RegistryWriter>,
+		call_builder: Arc<dyn RegistryCallBuilder>,
 		host: Arc<dyn InstallationProvider>,
 	) -> Self {
-		Self { db, writer, host }
+		Self { db, call_builder, host }
 	}
 
 	/// The answer for `stored`. A write that cannot be built now waits, for example
@@ -40,25 +40,30 @@ impl RegistryWritePolicy {
 			tracing::error!(id = stored.id.0, "a stored installation registration does not decode");
 			return give_up();
 		};
-		self.prepare_write(write, stored).await.unwrap_or_else(|error| {
-			tracing::warn!(%error, "the installation registration is not built yet");
-			ask_again()
-		})
+		match self.decide_preparation(write, stored).await {
+			Ok(preparation) => preparation,
+			Err(error) => {
+				tracing::warn!(%error, "the installation registration is not built yet");
+				ask_again()
+			},
+		}
 	}
 
-	/// The answer for `write`, or why nothing is known about it now.
-	async fn prepare_write(
+	/// Builds `write` when its payer can afford it. Otherwise waits as long as the balance
+	/// can still change, and gives the write up after that. Fails when the balance cannot
+	/// be read or the call cannot be built now.
+	async fn decide_preparation(
 		&self,
 		write: RegistryWrite,
 		stored: &DeferredDurableTx,
 	) -> anyhow::Result<Preparation> {
 		let RegistryWrite { installation, contract } = write;
-		let funds = self.writer.read_funds(contract, installation).await?;
+		let funds = self.call_builder.read_funds(contract, installation).await?;
 		if funds.covers_write {
-			let extrinsic = self.writer.build_write(contract, installation).await?;
+			let extrinsic = self.call_builder.build_write(contract, installation).await?;
 			return Ok(Preparation::Ready { extrinsic, params: None });
 		}
-		if !self.are_claims_settled(stored, funds.block).await? {
+		if !self.is_balance_final(stored, funds.block).await? {
 			return Ok(ask_again());
 		}
 		tracing::error!(
@@ -67,13 +72,14 @@ impl RegistryWritePolicy {
 		Ok(give_up())
 	}
 
-	/// Whether every claim that pays for `stored` has its final result, which a
-	/// balance read at `block` shows.
+	/// Whether no claim that pays for `stored` can change the balance any more, which was
+	/// read at `block`.
 	///
-	/// A write is released once its claim is in a best block, and a reorganisation
-	/// can still drop that block. After the claim is final, a node that still syncs
-	/// can show the balance from before it.
-	async fn are_claims_settled(
+	/// The engine asks for the write already when a best block holds the claim. A
+	/// reorganisation can drop that block, so the claim has to be final. A node that still
+	/// syncs can show the balance from before the claim, so `block` must not be below the
+	/// block of the claim.
+	async fn is_balance_final(
 		&self,
 		stored: &DeferredDurableTx,
 		block: u64,
@@ -82,12 +88,13 @@ impl RegistryWritePolicy {
 		let read = self.db.read(move |conn| {
 			claims.into_iter().map(|claim| durable::status(conn, claim)).collect()
 		});
-		let statuses: Vec<_> = read.await?;
-		let is_visible = |status: &DurableTxStatus| {
+		let statuses: Vec<Option<DurableTxStatus>> = read.await?;
+		let is_shown_at_block = |status: &DurableTxStatus| {
 			status.success_block().is_none_or(|success| success.number <= block)
 		};
+		// The engine deletes no transaction. One that it does not know pays for nothing.
 		let mut statuses = statuses.into_iter().flatten();
-		Ok(statuses.all(|status| status.is_final() && is_visible(&status)))
+		Ok(statuses.all(|status| status.is_final() && is_shown_at_block(&status)))
 	}
 }
 
