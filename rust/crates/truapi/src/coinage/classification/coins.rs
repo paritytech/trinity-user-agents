@@ -8,9 +8,7 @@ use super::{
 	usage::{Presence, Usage, presence, usage},
 };
 use crate::{
-	coinage::{
-		Asset, ChainParams, Snapshot, operation::OpKind, registration::RecordFacts,
-	},
+	coinage::{Asset, ChainParams, Snapshot, operation::OpKind, registration::RecordFacts},
 	durable::DurableTxStatus,
 };
 

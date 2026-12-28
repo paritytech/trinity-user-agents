@@ -311,8 +311,7 @@ fn outputs_sum_to_the_request_on_generated_purses() {
 			let selection = select_on(&db, request(Want::Amount(amount.max(1))))
 				.expect("the purse covers the amount, and 20 tokens are free");
 			assert_eq!(selection.outputs.iter().map(|e| e.value()).sum::<u64>(), amount.max(1));
-			let again =
-				select_on(&db, request(Want::Amount(amount.max(1)))).unwrap();
+			let again = select_on(&db, request(Want::Amount(amount.max(1)))).unwrap();
 			assert_eq!(selection, again, "selection is deterministic");
 		}
 	}

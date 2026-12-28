@@ -86,8 +86,7 @@ fn a_new_period_reads_again() {
 /// fall back to it.
 #[test]
 fn a_failed_read_leaves_no_answer_and_the_next_question_reads_again() {
-	let chain =
-		ScriptedChain::new([Some(quota_with_used(0..20)), None, Some(next_period_quota())]);
+	let chain = ScriptedChain::new([Some(quota_with_used(0..20)), None, Some(next_period_quota())]);
 	let tracker = UnloadQuotaTracker::new(chain.clone());
 	ask(&tracker, NOW);
 	assert_eq!(ask(&tracker, 4 * DAY), None);

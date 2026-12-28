@@ -18,8 +18,8 @@ use super::{
 	Asset, ChainConfig, ChainParams, CoinSecret, Exponent, PeerCoin, PrivacyPolicy, PurseId,
 	chain::PALLET,
 	ledger::{
-		AssetKind, BlockReads, CoinOnChain, CoinRead, EntryOnChain, EntryRead, ReadFailed, allocate,
-		record_observations, set_policy,
+		AssetKind, BlockReads, CoinOnChain, CoinRead, EntryOnChain, EntryRead, ReadFailed,
+		allocate, record_observations, set_policy,
 	},
 	operation::OpKey,
 	params::{InstanceRecord, validate},

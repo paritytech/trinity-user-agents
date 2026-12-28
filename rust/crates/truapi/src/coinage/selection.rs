@@ -1,11 +1,10 @@
-//! B3 · Selection: which assets an operation consumes to produce an amount.
+//! Which assets an operation consumes to produce an amount.
 //!
-//! Selection reads classifications, never the policy (invariant 1). It
-//! tries four strategies, first over the inputs usable now and then over all
-//! inputs (invariant 5), in an order fixed by who asked for the spend
-//! (invariant 2): spend coins that already sum to the amount, reshape coins
-//! through A5's plan, unload recycler entries, or spend every coin and unload
-//! entries for the rest. Every tie is broken by exponent, then by the age of a
+//! Selection reads classifications, never the policy. It tries four strategies,
+//! first over the inputs usable now and then over all inputs, in an order fixed
+//! by who asked for the spend: spend coins that already sum to the amount, split
+//! coins, unload recycler entries, or spend every coin and unload entries for the
+//! rest. Every tie is broken by exponent, then by the age of a
 //! coin, then by the asset's own identity, so two implementations choose the
 //! same assets.
 //!
@@ -20,8 +19,10 @@ use self::{
 	strategies::{Outcome, Pool, UnloadLimits},
 };
 use super::{
-	Asset, ChainParams, Exponent, Initiator, PurseId, Snapshot, denominations::denominations,
-	tokens::{UnloadQuota, count_tokens_for_new_operation}, unload_groups::UnloadTarget,
+	Asset, ChainParams, Exponent, Initiator, PurseId, Snapshot,
+	denominations::denominations,
+	tokens::{UnloadQuota, count_tokens_for_new_operation},
+	unload_groups::UnloadTarget,
 };
 
 /// How much to select.
@@ -75,7 +76,7 @@ pub struct Selection {
 	pub purse: PurseId,
 	/// The inputs, in the order chosen.
 	pub inputs: Vec<Asset>,
-	/// The coins to split (A5).
+	/// The coins to split.
 	pub splits: Vec<CoinSplit>,
 	/// The denominations delivered to the destination.
 	pub outputs: Vec<Exponent>,
@@ -90,7 +91,7 @@ pub struct CoinSplit {
 	pub produce: Vec<Exponent>,
 }
 
-/// Why nothing was selected (invariant 4).
+/// Why nothing was selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
 pub enum SelectError {
 	/// The purse's value, counting what it may take now or later, does not
@@ -105,7 +106,9 @@ pub enum SelectError {
 	NoUnloadToken,
 }
 
-/// Chooses inputs from `request.purse` for `request.want`.
+/// Chooses inputs from `request.purse` for `request.want`. `quota` is the unload
+/// quota of the current period. While it is not known, an amount that needs
+/// entries is refused.
 pub fn select(
 	view: &Snapshot,
 	request: SelectRequest,

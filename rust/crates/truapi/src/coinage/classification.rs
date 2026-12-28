@@ -21,7 +21,8 @@ use self::{
 	entries::{EntryState, entry_state},
 };
 use super::{
-	Asset, ChainParams, PurseId, Snapshot, ledger::AssetRecord, operation::OpKey, tokens::UnloadQuota,
+	Asset, ChainParams, PurseId, Snapshot, ledger::AssetRecord, operation::OpKey,
+	tokens::UnloadQuota,
 };
 
 /// A coin's class: the first line that applies.

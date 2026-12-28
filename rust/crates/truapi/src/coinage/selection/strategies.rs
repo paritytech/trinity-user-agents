@@ -20,7 +20,7 @@ use crate::coinage::{
 enum Strategy {
 	/// Coins that already sum to the amount.
 	ExactCoins,
-	/// Coins reshaped by A5's plan.
+	/// Coins, some of them split.
 	SplitCoins,
 	/// Entries alone, unloaded.
 	Entries,
@@ -28,8 +28,8 @@ enum Strategy {
 	CoinsAndEntries,
 }
 
-/// The strategies for a spend that `initiator` asked for, in order (invariant
-/// 2). None stands for a move between two purses.
+/// The strategies for a spend that `initiator` asked for, in order. None
+/// stands for a move between two purses.
 ///
 /// A spend of the user pays with coins as far as they go. Entries cover the
 /// whole amount only when there is no coin.
@@ -149,7 +149,7 @@ impl<'a> Pool<'a> {
 		(left == 0).then(|| spend_whole(&chosen))
 	}
 
-	/// Coins reshaped by A5's plan, applied exactly as returned (invariant 3).
+	/// Coins split by the plan of [`plan_splits`], applied exactly as returned.
 	///
 	/// The plan names exponents, and the first coin of each in selection's
 	/// order is split.

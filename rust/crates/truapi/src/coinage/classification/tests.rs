@@ -269,10 +269,7 @@ fn an_entry_walks_from_arriving_through_held_back_to_ready() {
 		wallet.state(&entry).selectability,
 		Selectability::Arriving(Arriving::NeverObserved)
 	);
-	assert_eq!(
-		at(EntryRead::Onboarding, NOW),
-		Selectability::Arriving(Arriving::Minting)
-	);
+	assert_eq!(at(EntryRead::Onboarding, NOW), Selectability::Arriving(Arriving::Minting));
 	assert_eq!(at(in_ring(0, 1, false, None), NOW), Selectability::Arriving(Arriving::NotIncluded));
 	let later = NOW + 61;
 	assert_eq!(
