@@ -71,7 +71,11 @@ impl Asset {
 }
 
 /// Which tree an allocated asset comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+///
+/// The core database stores the name of the variant, so a variant must not be
+/// renamed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::IntoStaticStr)]
+#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum AssetKind {
 	/// A coin.
 	Coin,
