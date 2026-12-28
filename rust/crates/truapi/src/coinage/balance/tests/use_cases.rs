@@ -9,25 +9,22 @@ use super::*;
 fn change_keeps_the_quality_of_its_coin() {
 	let db = wallet();
 	let half_unloaded = EntryOnChain { unloaded: Some(5), ..entry_in_ring(0) };
-	let voucher = ReadOutcome::Entry(EntryRead::Unloaded(half_unloaded));
-	let voucher = holding(&db, PurseId::MAIN, AssetKind::Entry, 5, voucher);
-	let unloaded =
-		holding(&db, PurseId::MAIN, AssetKind::Coin, 5, ReadOutcome::Coin(CoinRead::Absent));
-	let change = holding(&db, PurseId::MAIN, AssetKind::Coin, 4, coin(4, 1, None));
+	let voucher = EntryRead::Unloaded(half_unloaded);
+	let voucher = hold_entry(&db, 5, voucher, NOW - 100);
+	let unloaded = hold_coin(&db, 5, CoinRead::Absent, NOW - 100);
+	let change = hold_coin(&db, 4, present_coin(4, 1, None), NOW - 100);
 	let unload = RecordAssets { inputs: vec![voucher], outputs: vec![unloaded] };
 	register_with_status(&db, 1, unload, "FINALIZED_SUCCESS", None);
 	let split = RecordAssets { inputs: vec![unloaded], outputs: vec![change] };
 	register_with_status(&db, 2, split, "FINALIZED_SUCCESS", None);
 
-	let params = chain_params();
-	let view = block_on(db.read(snapshot)).unwrap();
 	let expected = Holding {
 		asset: change,
 		exponent: Exponent::new(4).unwrap(),
 		ready: true,
 		age: Some(1),
 		batch_unloaded: false,
-		fungibility: Some(fungibility(params.ring_size(), 10, 5)),
+		fungibility: Some(fungibility(chain_params().ring_size(), 10, 5)),
 	};
-	assert_eq!(holdings(&view, PurseId::MAIN, NOW, &params).rows, [expected]);
+	assert_eq!(holdings_of_main(&db).rows, [expected]);
 }

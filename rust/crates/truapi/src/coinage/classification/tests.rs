@@ -1,19 +1,20 @@
 use futures::executor::block_on;
+use subxt::utils::H256;
 
 use super::*;
 use crate::{
+	chain::HashAndNumber,
 	coinage::{
 		Exponent, PolicyValues, PrivacyPolicy, PrivacyPreset, PrivacyThresholds, PurseId,
 		RecycleAge,
 		ledger::{
-			AssetKind, AssetRecord, BlockRef, CoinOnChain, CoinRead, EntryOnChain, EntryRead,
-			ReadOutcome, allocate, mark_disclosed, record_final_claims, record_found_assets,
-			record_observations, snapshot,
+			AssetKind, AssetRecord, CoinRead, EntryOnChain, EntryRead, FoundAssets, commit_marks,
+			mark_disclosed, record_final_claims, record_found_assets, snapshot,
 		},
 		registration::{Admission, RecordAssets},
 		testing::{
-			chain_params, observe_allowance, reads_at_block_one, register_rows, set_status,
-			started_store, unbuilt_engine,
+			allocate_asset, chain_params, hold_coin, observe_coin, observe_entry, present_coin,
+			register_rows, set_status, store_with_policy, unbuilt_engine, unused_quota,
 		},
 	},
 	durable::DurableTxId,
@@ -31,25 +32,23 @@ struct Wallet {
 
 impl Wallet {
 	fn new(policy: PrivacyPolicy) -> Self {
-		let db = started_store(policy);
-		block_on(db.write(|tx| observe_allowance(tx, 20))).unwrap();
-		Self { db, operations: 0 }
+		Self { db: store_with_policy(policy), operations: 0 }
 	}
 
 	fn allocate(&self, kind: AssetKind, exponent: u8) -> Asset {
-		let outputs = [Exponent::new(exponent).unwrap()];
-		block_on(self.db.write(move |tx| allocate(tx, PurseId::MAIN, kind, &outputs))).unwrap()[0]
+		allocate_asset(&self.db, kind, exponent)
 	}
 
-	fn observe(&self, asset: Asset, read: ReadOutcome, now: u64) {
-		let reads = reads_at_block_one(vec![(Subject::Asset(asset), read)]);
-		block_on(self.db.write(move |tx| record_observations(tx, &reads, now, 255))).unwrap();
+	fn observe_coin(&self, coin: Asset, read: CoinRead) {
+		observe_coin(&self.db, coin, read, NOW);
+	}
+
+	fn observe_entry(&self, entry: Asset, read: EntryRead, now: u64) {
+		observe_entry(&self.db, entry, read, now);
 	}
 
 	fn coin(&self, exponent: u8, age: u32) -> Asset {
-		let coin = self.allocate(AssetKind::Coin, exponent);
-		self.observe(coin, present(exponent, age, None), NOW);
-		coin
+		hold_coin(&self.db, exponent, present_coin(exponent, age, None), NOW)
 	}
 
 	fn register(
@@ -67,8 +66,25 @@ impl Wallet {
 		record
 	}
 
+	fn disclose(&self, coin: Asset) {
+		block_on(self.db.write_interactive(move |tx| mark_disclosed(tx, &[coin]))).unwrap();
+	}
+
+	fn view(&self) -> Snapshot {
+		block_on(self.db.read(snapshot)).unwrap()
+	}
+
 	fn state(&self, asset: &Asset) -> AssetState {
-		classify(asset, &block_on(self.db.read(snapshot)).unwrap(), NOW, &chain_params())
+		self.state_at(asset, NOW)
+	}
+
+	fn state_at(&self, asset: &Asset, now: u64) -> AssetState {
+		classify(asset, &self.view(), Some(&unused_quota(20)), now, &chain_params())
+	}
+
+	fn due_coins(&self) -> Vec<Asset> {
+		let quota = unused_quota(20);
+		coins_due_for_recycling(&self.view(), PurseId::MAIN, Some(&quota), NOW, &chain_params())
 	}
 }
 
@@ -87,11 +103,6 @@ fn balanced() -> PrivacyPolicy {
 	PrivacyPreset::Balanced.policy(&PrivacyThresholds::default())
 }
 
-fn present(exponent: u8, age: u32, locked_until: Option<u64>) -> ReadOutcome {
-	let exponent = Exponent::new(exponent).unwrap();
-	ReadOutcome::Coin(CoinRead::Present(CoinOnChain { exponent, age, locked_until }))
-}
-
 fn spend(input: Asset) -> RecordAssets {
 	RecordAssets { inputs: vec![input], ..RecordAssets::default() }
 }
@@ -100,8 +111,8 @@ fn mint(output: Asset) -> RecordAssets {
 	RecordAssets { outputs: vec![output], ..RecordAssets::default() }
 }
 
-fn in_ring(included: u32, members: u32, closed: bool, expires_at: Option<u64>) -> ReadOutcome {
-	ReadOutcome::Entry(EntryRead::Included(EntryOnChain {
+fn in_ring(included: u32, members: u32, closed: bool, expires_at: Option<u64>) -> EntryRead {
+	EntryRead::Included(EntryOnChain {
 		ring: 0,
 		revision: 1,
 		page: 0,
@@ -112,14 +123,14 @@ fn in_ring(included: u32, members: u32, closed: bool, expires_at: Option<u64>) -
 		expires_at,
 		locked_until: None,
 		unloaded: None,
-	}))
+	})
 }
 
 /// `read` of an entry in a ring where `count` members are unloaded.
-fn with_unloaded(read: ReadOutcome, count: u32) -> ReadOutcome {
+fn with_unloaded(read: EntryRead, count: u32) -> EntryRead {
 	match read {
-		ReadOutcome::Entry(EntryRead::Included(entry)) => {
-			ReadOutcome::Entry(EntryRead::Included(EntryOnChain { unloaded: Some(count), ..entry }))
+		EntryRead::Included(entry) => {
+			EntryRead::Included(EntryOnChain { unloaded: Some(count), ..entry })
 		},
 		other => other,
 	}
@@ -164,9 +175,7 @@ fn a_coin_takes_the_first_class_line_that_applies() {
 	assert_eq!(wallet.state(&void).class, Class::Coin(CoinClass::Void));
 
 	let exported = wallet.coin(3, 0);
-	block_on(wallet.db.write(move |tx| mark_disclosed(tx, &[exported])))
-		.unwrap()
-		.unwrap();
+	wallet.disclose(exported);
 	let state = wallet.state(&exported);
 	assert_eq!(
 		(state.class, state.selectability),
@@ -183,13 +192,12 @@ fn a_coin_is_arriving_before_it_is_held_back() {
 		wallet.state(&unseen).selectability,
 		Selectability::Arriving(Arriving::NeverObserved)
 	);
-	assert_eq!(wallet.state(&unseen).observed, Observed::Never, "never read as zero");
 
 	let locked = wallet.allocate(AssetKind::Coin, 0);
-	wallet.observe(locked, present(0, 0, Some(NOW + 1)), NOW);
+	wallet.observe_coin(locked, present_coin(0, 0, Some(NOW + 1)));
 	assert_eq!(wallet.state(&locked).selectability, Selectability::Arriving(Arriving::Locked));
 	let unlocked = wallet.allocate(AssetKind::Coin, 0);
-	wallet.observe(unlocked, present(0, 0, Some(NOW)), NOW);
+	wallet.observe_coin(unlocked, present_coin(0, 0, Some(NOW)));
 	assert_eq!(wallet.state(&unlocked).selectability, Selectability::Now);
 
 	let old = wallet.coin(0, 14);
@@ -209,13 +217,9 @@ fn recycling_admits_the_oldest_coins_while_the_share_allows() {
 	let oldest = wallet.coin(1, 9);
 	let older = wallet.coin(1, 5);
 	let old = wallet.coin(1, 3);
-	let view = block_on(wallet.db.read(snapshot)).unwrap();
 	// Total 14 cents; the cap is 2.8: the first coin takes the unavailable value to 2, the second
 	// to 4.
-	assert_eq!(
-		coins_due_for_recycling(&view, PurseId::MAIN, NOW, &chain_params()),
-		[oldest, older]
-	);
+	assert_eq!(wallet.due_coins(), [oldest, older]);
 	assert_eq!(wallet.state(&oldest).selectability, Selectability::HeldBack(HeldBack::RecycleDue));
 	assert_eq!(
 		wallet.state(&old).selectability,
@@ -234,11 +238,12 @@ fn a_recovered_coin_is_judged_by_the_purse_that_holds_it() {
 	let recovered =
 		Asset::Coin { purse: PurseId(4), installation: InstallationId([1; 32]), index: 0 };
 	let record = AssetRecord { asset: recovered, exponent: Exponent::new(3).unwrap() };
-	let block = BlockRef { number: 1, hash: [1; 32] };
-	block_on(wallet.db.write(move |tx| {
-		record_found_assets(tx, block, &[(record, present(3, 5, None))], NOW, 255)
-	}))
-	.unwrap();
+	let found = FoundAssets {
+		at: HashAndNumber { number: 1, hash: H256::repeat_byte(1) },
+		coins: vec![(record, present_coin(3, 5, None))],
+		entries: Vec::new(),
+	};
+	block_on(wallet.db.write(move |tx| record_found_assets(tx, &found, NOW, 255))).unwrap();
 
 	let selectability = wallet.state(&recovered).selectability;
 
@@ -250,17 +255,16 @@ fn an_entry_walks_from_arriving_through_held_back_to_ready() {
 	let wallet = Wallet::new(balanced());
 	let entry = wallet.allocate(AssetKind::Entry, 4);
 	// The key is first seen included at NOW.
-	let at = |read: ReadOutcome, now: u64| {
-		wallet.observe(entry, read, NOW);
-		classify(&entry, &block_on(wallet.db.read(snapshot)).unwrap(), now, &chain_params())
-			.selectability
+	let at = |read: EntryRead, now: u64| {
+		wallet.observe_entry(entry, read, NOW);
+		wallet.state_at(&entry, now).selectability
 	};
 	assert_eq!(
 		wallet.state(&entry).selectability,
 		Selectability::Arriving(Arriving::NeverObserved)
 	);
 	assert_eq!(
-		at(ReadOutcome::Entry(EntryRead::Onboarding), NOW),
+		at(EntryRead::Onboarding, NOW),
 		Selectability::Arriving(Arriving::Minting)
 	);
 	assert_eq!(at(in_ring(0, 1, false, None), NOW), Selectability::Arriving(Arriving::NotIncluded));
@@ -277,8 +281,7 @@ fn an_entry_walks_from_arriving_through_held_back_to_ready() {
 		Selectability::Now,
 		"20 percent of 767 members"
 	);
-	let view = block_on(wallet.db.read(snapshot)).unwrap();
-	let state = classify(&entry, &view, later, &chain_params());
+	let state = wallet.state_at(&entry, later);
 	assert_eq!(state.class, Class::Entry { ring: RingAxis::Ready, local: EntryLocal::Available });
 }
 
@@ -286,11 +289,11 @@ fn an_entry_walks_from_arriving_through_held_back_to_ready() {
 fn an_entry_near_expiry_is_left_to_the_rescue_and_an_expired_one_is_gone() {
 	let wallet = Wallet::new(PrivacyPolicy::fastest());
 	let entry = wallet.allocate(AssetKind::Entry, 4);
-	wallet.observe(entry, in_ring(5, 5, true, Some(NOW + DAY)), NOW - 10);
+	wallet.observe_entry(entry, in_ring(5, 5, true, Some(NOW + DAY)), NOW - 10);
 	assert_eq!(wallet.state(&entry).selectability, Selectability::Arriving(Arriving::RescueMargin));
-	wallet.observe(entry, in_ring(5, 5, true, Some(NOW + 30 * DAY)), NOW);
+	wallet.observe_entry(entry, in_ring(5, 5, true, Some(NOW + 30 * DAY)), NOW);
 	assert_eq!(wallet.state(&entry).selectability, Selectability::Now);
-	wallet.observe(entry, ReadOutcome::Entry(EntryRead::Absent), NOW);
+	wallet.observe_entry(entry, EntryRead::Absent, NOW);
 	let state = wallet.state(&entry);
 	assert_eq!(state.class, Class::Entry { ring: RingAxis::Expired, local: EntryLocal::Available });
 	assert_eq!(state.selectability, Selectability::Never);
@@ -303,7 +306,7 @@ fn a_coin_that_no_block_has_shown_is_still_arriving() {
 	let mut wallet = Wallet::new(PrivacyPolicy::fastest());
 	let coin = wallet.allocate(AssetKind::Coin, 1);
 	wallet.register(mint(coin), "FINALIZED_SUCCESS", None);
-	wallet.observe(coin, ReadOutcome::Coin(CoinRead::Absent), NOW);
+	wallet.observe_coin(coin, CoinRead::Absent);
 	let state = wallet.state(&coin);
 	assert_eq!(state.class, Class::Coin(CoinClass::Minting));
 	assert_eq!(state.selectability, Selectability::Arriving(Arriving::Minting));
@@ -316,8 +319,8 @@ fn an_entry_whose_ring_was_cleaned_up_counts_nowhere() {
 	let mut wallet = Wallet::new(PrivacyPolicy::fastest());
 	let entry = wallet.allocate(AssetKind::Entry, 4);
 	let load = wallet.register(mint(entry), "PENDING_SUCCESS", None);
-	wallet.observe(entry, ReadOutcome::Entry(EntryRead::Onboarding), NOW);
-	wallet.observe(entry, ReadOutcome::Entry(EntryRead::Absent), NOW);
+	wallet.observe_entry(entry, EntryRead::Onboarding, NOW);
+	wallet.observe_entry(entry, EntryRead::Absent, NOW);
 	let reorganised = wallet.state(&entry).selectability;
 	assert_eq!(reorganised, Selectability::Arriving(Arriving::Minting));
 
@@ -336,9 +339,8 @@ fn value_that_left_the_wallet_does_not_raise_the_recycling_budget() {
 	let old = wallet.coin(1, 3);
 	wallet.coin(2, 0);
 	let spent_elsewhere = wallet.coin(6, 0);
-	wallet.observe(spent_elsewhere, ReadOutcome::Coin(CoinRead::Absent), NOW);
-	let view = block_on(wallet.db.read(snapshot)).unwrap();
-	assert_eq!(coins_due_for_recycling(&view, PurseId::MAIN, NOW, &chain_params()), [older]);
+	wallet.observe_coin(spent_elsewhere, CoinRead::Absent);
+	assert_eq!(wallet.due_coins(), [older]);
 	assert_eq!(wallet.state(&old).selectability, Selectability::Now);
 }
 
@@ -346,7 +348,7 @@ fn value_that_left_the_wallet_does_not_raise_the_recycling_budget() {
 fn a_ring_closed_below_every_rule_is_degraded_and_held_back() {
 	let wallet = Wallet::new(balanced());
 	let entry = wallet.allocate(AssetKind::Entry, 4);
-	wallet.observe(entry, in_ring(12, 12, true, Some(NOW + 30 * DAY)), NOW - 1000);
+	wallet.observe_entry(entry, in_ring(12, 12, true, Some(NOW + 30 * DAY)), NOW - 1000);
 	let state = wallet.state(&entry);
 	assert_eq!(
 		state.class,
@@ -360,20 +362,20 @@ fn an_exported_coin_reports_what_became_of_it() {
 	let mut wallet = Wallet::new(PrivacyPolicy::fastest());
 	let minting = wallet.allocate(AssetKind::Coin, 2);
 	let record = wallet.register(mint(minting), "PENDING", None);
-	block_on(wallet.db.write(move |tx| mark_disclosed(tx, &[minting])))
-		.unwrap()
-		.unwrap();
+	wallet.disclose(minting);
 	assert_eq!(wallet.state(&minting).export, Some(ExportStatus::NotYetMinted));
 	set_status(&wallet.db, record, "FAILURE", Some("ABANDONED"));
 	assert_eq!(wallet.state(&minting).export, Some(ExportStatus::NeverMinted));
 
 	let claimed = wallet.coin(2, 0);
-	block_on(wallet.db.write(move |tx| mark_disclosed(tx, &[claimed])))
-		.unwrap()
-		.unwrap();
-	wallet.observe(claimed, ReadOutcome::Coin(CoinRead::Absent), NOW);
+	wallet.disclose(claimed);
+	wallet.observe_coin(claimed, CoinRead::Absent);
 	assert_eq!(wallet.state(&claimed).export, Some(ExportStatus::Claimed { stable: false }));
-	block_on(wallet.db.write(move |tx| record_final_claims(tx, &[claimed], NOW))).unwrap();
+	block_on(wallet.db.write(move |tx| {
+		commit_marks(tx, &[claimed])?;
+		record_final_claims(tx, &[claimed], NOW)
+	}))
+	.unwrap();
 	assert_eq!(wallet.state(&claimed).export, Some(ExportStatus::Claimed { stable: true }));
 }
 
@@ -381,7 +383,7 @@ fn an_exported_coin_reports_what_became_of_it() {
 fn an_entry_in_use_or_consumed_is_never_selectable() {
 	let mut wallet = Wallet::new(PrivacyPolicy::fastest());
 	let entry = wallet.allocate(AssetKind::Entry, 4);
-	wallet.observe(entry, in_ring(5, 5, false, None), NOW - 10);
+	wallet.observe_entry(entry, in_ring(5, 5, false, None), NOW - 10);
 	let record = wallet.register(spend(entry), "PENDING", None);
 	let state = wallet.state(&entry);
 	assert!(matches!(state.class, Class::Entry { local: EntryLocal::InUse(_), .. }));

@@ -5,8 +5,12 @@ use std::collections::BTreeMap;
 use parity_scale_codec::{Decode, Encode};
 use rusqlite::{Connection, Transaction, named_params};
 
-use super::observations::{BlockRef, ReadOutcome, record_first_read};
+use super::{
+	chain_reads::{CoinRead, EntryRead},
+	observations::{FirstSeen, record_coin_read, record_entry_read},
+};
 use crate::{
+	chain::HashAndNumber,
 	coinage::{
 		Exponent, PurseId,
 		queries::{decode, rows},
@@ -16,7 +20,8 @@ use crate::{
 };
 
 /// One holding the layer tracks, named by its derivation indices, never by
-/// its account or member key (C1 invariant 6).
+/// its account or member key. The indices do not tell which account belongs to
+/// which transaction.
 #[derive(
 	Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode, uniffi::Enum,
 )]
@@ -93,66 +98,93 @@ pub fn total_value<'a>(records: impl IntoIterator<Item = &'a AssetRecord>) -> u6
 	records.into_iter().map(|record| record.exponent.value()).sum()
 }
 
-/// Every coin and entry the layer knows, by asset.
-pub fn all_assets(conn: &Connection) -> Result<BTreeMap<Asset, AssetRecord>, DbError> {
-	let query = r#"
-		SELECT record
-		FROM coinage_asset
-	"#;
-	let stored = rows(conn, query, |row| decode::<AssetRecord>(row, 0))?;
-	Ok(stored.into_iter().map(|record| (record.asset, record)).collect())
+/// The assets that a scan found at one block, each with the value it read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundAssets {
+	/// The block the scan read.
+	pub at: HashAndNumber,
+	/// The coins.
+	pub coins: Vec<(AssetRecord, CoinRead)>,
+	/// The entries.
+	pub entries: Vec<(AssetRecord, EntryRead)>,
 }
 
-/// Records assets a scan or an import found, under their own installations and
-/// with the value it read for each at `block`, so that they count before the
-/// next block is observed.
+/// Every coin and entry the layer knows whose exponent is known, by asset.
+///
+/// The output of a claim has no exponent until the peer's coin is on chain, and
+/// it is left out until then. So it counts in no balance and nothing selects it.
+pub fn all_assets(conn: &Connection) -> Result<BTreeMap<Asset, AssetRecord>, DbError> {
+	let query = r#"
+		SELECT asset, exponent
+		FROM coinage_asset
+		WHERE exponent IS NOT NULL
+	"#;
+	let stored = rows(conn, query, |row| {
+		let asset: Asset = decode(row, 0)?;
+		Ok((asset, AssetRecord { asset, exponent: row.get(1)? }))
+	})?;
+	Ok(stored.into_iter().collect())
+}
+
+/// Records the assets a scan found, under their own installations and with the
+/// values it read, so that they count before the next block is observed.
 ///
 /// An asset the ledger already holds keeps what is stored for it. No counter
-/// advances.
+/// advances. The caller creates each purse that has no row yet in the same
+/// transaction, so that [`create_purse`](super::create_purse) does not give its
+/// identifier to a new purse.
 pub fn record_found_assets(
 	tx: &Transaction<'_>,
-	block: BlockRef,
-	found: &[(AssetRecord, ReadOutcome)],
+	found: &FoundAssets,
 	now: u64,
 	page_size: u32,
 ) -> Result<(), DbError> {
-	for (record, read) in found {
+	let at = FirstSeen { block: found.at.number, at: now };
+	for (record, read) in &found.coins {
 		if insert_if_unknown(tx, record)? {
-			record_first_read(tx, record.asset, read, block, now, page_size)?;
+			record_coin_read(tx, &record.asset, Ok(*read), at)?;
+		}
+	}
+	for (record, read) in &found.entries {
+		if insert_if_unknown(tx, record)? {
+			record_entry_read(tx, &record.asset, Ok(*read), at, page_size)?;
 		}
 	}
 	Ok(())
 }
 
-/// Sets the denomination of an import's output to the exponent F1 first
-/// observed the claimed coin at (B1): the one asset whose denomination is
-/// not known when it is allocated, and that nothing reads for more than a
-/// provisional value before its claim can be built.
-pub fn set_import_output_exponent(
+/// Sets the exponent of `asset`, which was allocated without one. An exponent
+/// that is set already never changes.
+pub fn set_missing_exponent(
 	tx: &Transaction<'_>,
-	output: Asset,
+	asset: &Asset,
 	exponent: Exponent,
 ) -> Result<(), DbError> {
-	let record = AssetRecord { asset: output, exponent };
 	tx.execute(
 		r#"
 			UPDATE coinage_asset
-			SET record = :record
+			SET exponent = :exponent
 			WHERE asset = :asset
+				AND exponent IS NULL
 		"#,
-		named_params! { ":asset": record.asset.encode(), ":record": record.encode() },
+		named_params! { ":asset": asset.encode(), ":exponent": exponent },
 	)?;
 	Ok(())
 }
 
-/// Records an asset the ledger does not hold yet.
-pub fn write_asset(tx: &Transaction<'_>, record: &AssetRecord) -> Result<(), DbError> {
+/// Records an asset the ledger does not hold yet. `exponent` is none while the
+/// value of the asset is not known.
+pub fn insert_asset(
+	tx: &Transaction<'_>,
+	asset: &Asset,
+	exponent: Option<Exponent>,
+) -> Result<(), DbError> {
 	tx.execute(
 		r#"
-			INSERT INTO coinage_asset (asset, record)
-			VALUES (:asset, :record)
+			INSERT INTO coinage_asset (asset, exponent)
+			VALUES (:asset, :exponent)
 		"#,
-		named_params! { ":asset": record.asset.encode(), ":record": record.encode() },
+		named_params! { ":asset": asset.encode(), ":exponent": exponent },
 	)?;
 	Ok(())
 }
@@ -162,10 +194,11 @@ pub fn write_asset(tx: &Transaction<'_>, record: &AssetRecord) -> Result<(), DbE
 fn insert_if_unknown(tx: &Transaction<'_>, record: &AssetRecord) -> Result<bool, DbError> {
 	let inserted = tx.execute(
 		r#"
-			INSERT OR IGNORE INTO coinage_asset (asset, record)
-			VALUES (:asset, :record)
+			INSERT INTO coinage_asset (asset, exponent)
+			VALUES (:asset, :exponent)
+			ON CONFLICT (asset) DO NOTHING
 		"#,
-		named_params! { ":asset": record.asset.encode(), ":record": record.encode() },
+		named_params! { ":asset": record.asset.encode(), ":exponent": record.exponent },
 	)?;
 	Ok(inserted > 0)
 }

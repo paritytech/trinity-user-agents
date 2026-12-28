@@ -4,7 +4,11 @@
 use core::cmp::Reverse;
 
 use super::{CoinClass, Selectability, coin_class, entry_state};
-use crate::coinage::{Asset, ChainParams, PurseId, Snapshot, ledger::AssetRecord, tokens};
+use crate::coinage::{
+	Asset, ChainParams, PurseId, Snapshot,
+	ledger::AssetRecord,
+	tokens::{self, UnloadQuota},
+};
 
 /// The coins of `purse` the recycling sweep takes now, in the order it takes
 /// them.
@@ -15,10 +19,11 @@ use crate::coinage::{Asset, ChainParams, PurseId, Snapshot, ledger::AssetRecord,
 pub fn coins_due_for_recycling(
 	view: &Snapshot,
 	purse: PurseId,
+	quota: Option<&UnloadQuota>,
 	now: u64,
 	params: &ChainParams,
 ) -> Vec<Asset> {
-	if tokens::is_running_low(&tokens::supply(now, view, params)) {
+	if tokens::is_running_low(quota, view, params) {
 		return Vec::new();
 	}
 	let policy = view.policy();

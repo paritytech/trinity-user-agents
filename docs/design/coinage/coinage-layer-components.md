@@ -29,9 +29,9 @@ Given the same seven inputs, the layer is deterministic: two implementations wit
 
 An installation identifier must be unique across every reinstallation on the same seed. If one repeated, the new installation would derive the same keys as an earlier one, which is exactly what installation identifiers exist to prevent.
 
-**The store carries one obligation beyond atomicity: it is never restored.** A host must exclude the store from every backup and device-transfer mechanism it offers, so that the seed is the only thing that survives a wipe. The layer cannot enforce this. It cannot detect a violation either: a restored store is byte-identical to one the layer wrote itself, so no marker inside the store can tell the two apart. Instead, the layer is designed to work correctly when the store is missing: a fresh store means a fresh derivation namespace (G3), and everything the layer needs to find what earlier namespaces hold is published on chain rather than kept locally (F4). A host that restores the store anyway makes the layer re-derive identifiers it already handed to payees.
+**The store carries one obligation beyond atomicity: it is never restored.** A host must exclude the store from every backup and device-transfer mechanism it offers, so that the seed is the only thing that survives a wipe. The layer cannot enforce this. It cannot detect a violation either: a restored store is byte-identical to one the layer wrote itself, so no marker inside the store can tell the two apart. Instead, the layer is designed to work correctly when the store is missing: a fresh store means a fresh derivation namespace (G3), and everything the layer needs to find what other installations hold is published on chain rather than kept locally (F4). A host that restores the store anyway makes the layer re-derive identifiers it already handed to payees.
 
-**The purse metadata is the one exception.** Each purse's name, creation time and tag may be backed up and restored. None of these records which keys have been used, so restoring them makes the layer re-derive nothing. The backup is how a reinstall recovers which caller owns which purse identifier. The coins themselves come from the chain: a reconstruction puts what it finds back into the purse it was found under (B2 invariant 5). The backup is best-effort: when it is missing, or older than a purse, only that purse's owner is lost; the assets are recovered either way (F4).
+**The purse metadata could be the one exception.** Each purse's name, creation time and tag record no used key, so restoring them would make the layer re-derive nothing. The layer has no such restore yet. The coins come from the chain: a reconstruction puts what it finds back into the purse it was found under (B2 invariant 5). What a reinstall loses is which caller owned a purse.
 
 ### The chain
 
@@ -102,7 +102,7 @@ Nine components are pure or pure + clock: A1 to A5, B1, B3, D1 and E1. G1 is a t
 
 **Notation.** Interfaces and data types are written in a notation that borrows Rust's syntax. The notation fixes meaning only: an implementation may be written in any language. Its constructs mean:
 - `u8`, `u32`, `u64`, `u128`: unsigned integers of that many bits. `i8`: a signed 8-bit integer. `bool`: true or false. `[u8; N]`: exactly `N` bytes. `String`: UTF-8 text.
-- `Vec<T>`: a sequence of values of type `T`. `(A, B)`: a pair. `()`: no value. `Option<T>`: a value of type `T`, or none. `Result<T, E>`: either a value of type `T` or an error of type `E`.
+- `Vec<T>`: a sequence of values of type `T`. `Map<K, V>`: at most one value of type `V` for each key of type `K`. `(A, B)`: a pair. `()`: no value. `Option<T>`: a value of type `T`, or none. `Result<T, E>`: either a value of type `T` or an error of type `E`.
 - `struct`: a record of named fields. `enum`: exactly one of the listed variants, each of which may carry fields. `X::V` names the variant `V` of `X`.
 - `type X = T`: `X` is another name for `T`, used to say what a value means.
 - `fn f(a: A) -> R`: an operation that takes an argument `a` of type `A` and returns a value of type `R`. `Stream<T>`: values of type `T` delivered over time, until the stream closes. Every open stream, whether a component serves it or follows it, is held in memory and ends at a restart. An entry's **Owns** lists only what a component holds beyond its open streams.
@@ -272,7 +272,7 @@ The reference implementation of these rules is the `schnorrkel` library [schnorr
 
 **What it relies on.** The derivation paths are safe only if three conditions hold. A2 cannot check them itself; other components keep them:
 - **No derived key is used twice** (P5). An item is never allocated twice within one `(purse, installation)`, not even after its purse is deleted (B2 invariant 4), and an installation identifier is never drawn twice (G3 invariant 3). This holds even after the coin or entry under a key has been spent. A spent coin's account may already have been shown to a payee, and a spent entry's key stays in a public ring list, so using the key again would link new activity to old activity. Purse identifiers do not need this rule. A caller keeps the purse identifier it was given and presents it again after a reinstall. This reuses no key, because the installation comes below the purse in every path: purse 7 under one installation and purse 7 under another installation lead to different keys.
-- **Allocation happens only in the current installation** (B2 invariant 4). The layer reads earlier installations, and finds and spends their coins, but never allocates new items in them. What a reconstruction finds in an earlier installation never advances a counter (F4).
+- **Allocation happens only in the current installation** (B2 invariant 4). The layer reads the other installations of the seed, and finds and spends their coins, but never allocates new items in them. What a reconstruction finds in another installation never advances a counter (F4).
 - **The installation node's public key never leaves the layer** (P6): no primitive returns it (G1 invariant 5), nothing logs it (G3 invariant 6), and the registry publishes only the installation identifier (F4 invariant 4). Keeping this key private is what makes the soft junction for coin items safe, because recovering a parent secret from a soft child's secret requires the parent's public key.
 
 **Why installations exist.** The rule that no derived key is used twice must hold even after the local store is lost. A counter alone cannot guarantee that, because the counter is kept in the local store and is lost with it. After a reinstall on the same seed, allocation would restart at zero and re-derive items whose coin secrets were already handed to payees, which would give those payees keys to coins they do not own. A fresh random installation identifier puts the new instance's allocations in a namespace where nothing was allocated before, whatever its counter says. So the rule needs no record of how far the previous instance allocated; it needs only that the two installations' namespaces differ.
@@ -427,7 +427,7 @@ enum RingAxis   { Missing, Waiting, Ready, Degraded(u32), Expired }   // Degrade
 enum EntryLocal { Minting, Available, InUse(OpKey), Consumed, Void, UnloadedElsewhere }
 enum Class { Coin(CoinClass), Entry { ring: RingAxis, local: EntryLocal } }
 
-enum Observed { Never, At(BlockRef), FailedSince(BlockRef) }        // the third axis, below
+enum Observed { UpToDate, Stale }        // the third axis, below; an asset that was never observed has none
 
 enum HeldBack { Dwell, RingBelowThreshold, RecycleDue }      // unavailable by the policy's choice
 enum Arriving { NeverObserved, Minting, Locked, NotIncluded, RescueMargin, AgeCutoff }   // unavailable, by no one's choice
@@ -440,7 +440,7 @@ enum Selectability {
 
 struct AssetState {
     class: Class,
-    observed: Observed,
+    observed: Option<Observed>,     // none: never observed
     selectability: Selectability,
     export: Option<ExportStatus>,   // G1's type; for an exported coin only
 }
@@ -487,7 +487,7 @@ A `Gone` coin was moved by somebody else who holds the seed, usually another dev
 
 A coin is selectable (`Now`) when it is `Available`, any chain lock on it has elapsed, its age is below the age cutoff (A3), and `coins_due_for_recycling` does not return it. The age matters because every use except recycling transfers or splits the coin. `Exported` is checked first, so a coin whose secret was handed out is never `Available` again, whatever happens to its transactions, and nothing selects it. An exported coin must be below the age cutoff when it is minted, including a coin that a split produces for the export, because the payee's claim is one more transfer.
 
-**A coin a peer sent is not one of this layer's assets.** It has no index here (C1 invariant 6), it is only an input of its import, and it counts in no bucket. The import's outputs count like any other output. They count at the exponent observed on chain once they land, never at the value the sender declared. So an import reads its coins at the best block before it registers its claims, and E1 plans each output at its coin's observed exponent. An output whose coin is not on chain yet is the one asset whose denomination is not known when it is allocated: it counts provisionally at the smallest denomination, and F1 fixes its denomination when a block shows the coin. That happens before C2 can build the claim, because the claim waits for its coin.
+**A coin a peer sent is not one of this layer's assets.** It has no index here (C1 invariant 6), it is only an input of its import, and it counts in no bucket. The import's outputs count like any other output. They count at the exponent observed on chain once they land, never at the value the sender declared. So an import reads its coins at the best block before it registers its claims, and E1 plans each output at its coin's observed exponent. An output whose coin is not on chain yet is the one asset whose denomination is not known when it is allocated. It is stored without an exponent, so it counts in no balance and nothing selects it. C2 sets the exponent from the read that shows the coin, right before it builds the claim, and never changes one that is set. A transfer keeps the exponent, so this is the real value.
 
 **An exported coin is still observed.** Once its secret has been handed out, it is never selectable again (C1 invariant 4). But the layer keeps observing its account until the coin has either been claimed or come back. The sender needs to know whether the payee claimed it, and only an unclaimed coin is worth reclaiming. Its export status is one of:
 
@@ -544,13 +544,13 @@ A product cannot make a held-back entry spendable, and neither can the ring it i
 **A third axis applies to coins and entries alike: has the chain reported on the asset at all?**
 
 ```
-Never observed ──▶ Observed at block H ⇄ Read failed since H
+Never observed ──▶ Up to date ⇄ Stale (reads have failed since the last value)
 ```
 
-What the chain reported, and whether it reported at all, are stored separately. If the two were merged, a lagging subscription could make an owned coin disappear from a balance: with no state for *not yet known*, the record would fall back to the default value.
+An asset has a stored observation only once a read of it has returned. So *never observed* cannot be mistaken for *absent*, and a lagging subscription cannot make an owned coin disappear from a balance. The observation does not hold the block of the last read, because nothing needs it, and a row that held it would change with every block.
 
 **Invariants**
-1. A coin or entry that was **never observed** has a state of its own, and is never read as zero. Its denomination is known locally, because the layer derived it; only the chain's confirmation is missing. An import's output is the exception: its value is the one observed on chain.
+1. A coin or entry that was **never observed** has a state of its own, and is never read as zero. Its denomination is known locally, because the layer derived it; only the chain's confirmation is missing. An import's output is the exception: its value is the one of the peer's coin, and it has none until that coin was observed.
 2. **An asset is in use exactly while it is an input of a transaction that has not failed**, and it is spent only once that transaction has succeeded finally. Nothing else holds an asset. The hold is the registration itself, so the hold is durable and survives a restart, and it ends by itself when the transaction fails for good. A failed attempt does not end the hold. While the rebuild policy allows another attempt, the durability layer returns the record to *waiting to be built* under the same identity, so its inputs stay `InUse`. Freeing them would let another transaction use them, and the runtime would refuse that transaction after an unload token was already spent building it. A success on the best chain does not settle anything either, because a reorganisation can withdraw the success and make the input unspent again.
 3. Whether an asset is selectable is computed from the current time each time it is read, never stored as a flag. Three of an entry's five conditions change with the clock alone: the chain lock, the dwell inside readiness, and the rescue margin. So an entry can become selectable, or stop being selectable, without any chain event and without any record changing. Readiness is defined here, from stored observation, A4's thresholds and the current time, and it is computed when read. F1 stores only the facts that readiness is computed from. If readiness were computed once at observation and stored, an entry whose only remaining condition is the dwell would never become ready.
 4. **An entry is selectable only once its key is included in its ring's root.** A ring is paged, and a member's position is reported within its page (§1). So the ring's included count is compared against `page × page_size + position`, not against the position alone. Comparing against the position alone reads a key that is not yet included as included; a proof built for it is then refused, and the rejection gives no reason.
@@ -564,16 +564,18 @@ What the chain reported, and whether it reported at all, are stored separately. 
 
 **Owns** what only this layer knows about its purses and assets. **Band:** stateful, effect-free. That is:
 - every purse's metadata and state, and every coin and entry's identity (purse, installation, index, kind, denomination);
-- what the best block last showed for each asset and for each unload-token identity, the best block that first showed each asset, the instant each entry's key was first observed included in its ring's root, and the highest finalized block F1 has seen;
+- what the best block last showed for each asset, the best block that first showed each asset, the instant each entry's key was first observed included in its ring's root, and the highest finalized block F1 has seen;
 - the secrets of the peer coins an import is claiming, until each claim has ended (G1 invariant 5);
 - the derivation counters, the disclosure marks, and the counter for the ids of the layer's own operations (F2 invariant 3);
-- which earlier installations are known and how far each has been scanned. The core's `installation` module, not B2, stores which installation is current (§1);
+- which other installations of the seed are known and how far each has been scanned. The core's `installation` module, not B2, stores which installation is current (§1);
 - the privacy policy (A4), and the chain parameters of the last check that passed (G3);
-- the mark that the layer has started (G3 invariant 3), and the record of the import of a shipped app's wallet (below).
+- the record of the import of a shipped app's wallet (below).
 
 **The import.** A host app that ran a coinage engine of its own before it used this layer copies that engine's whole state into the store once, before the layer starts for the first time ([`native-interface.md`](native-interface.md) V3). One store transaction writes the app's installations with their counters and scans, its coins and entries, its disclosure marks, its privacy setting, and every transaction with its status, inputs, outputs and operation. The rows are the ones this layer would have written itself, so no other component treats an imported asset or transaction differently. The app's installation stays the current one, and allocation continues from the app's counters. Those are passed as fields of their own and never derived from the highest row, because an app may have allocated an index without keeping a row for it. B2 keeps one record of the import: the installation it was for, and when it ran (G3 invariant 8).
 
-None of this state survives a wipe, except the purse metadata, which may be backed up (§1). The rest is not meant to survive. A reconstruction finds earlier namespaces through the **installation registry**, which is published on chain rather than held here (F4).
+None of this state survives a wipe, and it is not meant to. A reconstruction finds the namespaces of the other installations through the **installation registry**, which is published on chain rather than held here (F4).
+
+**How it is stored.** Each kind of fact has a table with plain columns, so it can be queried, and a row that could not exist is refused by the table. Coins and entries have one table each for what the chain showed. The tables name an asset by the SCALE encoding of `Asset`, and the settings, such as the policy, are SCALE-encoded values by name. The migration that creates the tables also creates the main purse, with its own time as the creation time. Nothing else has to run before the ledger can be used.
 
 **What it does not own** is any asset's status. Whether an asset is in use or spent comes from the durability layer's records and C1's rows, and B1 computes it. **Three components divide what an operation touches, and no fact belongs to two of them:** B4 owns the operation's identity, C1 owns the rows that tie its transactions to the assets they consume and create, and B2 owns the purses' and assets' own facts.
 
@@ -582,35 +584,37 @@ trait Snapshot {}     // one committed state of the shared store, read-only; eve
                       // the durability layer's record statuses can be asked of it, all from that one state
 
 enum AssetKind { Coin, Entry }
-struct AssetRecord { asset: Asset, exponent: Exponent }
+struct AssetRecord { asset: Asset, exponent: Exponent }   // an asset whose exponent is not known yet has none (B1)
 
 enum PurseState {
     Open,
     Deleting { drain_into: PurseId },    // G1 invariant 4: no new destination, no second deletion
-    Closed { drained_into: PurseId },
+    Closed { drained_into: PurseId },    // the record stays, so the identifier is not given out again
 }
 struct PurseRecord { id: PurseId, name: String, created: Time, tag: Vec<u8>, state: PurseState }
 
 // what F1 reports; all reads of one call are at one block (F1 invariant 5)
-struct BlockReads { at: BlockRef, finalized: u32, run: StackRun, reads: Vec<(Subject, ReadOutcome)> }   // finalized: the finalized block at the time of the reads; run: the run of the stack's chains both blocks belong to
-enum Subject { Asset(Asset), Token(TokenId), UnloadAllowance }
-enum ReadOutcome {
-    Failed,                                         // the read did not return (invariant 6)
-    Coin(CoinRead),
-    Entry(EntryRead),
-    Token { consumed: bool },
-    UnloadAllowance(UnloadAllowance),               // the free unload tokens of one period (D1)
+struct BlockReads {
+    at: HashAndNumber,
+    finalized: u64,                              // the number of the finalized block at the time of the reads
+    run: StackRun,                               // the run of the stack's chains that both blocks belong to
+    coins: Map<Asset, Result<CoinRead, ReadFailed>>,       // a peer's coin is a coin too
+    entries: Map<Asset, Result<EntryRead, ReadFailed>>,
 }
+struct ReadFailed;                               // the read did not return (invariant 6); whoever made it logs the reason
 enum CoinRead  { Absent, Present(CoinOnChain), OtherInstance }   // OtherInstance: a coin of another coinage instance (§1)
 enum EntryRead { Absent, Onboarding, Suspended, Unloaded(EntryOnChain), Included(EntryOnChain) }   // Unloaded: the chain marks its alias
-struct UnloadAllowance { collection: PersonhoodCollection, tokens: u32 }   // the collection the user is a member of, and its tokens per period
-struct FirstSeen { block: u32, at: Time }        // the best block that first showed the asset
-struct Observation {                             // what is stored about one subject
+struct FirstSeen { block: u64, at: Time }        // the best block that first showed the asset
+struct Observation<Read> {                       // what is stored about an asset once a read of it has returned
+    value: Read,                                 // the last value read
     observed: Observed,                          // B1's third axis
-    value: Option<ReadOutcome>,                         // the last value read, never Failed
-    included_at: Option<Time>,                   // for an entry: when its key was first seen included in its ring's root
     first_seen: Option<FirstSeen>,
 }
+struct EntryObservation {
+    observation: Observation<EntryRead>,
+    included_at: Option<Time>,                   // when the entry's key was first seen included in its ring's root
+}
+struct FoundAssets { at: HashAndNumber, coins: Vec<(AssetRecord, CoinRead)>, entries: Vec<(AssetRecord, EntryRead)> }   // F4: what a scan read at one block
 struct CoinOnChain { exponent: Exponent, age: u32, locked_until: Option<Time> }
 struct EntryOnChain {
     ring: u32, revision: u32, page: u32, position: u32,     // §1: a position is reported within its page
@@ -619,24 +623,26 @@ struct EntryOnChain {
     unloaded: Option<u32>,      // aliases an unload marked in the ring; none when the runtime keeps no count or the read failed
 }
 
-enum Mark { Uncommitted, Committed }
-struct ScanProgress { first_scan_done: bool, positions: Vec<(PurseId, ScanPosition)> }   // F4; ScanPosition: the core's `gap_scan` module (§1)
+enum Disclosure { Uncommitted, Committed { claimed_at: Option<Time> } }   // claimed_at: when the payee's claim of the coin became final
+struct KnownInstallation { id: InstallationId, first_scan_done: bool, positions: Vec<(PurseId, ScanPosition)> }   // F4; ScanPosition: the core's `gap_scan` module (§1)
 
 // purses (all writes run inside a store transaction of the caller)
 fn create_purse(txn: StoreTxn, name: String, tag: Vec<u8>, now: Time) -> PurseId;
 fn purse(id: PurseId) -> Option<PurseRecord>;
 fn purses() -> Vec<PurseRecord>;
-fn begin_delete(txn: StoreTxn, purse: PurseId, drain_into: PurseId) -> Result<(), Error>;
+fn begin_delete(txn: StoreTxn, purse: PurseId, drain_into: PurseId) -> Result<(), PurseDeletionError>;
 fn close_purse(txn: StoreTxn, purse: PurseId);
 fn resolve_purse(purse: PurseId) -> PurseId;
 
 // assets
-fn allocate(txn: StoreTxn, purse: PurseId, kind: AssetKind, outputs: Vec<Exponent>) -> Vec<Asset>;
-fn record_found_assets(txn: StoreTxn, block: BlockRef, found: Vec<(AssetRecord, ReadOutcome)>, now: Time);   // F4: with the values the scan read at `block`
+fn allocate(txn: StoreTxn, purse: PurseId, kind: AssetKind, outputs: Vec<Option<Exponent>>) -> Vec<Asset>;
+fn set_missing_exponent(txn: StoreTxn, asset: Asset, exponent: Exponent);   // C2, for the output of an import
+fn record_found_assets(txn: StoreTxn, found: FoundAssets, now: Time);        // F4
 fn asset(asset: Asset) -> Option<AssetRecord>;
 fn assets(purse: PurseId) -> Vec<AssetRecord>;                    // under every known installation (invariant 5)
 fn record_observations(txn: StoreTxn, reads: BlockReads, now: Time);
-fn observation(subject: Subject) -> Option<Observation>;
+fn coin_observation(coin: Asset) -> Option<Observation<CoinRead>>;     // none: never observed
+fn entry_observation(entry: Asset) -> Option<EntryObservation>;
 fn record_final_claims(txn: StoreTxn, coins: Vec<Asset>, now: Time);   // F1: exported coins whose claim is final (B1)
 fn claimed_at(coin: Asset) -> Option<Time>;                       // when that was recorded
 
@@ -646,23 +652,21 @@ fn read_peer_secret(claim: OpKey, coin: AccountId) -> Option<CoinSecret>;
 fn delete_peer_secrets(txn: StoreTxn, ended: Vec<(OpKey, AccountId)>);
 
 // disclosure marks
-fn mark_disclosed(txn: StoreTxn, assets: Vec<Asset>) -> Result<(), Asset>;   // Err: the asset is already marked or held
+fn mark_disclosed(txn: StoreTxn, assets: Vec<Asset>) -> Result<(), MarkError>;   // AssetTaken: the asset is already marked or held
 fn commit_marks(txn: StoreTxn, assets: Vec<Asset>);
 fn delete_uncommitted_marks(txn: StoreTxn, assets: Vec<Asset>);          // uncommitted marks only
 fn uncommitted_assets() -> Vec<Asset>;
-fn mark(asset: Asset) -> Option<Mark>;
+fn disclosure(asset: Asset) -> Option<Disclosure>;
 
-// installations, policy, ids, backup
-fn initialize_on_first_start(txn: StoreTxn, policy: PrivacyPolicy, backup: Option<Vec<u8>>, now: Time) -> Result<(), Error>;   // G3 invariant 3
-fn has_started() -> bool;                           // whether the layer has started on this store
+// installations, policy, ids
 fn first_head() -> Option<u32>;                     // the first best block this installation observed (F4 invariant 5)
 fn add_installations(txn: StoreTxn, ids: Vec<InstallationId>);
-fn installations() -> Vec<(InstallationId, ScanProgress)>;
-fn record_scan(txn: StoreTxn, installation: InstallationId, progress: ScanProgress);
+fn known_installations() -> Vec<KnownInstallation>;   // every installation of the seed that recovery scans; it can contain the current one
+fn mark_first_scan_done(txn: StoreTxn, installation: InstallationId);
+fn save_scan_position(txn: StoreTxn, installation: InstallationId, purse: PurseId, position: ScanPosition);
 fn set_policy(txn: StoreTxn, policy: PrivacyPolicy);
 fn policy() -> PrivacyPolicy;
 fn next_operation_id(txn: StoreTxn) -> [u8; 32];
-fn purse_backup() -> Vec<u8>;
 
 // reads for others
 fn balance(view: Snapshot, purse: PurseId, now: Time, params: ChainParams) -> Balance;     // G1's type
@@ -672,18 +676,17 @@ fn snapshot() -> Snapshot;
 
 An operation that takes neither a `Snapshot` nor a `StoreTxn`, here and in B4 and C1, reads the latest committed state.
 
-- **`create_purse`** allocates the identifier one past the largest product purse identifier this layer knows of: every purse it has created (closed ones included), those in a restored metadata backup, and any that a reconstruction found. G1 calls it only once a reconstruction has looked for earlier purses (G1 `create_purse`). It records, in the same commit as the purse, the name, the creation time and `tag`, with state `Open`. The `tag` is opaque bytes that this layer stores and returns but never reads. The caller uses it to attach something this layer has no concept of, namely the product that created the purse.
+- **`create_purse`** allocates the identifier one past the largest product purse identifier in the purse table. A closed purse keeps its row there, and an asset is only stored under a purse that has a row, so no used identifier comes back. A reconstruction therefore creates a missing purse in the store transaction that records what it found there. G1 calls it only once a reconstruction has looked for earlier purses (G1 `create_purse`). It records, in the same commit as the purse, the name, the creation time and `tag`, with state `Open`. The `tag` is opaque bytes that this layer stores and returns but never reads. The caller uses it to attach something this layer has no concept of, namely the product that created the purse.
 - **`purse`** / **`purses`** return stored metadata and state. G1's `query_purse` and `list_purses` add the balance and show only purses that are not closed.
-- **`begin_delete`** moves an open product purse to `Deleting { drain_into }`. It fails with `MainPurse` for the main purse, `DeletionOpen` if the purse is already `Deleting`, and `PurseNotFound` if the purse, or `drain_into`, is not `Open`, or if `drain_into` is the purse itself. **`close_purse`** moves a `Deleting` purse to `Closed`; G1 calls it once the conditions of G1 invariant 4 hold.
+- **`begin_delete`** moves an open product purse to `Deleting { drain_into }`. It fails with `MainPurse` for the main purse, `DeletionOpen` if the purse is already `Deleting`, and `PurseNotFound` if the purse, or `drain_into`, is not `Open`, or if `drain_into` is the purse itself. **`close_purse`** moves a `Deleting` purse to `Closed` and keeps its row, so `resolve_purse` still finds the target; G1 calls it once the conditions of G1 invariant 4 hold.
 - **`resolve_purse`** returns the purse itself while it is `Open`, and otherwise follows `drain_into` until it reaches an open purse (invariant 7). Every component that places value in a purse resolves it first: K-flows of layer 2, reclaims and refunds.
-- **`allocate`** records one fresh asset per output in `purse` under the current installation, at the next indices, with the output's exponent, and returns them in order (invariant 4). E3 calls it in step 2. **`record_found_assets`** records assets a reconstruction found, under their own installation and with the values the scan read, so they count before the next block is observed. It places them by invariant 5, creates the purse when the store has none for it, and advances no counter.
+- **`allocate`** records one fresh asset per output in `purse` under the current installation, at the next indices, with the output's exponent, and returns them in order (invariant 4). The output of an import gets no exponent when no block has shown its coin yet (B1). `asset`, `assets` and everything built on them return only assets with an exponent. **`set_missing_exponent`** sets the exponent of such an output and leaves one that is set. E3 calls `allocate` in step 1. **`record_found_assets`** records assets a reconstruction found, under their own installation and with the values the scan read, so they count before the next block is observed. It places them by invariant 5, creates the purse when the store has none for it, and advances no counter.
 - **`store_peer_secrets`** stores the secrets of the peer coins an import claims, each under the operation that claims it; E3 calls it in the import's registration. **`read_peer_secret`** returns the secret stored for one claim and one coin account, which C2's `prepare` passes to E2 to sign the claim. **`delete_peer_secrets`** deletes the entries of claims that have ended; F2 calls it (G1 invariant 5). A second claim of the same coin has an entry of its own, so the end of an old claim never deletes the key of a new one.
-- **`asset`** / **`assets`** read asset identities. `assets` returns the assets of a purse under every known installation (invariant 5).
-- **`record_observations`** stores what F1 reported. For each read it sets the third axis of B1. A value replaces the stored one and makes the asset *observed at* the block of the read. A `Failed` read leaves the stored value and makes the asset *read failed since* the stored block. The last read wins, also when its block is lower than the last one, because a reorganisation can lead to a shorter chain. The ledger keeps the highest `finalized` it was given, together with its `run`. What is read below that block, in the same run, counts as a failed read (invariant 6). The first time a block shows an asset, `record_observations` records that block and `now` as its `FirstSeen`. The first time an entry's key is seen included in its ring's root, its inclusion instant is set to `now`. An entry's read carries its ring's unloaded count, which `holdings` reads. A `Token` read is stored for the token identity, and D1's `token_state` reads it. **`record_final_claims`** stores that the claim of an exported coin is final, and F1 does not read that coin again.
+- **`asset`** / **`assets`** read asset identities and exponents. `assets` returns the assets of a purse under every known installation (invariant 5).
+- **`record_observations`** stores what F1 reported. A value replaces the stored one and makes the observation *up to date*. A failed read leaves the stored value and makes it *stale*; for an asset that was never observed it stores nothing. The last read wins, also when its block is lower than the last one, because a reorganisation can lead to a shorter chain. The ledger keeps the highest `finalized` it was given, together with its `run`. What is read below that block, in the same run, counts as a failed read (invariant 6). The first time a block shows an asset, `record_observations` records that block and `now` as its `FirstSeen`. The first time an entry's key is seen included in its ring's root, its inclusion instant is set to `now`. An entry's read carries its ring's unloaded count, which `holdings` reads. A row is written only when it differs from the stored one, so a block that changes nothing for the wallet writes no observation and wakes nobody who observes the tables. **`record_final_claims`** stores that the claim of an exported coin is final, and F1 does not read that coin again.
 - **`mark_disclosed`** writes uncommitted marks. For a coin an export hands out as it is, which no registration holds, it refuses a coin that is already marked or held, in the same store transaction (invariant 2). **`commit_marks`** makes marks committed. **`delete_uncommitted_marks`** deletes uncommitted marks and leaves committed ones; G1's `release_export` and G3's start sequence (G3 invariant 5, using `uncommitted_assets`) call it.
-- **`initialize_on_first_start`** stores the initial policy, restores the purse backup if one is given, records the main purse, and marks the layer as started, all in `txn` (G3 invariant 3). On a store where the layer has started before, it changes nothing. It fails with `UndecodableBackup` if the backup does not decode. A purse that was being deleted when the backup was made comes back open (invariant 7). **`has_started`** reads that mark. **`add_installations`** records earlier installations a reconstruction learned (F4); **`record_scan`** stores F4's scan progress for an installation.
-- **`set_policy`** replaces the stored policy; nothing stored changes with it (invariant 1). **`next_operation_id`** returns the next id from the counter for the layer's own operations.
-- **`purse_backup`** returns `SCALE(Vec<PurseRecord>)` of every purse ever created, closed ones included, so that a restored backup keeps both the owners and the drain targets, and allocation continues past every identifier.
+- **`add_installations`** records installations that the registry lists (F4), and a known one keeps its scan progress. They are the *other installations* of the seed: those of other phones, and those of this phone before a reinstall. **`mark_first_scan_done`** and **`save_scan_position`** store how far F4 has scanned one.
+- **`set_policy`** replaces the stored policy; nothing stored changes with it (invariant 1). **`policy`** returns *Fastest* until one was stored. **`next_operation_id`** returns the next id from the counter for the layer's own operations.
 - **`balance`** computes the three-way partition below from `view` at `now` with `params`. It takes each asset's bucket from B1's `selectability` and from nothing else.
 - **`holdings`** returns `balance` together with one row per coin or entry of the purse that B1 does not classify `Never`, all from `view`, so a screen that shows the balance and the rows never shows them disagreeing. A row's `ready` is B1's `Now`. A coin's `age` is the age the chain last showed. A coin is `batch_unloaded` when an unload of this layer created it (C1 `creator`) and its age is 1. `fungibility` is how much of a ring's anonymity the row hides in, as both shipped wallets compute it: `round(100 · (I² − U²) / (I · L))`, where `L` is the recycler ring size (A3), `I` the members the ring's root includes, and `U` the ring's unloaded count, clamped to `I`, and zero when `I` or `L` is zero. For an entry it is the ring the entry was last observed in. For a coin, it is the ring of the unload the coin comes from, read from that unload's first input entry. The unload is found by following C1's `creator` back through splits, transfers and reclaims, so the change of a payment keeps the quality of its source coin. It is none for a coin that comes from no unload of this layer, and when the ring or its unloaded count is unknown.
 - **`snapshot`** returns a consistent read-only view (invariant 3).
@@ -693,9 +696,9 @@ An operation that takes neither a `Snapshot` nor a `StoreTxn`, here and in B4 an
 2. **A disclosure mark has two phases.** It is written *uncommitted* when an export reserves its coins. It becomes *committed* inside the store transaction in which the caller makes the secrets durable (G1 invariant 3). An export may hand out a coin as it is, with no transaction, and then no registration covers the coin. For such a coin, the mark is checked and written in one store transaction, so no other operation can select the coin in between. Every uncommitted mark is deleted at start (G3 invariant 5). A committed mark is never deleted.
 3. The ledger serves a **consistent read-only snapshot** to a reader that is not the code changing it, because the durability layer's completion oracle needs one.
 4. Allocation is monotonic per `(purse, installation)`, never reissues an index, and happens only in the current installation (A2). Every field that records what has been used is **append-only**: a known installation is never removed, a counter never decreases, and a committed mark is never removed.
-5. **Value found after a reinstall goes back to the purse it was found under, and never to a caller it did not belong to.** A purse's assets are those under its identifier in every installation, the current one and the earlier ones a reconstruction scanned (F4). A purse that the restored metadata backup names comes back with its owner, and its owner gets the found value with it. A purse that no backup names becomes a purse of its own, named "Recovered purse N", and belongs to the user agent itself (`Root`), not to a product. There is one exception. When this installation has already given the identifier to a new purse, the found value goes to the main purse, because the new purse can belong to another caller. So a reinstall without a usable backup can lose the record of which caller a purse belonged to. It never loses the assets, and it never gives them to the wrong caller.
+5. **Value found after a reinstall goes back to the purse it was found under, and never to a caller it did not belong to.** A purse's assets are those under its identifier in every installation, the current one and the other ones a reconstruction scanned (F4). A purse that the store does not know becomes a purse of its own, named "Recovered purse N", and belongs to the user agent itself (`Root`), not to a product. There is one exception. When this installation has already given the identifier to a new purse, the found value goes to the main purse, because the new purse can belong to another caller. So a reinstall loses the record of which caller a purse belonged to. It never loses the assets, and it never gives them to the wrong caller.
 6. **A failed read never overwrites a stored value.** A read that did not return must not remove a coin from a balance as if the coin were absent. And a failed read of an unloaded count must not be taken as "nothing unloaded", which would overstate privacy. A read at a best block below the highest finalized block the core has seen counts as failed too, because no reorganisation goes below that block, so only a node that is behind can report it. This holds within one run of the stack's chains. When the operator of a test network wipes them, the new chain starts at block zero, and the old height says nothing about it. Every other read replaces the stored value, whatever its height, so a reorganisation to a shorter chain shows at once.
-7. **A purse's state only moves forward**, from `Open` to `Deleting` to `Closed`, and a purse of this store is never reopened. A restored backup is the one exception. The new store has no operation that would finish a deletion which was open when the backup was made, so the purse comes back `Open`, and its owner can delete it again. A deletion's target is fixed when the deletion begins and is `Open` at that moment. So following targets never returns to a purse already passed, and `resolve_purse` always ends at an open purse.
+7. **A purse's state only moves forward**, from `Open` to `Deleting` to `Closed`, and a purse is never reopened. A deletion's target is fixed when the deletion begins and is `Open` at that moment. So following targets never returns to a purse already passed, and `resolve_purse` always ends at an open purse.
 
 **Balance** is a **three-way partition**: every holding is in exactly one bucket, and the three buckets sum to the purse total.
 
@@ -869,12 +872,13 @@ struct RecordAssets {               // the rows of one record
     inputs: Vec<Asset>,
     outputs: Vec<Asset>,            // never a PeerCoin
 }
-enum Admission { Ordinary, Import, Reclaim }   // which disclosed inputs may be taken (invariant 4)
+enum Admission { Ordinary, Reclaim }   // whether a disclosed input may be taken (invariant 4)
 
 enum RegisterError {
     InputTaken(Asset),              // invariant 2
     OutputNotFresh(Asset),          // invariant 3
     Disclosed(Asset),               // invariant 4
+    Db(DbError),                    // the store failed
 }
 
 fn register(txn: StoreTxn, op: OpKey, admission: Admission,
@@ -885,14 +889,14 @@ fn consumers(asset: Asset) -> Vec<RecordId>;     // every record that has the as
 fn creator(asset: Asset) -> Option<RecordId>;    // the one record that creates it (invariant 3)
 ```
 
-- **`register`** runs in the registration callback (§1), inside the durability layer's registration transaction `txn`, after the durability layer has inserted the records; `records` pairs each record's identity with its rows, in the order E3 planned them. It checks every row of every record against the rows already stored and against B2's disclosure marks, in the same store transaction. If every check passes, it writes all the rows. If any check fails, it writes nothing and returns the first failure; the durability layer then rolls back the whole registration, records included (invariant 1). For `Admission::Import` and `Admission::Reclaim`, a disclosed input is accepted as invariant 4 describes. A reclaim's destination purse must be open, which G1 checks before registration (G1 invariant 4).
+- **`register`** runs in the registration callback (§1), inside the durability layer's registration transaction `txn`, after the durability layer has inserted the records; `records` pairs each record's identity with its rows, in the order E3 planned them. It checks every row of every record against the rows already stored and against B2's disclosure marks, in the same store transaction. If every check passes, it writes all the rows. If any check fails, it writes nothing and returns the first failure; the durability layer then rolls back the whole registration, records included (invariant 1). For `Admission::Reclaim`, a disclosed input is accepted as invariant 4 describes. A reclaim's destination purse must be open, which G1 checks before registration (G1 invariant 4).
 - **`rows`**, **`operation`**, **`consumers`** and **`creator`** read committed rows. B1 uses `consumers` and `creator` to classify an asset, C2 and E2 use `rows` to judge and build a record, and C2's oracle uses `creator` to find the transaction that mints an input.
 
 **Invariants**
 1. **Rows and record commit together.** A record without its rows would be a transaction whose effects nothing local expects. Rows without a record would hold assets for no transaction. So registration writes both or neither. Neither is ever deleted, not even after the asset is spent, because whether the asset is spent is read from them. B2's marks and counters are likewise append-only (B2 invariant 4).
 2. **An asset is an input of at most one transaction that has not failed.** This is the layer's mutual exclusion. It is checked at registration, in the same store transaction, so two operations cannot claim the same coin or entry, even across a restart. An unload token is not an input, because no token is fixed at registration. D1's `pick` keeps two records from presenting the same one.
 3. **Every output is fresh**, and names exactly one transaction that creates it. An output that is already recorded is refused, and so is a key that a peer sent. Because outputs are fresh, an output that later exists on chain can be attributed to exactly one transaction, and that is what allows completion to be judged from chain state.
-4. An asset whose secret may have been disclosed carries a **disclosure mark** (B2 invariant 2), and is never registered as an ordinary input again. Whoever holds the secret controls the asset, so the layer must stop treating the value as its own. Two kinds of registration are exceptions. An **import** of a coin this layer exported, which is a payment between two callers of one user agent, claims the coin as any payee would. A **reclaim** moves a marked coin that is still in its account into a fresh account in the purse the caller names, and that purse must be open. Whichever side moves the coin first owns it.
+4. An asset whose secret may have been disclosed carries a **disclosure mark** (B2 invariant 2), and is never registered as an ordinary input again. Whoever holds the secret controls the asset, so the layer must stop treating the value as its own. A **reclaim** is the only exception. It moves a marked coin that is still in its account into a fresh account in the purse the caller names, and that purse must be open. An **import** of a coin this layer exported, which is a payment between two callers of one user agent, needs no exception: it names the coin as a `PeerCoin`, like any payee would, and only our own `Coin` carries the mark. Whichever side moves the coin first owns it.
 5. **A spend records no dependency on the transaction that creates its input.** It waits for the coin itself, and ends at its deadline when the coin does not come, as in both shipped wallets (C2 invariant 5). Whoever needs the minting transaction finds it through the coin's own row (`creator`).
 6. The rows store **purse-scoped indices, never account identifiers or member keys**. The exception is a coin a peer sent, which has no index here. Identities can be derived from indices, so the rows do not spell out which inputs produced which outputs. That link between inputs and outputs is what the recycler's anonymity set is meant to hide. But the durability layer keeps each attempt's hash next to the rows, and the hash leads to the transaction on chain and the accounts it names. So the store's encryption at rest (store contract, item 5) is what protects the link. The rows are therefore more sensitive than the asset records alone.
 
@@ -942,14 +946,14 @@ struct Submitted { record: RecordId, window: Window, params: Vec<u8> }   // a re
 struct Waiting { record: RecordId, params: Vec<u8> }                     // a record waiting to be built
 
 enum Build {
-    Ready { bytes: Vec<u8>, birth: BlockRef, period: u32,     // the window encoded in the bytes (E2 invariant 3)
+    Ready { bytes: Vec<u8>, birth: HashAndNumber, period: u32,     // the window encoded in the bytes (E2 invariant 3)
             params: Vec<u8> },                                // the parameters with the token this build picked (E3)
     Wait { tag: Vec<u8> },                                    // asked again at once when the layer fires the tag (§1)
     GiveUp,                                                   // fails the record (invariant 5)
 }
 
 // the completion oracle
-fn open_pass(records: Vec<Submitted>, finalized: BlockRef, best: BlockRef) -> Option<Pass>;   // None: the snapshot could not be read
+fn open_pass(records: Vec<Submitted>, finalized: HashAndNumber, best: HashAndNumber) -> Option<Pass>;   // None: the snapshot could not be read
 fn proven_completed(pass: &Pass, record: RecordId, head: HeadKind) -> bool;
 fn proven_not_completed(pass: &Pass, record: RecordId, head: HeadKind) -> bool;
 // the rebuild policy
@@ -1002,7 +1006,7 @@ waiting to be built ──prepare: bytes──▶ submitted ──▶ succeeded 
 1. **What the best block shows is enough to act on, and never enough to conclude.** Reads for balances, for selection and for building use the best block, and so does the decision to stop waiting (invariant 5). These stay with the finalized chain: the birth block of a transaction, the verdict on a submitted transaction, the final claim of an exported coin, and the scan of a reconstruction. Building on an input that a reorganisation then drops is safe, because the transaction names that input: on a chain without it, the transaction cannot take effect either. It expires, and the record waits again. The oracle never uses a provisional status as evidence: rule 4 of `proven_completed` and rule 3 of `proven_not_completed` read only stable ones.
 2. **The oracle claims only what the evidence proves.** Every rule needs each read it uses to be present or absent; an unknown read makes the rule not hold, so a failed read never becomes evidence. *Not completed* rests only on facts that cannot reverse (above). The oracle draws nothing from the absence of an entry or an alias state, because ring cleanup removes them (§1). It reads a token as not consumed only while the token's period is still accepted, because cleanup removes a consumption only after that (§1).
 3. **`can_retry` reads no chain and no store.** The durability layer asks it just before it records a failure, and it answers at once from the failure, from the retry policy the record carries (E3) and from the clock. A failure that would happen again on the same inputs is not retried without limit, because nothing else would stop the loop: under `Until`, `Expired` is retried at any time and every other failure only until the deadline, as the shipped wallet does. This includes an unload whose dispatch failed. That attempt reached the chain and spent its token, and the next build picks another one, without a limit on the number of tries before the deadline (P10). A rescue is the exception: `DispatchFailed` ends it. Its deadline is the ring's expiry, a week away, so repeated tries could use every free token until then, and F2 starts one new rescue in the next token period instead. `Expired` and `Rejected` mean no attempt reached the chain: the durability layer records *expired* either from a search of every finalized block of the window or from the oracle's *not completed*, and the oracle claims that only when no failed dispatch shows. A cancellation is handled by `prepare`, which gives the record up at its next build (invariant 5). For a record whose policy parameters do not decode, it answers *no* (E3).
-4. **Both plug-ins are read-only and never re-enter the layer.** They never submit, never write this layer's state, and never call back into the layer. They read one committed snapshot per call (B2 invariant 3).
+4. **Both plug-ins never re-enter the layer, and write one fact only.** They never submit and never call back into the layer. The one thing `prepare` writes is the missing exponent of an import's output (B2 `set_missing_exponent`), before it builds the claim. They read one committed snapshot per call (B2 invariant 3).
 5. **`prepare` builds exactly what was registered.** Every attempt of one transaction consumes the same inputs and creates the same outputs. An attempt that would change either is a different transaction and needs its own registration. Only the unload token differs from one attempt to the next. `prepare` decides whether to build a record from the record itself, the store and the chain, never from which other records the batch holds, because the batch need not hold every record that is waiting (§1). The one thing it takes from the batch is which tokens it has already picked. It may also wait for an earlier-registered transaction of the same signing account to reach a stable status, because the layer builds at most one transaction per signing account at a time, in registration order (E2 invariant 4).
 
    **A record keeps waiting** in these cases. Not answering is not a verdict: the record stays *waiting to be built*.
@@ -1047,9 +1051,11 @@ waiting to be built ──prepare: bytes──▶ submitted ──▶ succeeded 
 
 #### D1 · Unload-token supply
 
-**Owns** nothing; it decides over the token state that the records' policy parameters (E3), their statuses and F1's observation give. **Band:** pure.
+**Owns** nothing; it decides over the token state that the records' policy parameters (E3), their statuses and the last answer of the chain give. **Band:** pure. Only the tracker below reads the chain, and it holds its answer in memory.
 
-Unloading a recycler entry costs one **unload token**. The layer uses only the free tokens of the user's personhood credential (§6). One key produces a fresh token identity per counter value, so a single key covers a whole period's allowance. Every wallet holds such a credential. A **period** is the chain's accounting window for the allowance, and a **slot** is one counter value within a period, that is, one token identity. The **allowance**, the free tokens of one period, is the chain's: its `get_free_unload_token_info` view function gives one for members of People and one for members of LitePeople, each the allowance at the current unload fee capped by the pallet, so it can change at any block. F1 reads the one of the user's collection with each block, as the shipped wallet does.
+Unloading a recycler entry costs one **unload token**. The layer uses only the free tokens of the user's personhood credential (§6). One key produces a fresh token identity per counter value, so a single key covers a whole period's allowance. Every wallet holds such a credential. A **period** is the chain's accounting window for the allowance, and a **slot** is one counter value within a period, that is, one token identity. The **allowance**, the free tokens of one period, is the chain's: its `get_free_unload_token_info` view function gives one for members of People and one for members of LitePeople, each the allowance at the current unload fee capped by the pallet, so it can change at any block.
+
+**The tracker.** Neither the allowance nor the used tokens are observed at each block, and B2 stores neither. As in both shipped wallets, a tracker keeps the last answer of the chain for the user's collection in memory. It reads the chain when somebody asks and it has no answer for the current period. Each build of an unload reads the tokens at the best block anyway and passes the result on, so no other refresh is needed. What this layer used since the last answer is known from its own records.
 
 An unload that presents a token is **feeless**: it declares a fee ceiling of zero, and no account pays anything. So the layer holds no fee account, and nothing needs funding from outside.
 
@@ -1059,7 +1065,7 @@ enum TokenState { Applied, NotApplied, Unknown }
 
 struct Supply {
     period: u32,
-    allowance: Option<UnloadAllowance>,  // B2: the user's collection and its tokens per period, as F1 last read them; none before the first read
+    allowance: Option<u32>,              // tokens per period, from the tracker's last answer; none before the first one
     reserve: u32,                        // invariant 2; zero for a small allowance
     states: Vec<TokenState>,             // one per slot of the period, by slot; a slot is free when it is NotApplied
 }
@@ -1084,7 +1090,7 @@ fn is_running_low(supply: Supply) -> bool;
 2. **The reserve only stops the recycling the policy asks for.** Every operation may take any free slot. While `is_running_low` holds, B1's `coins_due_for_recycling` admits no coin, so the layer does not turn coins into entries that the remaining tokens may not be able to unload. Recycling a coin at the age cutoff is not stopped (F2 invariant 6). The reserve is the allowance times a per-network share (A3), rounded down: the shipped wallet's share is 20 percent, so an allowance below five has a reserve of zero. The reserve is outside the policy, so no setting changes it. No token is kept for the rescue sweep: it takes free slots like every other operation, and a rescue that finds none waits for the next period (P10).
 3. **The pick is deterministic**: lowest free slot first, one record after the other. This is needed for conformance, because which token a payment spends is visible on chain. Without it, two implementations could satisfy every other invariant and still spend different tokens.
 
-**A token identity's application state** is one of three values. It is `applied` once some operation using it has reached the chain, whether or not that dispatch succeeded, or once F1 observes the token consumed. It is `unknown` while a submitted attempt that presents it has no outcome yet. Otherwise it is `not applied`: nobody presented it, or every attempt that did ended without reaching the chain. The observation by F1 covers a token spent outside this store: before a wipe, or by another device on the same credential. The layer picks only tokens that are `not applied`. **`Unknown` blocks a token exactly as `applied` does**: spending a token that may already be used wastes the allowance and produces a transaction the runtime refuses.
+**A token identity's application state** is one of three values. It is `applied` once some operation using it has reached the chain, whether or not that dispatch succeeded, or once the chain shows the token consumed. It is `not applied` once every operation using it has finally failed without reaching the chain. It is `unknown` in between. The tracker's answer covers a token spent outside this store: before a wipe, or by another device on the same credential. The layer picks only tokens that are `not applied`. **`Unknown` blocks a token exactly as `applied` does**: spending a token that may already be used wastes the allowance and produces a transaction the runtime refuses.
 
 **Verified by** enumerating supply against demand and checking that an operation either starts with every token it needs or not at all; by fixed vectors for the period arithmetic; and by checking that two unloads never present one token identity, within one batch and across a restart.
 
@@ -1106,7 +1112,7 @@ enum Destination { Purse(PurseId), Export(PurseId), External(AccountId) }   // E
 
 enum PlanInput {
     Spend { selection: Selection, to: Destination },   // Selection: B3's result, or the inputs a sweep or an offload phase chose (F2, F3)
-    Import  { coins: Vec<CoinSecret>, into: PurseId },  // peer coins, each named by the account its secret controls (C1 Admission::Import)
+    Import  { coins: Vec<CoinSecret>, into: PurseId },  // peer coins, each named by the account its secret controls (C1 PeerCoin)
     Reclaim { coins: Vec<Asset>, into: PurseId },       // marked coins of this layer (C1 Admission::Reclaim)
     Load  { from: AccountId, amount: Amount, into: PurseId },   // a top-up
     Recycle { coins: Vec<Asset>, into: PurseId },       // a recycling sweep (F2) or an offload's recycle phase (F3)
@@ -1155,8 +1161,8 @@ struct Context {
 
 enum Signer { Seed, Imported(CoinSecret), Funding(Funding) }   // where the origin's key comes from
 
-fn read_context(tx: Planned, at: BlockRef) -> Context;
-fn assemble(tx: Planned, token: Option<TokenId>, context: Context, birth: BlockRef, period: u32, signer: Signer) -> Option<Vec<u8>>;   // None: the signer declined
+fn read_context(tx: Planned, at: HashAndNumber) -> Context;
+fn assemble(tx: Planned, token: Option<TokenId>, context: Context, birth: HashAndNumber, period: u32, signer: Signer) -> Option<Vec<u8>>;   // None: the signer declined
 ```
 
 - **`read_context`** reads, at the best block `at`, only what the bytes need and the layer cannot compute: the ring, the identity state and the nonce (invariant 4). The ring comes from the core's `membership` module, which reads its members and its revision from one block, so a proof never combines the members of one revision with the number of another.
@@ -1208,7 +1214,7 @@ fn needs_confirmation(view: Snapshot, request: Request, now: Time, params: Chain
 
 **Policy parameters.** Each record's policy parameters are the SCALE encoding of four values, in this order: a version number, currently 1, as one byte; the record's call, by name (G3 invariant 7); its retry policy (G1 `Retry`); and its unload token. The token is *not picked* at registration, *picked* with a `TokenId` once an attempt was built, and *unknown* for an unload that was imported (B2). The durability layer stores them with the record and hands them back to C2 in every later release, so a release that changes the layout adds a new version and keeps decoding every earlier one. For a record whose parameters do not decode, `prepare` gives the record up and `can_retry` answers no (C2 invariants 3 and 5).
 
-The registration is made in the domain `coinage` (§1). Step 1 refuses a plan with no transactions, because the durability layer would otherwise register an operation with no records. C1 `register` is called with `Admission::Import` for `PlanInput::Import`, `Admission::Reclaim` for `PlanInput::Reclaim`, and `Admission::Ordinary` for everything else. For `Select`, C1 never refuses an input B3 chose, because selection reads the state the registration commits against (invariant 1). For `Given`, the caller chose the inputs from its own snapshot; if C1 refuses one because another registration took it first, the registration rolls back and `start` fails with `InputTaken`, and the caller decides again from a fresh snapshot. Otherwise `start` fails, with nothing written, only when selection fails (`InsufficientFunds`, B3 invariant 4) or the tokens are short (`NoUnloadToken`, D1 invariant 1). On success it returns the records, and for an export the coins and their secrets (invariant 4). Nothing is built at registration. The bytes are built later, when the inputs are usable and, for an export, once the handoff is committed.
+The registration is made in the domain `coinage` (§1). Step 1 refuses a plan with no transactions, because the durability layer would otherwise register an operation with no records. C1 `register` is called with `Admission::Reclaim` for `PlanInput::Reclaim`, and with `Admission::Ordinary` for everything else. For `Select`, C1 never refuses an input B3 chose, because selection reads the state the registration commits against (invariant 1). For `Given`, the caller chose the inputs from its own snapshot; if C1 refuses one because another registration took it first, the registration rolls back and `start` fails with `InputTaken`, and the caller decides again from a fresh snapshot. Otherwise `start` fails, with nothing written, only when selection fails (`InsufficientFunds`, B3 invariant 4) or the tokens are short (`NoUnloadToken`, D1 invariant 1). On success it returns the records, and for an export the coins and their secrets (invariant 4). Nothing is built at registration. The bytes are built later, when the inputs are usable and, for an export, once the handoff is committed.
 
 **Held-back value (A4).** For `Select`, B3 selects with the request's `initiator`, and first with `held_back` off. If that fails with `InsufficientFunds` and the request has an initiator, E3 reads the stored policy's setting for it, `held_back_for_user` or `held_back_for_products`. It selects again with `held_back` on when the setting is `Always`, or `AfterConfirmation` and `confirmed` is set; otherwise `start` fails with `InsufficientFunds`. **`needs_confirmation`** is the check G1's `export` makes before B4 `begin` (G1): it holds when the setting is `AfterConfirmation`, `confirmed` is not set, selection with `held_back` off fails with `InsufficientFunds`, and selection with `held_back` on succeeds.
 
@@ -1243,17 +1249,17 @@ Whether to retry past the deadline depends on **why** an attempt failed. An atte
 
 **Owns** nothing; it feeds B2. **Band:** effectful. It reads the chain, writes only B2's observation, and publishes through G2.
 
-F1 keeps B2's observation current. The core calls it for each new best head of the People chain (F2 invariant 2). The best block is the newest one, and a reorganisation can still replace it, so what F1 stored can be taken back by the next call. The layer accepts that, as both shipped wallets do. A coin counts and can be spent seconds after it landed, and a balance that a reorganisation changes is corrected at the next block. At each block it reads every piece of chain state that backs a record (coin storage and coin locks, ring membership and status, each ring's unloaded count, entry identity state, consumed-token state, and the unload-token allowance of the user's collection), and hands the result to B2. It also reads the runtime version, so that a new runtime is checked (G3 invariant 1).
+F1 keeps B2's observation current. The core calls it for each new best head of the People chain (F2 invariant 2). The best block is the newest one, and a reorganisation can still replace it, so what F1 stored can be taken back by the next call. The layer accepts that, as both shipped wallets do. A coin counts and can be spent seconds after it landed, and a balance that a reorganisation changes is corrected at the next block. At each block it reads every piece of chain state that backs a record (coin storage and coin locks, ring membership and status, each ring's unloaded count, and entry identity state), and hands the result to B2. It also reads the runtime version, so that a new runtime is checked (G3 invariant 1).
 
 ```rust
-fn on_block(block: BlockRef, finalized: BlockRef, now: Time);   // called by the core for each new best head
+fn on_block(block: HashAndNumber, finalized: HashAndNumber, now: Time);   // called by the core for each new best head
 fn observe_now(now: Time);                 // the same reads at the latest best block, for a deployment that polls
 ```
 
-- **`on_block`** reads, at `block`, the facts of the coins, entries and unload-token identities B2 holds, and the unload-token allowance (D1), and passes them to B2 `observe(txn, facts, now)` as one `BlockReads` value read at that block, in one store transaction (B2). For an entry in a ring, the facts include the ring's unloaded count, none when the runtime keeps no such count or its read failed. An item whose read failed is passed as `Read::Failed`, never as absent, so the last stored value stands (B2 invariant 6).
+- **`on_block`** reads, at `block`, the facts of the coins and entries B2 holds, and passes them to B2 `record_observations` as one `BlockReads` value read at that block, in one store transaction (B2). Unload tokens are not observed (D1). For an entry in a ring, the facts include the ring's unloaded count, none when the runtime keeps no such count or its read failed. An item whose read failed is passed as `ReadFailed`, never as absent, so the last stored value stands (B2 invariant 6).
   - **What it skips.** It does not read an asset whose fate is settled: the output of a failed transaction, an asset whose consumer succeeded finally, an exported coin whose claim is final, and a peer's coin whose claim has ended. It keeps reading a coin or an entry that is *gone* or *unloaded elsewhere*, because a reorganisation can bring it back.
   - **Exported coins.** An exported coin that is absent at `block`, and whose claim is not final yet, is also read at `finalized`. When that read makes the claim final by B1's rule, F1 records it (B2 `record_final_claims`). This read serves only the claim, never the end of a waiting transaction.
-  - **Peer coins.** In the same store transaction, a peer coin that the block shows fixes the denomination of the output its waiting claim mints (B1), also when an earlier block was read before the coin arrived.
+  - **Peer coins.** The coins that open claims take are read like any other coin.
   - **After the store transaction**, F1 fires the wait tag of every input that has become usable, so a waiting claim is built at once (C2 invariant 5). If the runtime version at `block` differs from the version of G3's latest check, F1 calls G3 `revalidate(block)`. Finally it publishes `Event::NewBlock(block)` through G2, on which the host's entry point is called (F2 invariant 2).
 - **`observe_now`** does the same reads at the latest best block. It exists for a deployment that cannot subscribe (invariant 6).
 
@@ -1308,7 +1314,7 @@ Both thresholds come from A4. When a coin is old enough to recycle is a privacy 
    - **The host's periodic call** covers the remaining case: an idle wallet with no transaction in flight. That is exactly when a ring can expire without anyone noticing, so neither of the other two mechanisms can replace the periodic call.
 
    A platform with no background execution at all, such as a browser tab, has only the first mechanism, and a wallet there is safe only while it is open. A host on such a platform must tell the user so.
-3. **Scheduling holds no persisted state.** The sweeps decide what to do from the records themselves (a coin's age, an entry's ring deadline, an offload's stored wait), not from the time elapsed since the last call. So the entry point is safe to call at any frequency, and a restart loses nothing. What one call starts depends only on those facts: rescues ordered by ring deadline, then recycling ordered by coin age, with ties broken by purse, installation and index. Each rescue is a separate operation for one unload transaction, and each recycling is a separate operation for one coin, so a short supply of tokens delays only the rescues that the supply cannot cover (D1 invariant 1). A sweep that consumes an asset from an earlier installation creates its outputs in the same purse, under the current installation. One call also runs Plan for every open offload whose current phase and wait have ended (F3 invariant 4), starts the default reconstruction when it is due (F4 invariant 5), and resumes every reconstruction that a restart interrupted. The layer's own operations take their ids from a counter in B2.
+3. **Scheduling holds no persisted state.** The sweeps decide what to do from the records themselves (a coin's age, an entry's ring deadline, an offload's stored wait), not from the time elapsed since the last call. So the entry point is safe to call at any frequency, and a restart loses nothing. What one call starts depends only on those facts: rescues ordered by ring deadline, then recycling ordered by coin age, with ties broken by purse, installation and index. Each rescue is a separate operation for one unload transaction, and each recycling is a separate operation for one coin, so a short supply of tokens delays only the rescues that the supply cannot cover (D1 invariant 1). A sweep that consumes an asset from another installation creates its outputs in the same purse, under the current installation. One call also runs Plan for every open offload whose current phase and wait have ended (F3 invariant 4), starts the default reconstruction when it is due (F4 invariant 5), and resumes every reconstruction that a restart interrupted. The layer's own operations take their ids from a counter in B2.
 4. A call never waits. Anything that needs a second look, such as an entry whose ring has not yet filled, is reported and handled at the next call.
 5. **An empty result is not evidence that observation ran**, and the sweep reports this explicitly instead of leaving it to the caller. An entry that nobody has observed has no recorded ring deadline, and a missing deadline looks the same as a ring that still accepts members. So the sweep reports **three** outcomes: work done (`started` is not empty), nothing due (both lists are empty), and *cannot tell* (`cannot_tell` is not empty). *Cannot tell* names the purses whose observation is missing or stale, or whose due rescue cannot get a token or cannot start because the runtime fails a check (G3 invariant 1). One call can report work done and *cannot tell* together. If *cannot tell* were reported as *nothing due*, a wallet that never read the chain would report a clean sweep while its rings expire.
 6. **The recycling sweep enforces A4's `max_unavailable_share`** through B1's `coins_due_for_recycling`, and it is the only component that does. The unavailable value counts every coin and entry still minting and every entry not yet selectable, so the outputs of the sweep's own recyclings still in progress use up headroom. A sweep that did not count them would use the same headroom again in every batch. A coin is admitted while any headroom is left, even if it overshoots the cap: a coin worth more than the whole headroom is recycled instead of waiting for the age cutoff, and the next coin finds no headroom. While D1's `is_running_low` holds, no coin is admitted (D1 invariant 2). The rescue sweep is **exempt** from the cap: it moves value from entries back to coins, and an entry whose ring is expiring is not a privacy choice the user can decline. If the cap applied to the rescue sweep too, a privacy setting could stop the sweep that prevents loss. Recycling a coin at the age cutoff is exempt from the cap and from the reserve: the coin cannot be spent, and holding it back would only keep it unspendable longer, which A4's first outer limit forbids.
@@ -1374,12 +1380,12 @@ struct ScanConfig {          // part of the layer's configuration, given at star
 // IndexScan: the core's `gap_scan` module (§1)
 
 // the installation registry, read by the core's `installation_registry` module (§1)
-fn read_installations(at: BlockRef) -> Option<Vec<InstallationId>>;   // those this seed registered; none: the read failed
+fn read_installations(at: HashAndNumber) -> Option<Vec<InstallationId>>;   // those this seed registered; none: the read failed
 ```
 
-- **`reconstruct(op, purses, deep)`** (G1) is an operation with no transaction of its own (B4): it is `Preparing` while it scans and `Done` when every namespace it covers is scanned. It first asks the registry for the installations this seed registered (`read_installations`), and adds every identifier B2 does not know (B2 `add_installations`). The core's purse scanner, in the `gap_scan` module (§1), then walks the purses. It scans the namespace `(purse, installation)` of every purse in `purses` under every known installation, the current one included. The main purse is always included. `Purses::Walk` adds the purses the store knows, and then every product purse from zero upwards until `purse_gap` consecutive purses are empty. Each namespace keeps one position, the index after the last batch read, and every scan of the namespace starts at its position (index 0 without one), so a restart resumes where it stopped and a later scan continues past where an earlier one ended. The position also says how long the current run of empty indices is and whether the namespace held anything, so a restart counts empty purses correctly. F4 records the positions after every batch (B2 `record_scan`), and sets `first_scan_done` once every namespace of the installation has been scanned once. A failed read or write stops the scan of its installation only: the reconstruction goes on with the next installation, ends with the failure once every installation was tried, and so stays open (invariant 5), and the stopped installation keeps the positions it reached and its `first_scan_done`.
-- **Scanning one namespace** reads coins and entries together. An index names one coin key and one entry key, under A2's two trees, and an index is empty only when both are. So one position covers both, as in both shipped wallets. A space whose counter is far behind the other's is read further than it needs, and nothing is missed. For each batch, F4 derives the consecutive accounts and member keys, reads them in one request at a finalized block, and adopts every index for which the chain returns something and which B2 does not already hold (B2 `record_found_assets`), with the exponent the chain shows (invariant 3). An entry stays a ring member after it is unloaded, because an unload names only the entry's alias, never its member key. So for an entry in a ring, the scan also reads its alias there and skips the entry when the alias is unloaded. An unloaded entry counts as an empty index. A key that holds a coin of another instance counts as used, because this seed did use the key, but the coin is not adopted. Adopting never advances a counter, because what F4 finds was allocated by an earlier instance. The namespace is done after 2,000 consecutive empty indices, or, when `deep` is set, after 10 batches, which is 5,000 indices past where the last scan stopped. Both bounds and the batch size are the shipped wallet's.
-- **Found purses** keep their identifier. A purse that the restored metadata backup names keeps its owner. Any other found purse is created under the name "Recovered purse N" and belongs to the user agent itself. When this installation has already given the identifier to a new purse, the found value goes to the main purse (B2 invariant 5).
+- **`reconstruct(op, purses, deep)`** (G1) is an operation with no transaction of its own (B4): it is `Preparing` while it scans and `Done` when every namespace it covers is scanned. It first asks the registry for the installations this seed registered (`read_installations`), and adds every identifier B2 does not know (B2 `add_installations`). The core's purse scanner, in the `gap_scan` module (§1), then walks the purses. It scans the namespace `(purse, installation)` of every purse in `purses` under every known installation, the current one included. The main purse is always included. `Purses::Walk` adds the purses the store knows, and then every product purse from zero upwards until `purse_gap` consecutive purses are empty. Each namespace keeps one position, the index after the last batch read, and every scan of the namespace starts at its position (index 0 without one), so a restart resumes where it stopped and a later scan continues past where an earlier one ended. The position also says how long the current run of empty indices is and whether the namespace held anything, so a restart counts empty purses correctly. F4 records the positions after every batch (B2 `save_scan_position`), and sets `first_scan_done` once every namespace of the installation has been scanned once. A failed read or write stops the scan of its installation only: the reconstruction goes on with the next installation, ends with the failure once every installation was tried, and so stays open (invariant 5), and the stopped installation keeps the positions it reached and its `first_scan_done`.
+- **Scanning one namespace** reads coins and entries together. An index names one coin key and one entry key, under A2's two trees, and an index is empty only when both are. So one position covers both, as in both shipped wallets. A space whose counter is far behind the other's is read further than it needs, and nothing is missed. For each batch, F4 derives the consecutive accounts and member keys, reads them in one request at a finalized block, and adopts every index for which the chain returns something and which B2 does not already hold (B2 `record_found_assets`), with the exponent the chain shows (invariant 3). An entry stays a ring member after it is unloaded, because an unload names only the entry's alias, never its member key. So for an entry in a ring, the scan also reads its alias there and skips the entry when the alias is unloaded. An unloaded entry counts as an empty index. A key that holds a coin of another instance counts as used, because this seed did use the key, but the coin is not adopted. Adopting never advances a counter, because what F4 finds was allocated by another installation. The namespace is done after 2,000 consecutive empty indices, or, when `deep` is set, after 10 batches, which is 5,000 indices past where the last scan stopped. Both bounds and the batch size are the shipped wallet's.
+- **Found purses** keep their identifier. A found purse that the store does not know is created under the name "Recovered purse N", in the store transaction that records what was found there, and belongs to the user agent itself. When this installation has already given the identifier to a new purse, the found value goes to the main purse (B2 invariant 5).
 - **An imported installation** (B2) needs no scan rule of its own. Its assets and disclosure marks are already in B2, and its positions are where the app's scan stopped, so a first scan the app had not finished goes on from there.
 - **`read_installations`** is the core's `installation_registry` module. It calls `getCoinageInstallations` for the `//datastore` address and decrypts every record with this seed's key (A2, *The registry's records*). It skips a record that does not decrypt.
 
@@ -1396,7 +1402,7 @@ fn read_installations(at: BlockRef) -> Option<Vec<InstallationId>>;   // those t
    - **What.** Each record is one installation identifier, sealed as A2 defines (A2, *The registry's records*).
 
    Anyone who knows the `//datastore` address can count the records, and learn nothing more: the records hold no purse, no index and no amount, and the identifiers are encrypted. The registry also does not reveal the installation node's public key, which A2 requires to stay private: an installation *identifier* is a chain-code segment, not the installation node's public key. Deriving anything under an installation still needs the seed.
-5. **An installation that is registered but never scanned looks the same as one that holds nothing**, so scan progress is tracked per installation, and an installation is not considered done until its first scan completes. A failed read of the registry only delays discovery: installations learned on an earlier run are still scanned. The default reconstruction covers the main purse, every purse the store knows, those of a restored metadata backup included, and the product purses the walk finds (`Purses::Walk`). Only a read of the registry tells whether it lists an installation not yet scanned, so the default reconstruction is needed once after each start of the layer, to read the registry as the shipped wallet does at each launch, and while a known installation's first scan has not completed. It scans only the installations whose first scan has not completed, so an installation scanned once is not scanned again at the next launch; a reconstruction G1's `reconstruct` starts scans every known installation. The entry point starts it (F2 invariant 3), under the layer's own scope, and resumes it, like every reconstruction, while it is open: a scan that fails leaves it open for the next call. So a wipe is followed by recovery without any caller, before the rings of forgotten entries expire without being rescued. The default reconstruction starts once a finalized block is 128 blocks past the first head this installation observed (B2 `first_head`). That is the longest validity window either shipped wallet uses, so every transaction from before the wipe has landed or died by then.
+5. **An installation that is registered but never scanned looks the same as one that holds nothing**, so scan progress is tracked per installation, and an installation is not considered done until its first scan completes. A failed read of the registry only delays discovery: installations that are known already are still scanned. The default reconstruction covers the main purse, every purse the store knows, and the product purses the walk finds (`Purses::Walk`). Only a read of the registry tells whether it lists an installation not yet scanned, so the default reconstruction is needed once after each start of the layer, to read the registry as the shipped wallet does at each launch, and while a known installation's first scan has not completed. It scans only the installations whose first scan has not completed, so an installation scanned once is not scanned again at the next launch; a reconstruction G1's `reconstruct` starts scans every known installation. The entry point starts it (F2 invariant 3), under the layer's own scope, and resumes it, like every reconstruction, while it is open: a scan that fails leaves it open for the next call. So a wipe is followed by recovery without any caller, before the rings of forgotten entries expire without being rescued. The default reconstruction starts once a finalized block is 128 blocks past the first head this installation observed (B2 `first_head`). That is the longest validity window either shipped wallet uses, so every transaction from before the wipe has landed or died by then.
 
 **What the registry does not carry, and the consequences.** Three kinds of information are lost with the store. Each leaves a residual risk that the design accepts and does not remove:
 
@@ -1406,9 +1412,9 @@ fn read_installations(at: BlockRef) -> Option<Vec<InstallationId>>;   // those t
 
 **Purse identifiers are lost, and finding them again is possible but expensive.** Nothing on chain lists purse identifiers, and publishing them would link a seed to the products that asked for them. But unlike an installation identifier, a purse identifier is not random: product purses count up from zero (A2). So a reconstruction walks purse identifiers the way it walks indices, and stops after `purse_gap` empty ones. A purse is empty only when it is empty under every known installation. Each candidate purse needs a full scan of coins and entries before it can be called empty (invariant 1), so a wallet without product purses pays for `purse_gap` full scans once. The gap problem at the purse level remains a residual risk: a purse that lies behind `purse_gap` empty ones is not found.
 
-So the default reconstruction recovers the main purse and the product purses with their identifiers, and nobody has to ask for the walk. Whom a recovered purse belongs to follows from the metadata backup (B2 invariant 5).
+So the default reconstruction recovers the main purse and the product purses with their identifiers, and nobody has to ask for the walk. A recovered purse belongs to the user agent itself (B2 invariant 5).
 
-A new purse waits for the reconstruction. `create_purse` answers only once the registry's list was read and the first scan of every earlier installation is done, so a new identifier lies above every identifier found (G1 `create_purse`). An identifier can still recur, when the scan stopped before a purse behind `purse_gap` empty ones and a deep scan finds that purse later. Its value then goes to the main purse, so the new purse never shows it.
+A new purse waits for the reconstruction. `create_purse` answers only once the registry's list was read and the first scan of every other installation is done, so a new identifier lies above every identifier found (G1 `create_purse`). An identifier can still recur, when the scan stopped before a purse behind `purse_gap` empty ones and a deep scan finds that purse later. Its value then goes to the main purse, so the new purse never shows it.
 
 **Verified by** seeding a model chain from a known seed, discarding local state, reconstructing from seed and registry alone, and comparing against the original records, including the adversarial cases: a wallet with several registered installations, one whose live records sit beyond the gap bound, and one containing a previously exported coin.
 
@@ -1439,7 +1445,7 @@ type AccountId  = [u8; 32];   // an on-chain account: a coin's, a funding source
 type CoinSecret = [u8; 64];   // the sr25519 secret controlling one coin account: scalar ‖ nonce in the canonical layout only (invariant 5)
 type Signature  = [u8; 64];
 type TxHash     = [u8; 32];
-type BlockRef   = (u32, [u8; 32]);   // a block: number and hash
+struct HashAndNumber { hash: [u8; 32], number: u64 }   // a block
 
 struct OpKey { scope: Vec<u8>, id: [u8; 32] }       // B4: the caller's identity for an operation; the empty scope is the layer's own
 enum Retry { Until(Time), AfterMint { from: Time }, Never }   // E3's three retry policies; AfterMint: a reclaim's, set by the layer
@@ -1468,8 +1474,8 @@ trait Chain {} trait Durability {} trait Store {} trait Clock {} trait Seed {} t
 trait Personhood {} trait Registry {}
 trait Layer {}                 // the running layer; every function below is called on it
 
-fn start(env: Interfaces, config: ChainConfig, scan: ScanConfig,
-         purse_backup: Option<Vec<u8>>, running: Running) -> Result<Layer, StartError>;   // G3; ChainConfig: A3; ScanConfig: F4; Running: C2
+fn start(env: Interfaces, config: ChainConfig, scan: ScanConfig, running: Running)
+         -> Result<Layer, StartError>;   // G3; ChainConfig: A3; ScanConfig: F4; Running: C2
 enum StartError {              // G3 invariant 1
     UndecodableStore,
     Unavailable,               // the seed is unavailable
@@ -1531,9 +1537,8 @@ struct Due {                           // F2 invariant 5: both lists empty means
 fn reconstruct(op: Op, purses: Purses, deep: bool) -> Result<Started, Error>;  // F4
 enum Purses { MainOnly, These(Vec<PurseId>), Walk }     // the main purse is always included; Walk is what the default reconstruction covers (F4)
 
-// ---- Policy, backup, parameters ----
+// ---- Policy, parameters ----
 fn set_policy(policy: PrivacyPolicy);   // re-classifies, migrates nothing
-fn purse_backup() -> Vec<u8>;                  // §1: the one part of the store that may be backed up
 fn asset_unit() -> Result<u128, Error>;        // A3: the external asset's amount in one cent, the instance's unit
 fn recoverable() -> Recoverability;            // G3 invariant 4
 struct Recoverability { registration: RegistrationState, work_waits: bool }   // work_waits: a transaction waits for the registration
@@ -1562,7 +1567,7 @@ struct Completion {                                       // B4
     transactions: Vec<Settled>,
     coins: Vec<(AccountId, CoinResult)>,                  // import and reclaim: one per coin
 }
-struct Settled { hash: TxHash, block: BlockRef, consumed: Vec<AccountId>, created: Vec<AccountId> }
+struct Settled { hash: TxHash, block: HashAndNumber, consumed: Vec<AccountId>, created: Vec<AccountId> }
                                                           // coins only, never a recycler entry
 enum CoinResult {
     Moved,         // import: claimed; reclaim: taken back
@@ -1611,18 +1616,18 @@ enum Event {
     Resynced,                                     // G2 invariant 5: the first item of every events() stream
     PurseCreated(PurseId),
     PurseDeleted(PurseId),
-    PurseMetadataChanged,                         // refresh the backup (§1)
+    PurseMetadataChanged,                         // a purse was created or closed
     Status(OpKey, StatusItem),
     ExportStatus(OpKey, AccountId, ExportStatus),
     Recoverability(Recoverability),               // G3 invariant 4
-    NewBlock(BlockRef),                           // F1 observed a new best block; the host's entry point may run on it (F2 invariant 2)
+    NewBlock(HashAndNumber),                           // F1 observed a new best block; the host's entry point may run on it (F2 invariant 2)
 }
 ```
 
-**Behaviour of each primitive.** Every long-running primitive (one that takes an `Op`) first checks its arguments: `rebalance`, `top_up`, `offload` and `export` refuse a zero amount, and `import` an empty list of coins (`EmptyRequest`). It then asks B4 to start the operation under `op.key` or to join the one it already names (B4). Only a new operation goes on to the step described below; a joined one returns `Joined`, and a completed one returns `Finished`. A caller's `op.key` with the empty scope is refused (`ReservedScope`): that scope is reserved for the operations the layer starts itself, the sweeps, offload phases and reconstructions. Every primitive that starts an operation waits until the runtime was checked in this run (G3 `get_latest`), so none is refused because the device is offline, and it fails with `UnsupportedRuntime` only when the runtime fails A3's check (G3 invariant 1). `export` and `offload` also wait until F1 has read the day's token allowance once (D1). A call that is dropped while it waits has stored nothing.
+**Behaviour of each primitive.** Every long-running primitive (one that takes an `Op`) first checks its arguments: `rebalance`, `top_up`, `offload` and `export` refuse a zero amount, and `import` an empty list of coins (`EmptyRequest`). It then asks B4 to start the operation under `op.key` or to join the one it already names (B4). Only a new operation goes on to the step described below; a joined one returns `Joined`, and a completed one returns `Finished`. A caller's `op.key` with the empty scope is refused (`ReservedScope`): that scope is reserved for the operations the layer starts itself, the sweeps, offload phases and reconstructions. Every primitive that starts an operation waits until the runtime was checked in this run (G3 `get_latest`), so none is refused because the device is offline, and it fails with `UnsupportedRuntime` only when the runtime fails A3's check (G3 invariant 1). `export` and `offload` also wait until the tracker has an answer for the current token period (D1). A call that is dropped while it waits has stored nothing.
 
 - **`start`** constructs the layer, as G3 describes, and returns only after G3 invariant 5's start sequence has finished. It does not wait for the chain. So no other primitive can be called before the layer accepts operations.
-- **`create_purse`** waits until the registry's list was read successfully in this run and the first scan of every earlier installation is done (F4), so a new purse never gets the identifier of a purse the scan finds. Without a registry contract there is nothing to wait for. It then allocates a purse in B2 and returns its identifier. It emits `PurseCreated` and `PurseMetadataChanged`.
+- **`create_purse`** waits until the registry's list was read successfully in this run and the first scan of every other installation is done (F4), so a new purse never gets the identifier of a purse the scan finds. Without a registry contract there is nothing to wait for. It then allocates a purse in B2 and returns its identifier. It emits `PurseCreated` and `PurseMetadataChanged`.
 - **`query_purse`** and **`list_purses`** read B2's stored state and balance; they read no chain. A closed purse is not listed, and querying it fails with `PurseNotFound`. A purse with a deletion open is still listed until it closes.
 - **`resolve_purse`** returns the purse a purse's value goes to: the purse itself while it is open, otherwise the purse its deletion drains into, followed through repeated deletions until an open purse (B2). It fails with `PurseNotFound` only for an identifier that never named a purse.
 - **`rebalance`** moves `amount` from `from` to `to`. Both must be open, and neither may have a deletion open (`PurseNotFound(to)`, `DeletionOpen(from)`). It starts the operation through E3 with `Request::Select { from, amount, to: Destination::Purse(to), initiator: None, confirmed: false }`. Whether the value moves by a direct transfer or through the recycler follows A4's `move_through_recycler` (E1).
@@ -1633,14 +1638,13 @@ enum Event {
 - **`commit_export`** commits the export's disclosure marks (B2) inside `within`, or in a store transaction of its own when `within` is none (invariant 3). Once that transaction is stored, the wait tag of the export is fired, so its minting is built at once (C2 invariant 5). Committing again returns `Ok`. It fails with `ExportClosed` for an export that was released or has ended, and with `NotAnExport` or `UnknownOperation` for any other key.
 - **`release_export`** gives up an export that was not committed: its uncommitted marks are deleted (B2 `delete_uncommitted_marks`, B4 `record_release`), its minting records are given up at their next build (C2 invariant 5), and the export ends `Failed(NotCommitted)`. Releasing it again returns `Ok`. After the commit it fails with `ExportClosed`; a committed export is ended by `reclaim`.
 - **`reclaim`** takes back the coins of a committed export into fresh accounts of `into`, which must be open. It fails with `ExportNotCommitted` before the commit. It takes the coins that can still come back: those that are on chain or still being minted, and that no live or successful transaction of this layer consumes. So a reclaim of a partly claimed payment takes the rest, and a second reclaim takes what the first one left. It starts the operation through E3 with `Request::Given(PlanInput::Reclaim { coins, into })`, registered with `Admission::Reclaim` (C1 invariant 4). The caller gives no retry policy, because the layer sets the five minutes itself. A coin not yet minted is waited for and then moved (C2 invariant 5). The result is judged per coin (B4): `Moved` when taken back or never minted, `TakenByOther` when the payee claimed first.
-- **`import`** claims each coin into a fresh account of `into`, which must be open. `unusable` says what happens to a secret that is not a canonical key (invariant 5) and to a coin that another open claim holds. With `Refuse`, which cheques and top-ups pass, the whole call fails, with `InvalidSecret(i)` for the secret at position `i` or with `InputTaken`. With `Skip`, which the apps' received payments pass, the import claims the other coins and reports each skipped one as `Unusable`. It fails only when no usable coin is left. It first reads the coins at the best block (F1), so that each claim's output is planned at its coin's observed exponent (B1). It starts the operation through E3 with `Request::Given(PlanInput::Import { coins, into })`, registered with `Admission::Import`. A coin not yet on chain is waited for while the retry policy allows. A coin with a negative exponent is left where it is and reported `NotClaimed`, and a coin of another instance is reported `Unusable` as soon as a block shows it (invariant 5). The result is judged per coin (B4).
+- **`import`** claims each coin into a fresh account of `into`, which must be open. `unusable` says what happens to a secret that is not a canonical key (invariant 5) and to a coin that another open claim holds. With `Refuse`, which cheques and top-ups pass, the whole call fails, with `InvalidSecret(i)` for the secret at position `i` or with `InputTaken`. With `Skip`, which the apps' received payments pass, the import claims the other coins and reports each skipped one as `Unusable`. It fails only when no usable coin is left. It first reads the coins at the best block (F1), so that a claim's output gets its coin's exponent at once when the coin is on chain (B1), and the claim can be built without waiting for the next block. It starts the operation through E3 with `Request::Given(PlanInput::Import { coins, into })`. A coin not yet on chain is waited for while the retry policy allows. A coin with a negative exponent is left where it is and reported `NotClaimed`, and a coin of another instance is reported `Unusable` as soon as a block shows it (invariant 5). The result is judged per coin (B4).
 - **`run_due`** runs whatever maintenance is due at `now` (F2).
 - **`reconstruct`** starts a reconstruction of the purses named (F4).
 - **`set_policy`** stores the policy in B2 exactly as given (B2 `set_policy`). A policy with values no component could apply cannot be built (A4 `new`), so nothing is refused here. Every reader takes the recycle age from A4's `recycle_age`, so the outer limits hold without changing what is stored. Classifications change with it; no record changes (A4).
-- **`purse_backup`** returns B2's purse backup: `SCALE(Vec<PurseRecord>)` of every purse ever created, closed ones included (B2 `purse_backup`). The caller stores these bytes and hands them back to `start`; it never interprets them. `PurseMetadataChanged` says when to take a new backup.
 - **`asset_unit`** returns the instance's unit from the stored `ChainParams` (G3 `get_cached`).
 - **`recoverable`** reports whether the current installation's registration has succeeded (G3 invariant 4), since when it is pending, and whether a transaction waits for it. An app can so tell a user whose payment waits from one who has nothing to wait for.
-- **`recovery`** streams how far the first scans after a reinstall are (F4): not needed when there is no earlier installation, scanning, or finished with the value found. `status` cannot tell this to an app, because the layer starts those scans itself, under a key no caller has.
+- **`recovery`** streams how far the first scans after a reinstall are (F4): not needed when there is no other installation, scanning, or finished with the value found. `status` cannot tell this to an app, because the layer starts those scans itself, under a key no caller has.
 - **`status`**, **`balance`**, **`holdings`**, **`export_status`** and **`events`** open the streams G2 describes. `status` and `export_status` fail with `UnknownOperation`, `export_status` also with `NotAnExport`, and `balance` and `holdings` with `PurseNotFound`.
 - **`completion`** returns an operation's completion once it has ended, and none before (B4).
 - **`cancel`** requests the cancellation of an operation (B4 invariant 1). It fails with `NotCancellable` for an export and for the layer's own operations, and with `UnknownOperation` for an unknown key. Cancelling an operation that has already ended returns `Ok` and changes nothing.
@@ -1699,13 +1703,10 @@ G2 serves G1's six streams: `status(op)`, `balance(purse)`, `holdings(purse)`, `
 
 **Owns**, in memory, what the running layer holds: the interfaces given to `start`, the `ScanConfig`, the runtime version of the latest check and its result. The result, and whether the start sequence has run, are kept in the `Running` handle that `start` receives, which C2's plug-ins read (C2). `start` receives the interfaces again, and the check runs again, at every start. B2 stores the `ChainParams` of the last check that passed. G3 is G1's `start`, and it re-checks the runtime when F1 observes a new version. **Band:** effectful.
 
-**`start(env, config, scan, purse_backup, running)`** runs these steps, and returns the `Layer` only after the last one:
+**`start(env, config, scan, running)`** runs these steps, and returns the `Layer` only after the last one:
 
 ```
 1. Open       open the store; an undecodable store → StartError::UndecodableStore (invariant 1)
-              on the first start, in one store transaction (B2 initialize_on_first_start): store the policy of
-              *Fastest*, unless an import stored one; restore purse_backup if given (invariant 3);
-              and record that the layer started; purse_backup is ignored on every later start
 2. Sequence   delete every uncommitted disclosure mark and give up its export
               (B2 uncommitted_assets, B2 delete_uncommitted_marks, B4 record_release);
               open Running                                                   (invariant 5)
@@ -1714,7 +1715,7 @@ G2 serves G1's six streams: `status(op)`, `balance(purse)`, `holdings(purse)`, `
 ```
 
 ```rust
-fn revalidate(at: BlockRef);   // step 3, and F1 when it observes a new runtime version at `at`
+fn revalidate(at: HashAndNumber);   // step 3, and F1 when it observes a new runtime version at `at`
 fn get_cached() -> Result<ChainParams, UnsupportedRuntime>;   // answers at once when parameters are stored, otherwise waits
 fn get_latest() -> Result<ChainParams, UnsupportedRuntime>;   // waits until this run has checked the current runtime
 ```
@@ -1725,19 +1726,17 @@ fn get_latest() -> Result<ChainParams, UnsupportedRuntime>;   // waits until thi
 
 **Invariants**
 1. **Fails rather than degrades.** An undecodable local store stops the layer from coming up. An unsupported runtime, or a limit the runtime should publish but does not, stops every operation (`UnsupportedRuntime`). The runtime is checked by A3's `validate` at every start and again whenever F1 observes a new runtime version, not at the first rejected transaction. A missing connection is neither: the layer starts without one and shows the stored balance, and an operation waits for the check. An operation that waits is not stored, so it is lost when the application closes before the check. An app shows a payment as sent only once it is stored. The reason to refuse an undecodable store is not key reuse: treating the store as empty creates a fresh installation (invariant 3), and allocating in a namespace that nothing has used is safe. The reason is that everything else in the store would be silently discarded: transactions in flight, the rows holding their inputs, the marks on disclosed coins, and the purse list. If the layer came up anyway, a store that might still be repaired would be lost for good.
-2. The main purse exists as soon as the seed is present. On first initialization no other purse exists, except the purses a metadata backup restores (invariant 3).
+2. The main purse exists as soon as the store does: the migration that creates the ledger's tables creates it (B2). A new store has no other purse. **Nothing runs only at the first start.** The policy of a store without one is *Fastest* (B2 `policy`), and the layer can be stopped and started again at any time.
 3. **A fresh installation identifier is created whenever the store names no current installation**, and it becomes the only namespace this instance allocates into (B2 invariant 4). The core's `installation` module does this when the core's services start with coinage on, before this layer starts and without reading a chain. The same identifier is the installation the rest of the host derives keys under, such as NFT purse item keys, so neither this layer nor the NFT purses own it. Each identifier is a fresh random draw of 32 bytes, so no identifier is drawn twice (A2).
 
    A missing installation is the right trigger only because the store is never restored (§1). Under that obligation, a store that names no installation is a store that has never been written, so creating one when the installation is missing is the same as creating one whenever the store does not continue from an earlier state. Without the obligation, this trigger would not work: a restored store names an installation and carries counters, so no new installation is created, and the instance moves its counters back and derives again items that the original instance already issued.
-
-   Storing the initial policy, restoring a purse-metadata backup, if one exists, and marking the layer as started happen in one store transaction (B2 `initialize_on_first_start`). That mark decides whether the transaction still has to run, not the existence of an installation, because the installation is always there first. So a crash between the two cannot leave an installation without its backup, and allocation starts past every identifier the backup lists.
 4. **The current installation is registered on chain** by the core's `installation` module (§1), in the background, and not by an operation of this layer. F4 defines the contract, the write and who pays for it (F4 invariant 4); A2 defines how the record is sealed. The write starts only on the phone that may use the wallet, which the host's device transfer decides. Its rebuild policy retries it without a limit. It gives up only when the `//datastore` account still cannot pay after its PGAS claim. The core then logs an error, and the next start of the core's services registers again. So neither a crash before the write started nor a write that was given up leaves the installation unregistered for longer than until the next start.
 
    A registry is configured when the stack the core runs names its contract. The address comes from the signed descriptor alone, and a new address is a new registration. When a registry is configured, C2's `prepare` builds no record until the registration is finalized, so no value reaches the chain under an installation the registry does not list, as in both shipped wallets. A wipe before the registration landed would otherwise lose what the layer placed on chain. Without a registry nothing waits, and the installation is never registered, so the wallet cannot be recovered from the seed alone. Operations start either way, and their records wait to be built (C2 invariant 5). `recoverable()` reports the registration's progress (G1), so the user can be told why a payment has not left yet.
 5. **Start sequence.** It is the one ordering rule that the whole design assumes: construct → delete every uncommitted disclosure mark and give up the exports they belonged to (B2 invariant 2, C2 invariant 5) → open `Running` → *only then* accept a new operation, which then waits for the runtime check (invariant 1). The middle step cannot be skipped: an uncommitted export left in place would mint coins whose secrets reached nobody, or would keep its inputs held forever. The core creates the durability layer with C2's plug-ins before this layer starts (§1), so the durability layer may already ask `prepare` to build while the sequence runs. `Running` is what holds building back: until G3 opens it, `prepare` answers no record (C2 invariant 6).
 6. The local store is confidential. The storage layer beneath it encrypts it at rest (store contract, item 5); this layer does not. The store holds the seed or a handle to it, C1's rows, which are more sensitive than the asset records alone (C1 invariant 6), and imported secrets until their claims have ended (G1 invariant 5). Nothing the store holds, and no key the layer derives above a coin or an entry, is written to a log or a diagnostic. The layer logs when an operation starts or ends, when a transaction is built, waits or is sent, and how far a scan is, and no such line names a key, an account or an amount.
 7. **A runtime upgrade neither strands nor corrupts registered work.** While the new runtime fails A3's check or was not checked yet, no record is built and none is given up because of the check: `prepare` answers no record, so records wait, and their own deadlines and cancellations still apply. Attempts already in flight settle by their status. Once a check passes, every later attempt is built with the new `ChainParams`. Records store their call by name (E3) and signed bytes are never stored (§1), so a record registered before the upgrade is built against the new call and origin indices, never against stale ones.
-8. **A wallet is imported before the layer starts for the first time, or not at all.** Until the first start, a repeated import replaces the earlier one, because nothing has used it yet. The first start leaves a mark of its own (step 1), so the existence of an installation does not say that the layer has started. An import also replaces an identifier that the core created before it, and that identifier joins the earlier installations. After the first start, an import for the installation B2's import record names changes nothing and succeeds, because the app may have lost its own commit after the core's. Any other import then is an error: the layer has allocated and may have disclosed coins, and replacing its rows would forget that.
+8. **A wallet is imported before the layer starts, and only once.** An import for the installation that B2's import record names changes nothing and succeeds, because the app may have lost its own commit after the core's. When the store has no import record but holds coins or operations, the import is an error: the layer has allocated and may have disclosed coins, and replacing its rows would forget that. So no mark is needed that the layer has started. An import also replaces an identifier that the core created before it, and that identifier joins the other installations.
 
    An import refuses the whole wallet when a row names an asset the import does not carry, or when two transactions that have not failed consume one asset. A transaction the app submitted keeps its hash and validity window, so the durability layer follows it to its verdict. One that waits to be built is built by C2 from the converted call. It keeps its deadline, and gets one token period from the import if it had none. A scan the app had not finished goes on from where the app stopped (F4).
 
@@ -1756,7 +1755,7 @@ Where the design departs from RFC-6 or RFC-17, [`rfc-deviations.md`](rfc-deviati
 The soft coin item junction matters most, because it is a security property, not a naming choice. It was chosen deliberately, for speed: deriving a soft child from a cached parent is one cheap operation, and reconstruction derives thousands of coin indices per namespace. A2 states the condition under which the soft junction is safe, and A2's open question says plainly that this condition needs a cryptographer's judgement.
 
 **Adopted because the wallet's solution is better**, not for compatibility:
-- installation-scoped allocation, because a counter does not survive a reinstall, together with the installation registry published on chain, so that the seed alone is enough to find earlier namespaces;
+- installation-scoped allocation, because a counter does not survive a reinstall, together with the installation registry published on chain, so that the seed alone is enough to find the namespaces of other installations;
 - balance as a three-way partition, because overlapping totals hide which total applies;
 - a policy interface rather than fixed thresholds;
 - rebuilding into the same record, because a new record per attempt would release the inputs between attempts;
@@ -1773,7 +1772,7 @@ The soft coin item junction matters most, because it is a security property, not
 - **The age cutoff of 14** (A3). The iOS app fixes it, and the Android app computes it as two below the runtime's maximum of 16, with 14 as its fallback.
 - **Held-back value** is spent only as the policy allows, with the user's confirmation where it says so (E3, F3).
 - **The order of selection's strategies** (B3). For a spend the user starts: coins that already sum to the amount, then a split, then every coin with entries for the rest. For an external payment: private entries, then all entries, then coins, the largest first.
-- **Unload tokens** (D1). The reserve only stops the recycling the policy asks for. The allowance is read from the chain for the user's collection with every block. Ready entries count as spendable however many tokens are left (B2).
+- **Unload tokens** (D1). The reserve only stops the recycling the policy asks for. The allowance is read from the chain for the user's collection when it is needed. Ready entries count as spendable however many tokens are left (B2).
 - **A load** may empty its funding account (G1 `top_up`).
 - **Retries** (C2). Past the deadline a failure is retried only when it was an expiry, and an unload that failed on chain is retried with a new token until the deadline. A waiting transaction ends only when a read after its deadline shows an input absent.
 - **The reconstruction scan** (F4) has the wallet's bounds, continues from where the last scan stopped, and a failed read stops only its installation.
@@ -1804,7 +1803,7 @@ The soft coin item junction matters most, because it is a security property, not
   - **Other ways to pay for an unload.** The chain also sells unload tokens, for a coin, the native currency or the external asset, and lets an unload pay its fee from the value it unloads. The layer uses only the credential's free tokens (D1).
   - **Negative exponents.** Coins smaller than a cent exist on chain. The layer neither creates nor accepts them (A1).
   - **Direct offboarding.** The chain can turn a coin directly into the external asset, which links the coin's transfer history unless the coin is fresh. Offload always goes through a recycler (F3).
-  - **Parameters changed at run time.** Governance can change the maximum coin age and the load deposit without a runtime upgrade. The design assumes they stay as read at connection. The token allowance is read with every block (D1).
+  - **Parameters changed at run time.** Governance can change the maximum coin age and the load deposit without a runtime upgrade. The design assumes they stay as read at connection. The token allowance is read when it is needed (D1).
   - **Batched loads.** The chain accepts several unpaid loads in one call. A top-up makes one load per transaction.
   - **Sponsored instances.** An instance whose loads take a deposit from its pot can refuse a load when the pot is short. The design assumes the configured instance takes no load deposit.
 - **The core's top-up check, to replace.** Today's core runtime validates the secrets of an RFC-6 coin or private-key top-up with `sr25519_secret_from_bytes` (in [TrUAPI core], `rust/crates/truapi/src/host_internal/extrinsic.rs`), which tries the canonical layout and falls back to the ed25519-compatible one. That function was written for pairing keys, where a derived public key is checked against the expected one, and was reused for top-ups, where no such check exists. The implementation of this design replaces that check: a top-up's secrets are read in the canonical layout only (G1 invariant 5; layer 2, N2 invariant 4), and a secret in any other layout is refused with `InvalidSource` when the call is made. The pairing keys keep their fallback.
@@ -1895,9 +1894,8 @@ The layer changes durable state in few places, and each change is one store tran
 | During registration | Nothing, or the complete records and C1's rows | One store transaction (C1 invariant 1) |
 | After an export registered, before its commit | Uncommitted marks; records waiting for the commit | G3 invariant 5 deletes the marks and gives the export up; nothing was built (C2 invariant 5) |
 | During the commit | Nothing, or the commit together with the caller's record of the secrets | One store transaction (G1 invariant 3); a caller outside the shared store commits first. If it crashes before its own write, the marks stay and the coins are out of the balance (P1) |
-| During the first start | Nothing, or the initial policy, the restored backup and the mark that the layer started | One store transaction (G3 invariant 3). The installation is stored earlier, by the core's `installation` module, and the mark says that the rest is still missing |
-| During the import of a shipped app's wallet | Nothing, or the whole wallet | One store transaction (B2). The app may lose its own commit after the core's. The next import replaces the first, or changes nothing once the layer has started (G3 invariant 8) |
-| While an attempt is being built | Nothing durable | The durability layer asks `prepare` again, which rebuilds the transaction from C1's rows and the call stored with the record (C2 `prepare`); the bytes are not stored, since the plug-ins never write (C2 invariant 4) |
+| During the import of a shipped app's wallet | Nothing, or the whole wallet | One store transaction (B2). The app may lose its own commit after the core's. The next import changes nothing and succeeds (G3 invariant 8) |
+| While an attempt is being built | Nothing durable | The durability layer asks `prepare` again, which rebuilds the transaction from C1's rows and the call stored with the record (C2 `prepare`); the bytes are not stored, since the plug-ins store none (C2 invariant 4) |
 | While an attempt is submitted | The record, *submitted* | The durability layer settles it, and the layer reads the outcome |
 | While a status is being written | Handled by the durability layer | A stable status never changes once written (§1) |
 
@@ -1944,14 +1942,12 @@ The property is about keys, because A2's reason for forbidding reuse applies to 
 | The store fails to load and is treated as empty | G3 invariant 1 refuses to start. Key reuse would not happen here: a store treated as empty gets a fresh installation, so the risk is lost value (P1), not a reused key |
 | **The store is lost and allocation restarts at zero** | G3 invariant 3: a fresh installation is created, and B2 invariant 4 confines allocation to it, so the item counter's value no longer matters |
 | Two installations collide | G3 invariant 3: each identifier is a fresh random draw of 32 bytes |
-| Reconstruction derives new keys in an earlier namespace | B2 invariant 4 and F4: earlier installations are read, never allocated into, and what is found there never advances a counter |
+| Reconstruction derives new keys in another installation's namespace | B2 invariant 4 and F4: other installations are read, never allocated into, and what is found there never advances a counter |
 | A caller presents a purse identifier from before a reinstall | Not a failure. The identifier recurs, but the keys do not, because every path has the installation below the purse (A2) |
 | A purse identifier that held value before a wipe is handed to a different caller | G1 `create_purse` waits for the reconstruction, so a new identifier lies above every identifier found. When the scan missed the earlier purse, B2 invariant 5 puts value found later into the main purse, because the identifier already belongs to a new purse |
-| A purse restored from the metadata backup spends value from before the reinstall | Not a failure. B2 invariant 5: the purse comes back with its owner, and the value found under it was that owner's before |
-| A restored metadata backup and a new purse claim the same identifier | G3 invariant 3: the backup is restored before the first `create_purse`, and B2 allocates past every identifier the backup lists, closed purses included (B2 `purse_backup`) |
 | **The store is restored from a backup**, so it names an installation already allocated into | §1's obligation on the host. The layer cannot exclude this case, because a restored store is byte-identical to one the layer wrote |
 
-**No residual inside the layer, one obligation outside it.** The obligation is §1's rule that the store is never restored. No invariant can detect a restored store, because any marker the layer writes to recognise one is restored with it. A reinstall without a usable metadata backup does lose which caller a purse belonged to, but that is outside this property: no key recurs, no value changes hands, and the assets stay with the user, in a recovered purse that belongs to the user agent itself.
+**No residual inside the layer, one obligation outside it.** The obligation is §1's rule that the store is never restored. No invariant can detect a restored store, because any marker the layer writes to recognise one is restored with it. A reinstall does lose which caller a purse belonged to, but that is outside this property: no key recurs, no value changes hands, and the assets stay with the user, in a recovered purse that belongs to the user agent itself.
 
 ---
 
@@ -2065,8 +2061,8 @@ The property is about keys, because A2's reason for forbidding reuse applies to 
 | A token already consumed on chain is presented | D1's application state: `unknown` is treated like `applied` |
 | A partial plan spends tokens and then fails | D1 invariant 1 |
 | A retry silently uses up the allowance | **Not excluded**, see the residuals. An unload that keeps failing on chain is retried until its deadline and uses one token per try, as in both shipped wallets. A rescue uses one token per token period (F2) |
-| A token's use is recorded separately from the chain's view, and the two disagree | E2 invariant 2: assembly writes nothing; whether a token was spent is read from the attempts and from F1's observation (D1) |
-| A token spent outside this store, before a wipe or by another device, is presented again | D1: F1's observation marks it `applied` |
+| A token's use is recorded separately from the chain's view, and the two disagree | E2 invariant 2: assembly writes nothing; whether a token was spent is read from the attempts and from the tracker's last answer (D1) |
+| A token spent outside this store, before a wipe or by another device, is presented again | D1: the chain shows it consumed, so it is `applied` |
 | A rebuild presents a token that its failed attempt already spent, or one of a period that has ended | C2 `prepare`: each build picks a new token from the slots that are free in the current period |
 | Recycling creates entries that no remaining token can unload | D1 invariant 2: while the free tokens are no more than the reserve, the recycling sweep admits no coin |
 
@@ -2157,7 +2153,7 @@ P11 is about soundness of reporting: nothing is claimed that the verdict does no
 
    *Obligations on the environment*: the host must invoke the layer (P1, P8), a node must be able to show the block of the registration's PGAS claim (P8), and each period's free tokens must cover the rescues that fall due in it, after the user's own unloads and their retries (P10). No invariant can enforce these. A new runtime must also be supported before a ring's rescue margin runs out, because the layer builds nothing while the runtime fails A3's check (P1, G3 invariant 7).
 
-   *Consequences of the store never being restored* (§1): a reconstruction may not find every namespace, may stop too early, and may not recover a product purse (P1); it cannot know which coins were exported (P6, inherited by P9); and a purse without a usable metadata backup comes back without its owner (§1). The assets of such a purse stay in it, and it belongs to the user agent itself (B2 invariant 5).
+   *Consequences of the store never being restored* (§1): a reconstruction may not find every namespace, may stop too early, and may not recover a product purse (P1); it cannot know which coins were exported (P6, inherited by P9); and a product purse comes back without its owner (§1). The assets of such a purse stay in it, and it belongs to the user agent itself (B2 invariant 5).
 
    *Trade-offs taken knowingly*: coin secrets are released before their coins are stable (P11), the chain may refuse a transaction for conditions that arose after it was built (P12), ready entries count as spendable without a free token (P9), and a crash of a caller outside the shared store, or a peer's coin that lands too late, can leave a coin that no balance shows (P1). The properties name what bounds them.
 

@@ -6,7 +6,7 @@
 
 use parity_scale_codec::{Decode, Encode};
 
-use super::{ledger::TokenId, operation::Retry};
+use super::{operation::Retry, tokens::TokenId};
 use crate::{durable::PolicyParams, installation::InstallationId};
 
 /// The version of the policy-parameter layout this release writes.

@@ -21,7 +21,7 @@ use self::{
 };
 use super::{
 	Asset, ChainParams, Exponent, Initiator, PurseId, Snapshot, denominations::denominations,
-	tokens::count_tokens_for_new_operation, unload_groups::UnloadTarget,
+	tokens::{UnloadQuota, count_tokens_for_new_operation}, unload_groups::UnloadTarget,
 };
 
 /// How much to select.
@@ -109,15 +109,16 @@ pub enum SelectError {
 pub fn select(
 	view: &Snapshot,
 	request: SelectRequest,
+	quota: Option<&UnloadQuota>,
 	now: u64,
 	params: &ChainParams,
 ) -> Result<Selection, SelectError> {
-	let candidates = find_candidates(view, &request, now, params);
+	let candidates = find_candidates(view, &request, quota, now, params);
 	let Want::Amount(amount) = request.want else {
 		return Ok(drain(request.purse, &candidates.all(), params));
 	};
 	let unload_limits = UnloadLimits {
-		free_tokens: count_tokens_for_new_operation(now, view, params) as usize,
+		free_tokens: count_tokens_for_new_operation(quota, view) as usize,
 		target: request.forms.unload_target(),
 		view,
 		params,

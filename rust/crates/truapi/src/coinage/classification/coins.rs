@@ -3,26 +3,26 @@
 
 use super::{
 	Arriving, CoinClass, ExportStatus, HeldBack, Selectability, coins_due_for_recycling,
-	is_never_observed,
 	usage::{Presence, Usage, presence, usage},
 };
 use crate::{
 	coinage::{
-		Asset, ChainParams, Snapshot, ledger::Subject, operation::OpKind, registration::RecordFacts,
+		Asset, ChainParams, Snapshot, operation::OpKind, registration::RecordFacts,
+		tokens::UnloadQuota,
 	},
 	durable::DurableTxStatus,
 };
 
 /// A coin's class, the first line that applies.
 pub fn coin_class(coin: &Asset, view: &Snapshot) -> CoinClass {
-	if view.mark(coin).is_some() {
+	if view.disclosure(coin).is_some() {
 		return CoinClass::Exported;
 	}
 	match usage(coin, view) {
 		Usage::Void => CoinClass::Void,
 		Usage::Consumed => CoinClass::Spent,
 		Usage::InUse(operation) => CoinClass::InUse(operation),
-		Usage::Unused => match presence(coin, view) {
+		Usage::Unused => match presence(coin, view.coin_observation(coin), view) {
 			Presence::OnChain => CoinClass::Available,
 			Presence::Expected => CoinClass::Minting,
 			Presence::Gone => CoinClass::Gone,
@@ -36,6 +36,7 @@ pub fn coin_selectability(
 	asset: &Asset,
 	class: &CoinClass,
 	view: &Snapshot,
+	quota: Option<&UnloadQuota>,
 	now: u64,
 	params: &ChainParams,
 ) -> Selectability {
@@ -45,9 +46,9 @@ pub fn coin_selectability(
 	if let Some(arriving) = arriving_coin(asset, view, now, params) {
 		return Selectability::Arriving(arriving);
 	}
-	let is_due_for_recycling = view
-		.holding_purse(asset)
-		.is_some_and(|purse| coins_due_for_recycling(view, purse, now, params).contains(asset));
+	let is_due_for_recycling = view.holding_purse(asset).is_some_and(|purse| {
+		coins_due_for_recycling(view, purse, quota, now, params).contains(asset)
+	});
 	if is_due_for_recycling {
 		Selectability::HeldBack(HeldBack::RecycleDue)
 	} else {
@@ -63,7 +64,7 @@ fn arriving_coin(
 	now: u64,
 	params: &ChainParams,
 ) -> Option<Arriving> {
-	if is_never_observed(view.observation(&Subject::Asset(*asset))) {
+	if view.coin_observation(asset).is_none() {
 		return Some(Arriving::NeverObserved);
 	}
 	let Some(coin) = view.coin_on_chain(asset) else { return Some(Arriving::Minting) };
@@ -89,7 +90,7 @@ pub fn export_status(coin: &Asset, view: &Snapshot) -> ExportStatus {
 	{
 		return status;
 	}
-	let observation = view.observation(&Subject::Asset(*coin));
+	let observation = view.coin_observation(coin);
 	let was_seen = observation.is_some_and(|observation| observation.first_seen.is_some());
 	if was_seen && view.coin_on_chain(coin).is_none() {
 		return ExportStatus::Claimed { stable: view.claimed_at(coin).is_some() };

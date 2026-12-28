@@ -7,6 +7,7 @@ use crate::coinage::{
 	Asset, ChainParams, Snapshot,
 	classification::{Arriving, Selectability, classify},
 	ledger::{AssetRecord, total_value},
+	tokens::UnloadQuota,
 };
 
 /// One asset selection may take.
@@ -45,12 +46,13 @@ enum SpendTiming {
 pub fn find_candidates(
 	view: &Snapshot,
 	request: &SelectRequest,
+	quota: Option<&UnloadQuota>,
 	now: u64,
 	params: &ChainParams,
 ) -> Candidates {
 	let (mut usable_now, mut usable_later) = (Vec::new(), Vec::new());
 	for record in view.assets(request.purse) {
-		let selectability = classify(&record.asset, view, now, params).selectability;
+		let selectability = classify(&record.asset, view, quota, now, params).selectability;
 		let candidate = build_candidate(record, selectability, view);
 		match spend_timing(&record.asset, selectability, request) {
 			Some(SpendTiming::Now) => usable_now.push(candidate),

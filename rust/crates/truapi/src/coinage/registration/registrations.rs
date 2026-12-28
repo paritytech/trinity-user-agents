@@ -9,10 +9,10 @@ use super::RecordAssets;
 use crate::{
 	coinage::{
 		Asset,
-		ledger::TokenId,
 		operation::OpKey,
 		queries::{decode, rows},
 		record_params::{RecordParams, UnloadToken},
+		tokens::TokenId,
 	},
 	durable::{self, DomainId, DurableTxId, DurableTxState, DurableTxStatus},
 	store::DbError,
@@ -59,8 +59,8 @@ impl RecordFacts {
 	}
 }
 
-/// Every record of this layer, with the indexes B1 and D1 read: who consumes
-/// an asset, who creates it, and whose attempt presents a token.
+/// Every record of this layer, with indexes of who consumes an asset, who
+/// creates it, and whose attempt presents a token.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Registrations {
 	records: BTreeMap<DurableTxId, RecordFacts>,

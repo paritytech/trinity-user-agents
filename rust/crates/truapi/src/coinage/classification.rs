@@ -19,9 +19,7 @@ use self::{
 	entries::{EntryState, entry_state},
 };
 use super::{
-	Asset, ChainParams, Snapshot,
-	ledger::{Observation, Observed, Subject},
-	operation::OpKey,
+	Asset, ChainParams, Snapshot, operation::OpKey, tokens::UnloadQuota,
 };
 
 /// A coin's class: the first line that applies.
@@ -168,8 +166,6 @@ pub enum ExportStatus {
 pub struct AssetState {
 	/// Its class or axes.
 	pub class: Class,
-	/// Whether the chain has reported on it.
-	pub observed: Observed,
 	/// Whether, and why not, it may be selected now.
 	pub selectability: Selectability,
 	/// For an exported coin, what became of it.
@@ -178,14 +174,18 @@ pub struct AssetState {
 
 /// One asset's state at `now`. `classify` is never asked about a peer's
 /// coin, and answers `Never` for one.
-pub fn classify(asset: &Asset, view: &Snapshot, now: u64, params: &ChainParams) -> AssetState {
-	let observation = view.observation(&Subject::Asset(*asset));
-	let observed = observation.map_or(Observed::Never, |observation| observation.observed);
+pub fn classify(
+	asset: &Asset,
+	view: &Snapshot,
+	quota: Option<&UnloadQuota>,
+	now: u64,
+	params: &ChainParams,
+) -> AssetState {
 	let (class, selectability) = match asset {
 		Asset::PeerCoin(_) => (Class::Coin(CoinClass::Available), Selectability::Never),
 		Asset::Coin { .. } => {
 			let class = coin_class(asset, view);
-			let selectability = coin_selectability(asset, &class, view, now, params);
+			let selectability = coin_selectability(asset, &class, view, quota, now, params);
 			(Class::Coin(class), selectability)
 		},
 		Asset::Entry { .. } => {
@@ -195,12 +195,7 @@ pub fn classify(asset: &Asset, view: &Snapshot, now: u64, params: &ChainParams) 
 	};
 	let is_exported = class == Class::Coin(CoinClass::Exported);
 	let export = is_exported.then(|| export_status(asset, view));
-	AssetState { class, observed, selectability, export }
-}
-
-/// Whether no block has reported on a subject yet.
-fn is_never_observed(observation: Option<&Observation>) -> bool {
-	observation.is_none_or(|observation| observation.observed == Observed::Never)
+	AssetState { class, selectability, export }
 }
 
 #[cfg(test)]

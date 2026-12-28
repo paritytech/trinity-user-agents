@@ -2,12 +2,12 @@
 //! transactions did with it, and whether it may be selected.
 
 use super::{
-	Arriving, EntryLocal, HeldBack, RingAxis, Selectability, is_never_observed,
+	Arriving, EntryLocal, HeldBack, RingAxis, Selectability,
 	usage::{Presence, Usage, presence, usage},
 };
 use crate::coinage::{
 	Asset, ChainParams, Snapshot,
-	ledger::{EntryOnChain, Observation, Subject},
+	ledger::{EntryObservation, EntryOnChain},
 	policy::{PrivacyPolicy, RingOccupancy},
 };
 
@@ -40,17 +40,18 @@ struct EntryInRing<'a> {
 
 /// The state of `entry` at `now`.
 pub fn entry_state(entry: &Asset, view: &Snapshot, now: u64, params: &ChainParams) -> EntryState {
-	let observation = view.observation(&Subject::Asset(*entry));
+	let observation = view.entry_observation(entry);
 	let in_ring = observation.and_then(|observation| find_in_ring(observation, view, now, params));
+	let presence = presence(entry, observation.map(|entry| &entry.observation), view);
 	let ring = match &in_ring {
 		Some(entry) => ring_axis(entry, now),
-		None if presence(entry, view) == Presence::Gone => RingAxis::Expired,
+		None if presence == Presence::Gone => RingAxis::Expired,
 		None => RingAxis::Missing,
 	};
-	let local = entry_local(entry, view);
+	let local = entry_local(entry, presence, view);
 	let selectability = if ring == RingAxis::Expired || !is_free(&local) {
 		Selectability::Never
-	} else if is_never_observed(observation) {
+	} else if observation.is_none() {
 		Selectability::Arriving(Arriving::NeverObserved)
 	} else {
 		free_entry_selectability(in_ring.as_ref(), now, params)
@@ -61,12 +62,12 @@ pub fn entry_state(entry: &Asset, view: &Snapshot, now: u64, params: &ChainParam
 /// The entry in its ring, as `observation` shows it; none when its key is in no
 /// ring.
 fn find_in_ring<'a>(
-	observation: &'a Observation,
+	observation: &'a EntryObservation,
 	view: &Snapshot,
 	now: u64,
 	params: &ChainParams,
 ) -> Option<EntryInRing<'a>> {
-	let on_chain = observation.entry_in_ring()?;
+	let on_chain = observation.observation.value.entry_in_ring()?;
 	let readiness = readiness(on_chain, observation.included_at, view.policy(), now, params);
 	Some(EntryInRing { on_chain, readiness })
 }
@@ -84,13 +85,13 @@ fn ring_axis(entry: &EntryInRing<'_>, now: u64) -> RingAxis {
 	}
 }
 
-fn entry_local(entry: &Asset, view: &Snapshot) -> EntryLocal {
+fn entry_local(entry: &Asset, presence: Presence, view: &Snapshot) -> EntryLocal {
 	match usage(entry, view) {
 		Usage::Void => EntryLocal::Void,
 		Usage::Consumed => EntryLocal::Consumed,
 		Usage::InUse(operation) => EntryLocal::InUse(operation),
 		Usage::Unused if view.shows_unloaded_entry(entry) => EntryLocal::UnloadedElsewhere,
-		Usage::Unused if presence(entry, view) == Presence::Expected => EntryLocal::Minting,
+		Usage::Unused if presence == Presence::Expected => EntryLocal::Minting,
 		Usage::Unused => EntryLocal::Available,
 	}
 }

@@ -10,6 +10,7 @@ use super::{
 	Asset, ChainParams, Exponent, PurseId, Snapshot,
 	classification::{Selectability, classify},
 	ledger::AssetRecord,
+	tokens::UnloadQuota,
 };
 
 /// A purse's holdings, partitioned.
@@ -24,11 +25,17 @@ pub struct Balance {
 }
 
 /// The balance of `purse` at `now`.
-pub fn balance(view: &Snapshot, purse: PurseId, now: u64, params: &ChainParams) -> Balance {
+pub fn balance(
+	view: &Snapshot,
+	purse: PurseId,
+	quota: Option<&UnloadQuota>,
+	now: u64,
+	params: &ChainParams,
+) -> Balance {
 	let mut balance = Balance::default();
 	for record in view.assets(purse) {
 		let value = record.exponent.value();
-		match classify(&record.asset, view, now, params).selectability {
+		match classify(&record.asset, view, quota, now, params).selectability {
 			Selectability::Now => balance.spendable += value,
 			Selectability::HeldBack(_) => balance.held_back += value,
 			Selectability::Arriving(_) => balance.arriving += value,
@@ -71,16 +78,22 @@ pub struct Holding {
 }
 
 /// The holdings of `purse` at `now`.
-pub fn holdings(view: &Snapshot, purse: PurseId, now: u64, params: &ChainParams) -> Holdings {
+pub fn holdings(
+	view: &Snapshot,
+	purse: PurseId,
+	quota: Option<&UnloadQuota>,
+	now: u64,
+	params: &ChainParams,
+) -> Holdings {
 	let rows = view
 		.assets(purse)
 		.filter_map(|record| {
-			let selectability = classify(&record.asset, view, now, params).selectability;
+			let selectability = classify(&record.asset, view, quota, now, params).selectability;
 			(selectability != Selectability::Never)
 				.then(|| build_holding(record, selectability == Selectability::Now, view, params))
 		})
 		.collect();
-	Holdings { balance: balance(view, purse, now, params), rows }
+	Holdings { balance: balance(view, purse, quota, now, params), rows }
 }
 
 fn build_holding(
