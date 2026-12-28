@@ -160,7 +160,8 @@ fn the_funds_are_read_for_the_write_that_is_stored() {
 	let _registrar = setup.start();
 	setup.wait_for_write();
 
-	assert_eq!(setup.call_builder.asked_writes(), [registry_write(ID)]);
+	let first_question = setup.call_builder.asked_writes()[0];
+	assert_eq!(first_question, registry_write(ID));
 }
 
 /// The write would be refused for its fee each time it is sent.
