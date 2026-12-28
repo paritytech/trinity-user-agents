@@ -191,7 +191,7 @@ fn exponent(chain_value: i8, params: ChainParams) -> Option<Exponent>;       // 
 
 #### A2 · Namespace
 
-**Owns** nothing. **Band:** pure. A2 defines the derivation paths and computes keys from them. It also defines the format of the installation registry's records, which the core's `installation_registry` module reads and writes (§1). It stores nothing: the core's `installation` module stores which installation is current, and earlier installations are published on chain (F4).
+**Owns** nothing. **Band:** pure. A2 defines the derivation paths and computes keys from them. It also defines the format of the installation registry's records, which the core's `installation_registry` module reads and writes (§1). It stores nothing: the core's `installation` module stores which installation is current, and the other installations of the seed are published on chain (F4).
 
 Every coin account and every recycler-entry key is derived from the user's recovery phrase. A key is identified by a tree and three values:
 

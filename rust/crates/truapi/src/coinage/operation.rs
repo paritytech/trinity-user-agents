@@ -83,7 +83,7 @@ pub enum OpKind {
 	Reclaim,
 	/// Claims coins a peer handed over.
 	Import,
-	/// Finds the assets of earlier installations.
+	/// Finds the assets of other installations.
 	Reconstruct,
 	/// Unloads entries whose ring is about to expire.
 	Rescue,
