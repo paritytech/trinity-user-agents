@@ -12,12 +12,12 @@ struct GameReminderStorageKeys {
 
     /// The first three are keys in a ``StackSettingsManager``. The notification center is the whole app's, so its
     /// identifier names the stack itself.
-    static func product(_ productId: ProductId, stack: StackStorage = .current) -> GameReminderStorageKeys {
+    static func product(_ productId: ProductId) -> GameReminderStorageKeys {
         GameReminderStorageKeys(
             alarmId: "productGameAlarmId.\(productId)",
             alarmFireDate: "productGameAlarmFireDate.\(productId)",
             notificationDate: "productGameStartNotificationDate.\(productId)",
-            notificationIdentifier: stack.key("product_game_start.\(productId)")
+            notificationIdentifier: StackStorage.current.key("product_game_start.\(productId)")
         )
     }
 }

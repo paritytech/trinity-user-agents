@@ -42,14 +42,11 @@ extension AttachmentStore {
         attachmentsInDocument(directory: downloadsDirectoryName, fileManager: fileManager)
     }
 
-    static func attachmentsInDocument(
-        directory: String,
-        stack: StackStorage = .current,
-        fileManager: FileManager = .default
-    ) -> AttachmentStoring {
+    static func attachmentsInDocument(directory: String, fileManager: FileManager = .default) -> AttachmentStoring {
         AttachmentStore(
             fileManager: fileManager,
-            baseDirectory: stack.applicationSupportDirectory.appendingPathComponent(directory, isDirectory: true)
+            baseDirectory: StackStorage.current.applicationSupportDirectory
+                .appendingPathComponent(directory, isDirectory: true)
         )
     }
 }
