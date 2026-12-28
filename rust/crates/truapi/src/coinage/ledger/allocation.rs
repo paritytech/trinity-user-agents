@@ -3,7 +3,7 @@
 use parity_scale_codec::Encode;
 use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
 
-use super::assets::{Asset, AssetKind, AssetRecord, write_asset};
+use super::assets::{Asset, AssetKind, insert_asset};
 use crate::{
 	coinage::{Exponent, PurseId},
 	installation::{InstallationId, stored_installation_id},
@@ -11,8 +11,11 @@ use crate::{
 };
 
 /// Records one fresh asset per output in `purse` under the current
-/// installation, at the next indices, and returns them in order. Indices are
-/// never reissued (invariant 4).
+/// installation, at the next indices, and returns them in order. An index is
+/// never given out twice.
+///
+/// Each output is given as its exponent. None is only for the output of a claim
+/// whose coin no block has shown yet.
 ///
 /// # Panics
 ///
@@ -22,18 +25,18 @@ pub fn allocate(
 	tx: &Transaction<'_>,
 	purse: PurseId,
 	kind: AssetKind,
-	outputs: &[Exponent],
+	outputs: &[Option<Exponent>],
 ) -> Result<Vec<Asset>, DbError> {
 	let installation = stored_installation_id(tx)?
 		.expect("the core stores an installation id before the layer starts");
 	let counter = AssetCounter { purse, installation, kind };
 	let next = counter.read_next_index(tx)?;
-	let fresh = counter.fresh_records(next, outputs);
-	for record in &fresh {
-		write_asset(tx, record)?;
+	let fresh = counter.fresh_assets(next, outputs.len());
+	for (asset, exponent) in fresh.iter().zip(outputs) {
+		insert_asset(tx, asset, *exponent)?;
 	}
 	counter.write_next_index(tx, next + outputs.len() as i64)?;
-	Ok(fresh.into_iter().map(|record| record.asset).collect())
+	Ok(fresh)
 }
 
 /// The counter of the indices issued for one kind of asset in one purse of one
@@ -85,15 +88,12 @@ impl AssetCounter {
 		Ok(())
 	}
 
-	/// The records of assets with the denominations `outputs`, at the indices
-	/// from `first`.
-	fn fresh_records(&self, first: i64, outputs: &[Exponent]) -> Vec<AssetRecord> {
-		let numbered = (first..).zip(outputs);
-		numbered
-			.map(|(index, exponent)| {
-				let index = u32::try_from(index).expect("a purse issues fewer than 2^32 indices");
-				AssetRecord { asset: self.asset(index), exponent: *exponent }
-			})
+	/// The `count` assets at the indices from `first`.
+	fn fresh_assets(&self, first: i64, count: usize) -> Vec<Asset> {
+		let indices = (first..).take(count);
+		indices
+			.map(|index| u32::try_from(index).expect("a purse issues fewer than 2^32 indices"))
+			.map(|index| self.asset(index))
 			.collect()
 	}
 
