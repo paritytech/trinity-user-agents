@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::{
-	Destination, OutputValue, Plan, PlannedOutput, PlannedTransaction, find_records,
+	Destination, OutputValue, Plan, PlannedOutput, PlannedTransaction, find_asset_records,
 	unloads::plan_unloads,
 };
 use crate::coinage::{
@@ -25,11 +25,13 @@ pub struct Route {
 }
 
 impl Route {
-	/// The purse that the delivered coins and entries belong to.
+	/// The purse that the delivered coins and entries belong to. The coins of an export
+	/// stay in the paying purse until the payee claims them. An external spend takes only
+	/// entries, and the chain pays its value out, so it delivers neither.
 	fn receiving_purse(&self) -> PurseId {
 		match self.to {
-			Destination::Purse(purse) | Destination::Export(purse) => purse,
-			Destination::External(_) => self.source,
+			Destination::Purse(purse) => purse,
+			Destination::Export | Destination::External(_) => self.source,
 		}
 	}
 
@@ -54,13 +56,13 @@ impl Route {
 	/// What an unload turns the delivered value into.
 	pub fn unload_target(&self) -> UnloadTarget {
 		match self.to {
-			Destination::Purse(_) | Destination::Export(_) => UnloadTarget::Coins,
+			Destination::Purse(_) | Destination::Export => UnloadTarget::Coins,
 			Destination::External(_) => UnloadTarget::ExternalAsset,
 		}
 	}
 
 	/// Whether the value moves to another purse.
-	fn leaves_purse(&self) -> bool {
+	fn goes_to_other_purse(&self) -> bool {
 		matches!(self.to, Destination::Purse(purse) if purse != self.source)
 	}
 }
@@ -81,24 +83,24 @@ pub fn plan_spend(
 
 	let delivered_by_coins = delivered_value(&splits) + total_value(&whole_coins);
 	let owed_by_entries = requested_value(selection).saturating_sub(delivered_by_coins);
-	let mut entries = find_records(&selection.inputs, view);
+	let mut entries = find_asset_records(&selection.inputs, view);
 	entries.retain(|record| record.asset.is_entry());
 	let unloads = plan_unloads(&entries, owed_by_entries, &route, view, params);
 
-	let (handed_out, moves) = match to {
-		Destination::Export(_) => (whole_coins.iter().map(|coin| coin.asset).collect(), Vec::new()),
+	let (coins_exported_as_is, moves) = match to {
+		Destination::Export => (whole_coins.iter().map(|coin| coin.asset).collect(), Vec::new()),
 		Destination::Purse(_) | Destination::External(_) => {
 			(Vec::new(), move_coins(&whole_coins, &route, view))
 		},
 	};
 	let transactions = splits.into_iter().chain(moves).chain(unloads).collect();
-	Plan { transactions, handed_out }
+	Plan { transactions, coins_exported_as_is }
 }
 
 /// The coins of `selection` that no split consumes.
 fn find_whole_coins(selection: &Selection, view: &Snapshot) -> Vec<AssetRecord> {
 	let is_split = |coin: &Asset| selection.splits.iter().any(|split| split.coin == *coin);
-	let mut coins = find_records(&selection.inputs, view);
+	let mut coins = find_asset_records(&selection.inputs, view);
 	coins.retain(|record| !record.asset.is_entry() && !is_split(&record.asset));
 	coins
 }
@@ -169,7 +171,8 @@ impl WantedOutputs {
 /// One transaction per coin that is spent as it is. It is a transfer, or a recycling
 /// when the value moves to another purse and the policy moves it through the recycler.
 fn move_coins(coins: &[AssetRecord], route: &Route, view: &Snapshot) -> Vec<PlannedTransaction> {
-	let through_recycler = route.leaves_purse() && view.policy().values().move_through_recycler;
+	let through_recycler =
+		route.goes_to_other_purse() && view.policy().values().move_through_recycler;
 	let plan_move =
 		if through_recycler { PlannedTransaction::recycle } else { PlannedTransaction::transfer };
 	coins.iter().map(|coin| plan_move(coin, route.receiving_purse())).collect()

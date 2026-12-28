@@ -1,5 +1,5 @@
-//! The value a spend takes. It takes held-back value only when the rest does not
-//! cover the amount and the policy allows it.
+//! The inputs that a spend takes. [`select_for_spend`] takes held-back value only when
+//! the rest does not cover the amount and the policy allows it.
 
 use super::SpendRequest;
 use crate::coinage::{
@@ -14,18 +14,15 @@ pub enum SpendSelection {
 	Selected(Selection),
 	/// It is covered only with held-back value, and the user has not confirmed
 	/// that yet.
-	AwaitsConfirmation {
-		/// What the purse may take without held-back value, in cents.
-		available: u64,
-	},
+	AwaitsConfirmation,
 }
 
 /// Chooses the inputs of `spend`.
 ///
 /// Held-back value is offered also while change is still being minted that would
-/// cover the amount, as in both shipped wallets. Fails also without a
-/// confirmation when the spend would fail after one, so the user is not asked in
-/// vain.
+/// cover the amount, because nobody knows when that change can be spent. Fails also
+/// without a confirmation when the spend would fail after one, so the user is not asked
+/// in vain.
 pub fn select_for_spend(
 	spend: &SpendRequest,
 	facts: WalletFacts<'_>,
@@ -41,11 +38,11 @@ pub fn select_for_spend(
 	}
 	let with_held_back = SelectRequest { may_take_held_back: true, ..without_held_back };
 	let selection = select(facts, with_held_back)?;
-	let is_allowed = setting == HeldBackSpend::Always || spend.confirmed;
+	let is_allowed = setting == HeldBackSpend::Always || spend.held_back_confirmed;
 	Ok(if is_allowed {
 		SpendSelection::Selected(selection)
 	} else {
-		SpendSelection::AwaitsConfirmation { available }
+		SpendSelection::AwaitsConfirmation
 	})
 }
 

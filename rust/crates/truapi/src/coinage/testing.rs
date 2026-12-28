@@ -252,12 +252,12 @@ impl TestWallet {
 	}
 
 	/// A coin that can be spent.
-	pub fn coin(&self, exponent: u8) -> Asset {
+	pub fn add_coin(&self, exponent: u8) -> Asset {
 		hold_coin(&self.db, exponent, present_coin(exponent, 0, None), NOW - 100)
 	}
 
 	/// An entry in `ring`, whose root includes its key.
-	pub fn entry(&self, exponent: u8, ring: u32) -> Asset {
+	pub fn add_entry(&self, exponent: u8, ring: u32) -> Asset {
 		hold_entry(&self.db, exponent, EntryRead::Included(entry_in_ring(ring)), NOW - 100)
 	}
 
