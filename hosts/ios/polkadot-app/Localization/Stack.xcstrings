@@ -8,7 +8,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The app already runs on this network"
+            "value" : "You're already on this network"
           }
         }
       }
@@ -20,7 +20,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The app closes. Open it again to use its own network. What you did on the imported one stays on this device."
+            "value" : "The app will close. Open it again to use its own network. Your data from the imported network stays on this device."
           }
         }
       }
@@ -44,7 +44,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Use and Close App"
+            "value" : "Switch and Close App"
           }
         }
       }
@@ -68,7 +68,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The link does not name a network."
+            "value" : "This isn't a valid network link."
           }
         }
       }
@@ -80,7 +80,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This version of the app only runs its own network."
+            "value" : "This version of the app can't use other networks."
           }
         }
       }
@@ -116,7 +116,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The app will connect to the servers it names. Continue only if you scanned or opened a network's link yourself."
+            "value" : "The app will connect to this network's servers. Continue only if you scanned or opened the link yourself."
           }
         }
       }
@@ -140,7 +140,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Reading the network…"
+            "value" : "Loading network details…"
           }
         }
       }
@@ -152,7 +152,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The app closes. Open it again to use this network. It has its own chats, coins and username, and shares your secret recovery phrase with the app's other networks. If it is a copy of another network, spending a coin here can reveal that coin's key there."
+            "value" : "The app will close. Open it again to use this network. You'll have separate chats, coins and a username on it, but the app uses the same recovery phrase on every network. If this network is a copy of another one, people you pay here could also take the same coins on the original."
           }
         }
       }
@@ -164,7 +164,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "It sees the same accounts as the app's own network."
+            "value" : "Your accounts on this network are the same as on the app's own network."
           }
         }
       }
@@ -176,7 +176,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Use imported network “%1$(name)@”?"
+            "value" : "Use the imported network “%1$(name)@”?"
           }
         }
       }
@@ -188,7 +188,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "It uses unencrypted connections, which others on the same local network can read and change."
+            "value" : "This network uses unencrypted connections, which others on your local network can read and change."
           }
         }
       }
@@ -212,7 +212,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Its details are not signed, so whoever runs its server decides what the app connects to."
+            "value" : "This network's details aren't signed, so whoever runs its server decides what the app connects to."
           }
         }
       }
@@ -248,7 +248,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The app runs the imported network “%1$(name)@”."
+            "value" : "You're on the imported network “%1$(name)@”."
           }
         }
       }
@@ -260,7 +260,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The imported network “%1$(name)@” did not open, so the app runs its own."
+            "value" : "The imported network “%1$(name)@” didn't open, so the app is using its own network."
           }
         }
       }
