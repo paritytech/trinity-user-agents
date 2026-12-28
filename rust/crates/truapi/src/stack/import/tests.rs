@@ -6,6 +6,7 @@ use truapi::latest::GenericError;
 
 use super::*;
 use crate::{
+	chain_runtime::RuntimeFailure,
 	host_logic::sso::pairing::{self, PairingStackRefusal},
 	stack::{
 		AppIds, POLKADOT_PEOPLE_GENESIS, ReservedValuesPolicy, StackFetchAnswer, StackFetchRequest,
@@ -130,22 +131,27 @@ fn the_prompt_shows_the_name_without_what_could_reorder_the_prompt() {
 }
 
 /// A host may show why an import failed. The link's author wrote the chain role
-/// a refusal names and the address a redirect leads to, so neither may reorder
-/// or take over what the host shows around it.
+/// a refusal names and the address a redirect leads to, and a chain's node wrote
+/// the error it answered with. None of them may reorder or take over what the
+/// host shows around it.
 #[test]
 fn a_failed_import_shows_no_text_that_could_reorder_the_message() {
-	let written_by_the_author = format!("\u{202e}kcats\n{}", "n".repeat(MAX_REASON_CHARS));
+	let written_elsewhere = format!("\u{202e}kcats\n{}", "n".repeat(MAX_REASON_CHARS));
 	let shown = |before: &str| {
 		let whole = format!("{before}kcats{}", "n".repeat(MAX_REASON_CHARS));
 		whole.chars().take(MAX_REASON_CHARS).collect::<String>()
 	};
-	let bad_role = trinity_stack::Error::ParaId(format!("missing on {written_by_the_author}"));
+	let bad_role = trinity_stack::Error::ParaId(format!("missing on {written_elsewhere}"));
 
 	assert_eq!(
 		[
 			StackImportError::from(StackError::Descriptor(bad_role)),
 			StackImportError::from(StackError::Unreachable {
-				reason: format!("HTTP 302 to {written_by_the_author}"),
+				reason: format!("HTTP 302 to {written_elsewhere}"),
+			}),
+			StackImportError::from(ChainFactsReadError::Chain {
+				role: "People".to_owned(),
+				failure: RuntimeFailure::host_failure("read", written_elsewhere),
 			}),
 		],
 		[
@@ -154,6 +160,9 @@ fn a_failed_import_shows_no_text_that_could_reorder_the_message() {
 			},
 			StackImportError::Unreachable {
 				reason: shown("stack descriptor could not be fetched: HTTP 302 to "),
+			},
+			StackImportError::Unreachable {
+				reason: shown("the People chain cannot be read: read: "),
 			},
 		]
 	);
