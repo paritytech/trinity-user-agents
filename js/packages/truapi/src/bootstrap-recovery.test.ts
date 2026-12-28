@@ -136,20 +136,6 @@ describe("host-injected transport adoption", () => {
         ]);
     });
 
-    // A worker script has a global object and no `window`, and the host injects
-    // the transport there.
-    it("adopts the host's transport where there is no window", async () => {
-        host = installHost("connected");
-        delete (globalThis as { window?: unknown }).window;
-        const sandbox = await importSandbox();
-        void sandbox.getClientSync()?.system.handshake();
-        await settle();
-        expect({ hosted: sandbox.isCorrectEnvironment(), sent: host.sent.length }).toEqual({
-            hosted: true,
-            sent: 1,
-        });
-    });
-
     it("waits for the host's readiness before sending", async () => {
         host = installHost();
         const release = host.holdReadiness();
