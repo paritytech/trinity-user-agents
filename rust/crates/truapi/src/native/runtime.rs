@@ -26,7 +26,7 @@ use super::{
 	ws_bridge::{BridgeLogger, SharedWsBridge, WsBridgeEndpoint, WsBridgeStartError},
 };
 use crate::{
-	HostRuntime, ImageError, ImageReference, LoadedImage, PairedSsoPeer,
+	BackgroundTask, HostRuntime, ImageError, ImageReference, LoadedImage, PairedSsoPeer,
 	PublicProfileResolutionOptions, ResponderExit, SigningHost, Spawner, WorkerAttempt,
 	WorkerEngine, WorkerManager,
 	device_transfer::{CoreDeviceTransferBatch, CoreDeviceTransferEntityKey},
@@ -57,6 +57,7 @@ use super::{
 	config::{
 		HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError, open_core_db,
 	},
+	core_remote_config_store::CoreRemoteConfigStore,
 	errors::{HostRejection, NativeCoreDatabaseError, NativeKeepMaterialError},
 	events::NativeEventBus,
 	executor::shared_native_executor,
@@ -109,6 +110,9 @@ pub struct NativeTrUApiHostRuntime {
 	pocket: PocketCards,
 	/// The stack the runtime runs and the refresh of its descriptor.
 	stack_refresh: StackRefresh,
+	/// The read of the payment asset's facts and the chains' native tokens,
+	/// once the stack callbacks are installed.
+	chain_read: OnceLock<BackgroundTask>,
 	/// The core database directory, which holds the funding resume marker.
 	database_directory: std::path::PathBuf,
 	/// Forwards core warnings to the host of this runtime until the runtime drops.
@@ -119,6 +123,7 @@ impl NativeTrUApiHostRuntime {
 	fn from_resolved(
 		callbacks: Arc<dyn HostCallbacks>,
 		runtime_config: NativeResolvedHostRuntimeConfig,
+		remote_config: &CoreRemoteConfigStore,
 		worker_engine: Arc<dyn WorkerEngine>,
 	) -> Result<Arc<Self>, NativeRuntimeConfigError> {
 		crate::logging::init();
@@ -162,15 +167,12 @@ impl NativeTrUApiHostRuntime {
 			.expect("a verified stack names a dotNS TLD; qed");
 		let pocket = futures::executor::block_on(PocketCards::open(core_db.clone(), pinned))
 			.map_err(|error| NativeRuntimeConfigError::database_unavailable(directory, error))?;
-		let signing = SigningHostConfig {
-			host: runtime_config.host,
-			stack,
-			materials_enabled: runtime_config.materials_enabled,
-		};
+		let signing = SigningHostConfig { host: runtime_config.host, stack };
 		let events = Arc::new(NativeEventBus::default());
 		let installation_status = Arc::new(ReportedValue::new(runtime_config.installation_status));
 		let platform = Arc::new(CallbackPlatform {
 			callbacks: callbacks.clone(),
+			core_storage: callbacks.core_storage(),
 			events: events.clone(),
 			storage_events: events.clone(),
 			installation_status: installation_status.clone(),
@@ -189,6 +191,10 @@ impl NativeTrUApiHostRuntime {
 		assert!(
 			runtime.set_device_pairing_observer(platform.clone()),
 			"a freshly built runtime installs its device pairing observer once"
+		);
+		assert!(
+			remote_config.install_in(&runtime),
+			"a freshly built runtime installs its Remote Config values once"
 		);
 		assert!(
 			runtime.set_core_db(core_db),
@@ -230,7 +236,8 @@ impl NativeTrUApiHostRuntime {
 			balance: OnceLock::new(),
 			pocket,
 			stack_refresh,
-			database_directory: runtime_config.database_directory.clone(),
+			chain_read: OnceLock::new(),
+			database_directory: runtime_config.database_directory,
 			_host_sink: host_sink,
 		});
 		host.workers().install_host_engine(host.clone(), worker_engine, Some(platform));
@@ -252,6 +259,7 @@ impl NativeTrUApiHostRuntime {
 		let events = Arc::new(NativeEventBus::default());
 		let callback_platform = Arc::new(CallbackPlatform {
 			callbacks: callbacks.clone(),
+			core_storage: callbacks.core_storage(),
 			events: events.clone(),
 			storage_events: self.events.clone(),
 			installation_status: self.installation_status.clone(),
@@ -650,16 +658,19 @@ impl NativeTrUApiHostRuntime {
 impl NativeTrUApiHostRuntime {
 	/// Construct one host-level runtime and optionally activate its local session.
 	///
+	/// The runtime shares the host's live `remote_config` values and opens its
+	/// database in [`HostRuntimeConfig::database_directory`] on each attempt.
 	/// `worker_engine` runs the runtime's workers for as long as it lives. Its
 	/// start callback can run on this thread before the constructor returns.
 	#[uniffi::constructor]
 	pub fn with_runtime_config(
 		callbacks: Arc<dyn HostCallbacks>,
 		runtime_config: HostRuntimeConfig,
+		remote_config: Arc<CoreRemoteConfigStore>,
 		worker_engine: Arc<dyn WorkerEngine>,
 	) -> Result<Arc<Self>, NativeRuntimeConfigError> {
 		let runtime_config: NativeResolvedHostRuntimeConfig = runtime_config.try_into()?;
-		Self::from_resolved(callbacks, runtime_config, worker_engine)
+		Self::from_resolved(callbacks, runtime_config, &remote_config, worker_engine)
 	}
 
 	/// Install the host's contacts adapter, which owns the contact list and
@@ -685,15 +696,36 @@ impl NativeTrUApiHostRuntime {
 	/// stack status observer, and start refreshing the descriptor in the
 	/// background. Reports the current status to `callbacks` first.
 	///
-	/// Set-once: answers whether this call installed them. A runtime without
-	/// them stays on the copy it started from.
+	/// Also starts reading the payment asset and the chains' native tokens
+	/// of the [`HostRuntimeConfig::launch_services`], and calls
+	/// [`NativeStackCallbacks::chain_facts_changed`] when either changes the
+	/// result of [`StackServices::chain_facts`].
 	///
-	/// The refresh holds `callbacks` until this runtime drops. Hold the
-	/// runtime weakly from them: a strong reference keeps it, and its
-	/// refresh, running after the host builds a new one.
+	/// Set-once: answers whether this call installed them. A runtime without
+	/// them stays on the copy it started from, and reads neither.
+	///
+	/// The refresh holds `callbacks` until this runtime drops.
+	/// Hold the runtime weakly from them: a strong reference keeps it, and
+	/// its refresh, running after the host builds a new one.
+	///
+	/// [`HostRuntimeConfig::launch_services`]: super::HostRuntimeConfig::launch_services
+	/// [`StackServices::chain_facts`]: crate::platform::StackServices::chain_facts
 	pub fn set_stack_callbacks(&self, callbacks: Arc<dyn NativeStackCallbacks>) -> bool {
-		self.stack_refresh
-			.start(Box::new(StackCallbackHost { stack: callbacks }), &self.spawner)
+		let host = Box::new(StackCallbackHost { stack: callbacks.clone() });
+		if !self.stack_refresh.start(host, &self.spawner) {
+			return false;
+		}
+		let read = self.stack_refresh.host_launched_with().and_then(|services| {
+			self.runtime
+				.read_from_chains(&services, move || tell_chain_facts_changed(callbacks.as_ref()))
+		});
+		if let Some(read) = read {
+			assert!(
+				self.chain_read.set(read).is_ok(),
+				"only the call that starts the refresh starts the read"
+			);
+		}
+		true
 	}
 
 	/// The stack the runtime runs: its verified descriptor, whether it is
@@ -1598,6 +1630,18 @@ impl From<crate::WorkerOpenError> for HostRejection {
 	fn from(error: crate::WorkerOpenError) -> Self {
 		Self::Rejected { reason: error.to_string() }
 	}
+}
+
+/// Tells the host that the facts [`StackServices::chain_facts`] gives
+/// changed, and logs it.
+///
+/// [`StackServices::chain_facts`]: crate::platform::StackServices::chain_facts
+fn tell_chain_facts_changed(callbacks: &dyn NativeStackCallbacks) {
+	tracing::info!(
+		target: markers::STACK_CHAIN_FACTS_CHANGED.target,
+		"what the core read of the stack's chains changed"
+	);
+	callbacks.chain_facts_changed();
 }
 
 #[cfg(test)]

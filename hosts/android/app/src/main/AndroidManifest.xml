@@ -155,12 +155,8 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" />
-                <data android:host="dot.li" />
-                <data android:host="*.dot.li" />
-                <data android:host="paseo.li" />
-                <data android:host="*.paseo.li" />
-                <data android:host="testnet.li" />
-                <data android:host="*.testnet.li" />
+                <data android:host="${shareHost}" />
+                <data android:host="*.${shareHost}" />
             </intent-filter>
         </activity>
 

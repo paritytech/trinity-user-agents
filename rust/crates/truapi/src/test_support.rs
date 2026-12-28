@@ -53,6 +53,7 @@ use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519SecretKey
 
 #[cfg(not(target_arch = "wasm32"))]
 mod announcing_watched_storage;
+mod assets_pallet;
 mod dotns_usernames;
 mod legacy_asset_hub;
 mod memory_core_storage;
@@ -63,6 +64,7 @@ mod tests;
 pub use announcing_watched_storage::{
 	ASSET_HUB_METADATA_BYTES, AnnouncingWatchedStorage, WatchAnnouncement, asset_hub_metadata,
 };
+pub use assets_pallet::{AssetMetadata, asset_metadata_key};
 pub use dotns_usernames::{
 	DOTNS_NAMED_ACCOUNT, DOTNS_SQUATTER, dotns_usernames_frames, dotns_usernames_frames_for,
 	dotns_usernames_responder, respond_to_lookup_reads,
@@ -310,9 +312,6 @@ pub struct StubPlatform {
 	/// answer stays in flight while the test acts on the host. Applies to
 	/// `rpc_responder` answers.
 	pub rpc_method_gates: MethodGates,
-	/// The chains the core builds as V5 general transactions; none by
-	/// default, so every chain is built as V4.
-	pub transaction_extension_versions: crate::platform::ExtensionVersionMap,
 	pub sso_response_script: Option<SsoResponseScript>,
 	/// How many SSO subscriptions get dotli's halt error before any is
 	/// acknowledged.
@@ -736,13 +735,20 @@ pub fn sign_test_descriptor(descriptor: &serde_json::Value) -> (String, Vec<u8>)
 }
 
 /// The build config a host build ships for the stack at `link`, with
-/// `reserved_values` as its `reservedValues`.
-pub fn test_build_config(link: &str, reserved_values: serde_json::Value) -> Vec<u8> {
+/// `reserved_values` as its `reservedValues` and `app_ids` as its `chainIds`
+/// and `paymentAssetIds`.
+pub fn test_build_config(
+	link: &str,
+	reserved_values: serde_json::Value,
+	app_ids: &crate::stack::AppIds,
+) -> Vec<u8> {
 	let config = serde_json::json!({
 		"$v": 1,
 		"name": "test",
 		"link": link,
 		"reservedValues": reserved_values,
+		"chainIds": app_ids.chains(),
+		"paymentAssetIds": app_ids.payment_asset(),
 	});
 	serde_json::to_vec(&config).expect("a JSON value serialises")
 }
@@ -1721,15 +1727,6 @@ impl PlatformPermissions for StubPlatform {
 		} else {
 			crate::platform::PermissionDecision::AllowAlways
 		})
-	}
-}
-
-#[async_trait::async_trait]
-impl crate::platform::ExtrinsicVersionHost for StubPlatform {
-	async fn transaction_extension_versions(
-		&self,
-	) -> Result<crate::platform::ExtensionVersionMap, v01::GenericError> {
-		Ok(self.transaction_extension_versions.clone())
 	}
 }
 

@@ -10,5 +10,5 @@ change.
 
 `Stack` also gets `parseProductLink(input:)` and `productIdFromName(name:)`. They read a product link the way the core
 reads navigation: a link under any TLD the stack accepts names the product by the id the stack serves it under. On a
-stack whose TLD is not `dot`, they read a `dot` link as the stack's own product, so `game.dot.li` on a `paseo` stack
+stack whose TLD is not `dot`, they read a `dot` link as the stack's own product, so `game.dot` on a `paseo` stack
 opens `game.paseo`. The free functions of the same name still take an explicit TLD and match only that one.

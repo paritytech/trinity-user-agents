@@ -14,6 +14,8 @@ The iOS and Android apps ask testers to install a newer nightly, and can stop th
 
 The build is `versionCode` on Android and `CFBundleVersion` on iOS. A missing value, a value that is not a whole number, or a fetch that fails counts as no threshold, so the app never blocks by mistake. The default values stay `0` and the values are set only under the condition that matches the builds meant to prompt, so any other build, such as a debug build or a store build, never prompts. On iOS, builds compiled with `DEBUG` or `E2E_TEST` leave the prompt out, because their build number is the project's rather than a nightly's. `DEBUG` covers the Debug and DevCI configurations. `E2E_TEST` covers the `build_app_simulator` lane, which builds the Nightly configuration for UI automation and so matches the nightly condition. To see the prompt while working on it, build the Nightly configuration in Xcode.
 
+On Android, the nightly that the host-playground e2e builds with its hooks (`e2e/host-playground/android`) is built without `CI_BUILD_ID`, so its `versionCode` is the default rather than a nightly's. Its hooks call `AppUpdatePromptService.disable()` at launch, so that build shows neither prompt.
+
 ## How a nightly sets them
 
 Once testers can install a nightly, the `update-prompt` job of `android-nightly.yml` (after the App Distribution upload) or `ios-nightly.yml` (after TestFlight has processed the build and handed it to its group) runs `scripts/publish-app-update-values.mjs` for its platform and that platform's condition with the new build number. The new build becomes the latest, unless the current latest is already at or above it, so a rerun or a late build never lowers it.

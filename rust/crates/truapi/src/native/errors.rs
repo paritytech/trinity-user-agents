@@ -143,6 +143,36 @@ impl From<crate::store::DbError> for NativeCoreDatabaseError {
 	}
 }
 
+/// Why a Remote Config override was not set.
+#[derive(Debug, PartialEq, thiserror::Error, uniffi::Error)]
+#[must_use]
+pub enum NativeRemoteConfigOverrideError {
+	/// The store was opened for a build without a debug menu, so it takes no override.
+	#[error("this build takes no Remote Config overrides")]
+	NotAccepted,
+	/// The value is not of the type the key declares.
+	#[error("the value is not of the key's type")]
+	WrongType,
+	/// The host could not read or update the saved overrides.
+	#[error("not stored: {reason}")]
+	NotStored {
+		/// What failed.
+		reason: String,
+	},
+}
+
+impl From<crate::WrongValueType> for NativeRemoteConfigOverrideError {
+	fn from(_: crate::WrongValueType) -> Self {
+		Self::WrongType
+	}
+}
+
+impl From<HostRejection> for NativeRemoteConfigOverrideError {
+	fn from(HostRejection::Rejected { reason }: HostRejection) -> Self {
+		Self::NotStored { reason }
+	}
+}
+
 /// Why a material was not kept, value-shaped for UniFFI.
 ///
 /// [`KeepMaterialError`] carries the [`crate::store::DbError`] that stopped the

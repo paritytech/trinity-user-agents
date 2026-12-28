@@ -9,35 +9,20 @@ use crate::chain::extrinsic::{
 	builder::{BuildSource, RuntimeAtBirth, start_build},
 };
 
-/// Answers a build from a fixture runtime, a fixed host pipeline and a fixed
-/// account nonce, and counts how often the host and the nonce were read.
+/// Answers a build from a fixture runtime and a fixed account nonce, and
+/// counts how often the nonce was read.
 pub struct OfflineSource {
 	genesis: H256,
 	runtime: RuntimeAtBirth,
-	host_extension_version: Option<u8>,
 	account_nonce: u64,
-	host_reads: AtomicUsize,
 	nonce_reads: AtomicUsize,
 }
 
 impl OfflineSource {
 	/// A source for the chain `genesis` whose finalized head runs `runtime`,
-	/// which the host builds as V4 and whose accounts are all at nonce 0.
+	/// and whose accounts are all at nonce 0.
 	pub fn new(genesis: H256, runtime: RuntimeAtBirth) -> Self {
-		Self {
-			genesis,
-			runtime,
-			host_extension_version: None,
-			account_nonce: 0,
-			host_reads: AtomicUsize::new(0),
-			nonce_reads: AtomicUsize::new(0),
-		}
-	}
-
-	/// The host builds the chain with `extension_version`, or as V4 for `None`.
-	pub fn with_host_extension_version(mut self, extension_version: Option<u8>) -> Self {
-		self.host_extension_version = extension_version;
-		self
+		Self { genesis, runtime, account_nonce: 0, nonce_reads: AtomicUsize::new(0) }
 	}
 
 	/// Every account's next nonce is `nonce`.
@@ -49,11 +34,6 @@ impl OfflineSource {
 	/// A builder for an extrinsic on this source's chain.
 	pub fn start_build(&self) -> ExtrinsicBuilder<'_> {
 		start_build(self, self.genesis)
-	}
-
-	/// How many times a build asked for the host's pipeline.
-	pub fn host_reads(&self) -> usize {
-		self.host_reads.load(Ordering::SeqCst)
 	}
 
 	/// How many times a build asked for an account nonce.
@@ -69,14 +49,6 @@ impl BuildSource for OfflineSource {
 		_genesis: H256,
 	) -> Result<RuntimeAtBirth, ExtrinsicBuildError> {
 		Ok(self.runtime.clone())
-	}
-
-	async fn host_extension_version(
-		&self,
-		_genesis: H256,
-	) -> Result<Option<u8>, ExtrinsicBuildError> {
-		self.host_reads.fetch_add(1, Ordering::SeqCst);
-		Ok(self.host_extension_version)
 	}
 
 	async fn account_nonce(

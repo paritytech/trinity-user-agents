@@ -97,15 +97,13 @@ final class LightPersonTests: XCTestCase {
                 logger: Logger.shared
             )
 
-            let chain = try chainRegistry.getChainOrError(for: KnownChainId.previewNetPeople)
+            let chain = try chainRegistry.getChainOrError(for: AppConfig.Chains.peopleChain)
 
             let extrinsicMonitor = try ExtrinsicSubmissionMonitorFacade(
                 chainRegistry: chainRegistry,
                 substrateStorageFacade: substrateStorageFacade,
                 operationQueue: operationQueue
-            ).createMonitorFactory(
-                chain: chain
-            )
+            ).monitorFactoryMaker(chain: chain).makeTools(for: .V5(extensionVersion: 1))
 
             let origin = try PersonLiteOriginFactory(
                 chainRegistry: chainRegistry,

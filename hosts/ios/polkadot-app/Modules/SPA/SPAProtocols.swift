@@ -37,6 +37,7 @@ protocol SPAPresenterProtocol: AnyObject {
     func didUpdateWebViewTitle(_ title: String)
     func hasChatEntry() -> Bool
     func didTapOpenChat()
+    func hasShareLink() -> Bool
     func didTapShare()
 }
 
