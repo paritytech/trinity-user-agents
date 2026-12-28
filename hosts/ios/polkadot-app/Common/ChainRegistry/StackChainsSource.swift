@@ -100,7 +100,9 @@ private extension HostChain {
             return nil
         }
         let milliseconds = UInt64(target.blockTime / .milliseconds(1))
-        return .dictionaryValue(["defaultBlockTime": .unsignedIntValue(milliseconds)])
+        return .dictionaryValue([
+            RemoteChainAdditionalKey.defaultBlockTime.rawValue: .unsignedIntValue(milliseconds)
+        ])
     }
 }
 

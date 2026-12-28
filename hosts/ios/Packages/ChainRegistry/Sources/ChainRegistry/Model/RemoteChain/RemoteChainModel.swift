@@ -74,3 +74,8 @@ public extension RemoteChainModel {
 public enum RemoteOnlyChainOptions: String {
     case fullSyncByDefault
 }
+
+/// The keys of `additional` that the app writes itself.
+public enum RemoteChainAdditionalKey: String {
+    case defaultBlockTime
+}
