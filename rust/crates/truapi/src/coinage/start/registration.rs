@@ -41,8 +41,8 @@ pub async fn register_step(
 	let outcome = register_with_quota(context, step.clone(), known_quota.clone()).await;
 	let Err(refusal) = &outcome else { return outcome };
 	let new_quota = match known_quota {
-		Some(_) if refusal.is_for_too_few_tokens() => {
-			quota_tracker.read_again(step.now, params).await
+		Some(outdated) if refusal.is_for_too_few_tokens() => {
+			Some(quota_tracker.read_again(&outdated).await)
 		},
 		None if refusal.is_for_too_little_value() => {
 			quota_tracker.current_quota(step.now, params).await

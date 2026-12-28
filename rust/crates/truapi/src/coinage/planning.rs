@@ -10,6 +10,7 @@ mod spend;
 mod unloads;
 
 use parity_scale_codec::{Decode, Encode};
+use subxt::utils::AccountId32;
 
 use self::spend::plan_spend;
 use super::{
@@ -28,7 +29,7 @@ pub enum Destination {
 	/// Fresh accounts of the paying purse, whose secrets are handed out.
 	Export,
 	/// An account of the external asset.
-	External([u8; 32]),
+	External(AccountId32),
 }
 
 /// What an operation is asked to do.
@@ -58,7 +59,7 @@ pub enum PlanInput {
 	/// Load entries from an external account.
 	TopUp {
 		/// The account that pays.
-		from: [u8; 32],
+		from: AccountId32,
 		/// How many cents.
 		amount: u64,
 		/// The purse that receives the entries.
@@ -214,7 +215,7 @@ pub const LARGEST_TOP_UP_CENTS: u64 = 100_000_000;
 /// The loads that turn `amount` cents of the account `from` into the fewest entries.
 /// Each load creates as many of them as the chain allows in one transaction.
 fn plan_top_up(
-	from: [u8; 32],
+	from: AccountId32,
 	amount: u64,
 	into: PurseId,
 	params: &ChainParams,

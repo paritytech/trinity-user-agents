@@ -98,8 +98,7 @@ impl<'a> Pool<'a> {
 		unload_limits: UnloadLimits,
 		facts: WalletFacts<'a>,
 	) -> Self {
-		let (entries, coins) =
-			candidates.into_iter().partition(|candidate| candidate.record.asset.is_entry());
+		let (entries, coins) = candidates.into_iter().partition(Candidate::is_entry);
 		Self { coins, entries, unload_limits, facts }
 	}
 
@@ -130,7 +129,7 @@ impl<'a> Pool<'a> {
 		let mut left = amount;
 		let mut chosen = Vec::new();
 		for coin in &self.coins {
-			let value = coin.record.exponent.value();
+			let value = coin.value();
 			if value <= left {
 				left -= value;
 				chosen.push(*coin);
@@ -151,9 +150,9 @@ impl<'a> Pool<'a> {
 		if candidates_value(&self.coins) < amount {
 			return None;
 		}
-		let counts: Vec<(Exponent, u32)> =
-			self.coins.iter().map(|coin| (coin.record.exponent, 1)).collect();
-		let plan = plan_splits(amount, &counts, self.facts.params)?;
+		let exponents: Vec<Exponent> =
+			self.coins.iter().map(|coin| coin.record().exponent).collect();
+		let plan = plan_splits(amount, &exponents, self.facts.params)?;
 		let (splits, whole) = assign_splits(&self.coins, plan);
 		let payment = pay_from_pieces(&splits, &whole, amount)?;
 		let inputs = splits.iter().map(|split| split.coin).chain(payment.whole_coins).collect();
@@ -169,8 +168,8 @@ impl<'a> Pool<'a> {
 			if sum >= amount {
 				break;
 			}
-			sum += entry.record.exponent.value();
-			chosen.push(entry.record);
+			sum += entry.value();
+			chosen.push(*entry.record());
 		}
 		if sum < amount {
 			return Outcome::Uncovered;
@@ -214,9 +213,9 @@ impl<'a> Pool<'a> {
 /// `coins`, each delivered as it is.
 fn spend_whole(coins: &[Candidate]) -> Choice {
 	Choice {
-		inputs: coins.iter().map(|coin| coin.record.asset).collect(),
+		inputs: coins.iter().map(|coin| coin.record().asset).collect(),
 		splits: Vec::new(),
-		outputs: coins.iter().map(|coin| coin.record.exponent).collect(),
+		outputs: coins.iter().map(|coin| coin.record().exponent).collect(),
 	}
 }
 
@@ -228,10 +227,12 @@ fn assign_splits(coins: &[Candidate], plan: Vec<Split>) -> (Vec<CoinSplit>, Vec<
 	for split in plan {
 		let position = whole
 			.iter()
-			.position(|coin| coin.record.exponent == split.consume)
+			.position(|coin| coin.record().exponent == split.consume)
 			.expect("a plan splits only coins that it was made for");
-		splits
-			.push(CoinSplit { coin: whole.remove(position).record.asset, produce: split.produce });
+		splits.push(CoinSplit {
+			coin: whole.remove(position).record().asset,
+			produce: split.produce,
+		});
 	}
 	(splits, whole)
 }
@@ -268,9 +269,10 @@ fn pay_from_pieces(splits: &[CoinSplit], whole: &[Candidate], amount: u64) -> Op
 fn sort_pieces(splits: &[CoinSplit], whole: &[Candidate]) -> Vec<Piece> {
 	let produced = splits.iter().flat_map(|split| &split.produce);
 	let produced = produced.map(|exponent| Piece { exponent: *exponent, whole_coin: None });
-	let whole = whole
-		.iter()
-		.map(|coin| Piece { exponent: coin.record.exponent, whole_coin: Some(coin.record.asset) });
+	let whole = whole.iter().map(|coin| Piece {
+		exponent: coin.record().exponent,
+		whole_coin: Some(coin.record().asset),
+	});
 	let mut pieces: Vec<Piece> = produced.chain(whole).collect();
 	pieces.sort_by_key(|piece| Reverse(piece.exponent));
 	pieces

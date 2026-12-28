@@ -19,12 +19,16 @@ use crate::coinage::{
 #[derive(Clone, Copy)]
 pub struct Route {
 	/// The purse that pays, and that gets the change.
-	pub source: PurseId,
-	/// The destination.
-	pub to: Destination,
+	source: PurseId,
+	to: Destination,
 }
 
 impl Route {
+	/// Where the value goes.
+	pub fn destination(&self) -> Destination {
+		self.to
+	}
+
 	/// The purse that the delivered coins and entries belong to. The coins of an export
 	/// stay in the paying purse until the payee claims them. An external spend takes only
 	/// entries, and the chain pays its value out, so it delivers neither.
@@ -77,13 +81,13 @@ pub fn plan_spend(
 	view: &Snapshot,
 	params: &ChainParams,
 ) -> Plan {
-	let route = Route { source: selection.purse, to };
+	let route = Route { source: selection.purse(), to };
 	let whole_coins = find_whole_coins(selection, view);
 	let splits = plan_selected_splits(selection, &whole_coins, &route);
 
 	let delivered_by_coins = delivered_value(&splits) + total_value(&whole_coins);
 	let owed_by_entries = requested_value(selection).saturating_sub(delivered_by_coins);
-	let mut entries = find_asset_records(&selection.inputs, view);
+	let mut entries = find_asset_records(selection.inputs(), view);
 	entries.retain(|record| record.asset.is_entry());
 	let unloads = plan_unloads(&entries, owed_by_entries, &route, view, params);
 
@@ -99,19 +103,18 @@ pub fn plan_spend(
 
 /// The coins of `selection` that no split consumes.
 fn find_whole_coins(selection: &Selection, view: &Snapshot) -> Vec<AssetRecord> {
-	let is_split = |coin: &Asset| selection.splits.iter().any(|split| split.coin == *coin);
-	let mut coins = find_asset_records(&selection.inputs, view);
+	let is_split = |coin: &Asset| selection.splits().iter().any(|split| split.coin() == *coin);
+	let mut coins = find_asset_records(selection.inputs(), view);
 	coins.retain(|record| !record.asset.is_entry() && !is_split(&record.asset));
 	coins
 }
 
 /// What `selection` has to deliver, in cents.
 ///
-/// For the part that the entries pay, only this sum counts. An unload does not create the
-/// outputs that the selection lists. [`plan_unloads`] divides the sum among the unloads,
-/// and each one creates the fewest coins for its share.
+/// For the part that the entries pay, only this sum counts. [`plan_unloads`] divides it
+/// among the unloads, and each one creates the fewest coins for its share.
 fn requested_value(selection: &Selection) -> u64 {
-	selection.outputs.iter().map(|exponent| exponent.value()).sum()
+	selection.outputs().iter().map(|exponent| exponent.value()).sum()
 }
 
 /// What `transactions` deliver, in cents.
@@ -132,18 +135,18 @@ fn plan_selected_splits(
 	whole_coins: &[AssetRecord],
 	route: &Route,
 ) -> Vec<PlannedTransaction> {
-	let mut wanted = WantedOutputs::new(&selection.outputs);
+	let mut wanted = WantedOutputs::new(selection.outputs());
 	for coin in whole_coins {
 		wanted.take(coin.exponent);
 	}
-	let mut planned = Vec::with_capacity(selection.splits.len());
-	for split in &selection.splits {
-		let outputs = split.produce.iter().map(|exponent| {
+	let mut planned = Vec::with_capacity(selection.splits().len());
+	for split in selection.splits() {
+		let outputs = split.produce().iter().map(|exponent| {
 			let is_wanted = wanted.take(*exponent);
 			if is_wanted { route.delivered_coin(*exponent) } else { route.change_coin(*exponent) }
 		});
 		let outputs: Vec<PlannedOutput> = outputs.collect();
-		planned.push(PlannedTransaction { call: Call::Split, inputs: vec![split.coin], outputs });
+		planned.push(PlannedTransaction { call: Call::Split, inputs: vec![split.coin()], outputs });
 	}
 	planned
 }

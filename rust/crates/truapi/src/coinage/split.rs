@@ -18,22 +18,15 @@ pub struct Split {
 	pub produce: Vec<Exponent>,
 }
 
-/// The plan that makes `amount` payable from coins counted by `counts`. None
-/// when the coins are worth less than `amount`, or when `counts` has a coin
-/// above the largest legal exponent.
+/// The plan that makes `amount` payable from `coins`, the exponents of the coins that may
+/// be split. None when the coins are worth less than `amount`, or when one is above the
+/// largest legal exponent.
 ///
-/// `counts` gives the number of splittable coins of each exponent; an
-/// exponent may appear more than once, and its counts add up. The planner sees
-/// counts, never coins: a split names the exponent of the coin it consumes,
-/// and the caller chooses which coin of that exponent it is. The splits are
-/// listed in ascending order of the exponent they consume, and none consumes
-/// another's output, so they can all be submitted at once.
-pub fn plan_splits(
-	amount: u64,
-	counts: &[(Exponent, u32)],
-	params: &ChainParams,
-) -> Option<Vec<Split>> {
-	let held = count_by_exponent(counts, params.largest_exponent())?;
+/// A split names the exponent of the coin it consumes, and the caller chooses which coin of
+/// that exponent it is. The splits are listed in ascending order of the exponent they
+/// consume, and none consumes another's output, so they can all be submitted at once.
+pub fn plan_splits(amount: u64, coins: &[Exponent], params: &ChainParams) -> Option<Vec<Split>> {
+	let held = count_by_exponent(coins, params.largest_exponent())?;
 	if u128::from(amount) > coins_value(&held) {
 		return None;
 	}
@@ -42,12 +35,12 @@ pub fn plan_splits(
 	Some(splits.collect())
 }
 
-/// How many coins `counts` holds of each exponent, by exponent from 0 to
-/// `largest`, or none when it counts a coin above `largest`.
-fn count_by_exponent(counts: &[(Exponent, u32)], largest: Exponent) -> Option<Vec<u128>> {
+/// How many of `coins` there are of each exponent, by exponent from 0 to `largest`, or
+/// none when a coin is above `largest`.
+fn count_by_exponent(coins: &[Exponent], largest: Exponent) -> Option<Vec<u128>> {
 	let mut held = vec![0u128; usize::from(largest.get()) + 1];
-	for (exponent, count) in counts {
-		*held.get_mut(usize::from(exponent.get()))? += u128::from(*count);
+	for exponent in coins {
+		*held.get_mut(usize::from(exponent.get()))? += 1;
 	}
 	Some(held)
 }

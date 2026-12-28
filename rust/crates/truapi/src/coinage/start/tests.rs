@@ -1,6 +1,7 @@
-use std::assert_matches;
+use std::{assert_matches, collections::BTreeSet};
 
 use futures::executor::block_on;
+use subxt::utils::AccountId32;
 
 use super::{export::derive_exported_coins, *};
 use crate::{
@@ -18,11 +19,12 @@ use crate::{
 		testing::{
 			NOW, ScriptedQuotaSource, TestWallet, chain_params, entry_in_ring, hold_coin,
 			hold_entry, mint, observe_coin, peer_coin, present_coin, register_with_status, spend,
-			unbuilt_engine, unused_quota,
+			unbuilt_engine,
 		},
-		tokens::{UnloadQuota, token_period_number},
+		tokens::{MemberTokens, UnloadQuota, token_period_number},
 	},
 	durable::DurableTxStatus,
+	runtime::personhood::PersonhoodCollection,
 };
 
 const ENTROPY: [u8; 16] = [3; 16];
@@ -33,7 +35,9 @@ fn key(id: u8) -> OpKey {
 
 /// A quota of the period of [`NOW`] with `free` tokens, none of them used.
 fn quota_now(free: u32) -> UnloadQuota {
-	UnloadQuota { period: token_period_number(NOW, &chain_params()), ..unused_quota(free) }
+	let period = token_period_number(NOW, &chain_params());
+	let tokens = MemberTokens::new(PersonhoodCollection::People, free, BTreeSet::new());
+	UnloadQuota::of_member(period, tokens)
 }
 
 /// A tracker that has already read the first of `answers`. A read that is not scripted
@@ -141,8 +145,8 @@ fn a_spend_registers_its_transactions_holding_their_inputs() {
 	let (params, quota) = (chain_params(), quota_now(20));
 	let facts = WalletFacts { view: &view, quota: Some(&quota), now: NOW, params: &params };
 	let assets = classify_purse(facts, PurseId::MAIN);
-	let paid = assets.iter().find(|asset| asset.record.asset == coin).unwrap();
-	assert_eq!(paid.state.class, AssetClass::Coin(CoinClass::InUse(key(1))));
+	let paid = assets.iter().find(|asset| asset.record().asset == coin).unwrap();
+	assert_eq!(*paid.class(), AssetClass::Coin(CoinClass::InUse(key(1))));
 	let delivered: u64 = record
 		.assets
 		.outputs
@@ -318,7 +322,7 @@ fn a_top_up_above_the_largest_one_is_refused_and_writes_nothing() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	let before = wallet.view();
 	let top_up = |amount| {
-		let load = PlanInput::TopUp { from: [7; 32], amount, into: PurseId::MAIN };
+		let load = PlanInput::TopUp { from: AccountId32([7; 32]), amount, into: PurseId::MAIN };
 		start_operation(&wallet, &key(1), StartRequest::InputsChosen(load))
 	};
 
@@ -371,12 +375,8 @@ fn a_send_with_too_few_tokens_is_refused_and_writes_nothing() {
 	assert!(matches!(selected, Err(StartError::NoUnloadToken)), "{selected:?}");
 	assert_eq!(wallet.view(), before);
 
-	let selection = Selection {
-		purse: PurseId::MAIN,
-		inputs: vec![coin, voucher],
-		splits: Vec::new(),
-		outputs: vec![exponent(1), exponent(3)],
-	};
+	let outputs = vec![exponent(1), exponent(3)];
+	let selection = Selection::of_whole_assets(PurseId::MAIN, vec![coin, voucher], outputs);
 	let chosen = PlanInput::Spend { selection, to: Destination::Export };
 	let given = start_operation_with_tokens(
 		&wallet,

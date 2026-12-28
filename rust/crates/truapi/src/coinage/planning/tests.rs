@@ -80,14 +80,15 @@ fn each_unload_group_needs_its_own_token_and_conserves_value() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	wallet.add_entry(4, 0);
 	wallet.add_entry(4, 1);
-	let input = select_spend(&wallet, 20, Destination::External([7; 32]), Forms::EntriesOnly);
+	let input =
+		select_spend(&wallet, 20, Destination::External(AccountId32([7; 32])), Forms::EntriesOnly);
 	let plan = plan(&input, &wallet.view(), &chain_params());
 	assert_eq!(plan.tokens_needed(), 2, "one per ring");
 	assert_eq!(plan.transactions.len(), 2);
 	let change: u64 = plan.transactions.iter().map(outputs_value).sum();
 	assert_eq!(change, 32 - 20, "the surplus is reloaded as entries");
 	for planned in &plan.transactions {
-		assert_eq!(planned.call, Call::UnloadToExternal([7; 32]));
+		assert_eq!(planned.call, Call::UnloadToExternal(AccountId32([7; 32])));
 		for output in &planned.outputs {
 			assert_eq!(output.kind, AssetKind::Entry);
 			assert!(matches!(output.value, OutputValue::Change(_)), "{output:?}");
@@ -105,12 +106,8 @@ fn an_unload_into_more_than_32_coins_is_split() {
 	let largest = params.largest_exponent();
 	let entries: Vec<Asset> = (0..40).map(|_| wallet.add_entry(largest.get(), 0)).collect();
 	let value = 40 * largest.value();
-	let selection = Selection {
-		purse: PurseId::MAIN,
-		inputs: entries.clone(),
-		splits: Vec::new(),
-		outputs: denominations(value - 1, &params),
-	};
+	let outputs = denominations(value - 1, &params);
+	let selection = Selection::of_whole_assets(PurseId::MAIN, entries.clone(), outputs);
 	let input = PlanInput::Spend { selection, to: Destination::Export };
 
 	let plan = plan(&input, &wallet.view(), &params);
@@ -129,7 +126,8 @@ fn an_unload_into_more_than_32_coins_is_split() {
 #[test]
 fn a_top_up_is_cut_at_the_per_load_cap() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let input = PlanInput::TopUp { from: [3; 32], amount: (1 << 12) - 1, into: PurseId::MAIN };
+	let input =
+		PlanInput::TopUp { from: AccountId32([3; 32]), amount: (1 << 12) - 1, into: PurseId::MAIN };
 	let plan = plan(&input, &wallet.view(), &chain_params());
 	let sizes: Vec<usize> = plan.transactions.iter().map(|planned| planned.outputs.len()).collect();
 	assert_eq!(sizes, [10, 2], "twelve entries, ten per load");

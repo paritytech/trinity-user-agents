@@ -26,7 +26,7 @@ pub use assets::{
 	total_value,
 };
 pub use chain_reads::{
-	AssetRead, BlockReads, CoinOnChain, CoinRead, EntryOnChain, EntryRead, ReadFailed, RingRevision,
+	AssetRead, BlockReads, CoinOnChain, CoinRead, EntryOnChain, EntryRead, ReadFailed,
 };
 pub use disclosure_marks::{
 	Disclosure, MarkError, commit_marks, delete_uncommitted_marks, mark_disclosed, read_disclosure,
