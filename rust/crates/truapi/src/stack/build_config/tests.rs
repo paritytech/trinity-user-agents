@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::test_support::test_stack_link;
+use crate::test_support::{test_stack_link, test_stack_pointer};
 
 fn config() -> Value {
 	json!({
@@ -238,7 +238,8 @@ fn imported_pointer_reads_a_link_to_the_builds_own_stack_as_none() {
 	)
 	.expect("test pointer is valid")
 	.to_link(trinity_stack::DEFAULT_LINK_BASE);
-	let other = test_stack_link(Some(&[0x22; 32]));
+	let other_key = [0x22; 32];
+	let other = test_stack_link(Some(&other_key));
 	let unsigned_elsewhere = Pointer::new("https://mirror.test.invalid/stack.json", None)
 		.expect("test pointer is valid")
 		.to_link(trinity_stack::DEFAULT_LINK_BASE);
@@ -274,7 +275,7 @@ fn imported_pointer_reads_a_link_to_the_builds_own_stack_as_none() {
 					.stack_id()
 			)),
 			Err(StackError::ImportsNotAccepted),
-			Ok(Some(Pointer::from_link(&other).expect("test link is a stack link").stack_id())),
+			Ok(Some(test_stack_pointer(Some(&other_key)).stack_id())),
 			Err(StackError::Pointer(trinity_stack::Error::InvalidLink(
 				"relative URL without a base".to_owned()
 			))),

@@ -846,9 +846,7 @@ fn a_stack_without_its_relay_names_none() {
 #[test]
 fn an_imported_stack_never_runs_on_reserved_values() {
 	let tld_refused = |descriptor: serde_json::Value, build: &ReservedValuesPolicy| {
-		let (link, bytes) = sign_test_descriptor(&descriptor);
-		let pointer = Pointer::from_link(&link).expect("test link is a stack link");
-		Stack::bundled(&pointer, &bytes, &build.for_imports()).err()
+		bundled(&descriptor, &build.for_imports()).err()
 	};
 
 	assert_eq!(

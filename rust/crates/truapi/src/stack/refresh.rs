@@ -350,8 +350,7 @@ impl StackRefresh {
 	/// It stays the same for the life of the runtime: a newer copy that
 	/// changes it applies at the next start.
 	pub fn stack(&self) -> Stack {
-		let stack = self.shared.source().stack().clone();
-		Stack { checks: Some(StackChecks { shared: self.shared.clone() }), ..stack }
+		Stack { checks: Some(StackChecks { shared: self.shared.clone() }), ..self.stack_alone() }
 	}
 
 	/// The stack the core runs, without the checks of its chains.

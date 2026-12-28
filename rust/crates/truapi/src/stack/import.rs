@@ -110,7 +110,9 @@ pub enum StackImportError {
 	},
 	/// The core or the app cannot run the stack. Its descriptor breaks a rule,
 	/// does not verify under the link's key, names a reserved value or, on
-	/// native, lacks a service the host's own features need.
+	/// native, lacks a service the host's own features need. If a stored copy
+	/// lacks that service and the server could not be reached, trying again
+	/// later may work.
 	#[display("{reason}")]
 	Refused {
 		/// The rule the stack breaks.
@@ -193,9 +195,9 @@ impl BuildConfig {
 	/// host's own features need, the import fetches the descriptor through
 	/// `fetcher` and stores it.
 	///
-	/// The first stored copy pins the stack. If that copy names a reserved
-	/// value, or `records` cannot be read and may hold a pin, the import fails
-	/// without a fetch.
+	/// The first stored copy pins the stack for as long as the core can run it.
+	/// If that copy names a reserved value, or `records` cannot be read and may
+	/// hold a pin, the import fails without a fetch.
 	///
 	/// A refused import stores no record. [`StackImportError`] lists the
 	/// reasons, and "Imported stacks" in `RUNTIME.md` has the full rules.

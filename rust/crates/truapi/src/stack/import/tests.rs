@@ -8,10 +8,10 @@ use super::*;
 use crate::{
 	stack::{AppIds, POLKADOT_PEOPLE_GENESIS, StackFetchAnswer, StackFetchRequest},
 	test_support::{
-		IMPORTED_STACK_SECRET, MemoryStackRecords, published_test_descriptor,
-		reserved_test_descriptor, sign_test_descriptor, sign_test_descriptor_with,
-		stored_test_record_with, test_build_config, test_chain, test_descriptor,
-		test_stack_pointer, with_host_services,
+		IMPORTED_STACK_SECRET, MemoryStackRecords, TEST_STACK_PEOPLE, edited_build_config,
+		published_test_descriptor, published_test_descriptor_at, reserved_test_descriptor,
+		sign_test_descriptor, sign_test_descriptor_with, stored_test_record_with,
+		test_build_config, test_chain, test_descriptor, test_stack_pointer, with_host_services,
 	},
 	time::ManualTimer,
 };
@@ -204,11 +204,15 @@ impl StackFetcher for Down {
 	}
 }
 
-/// The pointer of the stack a person imports, and its server serving
-/// `descriptor` signed by its publisher.
-fn imported_stack(descriptor: &serde_json::Value) -> (Pointer, Serving) {
+/// The pointer of the stack a person imports.
+fn imported_pointer() -> Pointer {
+	test_stack_pointer(Some(&IMPORTED_STACK_SECRET))
+}
+
+/// The imported stack's server, serving `descriptor` signed by its publisher.
+fn serving(descriptor: &serde_json::Value) -> Serving {
 	let (_, body) = sign_test_descriptor_with(descriptor, &IMPORTED_STACK_SECRET);
-	(test_stack_pointer(Some(&IMPORTED_STACK_SECRET)), Serving { body })
+	Serving { body }
 }
 
 /// The descriptor of a stack an app can launch on, whose People chain has the
@@ -217,16 +221,24 @@ fn launchable(people: [u8; 32]) -> serde_json::Value {
 	with_host_services(published_test_descriptor(1, "first", people))
 }
 
+/// `descriptor` past its `expiresAt`.
+fn expired(mut descriptor: serde_json::Value) -> serde_json::Value {
+	descriptor["expiresAt"] = 1.into();
+	descriptor
+}
+
+/// The reserved values of a build that allows its own stack none.
+fn testnet_build() -> serde_json::Value {
+	serde_json::json!({ "allowed": false })
+}
+
 /// A build of the signed test stack under `reserved_values` that accepts
 /// imports, and its bundled copy.
 fn build(reserved_values: serde_json::Value) -> (BuildConfig, Vec<u8>) {
-	let (link, bundled) = sign_test_descriptor(&published_test_descriptor(1, "first", [0xa1; 32]));
+	let (link, bundled) = sign_test_descriptor(&published_test_descriptor_at(1));
 	let config = test_build_config(&link, reserved_values, &AppIds::default());
-	let mut config: serde_json::Value =
-		serde_json::from_slice(&config).expect("the test config is JSON");
-	config["imports"] = true.into();
-	let config = BuildConfig::parse(config.to_string().as_bytes()).expect("the test config reads");
-	(config, bundled)
+	let config = edited_build_config(&config, |config| config["imports"] = true.into());
+	(BuildConfig::parse(&config).expect("the test config reads"), bundled)
 }
 
 /// Imports the stack serving `descriptor` into `records` in a build under
@@ -236,7 +248,7 @@ fn import_into(
 	descriptor: &serde_json::Value,
 	records: &Arc<MemoryStackRecords>,
 ) -> Result<StackImportPrompt, StackImportError> {
-	import_through(&imported_stack(descriptor).1, reserved_values, records)
+	import_through(&serving(descriptor), reserved_values, records)
 }
 
 /// Imports the stack `server` serves into `records` in a build under
@@ -248,9 +260,9 @@ fn import_through(
 	records: &Arc<MemoryStackRecords>,
 ) -> Result<StackImportPrompt, StackImportError> {
 	let (config, bundled) = build(reserved_values);
-	let pointer = test_stack_pointer(Some(&IMPORTED_STACK_SECRET));
 	let timer = ManualTimer::default();
-	let mut import = Box::pin(config.import_on(&bundled, pointer, records, server, &timer));
+	let mut import =
+		Box::pin(config.import_on(&bundled, imported_pointer(), records, server, &timer));
 	if let Some(imported) = import.as_mut().now_or_never() {
 		return imported;
 	}
@@ -264,11 +276,11 @@ fn import_through(
 /// the import fails there too, and stores no other copy.
 #[test]
 fn a_host_import_fails_with_no_prompt_when_its_store_does() {
-	let descriptor = launchable([0xa1; 32]);
+	let descriptor = launchable(TEST_STACK_PEOPLE);
 	let import = |break_store: fn(&MemoryStackRecords)| {
 		let records = Arc::<MemoryStackRecords>::default();
 		break_store(&records);
-		let imported = import_into(serde_json::json!({ "allowed": false }), &descriptor, &records);
+		let imported = import_into(testnet_build(), &descriptor, &records);
 		(imported.map(|prompt| prompt.name), holds_a_record(&records))
 	};
 	let not_stored = |reason: &str| StackImportError::NotStored { reason: reason.to_owned() };
@@ -301,16 +313,14 @@ fn open_stored(
 	descriptor: &serde_json::Value,
 ) -> Result<bool, StackError> {
 	let (config, _) = build(reserved_values);
-	let (pointer, _) = imported_stack(descriptor);
-	let opened = config.open_imported(pointer, Box::new(holding(descriptor)));
+	let opened = config.open_imported(imported_pointer(), Box::new(holding(descriptor)));
 	futures::executor::block_on(opened).map(|refresh| refresh.status().expired)
 }
 
 /// A store that holds a copy of `descriptor`, signed as an imported stack's.
 fn holding(descriptor: &serde_json::Value) -> Arc<MemoryStackRecords> {
 	let record = stored_test_record_with(descriptor, 0, &IMPORTED_STACK_SECRET);
-	let pointer = test_stack_pointer(Some(&IMPORTED_STACK_SECRET));
-	MemoryStackRecords::holding(pointer.stack_id(), record)
+	MemoryStackRecords::holding(imported_pointer().stack_id(), record)
 }
 
 fn holds_a_record(records: &MemoryStackRecords) -> bool {
@@ -322,9 +332,7 @@ fn holds_a_record(records: &MemoryStackRecords) -> bool {
 /// which the person can still open to finish or switch.
 #[test]
 fn an_expired_stack_is_not_offered_but_one_already_imported_still_opens() {
-	let testnet_build = || serde_json::json!({ "allowed": false });
-	let mut expired = launchable([0xa1; 32]);
-	expired["expiresAt"] = 1.into();
+	let expired = expired(launchable(TEST_STACK_PEOPLE));
 	let records = Arc::<MemoryStackRecords>::default();
 
 	assert_eq!(
@@ -347,16 +355,14 @@ fn an_expired_stack_is_not_offered_but_one_already_imported_still_opens() {
 /// on the newer copy either, the error is about that copy.
 #[test]
 fn a_stored_copy_that_would_be_refused_is_renewed_from_its_publisher() {
-	let testnet_build = || serde_json::json!({ "allowed": false });
 	let copy = |name: &str, sequence: u32, generation: &str| {
 		let mut descriptor =
-			with_host_services(published_test_descriptor(sequence, generation, [0xa1; 32]));
+			with_host_services(published_test_descriptor(sequence, generation, TEST_STACK_PEOPLE));
 		descriptor["name"] = name.into();
 		descriptor
 	};
 	let stored = copy("Stored", 1, "first");
-	let mut expired = stored.clone();
-	expired["expiresAt"] = 1.into();
+	let expired = expired(stored.clone());
 	let mut without_services = stored.clone();
 	without_services["services"] = serde_json::json!([]);
 	let renewed = copy("Renewed", 2, "first");
@@ -405,25 +411,22 @@ fn a_stored_copy_that_would_be_refused_is_renewed_from_its_publisher() {
 /// renewed copy.
 #[test]
 fn a_stored_copy_is_renewed_from_a_server_that_refuses_a_conditional_fetch() {
-	let mut expired = launchable([0xa1; 32]);
-	expired["expiresAt"] = 1.into();
-	let mut renewed = launchable([0xa1; 32]);
+	let expired = expired(launchable(TEST_STACK_PEOPLE));
+	let mut renewed = launchable(TEST_STACK_PEOPLE);
 	renewed["sequence"] = 2.into();
 	renewed["name"] = "Renewed".into();
-	let server = RefusingIfNoneMatch(imported_stack(&renewed).1);
-	let testnet_build = serde_json::json!({ "allowed": false });
+	let server = RefusingIfNoneMatch(serving(&renewed));
 
 	assert_eq!(
-		import_through(&server, testnet_build, &holding(&expired)).map(|prompt| prompt.name),
+		import_through(&server, testnet_build(), &holding(&expired)).map(|prompt| prompt.name),
 		Ok("Renewed".to_owned())
 	);
 }
 
 /// The descriptor's `name` in the copy a later start opens from `records`.
 fn name_at_the_next_start(records: Arc<MemoryStackRecords>) -> String {
-	let (config, _) = build(serde_json::json!({ "allowed": false }));
-	let pointer = test_stack_pointer(Some(&IMPORTED_STACK_SECRET));
-	let opened = config.open_imported(pointer, Box::new(records));
+	let (config, _) = build(testnet_build());
+	let opened = config.open_imported(imported_pointer(), Box::new(records));
 	futures::executor::block_on(opened)
 		.expect("the stored copy opens")
 		.descriptor()
@@ -436,9 +439,7 @@ fn name_at_the_next_start(records: Arc<MemoryStackRecords>) -> String {
 /// start opens.
 #[test]
 fn an_import_with_its_server_down_reports_what_the_stored_copy_says() {
-	let testnet_build = || serde_json::json!({ "allowed": false });
-	let mut expired = launchable([0xa1; 32]);
-	expired["expiresAt"] = 1.into();
+	let expired = expired(launchable(TEST_STACK_PEOPLE));
 	let nothing_stored = Arc::<MemoryStackRecords>::default();
 	let expired_stored = holding(&expired);
 
@@ -479,7 +480,7 @@ fn a_build_allowed_reserved_values_runs_no_imported_stack_that_names_one() {
 		(
 			import(&on_dot),
 			import(&launchable(POLKADOT_PEOPLE_GENESIS)),
-			import(&launchable([0xa1; 32])),
+			import(&launchable(TEST_STACK_PEOPLE)),
 			open_stored(release_build(), &on_dot),
 		),
 		(
@@ -498,7 +499,7 @@ fn a_build_that_reserves_a_tld_no_stack_can_have_opens_no_imported_stack() {
 	let build = serde_json::json!({ "allowed": false, "extraTlds": ["li"] });
 
 	assert_eq!(
-		open_stored(build, &launchable([0xa1; 32])),
+		open_stored(build, &launchable(TEST_STACK_PEOPLE)),
 		Err(StackError::UnsupportedReservedTld { tld: "li".to_owned() })
 	);
 }

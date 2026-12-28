@@ -789,6 +789,13 @@ pub fn test_build_config(
 	serde_json::to_vec(&config).expect("a JSON value serialises")
 }
 
+/// `config`, a [`test_build_config`], after `edit`.
+pub fn edited_build_config(config: &[u8], edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+	let mut config = serde_json::from_slice(config).expect("the test config is JSON");
+	edit(&mut config);
+	serde_json::to_vec(&config).expect("a JSON value serialises")
+}
+
 /// The link to the test stack's URL, keyed with the public key of `secret`
 /// when one is given.
 pub fn test_stack_link(secret: Option<&[u8; 32]>) -> String {
