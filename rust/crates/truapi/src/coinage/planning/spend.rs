@@ -73,8 +73,11 @@ impl Route {
 
 /// The plan that delivers the outputs of `selection` to `to`.
 ///
-/// The coins deliver what they can, and the entries are unloaded for the rest. An
-/// export hands out the coins that need no split, and every other spend moves them.
+/// The coins deliver what they can, and the entries are unloaded for the rest. For
+/// example, a payment of 27 cents takes a coin of 8 cents and an entry of 32 cents. The
+/// coin delivers 8 cents, and the unload of the entry delivers the other 19 and gives 13
+/// cents of change. An export hands out the coins that need no split, and every other
+/// spend moves them.
 pub fn plan_spend(
 	selection: &Selection,
 	to: Destination,

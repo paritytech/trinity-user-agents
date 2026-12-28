@@ -72,9 +72,11 @@ impl StartError {
 		matches!(self, Self::NoUnloadToken)
 	}
 
-	/// Whether more value could make the start succeed. The recycling that the policy
-	/// asks for stops while few tokens are free, and the coins that were due for it can
-	/// be spent then. So fewer tokens can mean more value.
+	/// Whether more value could make the start succeed.
+	///
+	/// Fewer free tokens can mean more value. For example, the only coin of the user is
+	/// due for recycling, so a payment may not take it. The recycling stops while few
+	/// tokens are free, and then the payment may take the coin.
 	pub fn is_for_too_little_value(&self) -> bool {
 		matches!(self, Self::InsufficientFunds { .. } | Self::NeedsConfirmation)
 	}

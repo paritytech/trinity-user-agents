@@ -40,16 +40,32 @@ pub async fn register_step(
 	let known_quota = quota_tracker.known_quota(step.now, params);
 	let outcome = register_with_quota(context, step.clone(), known_quota.clone()).await;
 	let Err(refusal) = &outcome else { return outcome };
-	let new_quota = match known_quota {
+	match read_quota_if_it_could_help(context, step.now, known_quota, refusal).await {
+		Some(new_quota) => register_with_quota(context, step, Some(new_quota)).await,
+		None => outcome,
+	}
+}
+
+/// Reads the quota after `refusal`, when another quota than `known_quota` could turn the
+/// refusal into a success. None when it could not, or when the read failed.
+async fn read_quota_if_it_could_help(
+	context: &StartContext<'_>,
+	now: u64,
+	known_quota: Option<UnloadQuota>,
+	refusal: &StartError,
+) -> Option<UnloadQuota> {
+	let StartContext { quota_tracker, params, .. } = context;
+	match known_quota {
+		// The known number of free tokens was too small. It may be out of date.
 		Some(outdated) if refusal.is_for_too_few_tokens() => {
 			Some(quota_tracker.read_again(&outdated).await)
 		},
-		None if refusal.is_for_too_little_value() => {
-			quota_tracker.current_quota(step.now, params).await
-		},
-		Some(_) | None => return outcome,
-	};
-	register_with_quota(context, step, new_quota).await
+		// The value was too small. How much the user can spend depends on the number of
+		// free tokens, which nobody knows yet.
+		None if refusal.is_for_too_little_value() => quota_tracker.current_quota(now, params).await,
+		// The tokens have nothing to do with the refusal.
+		Some(_) | None => None,
+	}
 }
 
 /// Registers the transactions of `step`, whose unloads the free tokens of `quota` have
