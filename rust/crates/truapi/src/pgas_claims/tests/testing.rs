@@ -33,7 +33,7 @@ pub fn transient() -> ClaimBuildError {
 	ClaimBuildError::Transient(anyhow::anyhow!("the ring revision has not arrived"))
 }
 
-/// The timeout of an NFT transfer's claim that is registered now.
+/// The retry limit of an NFT transfer's claim that is registered now.
 pub fn in_ten_minutes() -> PgasClaimRetryLimit {
 	PgasClaimRetryLimit::Until(current_unix_secs() + 600)
 }

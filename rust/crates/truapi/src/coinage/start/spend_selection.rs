@@ -29,8 +29,9 @@ pub fn select_for_spend(
 ) -> Result<SpendSelection, SelectError> {
 	let without_held_back = request_without_held_back(spend);
 	let available = match select(facts, without_held_back) {
+		Ok(selection) => return Ok(SpendSelection::Selected(selection)),
 		Err(SelectError::InsufficientFunds { available }) => available,
-		selected => return selected.map(SpendSelection::Selected),
+		Err(error @ (SelectError::ZeroAmount | SelectError::NoUnloadToken)) => return Err(error),
 	};
 	let setting = held_back_setting(spend.kind, facts.view.policy());
 	if setting == HeldBackSpend::Never {

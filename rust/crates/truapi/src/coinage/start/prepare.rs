@@ -35,7 +35,8 @@ pub struct PreparedStart {
 	exported: Vec<AssetRecord>,
 }
 
-/// A planned transaction with the fresh assets that it creates.
+/// A [`PlannedTransaction`] whose outputs are fresh assets now and no longer only values.
+/// Once it has an identity, its inputs and outputs are stored as [`RecordAssets`].
 struct AllocatedTransaction {
 	call: Call,
 	inputs: Vec<Asset>,

@@ -15,7 +15,7 @@ use crate::{
 	installation::InstallationId,
 	runtime::{
 		AuthorityError,
-		statement_allowance::{self, pgas::read_pgas_balance, rpc::RpcClient},
+		statement_allowance::{self, extension::Metadata, pgas::read_pgas_balance, rpc::RpcClient},
 	},
 };
 
@@ -102,17 +102,11 @@ impl ContractRegistryCallBuilder {
 		let balance = read_pgas_balance(&rpc, &metadata, &signer.account_id().0).await?;
 		// An account without PGAS can pay for nothing, so the simulation is not needed.
 		let Some(balance) = balance.filter(|balance| *balance > 0) else { return Ok(false) };
-		let uncovered_deposit = metadata.error_indices("Revive", "StorageDepositNotEnoughFunds")?;
-		let prepared = match self.simulate_write(&signer, contract, installation).await {
-			Ok(prepared) => prepared,
-			// The simulation reserves the storage deposit from the payer. Any other error
-			// says nothing about the balance.
-			Err(SimulationError::Contract(error)) if error.is_module_error(uncovered_deposit) => {
-				return Ok(false);
-			},
-			Err(error) => return Err(error.into()),
-		};
-		Ok(balance >= prepared.required_balance().await?)
+		match self.simulate_write(&signer, contract, installation).await {
+			Ok(prepared) => Ok(balance >= prepared.required_balance().await?),
+			Err(error) if is_deposit_uncovered(&error, &metadata)? => Ok(false),
+			Err(error) => Err(error.into()),
+		}
 	}
 
 	/// The simulated call that writes `installation`, with its limits raised by
@@ -140,6 +134,14 @@ enum SimulationError {
 	/// The simulation of the call failed.
 	#[error(transparent)]
 	Contract(#[from] EvmContractError),
+}
+
+/// Whether the simulation failed because the payer cannot cover the storage deposit, which
+/// the simulation reserves. Any other error says nothing about the balance.
+fn is_deposit_uncovered(error: &SimulationError, metadata: &Metadata) -> anyhow::Result<bool> {
+	let SimulationError::Contract(error) = error else { return Ok(false) };
+	let uncovered_deposit = metadata.error_indices("Revive", "StorageDepositNotEnoughFunds")?;
+	Ok(error.is_module_error(uncovered_deposit))
 }
 
 #[async_trait::async_trait]

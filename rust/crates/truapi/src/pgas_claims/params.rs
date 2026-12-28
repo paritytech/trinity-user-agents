@@ -29,8 +29,8 @@ impl From<u64> for PgasClaimRetryLimit {
 }
 
 impl From<PgasClaimRetryLimit> for u64 {
-	fn from(timeout: PgasClaimRetryLimit) -> Self {
-		match timeout {
+	fn from(limit: PgasClaimRetryLimit) -> Self {
+		match limit {
 			PgasClaimRetryLimit::Until(deadline) => deadline,
 			PgasClaimRetryLimit::Indefinite => NO_DEADLINE,
 		}
