@@ -1,9 +1,12 @@
-//! A spend's transactions: its splits, moves of the coins already in shape, and
-//! its unloads (invariants 1 to 4).
+//! The transactions of a spend: its splits, the moves of the coins that need no
+//! split, and its unloads.
 
 use std::collections::BTreeMap;
 
-use super::{Destination, Output, Plan, PlannedTransaction, unloads::plan_unloads};
+use super::{
+	Destination, OutputValue, Plan, PlannedOutput, PlannedTransaction, find_records,
+	unloads::plan_unloads,
+};
 use crate::coinage::{
 	Asset, ChainParams, Exponent, PurseId, Snapshot,
 	ledger::{AssetKind, AssetRecord, total_value},
@@ -23,26 +26,29 @@ pub struct Route {
 
 impl Route {
 	/// The purse that the delivered coins and entries belong to.
-	fn target(&self) -> PurseId {
+	fn receiving_purse(&self) -> PurseId {
 		match self.to {
 			Destination::Purse(purse) | Destination::Export(purse) => purse,
 			Destination::External(_) => self.source,
 		}
 	}
 
-	/// The output for a coin of `exponent` that goes to the destination.
-	pub fn delivered_coin(&self, exponent: Exponent) -> Output {
-		Output { kind: AssetKind::Coin, purse: self.target(), exponent, delivered: true }
+	/// A coin of `exponent` that goes to the destination.
+	pub fn delivered_coin(&self, exponent: Exponent) -> PlannedOutput {
+		let value = OutputValue::Delivered(exponent);
+		PlannedOutput { kind: AssetKind::Coin, purse: self.receiving_purse(), value }
 	}
 
-	/// The output for a coin of `exponent` that the paying purse gets back.
-	pub fn change_coin(&self, exponent: Exponent) -> Output {
-		Output { kind: AssetKind::Coin, purse: self.source, exponent, delivered: false }
+	/// Change of `exponent` that the paying purse gets back as a coin.
+	pub fn change_coin(&self, exponent: Exponent) -> PlannedOutput {
+		let value = OutputValue::Change(exponent);
+		PlannedOutput { kind: AssetKind::Coin, purse: self.source, value }
 	}
 
-	/// The output for change of `exponent` that goes back into the recycler.
-	pub fn reloaded_entry(&self, exponent: Exponent) -> Output {
-		Output { kind: AssetKind::Entry, purse: self.source, exponent, delivered: false }
+	/// Change of `exponent` that the paying purse gets back as an entry.
+	pub fn change_entry(&self, exponent: Exponent) -> PlannedOutput {
+		let value = OutputValue::Change(exponent);
+		PlannedOutput { kind: AssetKind::Entry, purse: self.source, value }
 	}
 
 	/// What an unload turns the delivered value into.
@@ -59,8 +65,10 @@ impl Route {
 	}
 }
 
-/// The transactions that deliver the outputs of `selection` to `to`, and for an
-/// export the coins handed out as they are.
+/// The plan that delivers the outputs of `selection` to `to`.
+///
+/// The coins deliver what they can, and the entries are unloaded for the rest. An
+/// export hands out the coins that need no split, and every other spend moves them.
 pub fn plan_spend(
 	selection: &Selection,
 	to: Destination,
@@ -68,40 +76,32 @@ pub fn plan_spend(
 	params: &ChainParams,
 ) -> Plan {
 	let route = Route { source: selection.purse, to };
-	let coins = whole_coins(selection, view);
-	let mut transactions = plan_selected_splits(selection, &coins, &route);
-	let delivered_by_coins = delivered_value(&transactions) + total_value(&coins);
-	let requested: u64 = selection.outputs.iter().map(|exponent| exponent.value()).sum();
-	let owed_by_entries = requested.saturating_sub(delivered_by_coins);
+	let whole_coins = find_whole_coins(selection, view);
+	let splits = plan_selected_splits(selection, &whole_coins, &route);
 
-	let is_export = matches!(to, Destination::Export(_));
-	let (handed_out, moved) = if is_export { (coins, Vec::new()) } else { (Vec::new(), coins) };
-	transactions.extend(move_coins(&moved, &route, view));
-	let entries = find_records(&selection.inputs, view, Asset::is_entry);
-	transactions.extend(plan_unloads(&entries, owed_by_entries, &route, view, params));
-	Plan { transactions, handed_out: handed_out.iter().map(|coin| coin.asset).collect() }
+	let requested: u64 = selection.outputs.iter().map(|exponent| exponent.value()).sum();
+	let delivered_by_coins = delivered_value(&splits) + total_value(&whole_coins);
+	let owed_by_entries = requested.saturating_sub(delivered_by_coins);
+	let mut entries = find_records(&selection.inputs, view);
+	entries.retain(|record| record.asset.is_entry());
+	let unloads = plan_unloads(&entries, owed_by_entries, &route, view, params);
+
+	let (handed_out, moves) = match to {
+		Destination::Export(_) => (whole_coins.iter().map(|coin| coin.asset).collect(), Vec::new()),
+		Destination::Purse(_) | Destination::External(_) => {
+			(Vec::new(), move_coins(&whole_coins, &route, view))
+		},
+	};
+	let transactions = splits.into_iter().chain(moves).chain(unloads).collect();
+	Plan { transactions, handed_out }
 }
 
 /// The coins of `selection` that no split consumes.
-fn whole_coins(selection: &Selection, view: &Snapshot) -> Vec<AssetRecord> {
+fn find_whole_coins(selection: &Selection, view: &Snapshot) -> Vec<AssetRecord> {
 	let is_split = |coin: &Asset| selection.splits.iter().any(|split| split.coin == *coin);
-	find_records(&selection.inputs, view, |asset| {
-		matches!(asset, Asset::Coin { .. }) && !is_split(asset)
-	})
-}
-
-/// The records of the `assets` that `filter` accepts.
-fn find_records(
-	assets: &[Asset],
-	view: &Snapshot,
-	filter: impl Fn(&Asset) -> bool,
-) -> Vec<AssetRecord> {
-	assets
-		.iter()
-		.filter(|asset| filter(asset))
-		.filter_map(|asset| view.asset(asset))
-		.copied()
-		.collect()
+	let mut coins = find_records(&selection.inputs, view);
+	coins.retain(|record| !record.asset.is_entry() && !is_split(&record.asset));
+	coins
 }
 
 /// What `transactions` deliver, in cents.
@@ -109,21 +109,21 @@ fn delivered_value(transactions: &[PlannedTransaction]) -> u64 {
 	transactions
 		.iter()
 		.flat_map(|planned| &planned.outputs)
-		.filter(|output| output.delivered)
-		.map(|output| output.exponent.value())
+		.filter_map(|output| output.value.delivered_exponent())
+		.map(|exponent| exponent.value())
 		.sum()
 }
 
 /// One transaction per split of `selection`. A coin it creates is delivered
-/// when the requested outputs still need its exponent after the `whole` coins,
+/// when the requested outputs still need its exponent after the `whole_coins`,
 /// and is change otherwise.
 fn plan_selected_splits(
 	selection: &Selection,
-	whole: &[AssetRecord],
+	whole_coins: &[AssetRecord],
 	route: &Route,
 ) -> Vec<PlannedTransaction> {
-	let mut wanted = Wanted::new(&selection.outputs);
-	for coin in whole {
+	let mut wanted = WantedOutputs::new(&selection.outputs);
+	for coin in whole_coins {
 		wanted.take(coin.exponent);
 	}
 	let mut planned = Vec::with_capacity(selection.splits.len());
@@ -132,16 +132,16 @@ fn plan_selected_splits(
 			let is_wanted = wanted.take(*exponent);
 			if is_wanted { route.delivered_coin(*exponent) } else { route.change_coin(*exponent) }
 		});
-		let outputs: Vec<Output> = outputs.collect();
+		let outputs: Vec<PlannedOutput> = outputs.collect();
 		planned.push(PlannedTransaction { call: Call::Split, inputs: vec![split.coin], outputs });
 	}
 	planned
 }
 
 /// The requested outputs that no coin was found for yet, counted by exponent.
-struct Wanted(BTreeMap<Exponent, usize>);
+struct WantedOutputs(BTreeMap<Exponent, usize>);
 
-impl Wanted {
+impl WantedOutputs {
 	fn new(outputs: &[Exponent]) -> Self {
 		let mut counts: BTreeMap<Exponent, usize> = BTreeMap::new();
 		for exponent in outputs {
@@ -162,15 +162,11 @@ impl Wanted {
 	}
 }
 
-/// One transaction per coin that is spent as it is: a transfer, or a recycling
-/// when the value moves to another purse and the policy moves it through the
-/// recycler (A4).
+/// One transaction per coin that is spent as it is. It is a transfer, or a recycling
+/// when the value moves to another purse and the policy moves it through the recycler.
 fn move_coins(coins: &[AssetRecord], route: &Route, view: &Snapshot) -> Vec<PlannedTransaction> {
 	let through_recycler = route.leaves_purse() && view.policy().values().move_through_recycler;
-	let build =
+	let plan_move =
 		if through_recycler { PlannedTransaction::recycle } else { PlannedTransaction::transfer };
-	coins
-		.iter()
-		.map(|coin| build(coin.asset, coin.exponent, route.target()))
-		.collect()
+	coins.iter().map(|coin| plan_move(coin, route.receiving_purse())).collect()
 }

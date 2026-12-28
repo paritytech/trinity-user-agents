@@ -1,9 +1,9 @@
-//! A4 · Privacy policy: how much availability the user gives up for privacy,
+//! The privacy policy: how much availability the user gives up for privacy,
 //! carried as data.
 //!
 //! Components read only the values, never a preset's name, and each applies
-//! its own logic to them (invariant 1). The age cutoff bounds the policy
-//! through [`PrivacyPolicy::recycle_age`]; the token reserve bounds it in D1.
+//! its own logic to them. The age cutoff bounds the policy through
+//! [`PrivacyPolicy::recycle_age`]. The reserve of unload tokens is no part of it.
 
 use core::time::Duration;
 

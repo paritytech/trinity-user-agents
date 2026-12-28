@@ -1,24 +1,26 @@
-//! C1 · Registration: the rows that tie each of the durability layer's
-//! records to this layer's assets: the inputs its transaction consumes, the
-//! outputs it creates, and its operation.
+//! Registration: the rows that tie each of the durability layer's records to
+//! this layer's assets: the inputs its transaction consumes, the outputs it
+//! creates, and its operation.
 //!
 //! These rows are the only place an asset's use is recorded. They are written
 //! in the registration callback of the durability layer's registration, so
-//! the rows and the record commit together or not at all (invariant 1), and
-//! they are never deleted.
+//! the rows and the record commit together or not at all, and they are never
+//! deleted.
 
 mod asset_checks;
+mod record_queries;
 mod registrations;
 
+pub use record_queries::is_held;
 pub use registrations::{RecordFacts, Registrations, load};
 
 use parity_scale_codec::{Decode, Encode};
-use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
+use rusqlite::{Transaction, named_params};
 
-use self::asset_checks::find_refusal;
-use super::{Asset, operation::OpKey, queries::decode};
+use self::asset_checks::check_assets;
+use super::{Asset, operation::OpKey};
 use crate::{
-	durable::{self, DomainId, DurableTxId, DurableTxState, DurableTxStatus},
+	durable::{DomainId, DurableTxId},
 	store::DbError,
 };
 
@@ -42,31 +44,32 @@ pub struct RecordAssets {
 	pub outputs: Vec<Asset>,
 }
 
-/// Which inputs with a disclosure mark a registration may take
-/// (invariant 4).
+/// Which inputs with a disclosure mark a registration may take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Admission {
 	/// None.
 	Ordinary,
-	/// A coin this layer exported, claimed like any payee would.
-	Import,
-	/// A marked coin still in its account, moved to a fresh account.
+	/// A marked coin that is still in its account and moves to a fresh account.
+	/// It is the only case that may take a coin whose secret was handed out.
 	Reclaim,
 }
 
 /// Why a registration was refused. Nothing was written.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
+#[must_use]
+#[derive(Debug, thiserror::Error)]
 pub enum RegisterError {
-	/// The asset is an input of a transaction that has not failed
-	/// (invariant 2).
-	#[display("the asset is already an input of another transaction")]
-	InputTaken(#[error(not(source))] Asset),
-	/// The output is already recorded, or is a peer's coin (invariant 3).
-	#[display("the output is not fresh")]
-	OutputNotFresh(#[error(not(source))] Asset),
-	/// The input's secret may have been disclosed (invariant 4).
-	#[display("the input's secret may have been disclosed")]
-	Disclosed(#[error(not(source))] Asset),
+	/// The asset is an input of a transaction that has not failed.
+	#[error("the asset is already an input of another transaction")]
+	InputTaken(Asset),
+	/// The output is already recorded, or is a peer's coin.
+	#[error("the output is not fresh")]
+	OutputNotFresh(Asset),
+	/// The input's secret may have been disclosed.
+	#[error("the input's secret may have been disclosed")]
+	Disclosed(Asset),
+	/// The store failed.
+	#[error(transparent)]
+	Db(#[from] DbError),
 }
 
 /// Checks every row of `records` and writes them all, or returns the first
@@ -81,15 +84,13 @@ pub fn register(
 	operation: &OpKey,
 	admission: Admission,
 	records: &[(DurableTxId, RecordAssets)],
-) -> Result<Result<(), RegisterError>, DbError> {
-	if let Some(refusal) = find_refusal(tx, admission, records)? {
-		return Ok(Err(refusal));
-	}
+) -> Result<(), RegisterError> {
+	check_assets(tx, admission, records)?;
 	for (record, assets) in records {
 		insert_record(tx, *record, domain, operation)?;
 		insert_assets(tx, *record, assets)?;
 	}
-	Ok(Ok(()))
+	Ok(())
 }
 
 fn insert_record(
@@ -136,74 +137,6 @@ fn insert_assets(
 		)?;
 	}
 	Ok(())
-}
-
-/// Whether `asset` is an input of a transaction that has not failed: the
-/// layer's one form of mutual exclusion (invariant 2).
-pub fn is_held(conn: &Connection, asset: &Asset) -> Result<bool, DbError> {
-	let consumers = consumer_records(conn, asset)?;
-	any_not_failed(conn, &consumers)
-}
-
-/// The one record that creates `asset` (invariant 3).
-pub fn creator(conn: &Connection, asset: &Asset) -> Result<Option<DurableTxId>, DbError> {
-	let record: Option<i64> = conn
-		.query_row(
-			r#"
-				SELECT record
-				FROM coinage_output
-				WHERE asset = :asset
-			"#,
-			named_params! { ":asset": asset.encode() },
-			|row| row.get(0),
-		)
-		.optional()?;
-	Ok(record.map(DurableTxId))
-}
-
-/// Every record that has `asset` as an input.
-fn consumer_records(conn: &Connection, asset: &Asset) -> Result<Vec<DurableTxId>, DbError> {
-	let query = r#"
-		SELECT record
-		FROM coinage_input
-		WHERE asset = :asset
-	"#;
-	let mut statement = conn.prepare_cached(query)?;
-	let rows = statement.query_map(named_params! { ":asset": asset.encode() }, |row| {
-		row.get::<_, i64>(0).map(DurableTxId)
-	})?;
-	Ok(rows.collect::<Result<_, _>>()?)
-}
-
-/// Whether any of `records` has not failed, by the durability layer's
-/// status.
-fn any_not_failed(conn: &Connection, records: &[DurableTxId]) -> Result<bool, DbError> {
-	for record in records {
-		let status = read_state(conn, *record)?.map(|state| state.status);
-		let has_failed = matches!(status, Some(DurableTxStatus::Failure(_)));
-		if !has_failed {
-			return Ok(true);
-		}
-	}
-	Ok(false)
-}
-
-/// The durability layer's state of one of this layer's records.
-fn read_state(conn: &Connection, record: DurableTxId) -> Result<Option<DurableTxState>, DbError> {
-	let stored: Option<(String, OpKey)> = conn
-		.query_row(
-			r#"
-				SELECT domain, operation
-				FROM coinage_record
-				WHERE record = :record
-			"#,
-			named_params! { ":record": record.0 },
-			|row| Ok((row.get(0)?, decode(row, 1)?)),
-		)
-		.optional()?;
-	let Some((domain, operation)) = stored else { return Ok(None) };
-	let states = durable::group(conn, &DomainId::new(domain), &operation.group())?;
-	Ok(states.into_iter().find(|state| state.id == record))
 }
 
 #[cfg(test)]
