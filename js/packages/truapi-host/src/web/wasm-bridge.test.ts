@@ -20,7 +20,7 @@ import type {
   StackImportError,
   StackStatus,
 } from "../runtime.js";
-import { bundledTestStack } from "../test-support.js";
+import { bundledTestStack, importableTestStack } from "../test-support.js";
 import { wasmIsBuilt } from "../testing/require-wasm.js";
 
 /**
@@ -474,15 +474,11 @@ suite("real WASM core ↔ createMockHost bridge", () => {
       await import("../generated/host-callbacks-adapter.js");
     initSync({ module: readFileSync(wasmUrl) });
     const { productId: _productId, ...hostConfig } = bundledRuntimeConfig();
-    const stacks = new URL("../../../../../stacks/", import.meta.url);
-    const paseo = readFileSync(new URL("paseo-next-v2.json", stacks));
-    const paseoLink = readFileSync(new URL("paseo-next-v2.link", stacks))
-      .toString("utf8")
-      .trim();
+    const paseo = importableTestStack();
     const ownLink = JSON.parse(
       new TextDecoder().decode(hostConfig.stack.config),
     ).link;
-    const paseoUrl = new URL(paseoLink).searchParams.get("url");
+    const paseoUrl = new URL(paseo.link).searchParams.get("url");
     const fetched: string[] = [];
     const mock = createMockHost();
     const callbacks = {
@@ -490,7 +486,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
       startWorker: () => ({ stop() {} }),
       fetchStackDescriptor: async (asked: StackFetchRequest) => {
         fetched.push(asked.url);
-        return { status: 200, body: new Uint8Array(paseo) };
+        return { status: 200, body: paseo.descriptor };
       },
     };
     const outcome = (attempt: Promise<unknown>) =>
@@ -498,7 +494,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
         (value) => value,
         (error) => String(error),
       );
-    const imported = { ...hostConfig.stack, imported: paseoLink };
+    const imported = { ...hostConfig.stack, imported: paseo.link };
     const release = withConfig(imported, (config) => delete config.imports);
 
     const beforeTheImport = await outcome(
@@ -553,20 +549,15 @@ suite("real WASM core ↔ createMockHost bridge", () => {
       await import("../generated/host-callbacks-adapter.js");
     initSync({ module: readFileSync(wasmUrl) });
     const { productId: _productId, ...hostConfig } = bundledRuntimeConfig();
-    const stacks = new URL("../../../../../stacks/", import.meta.url);
-    const paseoLink = readFileSync(new URL("paseo-next-v2.link", stacks))
-      .toString("utf8")
-      .trim();
-    const signed = JSON.parse(
-      readFileSync(new URL("paseo-next-v2.json", stacks)).toString("utf8"),
-    );
+    const paseo = importableTestStack();
+    const signed = JSON.parse(new TextDecoder().decode(paseo.descriptor));
     const runnable = JSON.parse(
       Buffer.from(signed.payload, "base64").toString("utf8"),
     );
     const expired = { ...runnable, expiresAt: 1 };
     const runnableUrl = "https://unsigned.test.invalid/runnable.json";
     const unsignedLink = (url: string) => {
-      const link = new URL(paseoLink);
+      const link = new URL(paseo.link);
       link.searchParams.delete("key");
       link.searchParams.set("url", url);
       return link.href;
@@ -598,13 +589,13 @@ suite("real WASM core ↔ createMockHost bridge", () => {
       ...hostConfig.stack,
       imported,
     });
-    const release = withConfig(importing(paseoLink), (config) => {
+    const release = withConfig(importing(paseo.link), (config) => {
       delete config.imports;
     });
 
     expect(
       await Promise.all([
-        kindOf({ ...importing(paseoLink), descriptor: new Uint8Array() }),
+        kindOf({ ...importing(paseo.link), descriptor: new Uint8Array() }),
         // The host passed no fetch, so trying again later cannot help.
         kindOf(importing(unsignedLink(runnableUrl)), {
           fetchStackDescriptor: undefined,

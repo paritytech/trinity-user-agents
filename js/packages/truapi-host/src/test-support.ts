@@ -161,16 +161,30 @@ export function settle(): Promise<void> {
   return new Promise<void>((resolve) => setImmediate(resolve));
 }
 
+const stacks = new URL("../../../../stacks/", import.meta.url);
+
 /**
  * The stack the preview build bundles: its config and the signed copy the
  * config names, in the repository's `stacks/`.
  */
 export function bundledTestStack(): BundledStack {
-  const stacks = new URL("../../../../stacks/", import.meta.url);
   const config = readFileSync(new URL("preview.build.json", stacks));
   const { name } = JSON.parse(config.toString("utf8")) as { name: string };
   return {
     config: new Uint8Array(config),
     descriptor: new Uint8Array(readFileSync(new URL(`${name}.json`, stacks))),
+  };
+}
+
+/** A stack the preview build does not bundle, so it can import it: its link and signed copy. */
+export function importableTestStack(): {
+  link: string;
+  descriptor: Uint8Array;
+} {
+  return {
+    link: readFileSync(new URL("paseo-next-v2.link", stacks), "utf8").trim(),
+    descriptor: new Uint8Array(
+      readFileSync(new URL("paseo-next-v2.json", stacks)),
+    ),
   };
 }
