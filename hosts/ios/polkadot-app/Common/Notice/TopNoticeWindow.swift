@@ -9,7 +9,7 @@ final class TopNoticeWindow: UIWindow {
         static let top: CGFloat = 24
     }
 
-    static let defaultLevel: UIWindow.Level = .alert - 1
+    nonisolated static let defaultLevel: UIWindow.Level = .alert - 1
 
     private let hostingController: UIHostingController<AnyView> = {
         let controller = UIHostingController(rootView: AnyView(EmptyView()))
