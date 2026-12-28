@@ -31,7 +31,8 @@ function installHost(initialStatus: ConnectionStatus = "connecting") {
     let status = initialStatus;
     let frameSubscriptions = 0;
     let statusSubscriptions = 0;
-    Object.defineProperty(win, "__HOST_API_TRANSPORT__", {
+    Object.defineProperty(globalThis, "__HOST_API_TRANSPORT__", {
+        configurable: true,
         value: Object.freeze({
             postMessage(frame: Uint8Array) {
                 sent.push(frame);
@@ -94,6 +95,7 @@ function installHost(initialStatus: ConnectionStatus = "connecting") {
             for (const listener of [...listeners]) listener(next);
         },
         restore() {
+            delete (globalThis as { __HOST_API_TRANSPORT__?: unknown }).__HOST_API_TRANSPORT__;
             if (priorWindow === undefined) delete (globalThis as { window?: unknown }).window;
             else globalThis.window = priorWindow;
         },
@@ -132,6 +134,20 @@ describe("host-injected transport adoption", () => {
                 type: MESSAGE_TYPE_REQUEST,
             },
         ]);
+    });
+
+    // A worker script has a global object and no `window`, and the host injects
+    // the transport there.
+    it("adopts the host's transport where there is no window", async () => {
+        host = installHost("connected");
+        delete (globalThis as { window?: unknown }).window;
+        const sandbox = await importSandbox();
+        void sandbox.getClientSync()?.system.handshake();
+        await settle();
+        expect({ hosted: sandbox.isCorrectEnvironment(), sent: host.sent.length }).toEqual({
+            hosted: true,
+            sent: 1,
+        });
     });
 
     it("waits for the host's readiness before sending", async () => {
