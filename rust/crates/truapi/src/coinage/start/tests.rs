@@ -492,7 +492,9 @@ fn accounts_of(coins: &[ExportedCoin]) -> Vec<[u8; 32]> {
 #[test]
 fn an_export_hands_out_the_coins_it_creates_and_keeps_the_change() {
 	let export_27_cents = |wallet: &TestWallet| {
-		let started = start_step(wallet, &key(1), pay(27, SpendDestination::Export)).unwrap();
+		let payment = pay(27, SpendDestination::Export);
+		let started = start_operation(wallet, &key(1), payment).unwrap();
+		let StartOutcome::New(started) = started else { panic!("the payment is new") };
 		let view = wallet.view();
 		let record = view.registrations().record(started.transactions[0]).unwrap();
 		let (exported, change): (Vec<Asset>, Vec<Asset>) = record
@@ -507,6 +509,8 @@ fn an_export_hands_out_the_coins_it_creates_and_keeps_the_change() {
 		let coins: Vec<AssetRecord> = coins.collect();
 		let expected = derive_exported_coins(&ENTROPY, &coins).unwrap();
 		assert_eq!(accounts_of(&started.exported), accounts_of(&expected));
+		let operation = view.operation(&key(1)).unwrap();
+		assert_eq!(operation.exported, coins, "a repeated export returns the coins from here");
 	};
 	let with_coin = TestWallet::new(PrivacyPolicy::fastest());
 	with_coin.add_coin(5);
