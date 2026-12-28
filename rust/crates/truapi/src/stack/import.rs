@@ -350,20 +350,23 @@ impl BuildConfig {
 		let policy = self.reserved_values().for_imports();
 		let stack_id = pointer.stack_id();
 		let stored = refresh::read_record(records, &stack_id, timer).await?;
-		let now = refresh::unix_now(&SystemClock);
-		let stored =
-			StackSource::import(&pointer, stored.as_deref(), &policy, self.app_ids(), now)?;
-		let (source, fetched) = match stored {
+		let open = |record: Option<&[u8]>| {
+			let now = refresh::unix_now(&SystemClock);
+			StackSource::import(&pointer, record, &policy, self.app_ids(), now)
+		};
+		let (source, fetched) = match open(stored.as_deref())? {
 			Some(source) if refuse_unoffered(&source).is_ok() => (source, None),
 			Some(mut source) => {
 				let newer =
 					refresh::fetch_newer_copy(&mut source, fetcher, timer, &SystemClock).await;
-				(source.on_fetched_copy(), newer)
+				// `source` reports the newer copy only once its record is stored.
+				let renewed = open(newer.as_ref().map(|(record, _)| record.as_slice()))?;
+				(renewed.unwrap_or(source), newer)
 			},
 			None => {
 				let (source, record) = refresh::fetch_first_copy(
 					pointer.clone(),
-					policy,
+					policy.clone(),
 					self.app_ids().clone(),
 					fetcher,
 					timer,
