@@ -14,7 +14,7 @@ use subxt::{Metadata, constants::Address, utils::H256};
 use super::{
 	ChainConfig, ChainParams, CoinSecret, PeerCoin, PrivacyPolicy,
 	chain::PALLET,
-	ledger::initialize_on_first_start,
+	ledger::set_policy,
 	operation::OpKey,
 	params::{InstanceRecord, validate},
 	registration::{
@@ -110,7 +110,7 @@ pub fn chain_params() -> ChainParams {
 	.expect("the People fixture serves the layer")
 }
 
-/// The installation that [`started_store`] allocates under.
+/// The installation that [`store_with_policy`] allocates under.
 pub const INSTALLATION: InstallationId = InstallationId([9; 32]);
 
 /// The run of the stack that tests observe their chain in.
@@ -125,17 +125,15 @@ pub fn peer_coin(seed: u8) -> PeerCoin {
 	PeerCoin::try_from(CoinSecret::from(key.to_bytes())).expect("an expanded key is canonical")
 }
 
-/// A store that names [`INSTALLATION`] and on which the layer has started with
-/// `policy`, at time 0.
-pub fn started_store(policy: PrivacyPolicy) -> Db {
+/// A new store that names [`INSTALLATION`] and in which the user has chosen
+/// `policy`.
+pub fn store_with_policy(policy: PrivacyPolicy) -> Db {
 	let db = open_memory_core_db();
-	let started = db.write(move |tx| {
+	let written = db.write(move |tx| {
 		load_or_create_installation_id(tx, INSTALLATION)?;
-		initialize_on_first_start(tx, &policy, None, 0)
+		set_policy(tx, &policy)
 	});
-	block_on(started)
-		.expect("the store is writable")
-		.expect("there is no backup to decode");
+	block_on(written).expect("the store is writable");
 	db
 }
 
@@ -172,8 +170,8 @@ impl SubmissionPolicy for NeverBuilds {
 	}
 }
 
-/// Registers one record per entry of `rows` under `operation`, writing C1's
-/// rows in the registration callback, and returns their identities.
+/// Registers one record per entry of `rows` under `operation`, writing the rows
+/// in the registration callback, and returns their identities.
 pub fn register_rows(
 	engine: &Arc<DurableTxEngine>,
 	operation: &OpKey,
@@ -193,7 +191,6 @@ pub fn register_rows(
 	let registered = block_on(engine.execute_with(request, move |tx, ids| {
 		let records: Vec<_> = ids.iter().copied().zip(rows).collect();
 		register(tx, &coinage_domain(), &operation, admission, &records)
-			.expect("the rows are readable")
 	}));
 	match registered {
 		Ok((ids, ())) => Ok(ids),
