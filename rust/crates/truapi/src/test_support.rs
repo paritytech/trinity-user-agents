@@ -629,6 +629,12 @@ pub fn on_testnet(mut descriptor: serde_json::Value) -> serde_json::Value {
 	descriptor
 }
 
+/// `descriptor` past its `expiresAt`.
+pub fn expired(mut descriptor: serde_json::Value) -> serde_json::Value {
+	descriptor["expiresAt"] = 1.into();
+	descriptor
+}
+
 /// `descriptor` without its Bulletin chain. It still passes the descriptor
 /// rules, but the core cannot run it.
 pub fn without_bulletin(mut descriptor: serde_json::Value) -> serde_json::Value {
@@ -786,13 +792,6 @@ pub fn test_build_config(
 		"chainIds": app_ids.chains(),
 		"paymentAssetIds": app_ids.payment_asset(),
 	});
-	serde_json::to_vec(&config).expect("a JSON value serialises")
-}
-
-/// `config`, a [`test_build_config`], after `edit`.
-pub fn edited_build_config(config: &[u8], edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
-	let mut config = serde_json::from_slice(config).expect("the test config is JSON");
-	edit(&mut config);
 	serde_json::to_vec(&config).expect("a JSON value serialises")
 }
 

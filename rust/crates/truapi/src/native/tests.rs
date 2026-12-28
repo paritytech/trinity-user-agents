@@ -5450,11 +5450,12 @@ fn bundled_test_stack() -> BundledStack {
 /// People under `nightly-people` and the payment asset under 65 there.
 fn importing_stack(accepts_imports: bool, imported: Option<String>) -> BundledStack {
 	let bundled = bundled_test_stack();
-	let config = crate::test_support::edited_build_config(&bundled.config, |config| {
-		config["imports"] = accepts_imports.into();
-		config["chainIds"] = serde_json::json!({ "People": "nightly-people" });
-		config["paymentAssetIds"] = serde_json::json!({ "People": 65 });
-	});
+	let mut config: serde_json::Value =
+		serde_json::from_slice(&bundled.config).expect("the test config is JSON");
+	config["imports"] = accepts_imports.into();
+	config["chainIds"] = serde_json::json!({ "People": "nightly-people" });
+	config["paymentAssetIds"] = serde_json::json!({ "People": 65 });
+	let config = serde_json::to_vec(&config).expect("a JSON value serialises");
 	BundledStack { config, imported, ..bundled }
 }
 
@@ -5502,8 +5503,7 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 	let runnable = importable_descriptor("paseo");
 	let mut without_services = runnable.clone();
 	without_services["services"] = serde_json::json!([]);
-	let mut expired = runnable.clone();
-	expired["expiresAt"] = 1.into();
+	let expired = crate::test_support::expired(runnable.clone());
 	let (signed_link, signed) = crate::test_support::sign_test_descriptor_with(
 		&runnable,
 		&crate::test_support::IMPORTED_STACK_SECRET,
