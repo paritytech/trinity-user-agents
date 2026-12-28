@@ -1,10 +1,9 @@
-//! E3 · Operation start: an operation from request to registration.
+//! The start of an operation: from a request to registered transactions.
 //!
-//! Selection, the token count and planning run in the plan callback, inside
-//! the registration's store transaction, so selection reads exactly the
-//! state the registration commits against (invariant 1). The registration
-//! callback then writes C1's rows with the records' identities. Nothing is
-//! built here: C2's rebuild policy builds every attempt later.
+//! One store transaction selects the inputs, plans the transactions and registers
+//! them. So selection reads exactly the state that the registration changes, and a
+//! start that is refused writes nothing. Nothing is built here. The submission policy
+//! builds each transaction later.
 
 mod prepare;
 mod refusal;
@@ -23,21 +22,24 @@ use self::{
 	spend_selection::{SpendSelection, select_for_spend},
 };
 use super::{
-	Asset, ChainParams, CoinSecret, Exponent, Initiator, PurseId, Snapshot,
+	Asset, ChainParams, CoinSecret, Exponent, PurseId,
+	classification::WalletFacts,
 	ledger::AssetRecord,
 	namespace::{InvalidEntropy, coin_key},
 	operation::{self, Begun, OpKey, OpKind, OperationError, Retry},
 	planning::{Destination, PlanInput},
 	registration::coinage_domain,
+	selection::SpendKind,
+	tokens::{UnloadQuota, UnloadQuotaTracker},
 };
 use crate::durable::{DurableRequest, DurableTxEngine, DurableTxId};
 
 /// What to start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-	/// B3 chooses the inputs.
+	/// A spend whose inputs the start selects.
 	Select(SpendRequest),
-	/// The caller chose: a sweep, an offload phase, a claim or a load.
+	/// An operation whose inputs the caller has chosen.
 	Given(PlanInput),
 }
 
@@ -50,9 +52,10 @@ pub struct SpendRequest {
 	pub amount: u64,
 	/// Where they go.
 	pub to: Destination,
-	/// Who asked, for held-back spending; none for a rebalance.
-	pub initiator: Option<Initiator>,
-	/// The user confirmed spending held-back value.
+	/// Who asked for the spend, or what it is for. The policy decides by it whether the
+	/// spend may take held-back value.
+	pub kind: SpendKind,
+	/// Whether the user confirmed spending held-back value.
 	pub confirmed: bool,
 }
 
@@ -80,14 +83,16 @@ pub struct Registered {
 pub struct StartContext<'a> {
 	/// The durability layer the records are registered with.
 	pub engine: &'a Arc<DurableTxEngine>,
+	/// Knows how many unload tokens are free.
+	pub quota_tracker: &'a UnloadQuotaTracker,
 	/// The parameters of the last runtime check that passed.
 	pub params: &'a ChainParams,
 	/// The recovery phrase's entropy, which derives an export's coin keys.
 	pub entropy: &'a [u8],
 }
 
-/// A new operation, recorded in B4 in the same store transaction that
-/// registers its records.
+/// A new operation, recorded in the store transaction that registers its records.
+#[derive(Clone)]
 pub struct NewOperation {
 	/// What it does.
 	pub kind: OpKind,
@@ -123,8 +128,8 @@ pub async fn start(
 }
 
 /// Records the operation `key` and starts `request` as it, in one store
-/// transaction, so a start that is refused records no operation; finds the
-/// operation instead when `key` already names it (B4 `begin`).
+/// transaction, so a start that is refused records no operation. Finds the
+/// operation instead when `key` already names it.
 pub async fn begin_and_start(
 	context: &StartContext<'_>,
 	key: &OpKey,
@@ -139,7 +144,9 @@ pub async fn begin_and_start(
 	register_step(context, step).await
 }
 
-/// What one start does, on its own so that the plan callback can own it.
+/// What one start does. It owns everything, because the store transaction runs on
+/// another thread.
+#[derive(Clone)]
 struct Step {
 	key: OpKey,
 	/// Set when the start also records the operation.
@@ -151,25 +158,49 @@ struct Step {
 }
 
 impl Step {
-	/// The plan callback: records a new operation, then prepares the step.
-	fn plan(&self, tx: &Transaction<'_>) -> Result<PreparedStart, Refusal> {
+	/// Records a new operation, then prepares the step.
+	fn record_and_prepare(
+		&self,
+		tx: &Transaction<'_>,
+		quota: Option<&UnloadQuota>,
+	) -> Result<PreparedStart, Refusal> {
 		if let Some(operation) = &self.new_operation {
 			begin_operation(tx, &self.key, operation)?;
 		}
-		prepare(tx, &self.key, &self.request, self.now, &self.params)
+		prepare(tx, self, quota)
 	}
 }
 
-/// Registers the records of `step`. The keys of an export's coins are derived
-/// before the commit, so an export is never recorded without them.
+/// Registers the records of `step`.
+///
+/// The kept unload quota can show fewer free tokens than there are. So a start with too
+/// few tokens is refused only after the quota was read once more.
 async fn register_step(context: &StartContext<'_>, step: Step) -> Result<StartOutcome, StartError> {
+	let StartContext { quota_tracker, params, .. } = context;
+	let kept_quota = quota_tracker.current_quota(step.now, params).await;
+	let outcome = register_with_quota(context, step.clone(), kept_quota).await;
+	if !matches!(outcome, Err(StartError::NoUnloadToken)) {
+		return outcome;
+	}
+	let new_quota = quota_tracker.read_again(step.now, params).await;
+	register_with_quota(context, step, new_quota).await
+}
+
+/// Registers the records of `step`, whose unloads the free tokens of `quota` have to
+/// cover. The keys of an export's coins are derived before the commit, so an export is
+/// never recorded without them.
+async fn register_with_quota(
+	context: &StartContext<'_>,
+	step: Step,
+	quota: Option<UnloadQuota>,
+) -> Result<StartOutcome, StartError> {
 	let key = step.key.clone();
 	let entropy = Zeroizing::new(context.entropy.to_vec());
 	let prepared: Arc<Mutex<Option<PreparedStart>>> = Arc::default();
-	let request = deferred_request(step, prepared.clone());
+	let request = plan_in_registration(step, quota, prepared.clone());
 	let registered = context.engine.execute_with(request, move |tx, ids| {
 		let prepared = prepared.lock().expect("no holder of the plan panics").take();
-		let prepared = prepared.expect("the plan callback runs before this one");
+		let prepared = prepared.expect("the request is planned before its records exist");
 		let exported = prepared.register(tx, &key, ids)?;
 		exported_coins(&entropy, &exported).map_err(Refusal::from)
 	});
@@ -180,15 +211,17 @@ async fn register_step(context: &StartContext<'_>, step: Step) -> Result<StartOu
 	}
 }
 
-/// The request whose plan callback plans `step` and leaves the result in
-/// `prepared`.
-fn deferred_request(
+/// A request that plans `step` inside the store transaction of its registration. What
+/// the plan prepared is left in `prepared`, for the part of the start that runs in the
+/// same store transaction once the records exist.
+fn plan_in_registration(
 	step: Step,
+	quota: Option<UnloadQuota>,
 	prepared: Arc<Mutex<Option<PreparedStart>>>,
 ) -> DurableRequest<Refusal> {
 	let group = step.key.group();
 	DurableRequest::deferred_in(coinage_domain(), Some(group), move |tx| {
-		let planned = step.plan(tx)?;
+		let planned = step.record_and_prepare(tx, quota.as_ref())?;
 		let submissions = planned.submissions(step.retry);
 		*prepared.lock().expect("no holder of the plan panics") = Some(planned);
 		Ok(submissions)
@@ -201,27 +234,28 @@ fn begin_operation(
 	key: &OpKey,
 	operation: &NewOperation,
 ) -> Result<(), Refusal> {
-	match operation::begin(tx, key, operation.kind, &operation.arguments)? {
+	match operation::begin(tx, key, operation.kind, &operation.arguments) {
 		Ok(Begun::New) => Ok(()),
 		Ok(Begun::Existing) => Err(Refusal::Existing),
 		Err(OperationError::KeyReused) => Err(StartError::KeyReused.into()),
+		Err(OperationError::Db(error)) => Err(error.into()),
 		Err(error @ (OperationError::NotCancellable | OperationError::UnknownOperation)) => {
 			unreachable!("beginning an operation cancels and reads none: {error}")
 		},
 	}
 }
 
-/// Whether `request` needs the user's confirmation before it starts: its
-/// initiator's setting is `AfterConfirmation`, it is not confirmed, and only
-/// held-back value covers it (A4).
-pub fn needs_confirmation(
-	view: &Snapshot,
-	request: &Request,
-	now: u64,
-	params: &ChainParams,
-) -> bool {
+/// Whether the user has to confirm `request` before it starts. That is so when only
+/// held-back value covers it, the policy allows that after a confirmation, and there is
+/// none yet.
+///
+/// When the quota among `facts` shows too few free tokens, the answer is no, because a
+/// confirmation would not help. The kept quota can be out of date, and the start reads
+/// it again before it refuses. So the caller has to read it again too before it relies
+/// on that answer.
+pub fn needs_confirmation(facts: WalletFacts<'_>, request: &Request) -> bool {
 	let Request::Select(spend) = request else { return false };
-	let selection = select_for_spend(spend, view, now, params);
+	let selection = select_for_spend(spend, facts);
 	matches!(selection, Ok(SpendSelection::AwaitsConfirmation { .. }))
 }
 

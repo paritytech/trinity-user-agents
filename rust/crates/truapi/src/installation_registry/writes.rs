@@ -121,19 +121,13 @@ pub fn is_write_stored(conn: &Connection, write: &RegistryWrite) -> Result<bool,
 		.any(|stored| !matches!(stored.status, DurableTxStatus::Failure(_))))
 }
 
-/// Whether `installation` is registered for good in the list that `contract`
-/// keeps.
-pub fn is_registered(
-	conn: &Connection,
-	installation: InstallationId,
-	contract: [u8; 20],
-) -> Result<bool, DbError> {
-	let write = RegistryWrite { installation, contract };
+/// Whether `write` succeeded for good.
+pub fn is_registered(conn: &Connection, write: &RegistryWrite) -> Result<bool, DbError> {
 	let writes = durable::group(conn, &registry_domain(), &write.group())?;
 	Ok(has_final_success(&writes))
 }
 
-/// [`is_registered`] for `write`, now and after every commit that changes it.
+/// [`is_registered`] now and after every commit that changes the answer.
 pub fn observe_registered(
 	engine: &DurableTxEngine,
 	write: &RegistryWrite,

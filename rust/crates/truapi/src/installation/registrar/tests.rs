@@ -5,7 +5,7 @@ use subxt::utils::AccountId32;
 
 use super::*;
 use crate::{
-	coinage::testing::set_status,
+	durable::set_status,
 	host_logic::session::SessionState,
 	installation_registry::testing::{
 		CONTRACT, FakeRegistryWriter, Funds, PAYER, registry_engine, registry_write, stored_writes,

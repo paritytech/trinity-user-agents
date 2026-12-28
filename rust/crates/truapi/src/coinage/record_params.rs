@@ -1,18 +1,19 @@
-//! E3 · Policy parameters: what the durability layer stores with a record so
-//! that C2 can build its transaction, now and in every later release.
+//! The policy parameters of a record: what the durability layer stores with it,
+//! so that this release and every later one can build its transaction.
 //!
 //! They hold the call, the retry policy and the unload token of the last
-//! attempt. The inputs and outputs are C1's rows.
+//! attempt. The inputs and outputs are stored by
+//! [`registration`](super::registration).
 
 use parity_scale_codec::{Decode, Encode};
 
-use super::{ledger::TokenId, operation::Retry};
+use super::{operation::Retry, tokens::TokenId};
 use crate::durable::PolicyParams;
 
 /// The version of the policy-parameter layout this release writes.
 pub const PARAMS_VERSION: u8 = 1;
 
-/// The call a transaction makes (section 1, the chain).
+/// The call a transaction makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum Call {
 	/// Split a coin.

@@ -60,7 +60,8 @@ enum PreparedClaim {
 	Success(BuiltClaim),
 	/// Never to be built.
 	GiveUp,
-	/// Not built for now. The engine asks about it again, until its deadline.
+	/// Not built for now. The engine asks about it again, until its deadline if it has
+	/// one.
 	Retry,
 }
 
@@ -159,14 +160,13 @@ fn is_indefinite(params: &PolicyParams) -> bool {
 /// claim without one waits.
 fn unbuilt_claim(claim: &PlannedClaim, error: &ClaimBuildError) -> PreparedClaim {
 	tracing::warn!(id = claim.id.0, %error, "PGAS claim not built");
-	match (error, claim.params.retry_timeout) {
-		(ClaimBuildError::NoSession | ClaimBuildError::Transient(_), _) |
-		(_, PgasClaimRetryTimeout::Indefinite) => PreparedClaim::Retry,
-		(
-			ClaimBuildError::NoPersonhood | ClaimBuildError::NoFreeSlot { .. },
-			PgasClaimRetryTimeout::Until(_),
-		) => PreparedClaim::GiveUp,
-	}
+	let is_retried = match error {
+		ClaimBuildError::NoSession | ClaimBuildError::Transient(_) => true,
+		ClaimBuildError::NoPersonhood | ClaimBuildError::NoFreeSlot { .. } => {
+			claim.params.retry_timeout == PgasClaimRetryTimeout::Indefinite
+		},
+	};
+	if is_retried { PreparedClaim::Retry } else { PreparedClaim::GiveUp }
 }
 
 /// The claims of `batch` whose params decode, and the ids of the rows whose

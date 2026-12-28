@@ -85,9 +85,7 @@ impl PgasClaimBuilder for FakeClaimBuilder {
 		excluded: &BTreeSet<ClaimSlot>,
 	) -> Result<BuiltClaim, ClaimBuildError> {
 		let excluded = excluded.clone();
-		self.calls
-			.lock()
-			.push(BuildCall { target, excluded: excluded.clone() });
+		self.calls.lock().push(BuildCall { target, excluded: excluded.clone() });
 		if let Some(failure) = self.failure {
 			return Err(failure());
 		}

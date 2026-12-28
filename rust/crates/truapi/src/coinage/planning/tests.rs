@@ -1,8 +1,9 @@
 use super::*;
 use crate::coinage::{
-	Initiator, PrivacyPolicy,
-	selection::{Forms, SelectRequest, Want, select},
-	testing::{NOW, TestWallet, chain_params},
+	PrivacyPolicy,
+	classification::WalletFacts,
+	selection::{Forms, SelectRequest, SpendKind, Want, select},
+	testing::{NOW, TestWallet, chain_params, observe_coin, peer_coin, present_coin, unused_quota},
 };
 
 fn spend_of(wallet: &TestWallet, amount: u64, to: Destination, forms: Forms) -> PlanInput {
@@ -10,10 +11,12 @@ fn spend_of(wallet: &TestWallet, amount: u64, to: Destination, forms: Forms) -> 
 		purse: PurseId::MAIN,
 		want: Want::Amount(amount),
 		forms,
-		initiator: Some(Initiator::User),
-		held_back: false,
+		kind: SpendKind::User,
+		may_take_held_back: false,
 	};
-	let selection = select(&wallet.view(), request, NOW, &chain_params()).expect("covered");
+	let (view, params, quota) = (wallet.view(), chain_params(), unused_quota(20));
+	let facts = WalletFacts { view: &view, quota: Some(&quota), now: NOW, params: &params };
+	let selection = select(facts, request).expect("covered");
 	PlanInput::Spend { selection, to }
 }
 
@@ -26,16 +29,20 @@ fn value_of(wallet: &TestWallet, assets: &[Asset]) -> u64 {
 		.sum()
 }
 
+fn output_value(output: &PlannedOutput) -> u64 {
+	output.value.exponent().expect("only an import plans an unknown value").value()
+}
+
 fn outputs_value(planned: &PlannedTransaction) -> u64 {
-	planned.outputs.iter().map(|output| output.exponent.value()).sum()
+	planned.outputs.iter().map(output_value).sum()
 }
 
 fn delivered(plan: &Plan) -> u64 {
 	plan.transactions
 		.iter()
 		.flat_map(|planned| &planned.outputs)
-		.filter(|output| output.delivered)
-		.map(|output| output.exponent.value())
+		.filter_map(|output| output.value.delivered_exponent())
+		.map(|exponent| exponent.value())
 		.sum()
 }
 
@@ -50,14 +57,11 @@ fn every_split_and_transfer_conserves_value_and_delivers_the_amount() {
 		assert_eq!(outputs_value(planned), value_of(&wallet, &planned.inputs), "{planned:?}");
 	}
 	assert_eq!(delivered(&plan), 27);
-	let delivered_purses: Vec<PurseId> = plan
-		.transactions
-		.iter()
-		.flat_map(|planned| &planned.outputs)
-		.map(|output| if output.delivered { output.purse } else { PurseId(99) })
-		.filter(|purse| *purse != PurseId(99))
-		.collect();
-	assert!(delivered_purses.iter().all(|purse| *purse == PurseId(4)));
+	for output in plan.transactions.iter().flat_map(|planned| &planned.outputs) {
+		let is_change = matches!(output.value, OutputValue::Change(_));
+		let expected_purse = if is_change { PurseId::MAIN } else { PurseId(4) };
+		assert_eq!(output.purse, expected_purse, "{output:?}");
+	}
 }
 
 #[test]
@@ -84,12 +88,10 @@ fn each_unload_group_needs_its_own_token_and_conserves_value() {
 	assert_eq!(change, 32 - 20, "the surplus is reloaded as entries");
 	for planned in &plan.transactions {
 		assert_eq!(planned.call, Call::UnloadToExternal([7; 32]));
-		assert!(
-			planned
-				.outputs
-				.iter()
-				.all(|output| output.kind == AssetKind::Entry && !output.delivered)
-		);
+		for output in &planned.outputs {
+			assert_eq!(output.kind, AssetKind::Entry);
+			assert!(matches!(output.value, OutputValue::Change(_)), "{output:?}");
+		}
 	}
 }
 
@@ -143,16 +145,28 @@ fn a_recycle_turns_each_coin_into_an_entry_of_its_value() {
 		&wallet.view(),
 		&chain_params(),
 	);
-	assert_eq!(plan.transactions.len(), 1);
-	let planned = &plan.transactions[0];
-	assert_eq!((planned.call, planned.inputs.clone()), (Call::Recycle, vec![coin]));
-	assert_eq!(
-		planned.outputs,
-		[Output {
-			kind: AssetKind::Entry,
-			purse: PurseId(2),
-			exponent: Exponent::new(6).unwrap(),
-			delivered: true
-		}]
-	);
+	let output = PlannedOutput {
+		kind: AssetKind::Entry,
+		purse: PurseId(2),
+		value: OutputValue::Delivered(Exponent::new(6).unwrap()),
+	};
+	let recycling =
+		PlannedTransaction { call: Call::Recycle, inputs: vec![coin], outputs: vec![output] };
+	assert_eq!(plan.transactions, [recycling]);
+}
+
+/// The payer names no amount for a coin, and a wrong one would show in the balance. So a
+/// coin that no block has shown yet has no denomination, and never a guessed one.
+#[test]
+fn the_output_of_an_import_has_the_denomination_that_the_chain_shows() {
+	let wallet = TestWallet::new(PrivacyPolicy::fastest());
+	let (seen, unseen) = (peer_coin(1), peer_coin(2));
+	observe_coin(&wallet.db, Asset::PeerCoin(seen.account()), present_coin(6, 0, None), NOW);
+	let input = PlanInput::Import { coins: vec![seen, unseen], into: PurseId(2) };
+
+	let plan = plan(&input, &wallet.view(), &chain_params());
+
+	let outputs = plan.transactions.iter().flat_map(|planned| &planned.outputs);
+	let values: Vec<OutputValue> = outputs.map(|output| output.value).collect();
+	assert_eq!(values, [OutputValue::PeerCoin(Exponent::new(6)), OutputValue::PeerCoin(None)]);
 }

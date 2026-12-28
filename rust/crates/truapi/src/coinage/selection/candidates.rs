@@ -4,8 +4,8 @@ use core::cmp::{Ordering, Reverse};
 
 use super::{Forms, SelectRequest};
 use crate::coinage::{
-	Asset, ChainParams, Snapshot,
-	classification::{Arriving, Selectability, classify},
+	Asset, Snapshot,
+	classification::{Arriving, ClassifiedAsset, Selectability, WalletFacts, classify_purse},
 	ledger::{AssetRecord, total_value},
 };
 
@@ -42,16 +42,12 @@ enum SpendTiming {
 }
 
 /// The assets of the purse that `request` may take.
-pub fn find_candidates(
-	view: &Snapshot,
-	request: &SelectRequest,
-	now: u64,
-	params: &ChainParams,
-) -> Candidates {
+pub fn find_candidates(facts: WalletFacts<'_>, request: &SelectRequest) -> Candidates {
 	let (mut usable_now, mut usable_later) = (Vec::new(), Vec::new());
-	for record in view.assets(request.purse) {
-		let selectability = classify(&record.asset, view, now, params).selectability;
-		let candidate = build_candidate(record, selectability, view);
+	let assets = classify_purse(facts, request.purse);
+	for ClassifiedAsset { record, state } in assets {
+		let selectability = state.selectability;
+		let candidate = build_candidate(record, selectability, facts.view);
 		match spend_timing(&record.asset, selectability, request) {
 			Some(SpendTiming::Now) => usable_now.push(candidate),
 			Some(SpendTiming::Later) => usable_later.push(candidate),
@@ -64,13 +60,13 @@ pub fn find_candidates(
 }
 
 fn build_candidate(
-	record: &AssetRecord,
+	record: AssetRecord,
 	selectability: Selectability,
 	view: &Snapshot,
 ) -> Candidate {
 	let is_held_back = matches!(selectability, Selectability::HeldBack(_));
 	Candidate {
-		record: *record,
+		record,
 		age: view.coin_on_chain(&record.asset).map_or(0, |coin| coin.age),
 		gaining_privacy: record.asset.is_entry() && is_held_back,
 	}
@@ -87,7 +83,7 @@ fn spend_timing(
 	}
 	match selectability {
 		Selectability::Now => Some(SpendTiming::Now),
-		Selectability::HeldBack(_) => request.held_back.then_some(SpendTiming::Now),
+		Selectability::HeldBack(_) => request.may_take_held_back.then_some(SpendTiming::Now),
 		Selectability::Arriving(Arriving::Locked) if !asset.is_entry() => Some(SpendTiming::Later),
 		Selectability::Arriving(_) | Selectability::Never => None,
 	}

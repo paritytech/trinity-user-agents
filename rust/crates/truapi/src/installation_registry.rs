@@ -8,8 +8,8 @@
 //!
 //! The core writes a record through the durable engine.
 //! [`with_installation_registry`] adds the domain of these writes, which
-//! [`ContractRegistryWriter`] builds, and [`is_registered`] tells whether one
-//! succeeded.
+//! [`ContractRegistryWriter`] builds. [`is_registered`] tells whether one succeeded,
+//! and [`observe_registered`] also tells it after every change.
 
 mod writer;
 mod writes;

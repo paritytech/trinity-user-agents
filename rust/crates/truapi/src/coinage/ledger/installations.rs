@@ -1,69 +1,60 @@
-//! The installations a reconstruction learned, and how far it scanned them.
+//! The installations of the seed that recovery scans.
 
-use parity_scale_codec::{Decode, Encode};
 use rusqlite::{Connection, Transaction, named_params};
 
-use crate::{
-	coinage::queries::{decode, rows},
-	installation::InstallationId,
-	store::DbError,
-};
+use crate::{coinage::queries::rows, installation::InstallationId, store::DbError};
 
-/// How far a reconstruction has scanned one installation. `resume` is F4's
-/// and opaque here.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
-pub struct ScanProgress {
+/// An installation of this seed that recovery scans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KnownInstallation {
+	/// Its id.
+	pub id: InstallationId,
 	/// Whether its first scan has completed.
 	pub first_scan_done: bool,
-	/// Where the next scan resumes.
-	pub resume: Vec<u8>,
 }
 
-/// Every installation a reconstruction learned, in that order, with its scan
-/// progress.
-pub fn learned_installations(
-	conn: &Connection,
-) -> Result<Vec<(InstallationId, ScanProgress)>, DbError> {
+/// Every installation of this seed that recovery scans, with its scan progress.
+/// It can contain the current one.
+pub fn known_installations(conn: &Connection) -> Result<Vec<KnownInstallation>, DbError> {
 	let query = r#"
-		SELECT id, progress
+		SELECT id, first_scan_done
 		FROM coinage_installation
-		ORDER BY learned
+		ORDER BY id
 	"#;
-	rows(conn, query, |row| Ok((decode(row, 0)?, decode(row, 1)?)))
+	rows(conn, query, |row| {
+		Ok(KnownInstallation { id: InstallationId(row.get(0)?), first_scan_done: row.get(1)? })
+	})
 }
 
-/// Records earlier installations a reconstruction learned. A known
-/// installation is never removed (invariant 4).
+/// Records installations that recovery found. A known installation is never
+/// removed and keeps its scan progress.
 pub fn add_installations(tx: &Transaction<'_>, ids: &[InstallationId]) -> Result<(), DbError> {
 	for id in ids {
 		tx.execute(
 			r#"
-				INSERT OR IGNORE INTO coinage_installation (id, learned, progress)
-				VALUES (
-					:id,
-					(SELECT COALESCE(MAX(learned), 0) + 1 FROM coinage_installation),
-					:progress
-				)
+				INSERT INTO coinage_installation (id)
+				VALUES (:id)
+				ON CONFLICT (id) DO NOTHING
 			"#,
-			named_params! { ":id": id.encode(), ":progress": ScanProgress::default().encode() },
+			named_params! { ":id": id.0 },
 		)?;
 	}
 	Ok(())
 }
 
-/// Stores F4's scan progress for an installation.
-pub fn record_scan(
+/// Records that the first scan of `installation` has completed. Does nothing for
+/// an installation that is not known.
+pub fn mark_first_scan_done(
 	tx: &Transaction<'_>,
 	installation: InstallationId,
-	progress: &ScanProgress,
 ) -> Result<(), DbError> {
 	tx.execute(
 		r#"
 			UPDATE coinage_installation
-			SET progress = :progress
+			SET first_scan_done = 1
 			WHERE id = :id
 		"#,
-		named_params! { ":id": installation.encode(), ":progress": progress.encode() },
+		named_params! { ":id": installation.0 },
 	)?;
 	Ok(())
 }

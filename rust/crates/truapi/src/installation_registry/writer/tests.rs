@@ -9,7 +9,8 @@ use super::*;
 use crate::{
 	chain::{ExecReturnValue, ExtrinsicService, RawDispatchError, V4OnlyHost},
 	installation_registry::testing::{
-		BEST_BLOCK, CONTRACT, DEPOSIT, PlainRecords, asset_hub_metadata, scripted_asset_hub, simulation_output,
+		BEST_BLOCK, CONTRACT, DEPOSIT, PlainRecords, asset_hub_metadata, scripted_asset_hub,
+		simulation_output,
 	},
 };
 

@@ -1,6 +1,6 @@
-//! How a spend divides its entries into unload transactions (E1 invariants 3
-//! and 4). Selection counts the unloads and planning builds a transaction of
-//! each, and both use this one division, so their numbers always agree.
+//! How a spend divides its entries into unload transactions. Selection counts the
+//! unloads and planning builds a transaction of each, and both use this one
+//! division, so their numbers always agree.
 
 use core::cmp::Reverse;
 use std::collections::{BTreeMap, VecDeque};

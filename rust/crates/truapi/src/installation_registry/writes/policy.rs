@@ -7,7 +7,8 @@ use super::RegistryWrite;
 use crate::{
 	durable::{
 		self, DeferredDurableTx, DurableTxEntry, DurableTxId, DurableTxStatus, GiveUpReason,
-		PolicyError, PolicyParams, Preparation, SubmissionPolicy, VerdictFailureKind, WaitCondition,
+		PolicyError, PolicyParams, Preparation, SubmissionPolicy, VerdictFailureKind,
+		WaitCondition,
 	},
 	installation::InstallationProvider,
 	installation_registry::RegistryWriter,
@@ -30,6 +31,19 @@ impl RegistryWritePolicy {
 		host: Arc<dyn InstallationProvider>,
 	) -> Self {
 		Self { db, writer, host }
+	}
+
+	/// The answer for `stored`. A write that cannot be built now waits, for example
+	/// without a connection, or while the contract refuses the call.
+	async fn answer(&self, stored: &DeferredDurableTx) -> Preparation {
+		let Some(write) = RegistryWrite::from_params(&stored.plan.params) else {
+			tracing::error!(id = stored.id.0, "a stored installation registration does not decode");
+			return give_up();
+		};
+		self.prepare_write(write, stored).await.unwrap_or_else(|error| {
+			tracing::warn!(%error, "the installation registration is not built yet");
+			ask_again()
+		})
 	}
 
 	/// The answer for `write`, or why nothing is known about it now.
@@ -79,8 +93,9 @@ impl RegistryWritePolicy {
 
 #[async_trait::async_trait]
 impl SubmissionPolicy for RegistryWritePolicy {
-	/// Every failure is built again. No coin transaction is built before the
-	/// registration, so nothing but an unusable write ends it.
+	/// Every failed attempt is built again, unless the stored write does not decode,
+	/// because no coin transaction is built before the registration. Only
+	/// [`prepare`](Self::prepare) gives a write up whose account cannot pay.
 	fn can_retry(&self, _: &DurableTxEntry, params: &PolicyParams, _: VerdictFailureKind) -> bool {
 		RegistryWrite::from_params(params).is_some()
 	}
@@ -99,21 +114,6 @@ impl SubmissionPolicy for RegistryWritePolicy {
 			answers.insert(stored.id, self.answer(stored).await);
 		}
 		Ok(answers)
-	}
-}
-
-impl RegistryWritePolicy {
-	/// The answer for `stored`. A write that cannot be built now waits, for example
-	/// without a connection, or while the call would fail on chain.
-	async fn answer(&self, stored: &DeferredDurableTx) -> Preparation {
-		let Some(write) = RegistryWrite::from_params(&stored.plan.params) else {
-			tracing::error!(id = stored.id.0, "a stored installation registration does not decode");
-			return give_up();
-		};
-		self.prepare_write(write, stored).await.unwrap_or_else(|error| {
-			tracing::warn!(%error, "the installation registration is not built yet");
-			ask_again()
-		})
 	}
 }
 

@@ -1,11 +1,9 @@
-//! E1 · Transaction planning: what an operation is asked to do, as an
-//! ordered set of transactions, each with its call, its inputs, and the
-//! outputs it creates and where.
+//! Transaction planning: an ordered list of transactions that do what an operation
+//! is asked to do, each with its call, its inputs and the outputs it creates.
 //!
-//! Planning is deterministic (invariant 5): outputs are listed in a fixed
-//! order, and a spend's entries are always divided into the same unloads. No
-//! plan names an unload token. It only says how many tokens it needs
-//! ([`Plan::tokens_needed`]), and each build of an unload picks its own.
+//! The same request on the same state always gives the same plan. A plan names no
+//! unload token. It only says how many it needs ([`Plan::tokens_needed`]), and each
+//! build of an unload picks its own.
 
 mod spend;
 mod unloads;
@@ -14,8 +12,11 @@ use parity_scale_codec::{Decode, Encode};
 
 use self::spend::plan_spend;
 use super::{
-	Asset, ChainParams, Exponent, PeerCoin, PurseId, Snapshot, denominations::denominations,
-	ledger::AssetKind, record_params::Call, selection::Selection,
+	Asset, ChainParams, Exponent, PeerCoin, PurseId, Snapshot,
+	denominations::denominations,
+	ledger::{AssetKind, AssetRecord},
+	record_params::Call,
+	selection::Selection,
 };
 
 /// Where an operation delivers its value.
@@ -32,21 +33,21 @@ pub enum Destination {
 /// What an operation is asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlanInput {
-	/// Spend a selection: B3's, or inputs a sweep or an offload phase chose.
+	/// Spend the assets of a selection.
 	Spend {
 		/// The inputs and what they deliver.
 		selection: Selection,
 		/// Where the value goes.
 		to: Destination,
 	},
-	/// Claim peer coins, each named by the account its secret controls.
+	/// Claim the coins of a peer.
 	Import {
-		/// The coins.
+		/// The coins, with their secrets.
 		coins: Vec<PeerCoin>,
 		/// The purse that receives them.
 		into: PurseId,
 	},
-	/// Move marked coins of this layer back into fresh accounts.
+	/// Move coins of this layer whose secret was handed out back into fresh accounts.
 	Reclaim {
 		/// The coins.
 		coins: Vec<Asset>,
@@ -62,7 +63,7 @@ pub enum PlanInput {
 		/// The purse that receives the entries.
 		into: PurseId,
 	},
-	/// Recycle coins into entries: a recycling sweep or an offload phase.
+	/// Recycle coins into entries.
 	Recycle {
 		/// The coins.
 		coins: Vec<Asset>,
@@ -71,18 +72,45 @@ pub enum PlanInput {
 	},
 }
 
-/// One output of a planned transaction: an asset the caller binds to a fresh
-/// index (E3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
-pub struct Output {
+/// One output of a planned transaction. The start allocates a fresh asset for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlannedOutput {
 	/// A coin or an entry.
 	pub kind: AssetKind,
 	/// The purse it goes to.
 	pub purse: PurseId,
-	/// Its denomination.
-	pub exponent: Exponent,
-	/// It carries the delivered value rather than change.
-	pub delivered: bool,
+	/// What it carries.
+	pub value: OutputValue,
+}
+
+/// What an output carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputValue {
+	/// A part of the value that the operation delivers, of this denomination.
+	Delivered(Exponent),
+	/// Change for the paying purse, of this denomination.
+	Change(Exponent),
+	/// The value of the peer's coin that an import claims, so it has the denomination of
+	/// that coin. None while no block has shown the coin.
+	PeerCoin(Option<Exponent>),
+}
+
+impl OutputValue {
+	/// The denomination. None only for a peer's coin that no block has shown.
+	pub fn exponent(&self) -> Option<Exponent> {
+		match self {
+			Self::Delivered(exponent) | Self::Change(exponent) => Some(*exponent),
+			Self::PeerCoin(exponent) => *exponent,
+		}
+	}
+
+	/// The denomination, if this is a part of the delivered value.
+	pub fn delivered_exponent(&self) -> Option<Exponent> {
+		match self {
+			Self::Delivered(exponent) => Some(*exponent),
+			Self::Change(_) | Self::PeerCoin(_) => None,
+		}
+	}
 }
 
 /// One planned transaction.
@@ -93,38 +121,47 @@ pub struct PlannedTransaction {
 	/// What it consumes.
 	pub inputs: Vec<Asset>,
 	/// What it creates.
-	pub outputs: Vec<Output>,
+	pub outputs: Vec<PlannedOutput>,
 }
 
 impl PlannedTransaction {
 	/// A transfer of `coin` into a fresh account of `into`.
-	fn transfer(coin: Asset, exponent: Exponent, into: PurseId) -> Self {
-		let output = Output { kind: AssetKind::Coin, purse: into, exponent, delivered: true };
-		Self { call: Call::Transfer, inputs: vec![coin], outputs: vec![output] }
+	fn transfer(coin: &AssetRecord, into: PurseId) -> Self {
+		let value = OutputValue::Delivered(coin.exponent);
+		let output = PlannedOutput { kind: AssetKind::Coin, purse: into, value };
+		Self { call: Call::Transfer, inputs: vec![coin.asset], outputs: vec![output] }
 	}
 
 	/// A recycling of `coin` into a fresh entry of `into`.
-	fn recycle(coin: Asset, exponent: Exponent, into: PurseId) -> Self {
-		let output = Output { kind: AssetKind::Entry, purse: into, exponent, delivered: true };
-		Self { call: Call::Recycle, inputs: vec![coin], outputs: vec![output] }
+	fn recycle(coin: &AssetRecord, into: PurseId) -> Self {
+		let value = OutputValue::Delivered(coin.exponent);
+		let output = PlannedOutput { kind: AssetKind::Entry, purse: into, value };
+		Self { call: Call::Recycle, inputs: vec![coin.asset], outputs: vec![output] }
+	}
+
+	/// A transfer of the peer's `coin` into a fresh account of `into`.
+	fn claim(coin: &PeerCoin, into: PurseId, view: &Snapshot) -> Self {
+		let coin = Asset::PeerCoin(coin.account());
+		let exponent = view.coin_on_chain(&coin).map(|on_chain| on_chain.exponent);
+		let value = OutputValue::PeerCoin(exponent);
+		let output = PlannedOutput { kind: AssetKind::Coin, purse: into, value };
+		Self { call: Call::Transfer, inputs: vec![coin], outputs: vec![output] }
 	}
 }
 
-/// An operation's transactions, and for an export the coins handed out as
-/// they are, with no transaction (G1 invariant 5).
+/// What an operation does.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
 	/// The transactions, in order.
 	pub transactions: Vec<PlannedTransaction>,
-	/// The coins an export hands out unchanged.
+	/// The coins that an export hands out as they are, without a transaction.
 	pub handed_out: Vec<Asset>,
 }
 
 impl Plan {
 	/// How many free unload tokens the plan needs: one per unload transaction.
-	pub fn tokens_needed(&self) -> u32 {
-		let unloads = self.transactions.iter().filter(|planned| planned.call.is_unload()).count();
-		u32::try_from(unloads).unwrap_or(u32::MAX)
+	pub fn tokens_needed(&self) -> usize {
+		self.transactions.iter().filter(|planned| planned.call.is_unload()).count()
 	}
 
 	/// Whether it neither makes a transaction nor hands out a coin.
@@ -133,55 +170,37 @@ impl Plan {
 	}
 }
 
-/// The transactions that carry out `input`.
+/// The plan that carries out `input`.
 pub fn plan(input: &PlanInput, view: &Snapshot, params: &ChainParams) -> Plan {
 	let transactions = match input {
 		PlanInput::Spend { selection, to } => return plan_spend(selection, *to, view, params),
-		PlanInput::Import { coins, into } => plan_import(coins, *into, view),
+		PlanInput::Import { coins, into } => {
+			coins.iter().map(|coin| PlannedTransaction::claim(coin, *into, view)).collect()
+		},
 		PlanInput::Reclaim { coins, into } => {
-			plan_moves(coins, *into, view, PlannedTransaction::transfer)
+			let coins = find_records(coins, view);
+			coins.iter().map(|coin| PlannedTransaction::transfer(coin, *into)).collect()
 		},
 		PlanInput::Recycle { coins, into } => {
-			plan_moves(coins, *into, view, PlannedTransaction::recycle)
+			let coins = find_records(coins, view);
+			coins.iter().map(|coin| PlannedTransaction::recycle(coin, *into)).collect()
 		},
 		PlanInput::Load { from, amount, into } => plan_load(*from, *amount, *into, params),
 	};
 	Plan { transactions, handed_out: Vec::new() }
 }
 
+/// The records of those `assets` that the ledger knows.
+fn find_records(assets: &[Asset], view: &Snapshot) -> Vec<AssetRecord> {
+	assets.iter().filter_map(|asset| view.asset(asset)).copied().collect()
+}
+
 /// The largest top-up, in cents. It is a million dollars.
 ///
-/// A load creates a fixed number of entries of the largest denomination, so the
-/// number of transactions grows with the amount. A product chooses the amount,
-/// and an unlimited one would exhaust the memory of the device.
+/// One load creates a limited number of entries, so the number of transactions grows
+/// with the amount. A product chooses the amount, and an unlimited one would exhaust
+/// the memory of the device.
 pub const LARGEST_LOAD: u64 = 100_000_000;
-
-/// One transfer per peer coin. A coin that no block has shown yet counts as the
-/// smallest denomination until F1 sees it (B1).
-fn plan_import(coins: &[PeerCoin], into: PurseId, view: &Snapshot) -> Vec<PlannedTransaction> {
-	coins
-		.iter()
-		.map(|coin| {
-			let coin = Asset::PeerCoin(coin.account());
-			let observed = view.coin_on_chain(&coin).map(|coin| coin.exponent);
-			PlannedTransaction::transfer(coin, observed.unwrap_or(Exponent::SMALLEST), into)
-		})
-		.collect()
-}
-
-/// The transaction that `build` makes of each of this layer's `coins`.
-fn plan_moves(
-	coins: &[Asset],
-	into: PurseId,
-	view: &Snapshot,
-	build: fn(Asset, Exponent, PurseId) -> PlannedTransaction,
-) -> Vec<PlannedTransaction> {
-	coins
-		.iter()
-		.filter_map(|coin| view.asset(coin))
-		.map(|record| build(record.asset, record.exponent, into))
-		.collect()
-}
 
 /// The loads that turn `amount` cents of `from` into entries, cut at the cap of
 /// one load.
@@ -191,11 +210,9 @@ fn plan_load(
 	into: PurseId,
 	params: &ChainParams,
 ) -> Vec<PlannedTransaction> {
-	let entry = |exponent: &Exponent| Output {
-		kind: AssetKind::Entry,
-		purse: into,
-		exponent: *exponent,
-		delivered: true,
+	let entry = |exponent: &Exponent| {
+		let value = OutputValue::Delivered(*exponent);
+		PlannedOutput { kind: AssetKind::Entry, purse: into, value }
 	};
 	let cap = params.max_load_entries().max(1) as usize;
 	denominations(amount, params)

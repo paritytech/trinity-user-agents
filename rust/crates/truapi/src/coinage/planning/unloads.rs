@@ -26,7 +26,7 @@ pub fn plan_unloads(
 fn plan_unload(group: UnloadGroup, route: &Route) -> PlannedTransaction {
 	let UnloadGroup { entries: inputs, delivered, change } = group;
 	if let Destination::External(account) = route.to {
-		let outputs = change.into_iter().map(|exponent| route.reloaded_entry(exponent)).collect();
+		let outputs = change.into_iter().map(|exponent| route.change_entry(exponent)).collect();
 		return PlannedTransaction { call: Call::UnloadToExternal(account), inputs, outputs };
 	}
 	let delivered = delivered.into_iter().map(|exponent| route.delivered_coin(exponent));

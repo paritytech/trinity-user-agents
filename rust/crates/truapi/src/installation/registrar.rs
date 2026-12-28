@@ -10,7 +10,10 @@ use futures::{
 	stream::{self, BoxStream},
 };
 
-use super::{InstallationId, InstallationProvider, InstallationStatus, StoredInstallation};
+use super::{
+	InstallationId, InstallationProvider, InstallationStatus, StoredInstallation,
+	load_or_create_installation,
+};
 use crate::{
 	BackgroundTask, Spawner,
 	durable::{DurableTxEngine, DurableTxId, RegistrationError},
@@ -90,10 +93,8 @@ impl InstallationIdRegistrar {
 		registration: Option<RegistrationDeps>,
 		now: u64,
 	) -> Result<Self, DbError> {
-		let load = move |tx: &rusqlite::Transaction<'_>| {
-			super::load_or_create_installation(tx, fresh, now)
-		};
-		let installation = store.write(load).await?;
+		let installation =
+			store.write(move |tx| load_or_create_installation(tx, fresh, now)).await?;
 		let registration =
 			registration.map(|deps| Registration::start(store, installation.id, deps));
 		Ok(Self { installation, registration })
@@ -157,15 +158,15 @@ enum StoreError {
 
 impl RegistrationJob {
 	async fn run(self) {
-		if !self.wait_until_active().await {
+		if !self.wait_until_active_and_signed_in().await {
 			return;
 		}
 		let mut pauses = RETRY_PAUSES;
-		let store_write = || async {
+		let try_to_store = || async {
 			let stored = self.store_write_once().await;
 			stored.map_or_else(ControlFlow::Continue, ControlFlow::Break)
 		};
-		retry_on(&*self.deps.timer, store_write, |error| {
+		retry_on(&*self.deps.timer, try_to_store, |error| {
 			tracing::warn!(%error, "the installation registration is not stored yet");
 			pauses.next_pause()
 		})
@@ -174,7 +175,7 @@ impl RegistrationJob {
 
 	/// Waits until a user is signed in and this installation is the active one.
 	/// Returns false when the status can no longer become that.
-	async fn wait_until_active(&self) -> bool {
+	async fn wait_until_active_and_signed_in(&self) -> bool {
 		let RegistrationDeps { host, session_state, .. } = &self.deps;
 		let statuses = host.active_installation_status();
 		let changes = statuses.combine_latest(session_state.subscribe());

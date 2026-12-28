@@ -1,11 +1,10 @@
-//! B3 · Selection: which assets an operation consumes to produce an amount.
+//! Which assets an operation consumes to produce an amount.
 //!
-//! Selection reads classifications, never the policy (invariant 1). It
-//! tries four strategies, first over the inputs usable now and then over all
-//! inputs (invariant 5), in an order fixed by who asked for the spend
-//! (invariant 2): spend coins that already sum to the amount, reshape coins
-//! through A5's plan, unload recycler entries, or spend every coin and unload
-//! entries for the rest. Every tie is broken by exponent, then by the age of a
+//! Selection reads classifications, never the policy. It tries four strategies,
+//! first over the inputs usable now and then over all inputs, in an order fixed
+//! by who asked for the spend: spend coins that already sum to the amount, split
+//! coins, unload recycler entries, or spend every coin and unload entries for the
+//! rest. Every tie is broken by exponent, then by the age of a
 //! coin, then by the asset's own identity, so two implementations choose the
 //! same assets.
 //!
@@ -16,12 +15,12 @@ mod candidates;
 mod strategies;
 
 use self::{
-	candidates::{Candidate, Candidates, candidates_value, find_candidates},
+	candidates::{Candidate, candidates_value, find_candidates},
 	strategies::{Outcome, Pool, UnloadLimits},
 };
 use super::{
-	Asset, ChainParams, Exponent, Initiator, PurseId, Snapshot, denominations::denominations,
-	tokens::count_tokens_for_new_operation, unload_groups::UnloadTarget,
+	Asset, ChainParams, Exponent, PurseId, classification::WalletFacts,
+	denominations::denominations, unload_groups::UnloadTarget,
 };
 
 /// How much to select.
@@ -52,6 +51,17 @@ impl Forms {
 	}
 }
 
+/// Who asked for a spend, or what it is for. It fixes the order of the strategies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpendKind {
+	/// The user asked for it.
+	User,
+	/// A product asked for it.
+	Product,
+	/// It moves value between two purses.
+	PurseMove,
+}
+
 /// What to select from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SelectRequest {
@@ -61,11 +71,11 @@ pub struct SelectRequest {
 	pub want: Want,
 	/// Which kinds.
 	pub forms: Forms,
-	/// Who asked for the spend, which fixes the order of the strategies; none
-	/// for a move between two purses.
-	pub initiator: Option<Initiator>,
-	/// Held-back inputs count as usable now.
-	pub held_back: bool,
+	/// Who asked for the spend, or what it is for.
+	pub kind: SpendKind,
+	/// Whether it may take value that the policy keeps back. Such inputs then count as
+	/// usable now.
+	pub may_take_held_back: bool,
 }
 
 /// The assets an operation consumes, and what it delivers.
@@ -75,7 +85,7 @@ pub struct Selection {
 	pub purse: PurseId,
 	/// The inputs, in the order chosen.
 	pub inputs: Vec<Asset>,
-	/// The coins to split (A5).
+	/// The coins to split.
 	pub splits: Vec<CoinSplit>,
 	/// The denominations delivered to the destination.
 	pub outputs: Vec<Exponent>,
@@ -90,9 +100,13 @@ pub struct CoinSplit {
 	pub produce: Vec<Exponent>,
 }
 
-/// Why nothing was selected (invariant 4).
+/// Why nothing was selected.
+#[must_use]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
 pub enum SelectError {
+	/// The request is for an amount of zero, which no selection can pay.
+	#[display("the amount is zero")]
+	ZeroAmount,
 	/// The purse's value, counting what it may take now or later, does not
 	/// cover the request.
 	#[display("insufficient funds: {available} cents available")]
@@ -106,40 +120,44 @@ pub enum SelectError {
 }
 
 /// Chooses inputs from `request.purse` for `request.want`.
-pub fn select(
-	view: &Snapshot,
-	request: SelectRequest,
-	now: u64,
-	params: &ChainParams,
-) -> Result<Selection, SelectError> {
-	let candidates = find_candidates(view, &request, now, params);
-	let Want::Amount(amount) = request.want else {
-		return Ok(drain(request.purse, &candidates.all(), params));
-	};
-	let unload_limits = UnloadLimits {
-		free_tokens: count_tokens_for_new_operation(now, view, params) as usize,
-		target: request.forms.unload_target(),
-		view,
-		params,
-	};
-	select_amount(amount, &request, candidates, unload_limits)
+///
+/// While the unload quota is not known, entries are selected as if enough tokens were
+/// free. The build of the unload reads the tokens itself, and it waits when it finds
+/// none.
+pub fn select(facts: WalletFacts<'_>, request: SelectRequest) -> Result<Selection, SelectError> {
+	match request.want {
+		Want::Amount(0) => Err(SelectError::ZeroAmount),
+		Want::Amount(amount) => select_amount(amount, &request, facts),
+		Want::Everything => {
+			let candidates = find_candidates(facts, &request);
+			Ok(drain(request.purse, &candidates.all(), facts.params))
+		},
+	}
 }
 
 /// Covers `amount` from the candidates usable now, or else from all of them.
 fn select_amount(
 	amount: u64,
 	request: &SelectRequest,
-	candidates: Candidates,
-	unload_limits: UnloadLimits<'_>,
+	facts: WalletFacts<'_>,
 ) -> Result<Selection, SelectError> {
+	let candidates = find_candidates(facts, request);
 	let all = candidates.all();
 	let available = candidates_value(&all);
 	let mut refusal = SelectError::InsufficientFunds { available };
 	if available < amount {
 		return Err(refusal);
 	}
-	for candidates in [candidates.usable_now, all] {
-		match Pool::new(candidates, unload_limits).cover(amount, request.initiator) {
+	let unload_limits = UnloadLimits {
+		free_tokens: facts.quota.map(|quota| quota.count_tokens_for_new_operation(facts.view)),
+		target: request.forms.unload_target(),
+	};
+	// A spend that takes a locked coin has to wait, so it takes one only when the assets
+	// usable now do not cover the amount.
+	let usable_now = Pool::new(candidates.usable_now, unload_limits, facts);
+	let with_locked_coins = Pool::new(all, unload_limits, facts);
+	for pool in [usable_now, with_locked_coins] {
+		match pool.cover(amount, request.kind) {
 			Outcome::Selected(choice) => return Ok(choice.into_selection(request.purse)),
 			Outcome::ShortOfTokens => refusal = SelectError::NoUnloadToken,
 			Outcome::Uncovered => {},

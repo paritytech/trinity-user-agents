@@ -4,20 +4,20 @@ use subxt::utils::H256;
 use super::{oracle::ContractListOracle, policy::RegistryWritePolicy, *};
 use crate::{
 	chain::{HashAndNumber, Heads},
-	coinage::testing::set_status,
 	durable::{
 		CompletionOracle, DeferredDurableTx, DependencyStatus, DependencyStatusRecord,
 		DurableTxEntry, GiveUpReason, HeadKind, Preparation, SubmissionPlan, SubmissionPolicy,
-		VerdictFailureKind, WaitCondition, Window,
+		VerdictFailureKind, WaitCondition, Window, set_status,
 	},
 	installation::InstallationStatus,
 	installation_registry::testing::{
-		CONTRACT, FakeRegistryWriter, Funds, PAYER, registered_installations, registry_engine,
+		FakeRegistryWriter, Funds, PAYER, registered_installations, registry_engine,
 		registry_write, stored_writes,
 	},
 	nft::TestInstallation,
 	pgas_claims::{PgasClaimRetryTimeout, PgasClaims},
 	store::open_memory_core_db,
+	test_support::next,
 };
 
 const INSTALLATION: InstallationId = InstallationId([0x5a; 32]);
@@ -68,6 +68,11 @@ fn active() -> TestInstallation {
 fn answer(policy: &RegistryWritePolicy, stored: DeferredDurableTx) -> Preparation {
 	let id = stored.id;
 	block_on(policy.prepare(&[stored])).unwrap().remove(&id).unwrap()
+}
+
+/// Whether `write` succeeded for good as of now.
+fn is_registered(engine: &DurableTxEngine, write: RegistryWrite) -> bool {
+	next(&mut observe_registered(engine, &write)).unwrap().unwrap()
 }
 
 fn still_waiting() -> Preparation {
@@ -168,7 +173,7 @@ fn a_write_in_a_best_block_is_not_a_registration_yet() {
 	block_on(store_write(&engine, write, None)).unwrap();
 	let registered_with_status = |status| {
 		set_status(&db, stored_writes(&db, write)[0].0, status, None);
-		block_on(db.read(|conn| is_registered(conn, INSTALLATION, CONTRACT))).unwrap()
+		is_registered(&engine, write)
 	};
 
 	assert!(!registered_with_status("PENDING_SUCCESS"));
@@ -197,12 +202,9 @@ fn a_new_contract_address_registers_again() {
 	let new = RegistryWrite { contract: [0x59; 20], ..old };
 	block_on(store_write(&engine, old, None)).unwrap();
 	set_status(&db, stored_writes(&db, old)[0].0, "FINALIZED_SUCCESS", None);
-	let registered = |contract| {
-		block_on(db.read(move |conn| is_registered(conn, INSTALLATION, contract))).unwrap()
-	};
 
-	assert!(registered(CONTRACT));
-	assert!(!registered(new.contract));
+	assert!(is_registered(&engine, old));
+	assert!(!is_registered(&engine, new));
 	block_on(store_write(&engine, new, None)).unwrap();
 	assert_eq!(stored_writes(&db, new).len(), 1);
 }

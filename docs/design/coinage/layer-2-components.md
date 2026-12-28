@@ -262,7 +262,7 @@ The `Done` and `Failed` statuses of a rebalance, a deletion, a refund or a cance
 | Export status | Counted as |
 |---|---|
 | `NotYetMinted` | `minting` |
-| `AwaitingPayee`, `Claimed { stable: false }`, `Reclaiming`, `Reclaimed { stable: false }`, `ReclaimFailed` | `claimable` |
+| `AwaitingPayee`, `Claimed { stable: false }`, `Reclaimed { stable: false }` | `claimable` |
 | `Claimed { stable: true }` | `claimed` |
 | `Reclaimed { stable: true }`, `NeverMinted` | `returned` |
 
@@ -772,7 +772,7 @@ Layer 1's own properties are assumed here; layer 1's composition section argues 
 | A product names another product's payment | N2 invariant 3: payment ids live in the product's own scope, so another product's id is answered as unknown (`PaymentNotFound`, `TopUpNotFound`) |
 | A product deposits a cheque meant for someone else's receivable, to learn how it went | N1 invariant 3 |
 | A product reaches a purse through a deleted purse's identifier | N1 invariant 5: access is checked on the purse the deleted purse resolves to (layer 1, B2 `resolve_purse`) |
-| A product presents a purse identifier from before a reinstall | Layer 1, B2 invariant 5, and J1 invariant 1: with a backup, the purse comes back with its creator and the value found under it; without one, the purse belongs to the user agent itself, so the product has no access to it by default (RFC deviations, gap 6) |
+| A product presents a purse identifier from before a reinstall | Layer 1, B2 invariant 5, and J1 invariant 1: the purse comes back with the value found under it and belongs to the user agent itself, so the product has no access to it by default (RFC deviations, gap 6) |
 | A product lists purses to discover another product's purses | N1 invariant 4 |
 | A purse identifier reused after a reinstall hands a new product an old product's value | Layer 1, G1 `create_purse` and B2 invariant 5: a new purse gets an identifier above every one found, and value found later under an identifier that a new purse has goes to the main purse |
 | A product reaches the main purse | J1 invariant 1: no product has access to it by default |
