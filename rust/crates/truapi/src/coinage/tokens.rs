@@ -8,20 +8,22 @@
 //!
 //! The start of an operation only counts tokens
 //! ([`UnloadQuota::count_tokens_for_new_operation`]). Each build of an unload picks
-//! its own.
+//! its own from [`UnloadQuota::free_tokens`].
 
+mod chain_quota_source;
 mod quota_tracker;
 
+pub use chain_quota_source::ChainQuotaSource;
 pub use quota_tracker::{UnloadQuotaSource, UnloadQuotaTracker};
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Weak};
 
 use parity_scale_codec::{Decode, Encode};
 
 use super::{Asset, ChainParams, Snapshot, registration::RecordFacts};
 use crate::{
 	durable::{DurableTxFailureKind, DurableTxStatus},
-	runtime::personhood::PersonhoodCollection,
+	runtime::personhood::{PersonhoodCollection, PersonhoodProofError, PersonhoodProver},
 };
 
 /// One unload token: a slot of the quota that a personhood collection has in a
@@ -32,6 +34,9 @@ pub struct TokenId {
 	period: u32,
 	slot: u32,
 }
+
+/// What the context of every free token begins with.
+const FREE_TOKEN_CONTEXT_PREFIX: &[u8; 24] = b"pop:polkadot.net/coinftk";
 
 impl TokenId {
 	/// The token of `collection` at `slot` in `period`.
@@ -52,6 +57,34 @@ impl TokenId {
 	/// The slot, that is the counter value, within the period.
 	pub fn slot(&self) -> u32 {
 		self.slot
+	}
+
+	/// The context that a person proves the use of the token in.
+	pub fn context(&self) -> [u8; 32] {
+		let mut context = [0u8; 32];
+		context[..24].copy_from_slice(FREE_TOKEN_CONTEXT_PREFIX);
+		context[24..28].copy_from_slice(&self.period.to_le_bytes());
+		context[28..].copy_from_slice(&self.slot.to_le_bytes());
+		context
+	}
+
+	/// The alias that the chain lists once the person of `prover` has used the token.
+	pub fn alias(&self, prover: &PersonhoodProver<'_>) -> Result<[u8; 32], PersonhoodProofError> {
+		Ok(prover.signer(self.collection)?.alias(&self.context())?)
+	}
+}
+
+/// The person whose free tokens pay for unloads.
+#[async_trait::async_trait]
+pub trait PersonhoodSource: Send + Sync {
+	/// A prover over the person's keys, or none while they are unavailable.
+	async fn prover(&self) -> Option<PersonhoodProver<'static>>;
+}
+
+#[async_trait::async_trait]
+impl<Source: PersonhoodSource> PersonhoodSource for Weak<Source> {
+	async fn prover(&self) -> Option<PersonhoodProver<'static>> {
+		self.upgrade()?.prover().await
 	}
 }
 
@@ -105,6 +138,12 @@ impl UnloadQuota {
 	/// The quota in `period` of a user that no personhood ring holds.
 	pub fn without_membership(period: u32) -> Self {
 		Self { period, member_tokens: None }
+	}
+
+	/// The collection whose key signs for the tokens. None when no personhood ring holds
+	/// the user.
+	pub fn collection(&self) -> Option<PersonhoodCollection> {
+		self.member_tokens.as_ref().map(|tokens| tokens.collection)
 	}
 
 	/// Counts `picked`, which a build took from this quota, as used.

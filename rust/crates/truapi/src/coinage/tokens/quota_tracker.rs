@@ -12,7 +12,8 @@ use crate::{
 	time::within,
 };
 
-/// How long a read may take. Everybody who asks for the quota waits for it.
+/// How long a read may take. Everybody who asks for the quota waits for it, and so do the
+/// builds of a round.
 const READ_TIME_LIMIT: Duration = Duration::from_secs(10);
 
 /// Reads the user's unload quota from the chain.
@@ -95,14 +96,27 @@ impl UnloadQuotaTracker {
 	/// Reads the quota of `period` and keeps it. None when the read failed. The caller holds
 	/// `reading`.
 	async fn read_and_keep(&self, period: u32) -> Option<UnloadQuota> {
-		let read = within(self.read_time_limit, self.source.read_quota(period)).await;
-		let quota = read.unwrap_or_else(|| {
-			tracing::warn!(period, "the read of the unload quota took too long");
-			Err(ReadFailed)
-		});
-		let quota = quota.ok()?;
+		let quota = self.read_within_time_limit(period).await.ok()?;
 		*self.kept.lock() = Some(quota.clone());
 		Some(quota)
+	}
+
+	async fn read_within_time_limit(&self, period: u32) -> Result<UnloadQuota, ReadFailed> {
+		let read = within(self.read_time_limit, self.source.read_quota(period)).await;
+		read.unwrap_or_else(|| {
+			tracing::warn!(period, "the read of the unload quota took too long");
+			Err(ReadFailed)
+		})
+	}
+
+	/// The quota that the chain shows now, for a build that picks tokens from it. The build
+	/// passes it on with [`record_build`](Self::record_build) once it has picked.
+	pub async fn read_for_build(
+		&self,
+		now: u64,
+		params: &ChainParams,
+	) -> Result<UnloadQuota, ReadFailed> {
+		self.read_within_time_limit(token_period_number(now, params)).await
 	}
 
 	/// Replaces the kept quota with `quota`, which a build of unloads just read, and

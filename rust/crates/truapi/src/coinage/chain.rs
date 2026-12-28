@@ -4,10 +4,12 @@
 //! block.
 
 pub mod constants;
+mod people_chain;
 mod storage;
 mod storage_entries;
 mod stored_values;
 
+pub use people_chain::{PeopleChain, RecyclerRing};
 pub use storage::CoinageStorage;
 
 use subxt::utils::H256;
