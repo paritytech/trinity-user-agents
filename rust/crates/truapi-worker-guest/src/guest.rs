@@ -5,13 +5,13 @@ use std::rc::Rc;
 
 use rquickjs::{
 	CatchResultExt, CaughtError, Context, Ctx, Function, Module, Promise, Runtime, TypedArray,
-	promise::PromiseState,
+	Value, function::This, promise::PromiseState,
 };
 
 use crate::{
 	GuestHost, LogLevel, environment,
 	modules::{self, HostLoader, ModuleResolver},
-	rejections::UnhandledRejections,
+	rejections::{self, UnhandledRejections},
 };
 
 /// What QuickJS enforces on the script from inside.
@@ -63,8 +63,9 @@ impl<H: GuestHost + 'static> Guest<H> {
 	///
 	/// Returns once the entry and the promise jobs it queued have run, and logs each
 	/// promise they left rejected without a handler, as every later turn does. An entry still
-	/// awaiting at its top level has started. The guest shares `host` with the callbacks
-	/// QuickJS keeps for as long as the guest lives.
+	/// awaiting at its top level has started, and the host hears through
+	/// [`GuestHost::entry_failed`] if it then throws. The guest shares `host` with the
+	/// callbacks QuickJS keeps for as long as the guest lives.
 	pub fn start(host: Rc<H>, limits: &GuestLimits, entry: &str) -> Result<Self, StartError> {
 		let entry =
 			modules::resolve_name("", &format!("/{entry}")).ok_or(StartError::InvalidEntry)?;
@@ -130,7 +131,23 @@ fn evaluate_entry<H: GuestHost + 'static>(
 		.map_err(|error| StartError::Entry(error.to_string()))?;
 	run_jobs(ctx, &**host);
 	rejections.forget(ctx, imported.as_value());
-	entry_outcome(ctx, &imported)
+	entry_outcome(ctx, &imported)?;
+	report_later_failure(ctx, host, &imported)
+		.catch(ctx)
+		.map_err(|error| StartError::Engine(error.to_string()))
+}
+
+/// Have `imported` tell `host` if it rejects in a later turn.
+fn report_later_failure<'js, H: GuestHost + 'static>(
+	ctx: &Ctx<'js>,
+	host: &Rc<H>,
+	imported: &Promise<'js>,
+) -> rquickjs::Result<()> {
+	let host = host.clone();
+	let report = Function::new(ctx.clone(), move |reason: Value<'_>| {
+		host.entry_failed(&rejections::thrown(reason).to_string());
+	})?;
+	imported.catch()?.call((This(imported.clone()), report))
 }
 
 /// Run queued promise jobs until none is left or the host says to stop.

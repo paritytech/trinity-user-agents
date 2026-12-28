@@ -57,6 +57,7 @@ pub fn run<H: WorkerHost>(
 		budget: limits.turn_budget,
 		deadline: Cell::new(None),
 		over_budget: Cell::new(false),
+		entry_failure: RefCell::new(None),
 		signals,
 	});
 	let reason = session.clone().serve(script, limits.heap_bytes, commands);
@@ -71,6 +72,7 @@ struct Session<H> {
 	budget: Duration,
 	deadline: Cell<Option<Instant>>,
 	over_budget: Cell<bool>,
+	entry_failure: RefCell<Option<String>>,
 	signals: Arc<Signals>,
 }
 
@@ -147,6 +149,8 @@ impl<H: WorkerHost> Session<H> {
 			Err(WorkerStop::QueueFull)
 		} else if self.over_budget.get() {
 			Err(WorkerStop::BudgetExceeded)
+		} else if let Some(error) = self.entry_failure.take() {
+			Err(WorkerStop::EntryFailed(error))
 		} else {
 			Ok(())
 		}
@@ -218,6 +222,10 @@ impl<H: WorkerHost> GuestHost for Session<H> {
 
 	fn log(&self, level: LogLevel, message: &str) {
 		self.host.log(level, &printable_line(message));
+	}
+
+	fn entry_failed(&self, error: &str) {
+		self.entry_failure.replace(Some(error.to_string()));
 	}
 
 	fn should_interrupt(&self) -> bool {

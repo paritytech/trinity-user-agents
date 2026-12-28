@@ -191,6 +191,36 @@ fn a_worker_reports_that_it_started_only_when_its_entry_ran() {
 	);
 }
 
+/// An entry that awaits the core's answer at its top level has started, since the answer
+/// reaches it as a frame. When it then throws, the rest of the module never runs, and the
+/// core can only start the worker again if it learns that.
+#[test]
+fn an_entry_that_throws_after_awaiting_a_frame_ends_the_worker() {
+	let running = run(
+		&[(
+			"worker.js",
+			r#"
+			const transport = globalThis.__HOST_API_TRANSPORT__;
+			await new Promise((answered) => transport.subscribe(answered));
+			throw new Error("bad stored state");
+			"#,
+		)],
+		limits(),
+	);
+	running
+		.starts
+		.recv_timeout(WAIT)
+		.expect("an entry waiting for a frame has started");
+
+	running.worker.deliver(vec![1]);
+
+	let reason = running.stop_reason();
+	assert!(
+		matches!(&reason, WorkerStop::EntryFailed(error) if error.contains("bad stored state")),
+		"the worker must end with the entry's error, got {reason:?}"
+	);
+}
+
 /// Frames wait outside the script's heap limit, so a script that stops handling them must
 /// not let them accumulate without limit. The worker ends, and its owner learns why.
 #[test]

@@ -57,6 +57,10 @@ pub enum WorkerStop {
 	/// The script did not start.
 	#[display("the script did not start: {_0}")]
 	StartFailed(StartError),
+	/// The entry module threw after awaiting at its top level, once the worker had
+	/// started. Carries the script's error.
+	#[display("the entry module failed after the worker started: {_0}")]
+	EntryFailed(String),
 	/// One turn ran past [`WorkerLimits::turn_budget`].
 	#[display("a turn of the script ran past its time budget")]
 	BudgetExceeded,
