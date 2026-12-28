@@ -16,10 +16,11 @@ use subxt::{Metadata, constants::Address, utils::H256};
 
 use super::{
 	Asset, ChainConfig, ChainParams, CoinSecret, Exponent, PeerCoin, PrivacyPolicy, PurseId,
+	Snapshot,
 	chain::PALLET,
 	ledger::{
 		AssetKind, BlockReads, CoinOnChain, CoinRead, EntryOnChain, EntryRead, ReadFailed,
-		allocate, record_observations, set_policy,
+		allocate, record_observations, set_policy, snapshot,
 	},
 	operation::OpKey,
 	params::{InstanceRecord, validate},
@@ -260,10 +261,25 @@ pub fn set_status(
 	.expect("the status is written");
 }
 
-/// The quota of a member of People with `tokens` tokens a period, none of them used.
-pub fn unused_quota(tokens: u32) -> UnloadQuota {
+/// The quota of a member of People with `allowance` tokens a period, none of them used.
+pub fn unused_quota(allowance: u32) -> UnloadQuota {
 	let collection = PersonhoodCollection::People;
-	UnloadQuota { collection, period: 3, tokens, used: BTreeSet::new() }
+	UnloadQuota { collection, period: 3, allowance, used_slots: BTreeSet::new() }
+}
+
+/// The committed state of `db`.
+pub fn view(db: &Db) -> Snapshot {
+	block_on(db.read(snapshot)).expect("the store is readable")
+}
+
+/// The assets of a transaction that only consumes `input`.
+pub fn spend(input: Asset) -> RecordAssets {
+	RecordAssets { inputs: vec![input], ..RecordAssets::default() }
+}
+
+/// The assets of a transaction that only creates `output`.
+pub fn mint(output: Asset) -> RecordAssets {
+	RecordAssets { outputs: vec![output], ..RecordAssets::default() }
 }
 
 /// Allocates a coin in the main purse, and stores `read` of it as made at `now`.

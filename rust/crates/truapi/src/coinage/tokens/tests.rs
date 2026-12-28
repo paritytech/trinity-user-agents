@@ -1,16 +1,14 @@
-use futures::executor::block_on;
-
 use super::*;
 use crate::{
 	coinage::{
 		PrivacyPolicy,
-		ledger::{AssetKind, snapshot},
+		ledger::AssetKind,
 		operation::{OpKey, Retry},
 		record_params::{Call, RecordParams, UnloadToken},
 		registration::{Admission, RecordAssets},
 		testing::{
 			allocate_asset, chain_params, register_records, register_with_status, set_status,
-			store_with_policy, unbuilt_engine, unused_quota,
+			spend, store_with_policy, unbuilt_engine, unused_quota, view,
 		},
 	},
 	durable::DurableTxId,
@@ -38,20 +36,15 @@ fn present(db: &Db, id: u8, token: TokenId) -> DurableTxId {
 /// Registers an unload of a fresh entry that no attempt was built for.
 fn register_waiting_unload(db: &Db, id: u8) -> DurableTxId {
 	let entry = allocate_asset(db, AssetKind::Entry, 4);
-	let unload = RecordAssets { inputs: vec![entry], ..RecordAssets::default() };
-	register_with_status(db, id, unload, "PENDING_SUBMISSION", None)
-}
-
-fn view(db: &Db) -> Snapshot {
-	block_on(db.read(snapshot)).unwrap()
+	register_with_status(db, id, spend(entry), "PENDING_SUBMISSION", None)
 }
 
 fn is_free(db: &Db, quota: &UnloadQuota, token: TokenId) -> bool {
 	quota.free_tokens(&view(db)).any(|free| free == token)
 }
 
-fn tokens_for_new_send(db: &Db) -> u32 {
-	count_tokens_for_new_operation(Some(&unused_quota(20)), &view(db))
+fn tokens_for_new_send(db: &Db) -> usize {
+	unused_quota(20).count_tokens_for_new_operation(&view(db))
 }
 
 #[test]
@@ -76,7 +69,7 @@ fn a_token_is_free_unless_a_record_that_presents_it_may_have_used_it() {
 
 #[test]
 fn a_token_the_chain_shows_as_used_is_not_free() {
-	let quota = UnloadQuota { used: BTreeSet::from([2]), ..unused_quota(4) };
+	let quota = UnloadQuota { used_slots: BTreeSet::from([2]), ..unused_quota(4) };
 	let free: Vec<TokenId> = quota.free_tokens(&view(&ledger())).collect();
 	assert_eq!(free, [token(0), token(1), token(3)]);
 }
@@ -125,21 +118,25 @@ fn unloads_since_the_last_read_are_subtracted() {
 
 #[test]
 fn the_free_tokens_run_low_at_the_reserve() {
-	let quota = |used| UnloadQuota { used: (0..used).collect(), ..unused_quota(20) };
-	let view = view(&ledger());
-	assert!(!is_running_low(Some(&quota(15)), &view, &chain_params()));
+	let db = ledger();
+	assert!(!quota_with_free(5).is_running_low(&view(&db), &chain_params()));
 	assert!(
-		is_running_low(Some(&quota(16)), &view, &chain_params()),
+		quota_with_free(4).is_running_low(&view(&db), &chain_params()),
 		"four free tokens are the reserve"
 	);
 }
 
-/// Before the chain is read, the layer cannot know which tokens exist, so it
-/// spends none; and an unknown quota is not evidence of an exhausted one, so
-/// recycling is not held back for it.
+/// A quota of 20 tokens, of which the chain shows all but `free` as used.
+fn quota_with_free(free: u32) -> UnloadQuota {
+	UnloadQuota { used_slots: (free..20).collect(), ..unused_quota(20) }
+}
+
+/// Only a new operation has to leave a token for each waiting unload. Whether the
+/// recycling stops depends on the free tokens alone.
 #[test]
-fn an_unknown_quota_gives_no_token_and_is_not_running_low() {
-	let view = view(&ledger());
-	assert_eq!(count_tokens_for_new_operation(None, &view), 0);
-	assert!(!is_running_low(None, &view, &chain_params()));
+fn a_waiting_unload_does_not_make_the_tokens_run_low() {
+	let db = ledger();
+	register_waiting_unload(&db, 1);
+	assert_eq!(quota_with_free(5).count_tokens_for_new_operation(&view(&db)), 4);
+	assert!(!quota_with_free(5).is_running_low(&view(&db), &chain_params()));
 }

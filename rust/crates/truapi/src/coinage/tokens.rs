@@ -4,10 +4,11 @@
 //! An unload costs one free token of the user's personhood credential. The chain
 //! says how many tokens a period has and which are used, and the
 //! [`UnloadQuotaTracker`] keeps its last answer. What this layer used since then
-//! comes from the records that present a token.
+//! comes from the records that name a token.
 //!
 //! The start of an operation only counts tokens
-//! ([`count_tokens_for_new_operation`]). Each build of an unload picks its own.
+//! ([`UnloadQuota::count_tokens_for_new_operation`]). Each build of an unload picks
+//! its own.
 
 mod quota_tracker;
 
@@ -44,50 +45,57 @@ pub struct UnloadQuota {
 	/// The period.
 	pub period: u32,
 	/// How many tokens the collection gives each member in the period.
-	pub tokens: u32,
-	/// The slots of the tokens that are used.
-	pub used: BTreeSet<u32>,
+	pub allowance: u32,
+	/// The slots whose token is used.
+	pub used_slots: BTreeSet<u32>,
 }
 
 impl UnloadQuota {
 	/// The tokens that can still be spent, the lowest slot first. The chain does not
-	/// show them as used, and no record in `view` blocks them.
+	/// show them as used, and no record in `view` may have used them.
 	pub fn free_tokens(&self, view: &Snapshot) -> impl Iterator<Item = TokenId> {
 		let Self { collection, period, .. } = *self;
-		(0..self.tokens)
-			.filter(|slot| !self.used.contains(slot))
+		(0..self.allowance)
+			.filter(|slot| !self.used_slots.contains(slot))
 			.map(move |slot| TokenId { collection, period, slot })
-			.filter(|token| !view.registrations().presenters(token).any(blocks_its_token))
+			.filter(|token| {
+				!view.registrations().records_with_token(token).any(may_have_used_token)
+			})
+	}
+
+	/// How many tokens a new operation can count on: the free ones, less one for each
+	/// unload that still waits to be built, whatever period it was registered in.
+	pub fn count_tokens_for_new_operation(&self, view: &Snapshot) -> usize {
+		let records = view.registrations().records();
+		let waiting = records.filter(|facts| is_waiting_unload(facts)).count();
+		self.free_tokens(view).count().saturating_sub(waiting)
+	}
+
+	/// Whether the free tokens are no more than the reserve, which stops the
+	/// recycling the policy asks for.
+	pub fn is_running_low(&self, view: &Snapshot, params: &ChainParams) -> bool {
+		let reserve = self.allowance * u32::from(params.config().reserve_share) / 100;
+		self.free_tokens(view).count() <= reserve as usize
 	}
 }
 
-/// Whether the token that the record's last attempt presents may be used.
+/// Whether the last attempt of a record may have used its token.
 ///
-/// The answer is no once that attempt has ended without a dispatch. If it reached
-/// the chain after all, the next read of the chain shows the token as used.
-fn blocks_its_token(presenter: &RecordFacts) -> bool {
-	match presenter.state.status {
+/// An attempt that ended without a dispatch has not. If it reached the chain after
+/// all, the next read of the chain shows the token as used.
+fn may_have_used_token(facts: &RecordFacts) -> bool {
+	match facts.state.status {
 		DurableTxStatus::Pending |
 		DurableTxStatus::PendingSuccess { .. } |
 		DurableTxStatus::FinalizedSuccess { .. } |
 		DurableTxStatus::Failure(DurableTxFailureKind::DispatchFailed) => true,
-		DurableTxStatus::PendingSubmission | DurableTxStatus::Failure(_) => false,
+		DurableTxStatus::PendingSubmission |
+		DurableTxStatus::Failure(
+			DurableTxFailureKind::Expired |
+			DurableTxFailureKind::Rejected |
+			DurableTxFailureKind::Abandoned,
+		) => false,
 	}
-}
-
-/// The period that contains `now`, in Unix seconds.
-pub fn token_period_number(now: u64, params: &ChainParams) -> u32 {
-	let length = params.token_period().as_secs().max(1);
-	u32::try_from(now / length).unwrap_or(u32::MAX)
-}
-
-/// How many tokens a new operation can count on: the free ones of `quota`, less
-/// one for each unload that still waits to be built, whatever period it was
-/// registered in. Zero while the quota is not known.
-pub fn count_tokens_for_new_operation(quota: Option<&UnloadQuota>, view: &Snapshot) -> u32 {
-	let free = quota.map_or(0, |quota| quota.free_tokens(view).count());
-	let waiting = view.registrations().records().filter(|facts| is_waiting_unload(facts)).count();
-	u32::try_from(free.saturating_sub(waiting)).unwrap_or(u32::MAX)
 }
 
 /// Whether a record will unload entries once an attempt is built for it.
@@ -96,14 +104,10 @@ fn is_waiting_unload(facts: &RecordFacts) -> bool {
 	unloads && facts.state.status == DurableTxStatus::PendingSubmission
 }
 
-/// Whether the free tokens are no more than the reserve, which stops the
-/// recycling the policy asks for. An unknown quota is no evidence of an exhausted
-/// one, so it is not running low.
-pub fn is_running_low(quota: Option<&UnloadQuota>, view: &Snapshot, params: &ChainParams) -> bool {
-	quota.is_some_and(|quota| {
-		let reserve = quota.tokens * u32::from(params.config().reserve_share) / 100;
-		quota.free_tokens(view).count() <= reserve as usize
-	})
+/// The period that contains `now`, in Unix seconds.
+pub fn token_period_number(now: u64, params: &ChainParams) -> u32 {
+	let length = params.token_period().as_secs().max(1);
+	u32::try_from(now / length).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]

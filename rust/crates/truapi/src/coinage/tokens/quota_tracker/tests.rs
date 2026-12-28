@@ -1,15 +1,15 @@
 use core::iter;
 use std::collections::VecDeque;
 
-use futures::{executor::block_on, join};
+use futures::{executor::block_on, future::pending, join};
 
 use super::*;
 use crate::{
 	coinage::{
-		PrivacyPolicy, Snapshot,
-		ledger::snapshot,
-		testing::{chain_params, store_with_policy, unused_quota},
+		PrivacyPolicy,
+		testing::{chain_params, store_with_policy, unused_quota, view},
 	},
+	runtime::personhood::PersonhoodCollection,
 	store::Db,
 };
 
@@ -18,15 +18,17 @@ const DAY: u64 = 86_400;
 /// A time in period 3 of the fixture's one-day periods.
 const NOW: u64 = 3 * DAY + 100;
 
+type QuotaRead = Result<Option<UnloadQuota>, ReadFailed>;
+
 /// A chain that gives the scripted answers in their order, and notes the period of
 /// each read.
 struct ScriptedChain {
-	answers: std::sync::Mutex<VecDeque<Option<UnloadQuota>>>,
+	answers: std::sync::Mutex<VecDeque<QuotaRead>>,
 	reads: std::sync::Mutex<Vec<u32>>,
 }
 
 impl ScriptedChain {
-	fn new(answers: impl IntoIterator<Item = Option<UnloadQuota>>) -> Arc<Self> {
+	fn new(answers: impl IntoIterator<Item = QuotaRead>) -> Arc<Self> {
 		let answers = std::sync::Mutex::new(answers.into_iter().collect());
 		Arc::new(Self { answers, reads: std::sync::Mutex::default() })
 	}
@@ -39,15 +41,25 @@ impl ScriptedChain {
 
 #[async_trait::async_trait]
 impl UnloadQuotaSource for ScriptedChain {
-	async fn read_quota(&self, period: u32) -> Option<UnloadQuota> {
+	async fn read_quota(&self, period: u32) -> QuotaRead {
 		self.reads.lock().unwrap().push(period);
 		tokio::task::yield_now().await;
 		self.answers.lock().unwrap().pop_front().expect("no read more than scripted")
 	}
 }
 
+/// A chain that never answers.
+struct SilentChain;
+
+#[async_trait::async_trait]
+impl UnloadQuotaSource for SilentChain {
+	async fn read_quota(&self, _: u32) -> QuotaRead {
+		pending().await
+	}
+}
+
 fn quota_with_used(used: impl IntoIterator<Item = u32>) -> UnloadQuota {
-	UnloadQuota { used: used.into_iter().collect(), ..unused_quota(20) }
+	UnloadQuota { used_slots: used.into_iter().collect(), ..unused_quota(20) }
 }
 
 fn next_period_quota() -> UnloadQuota {
@@ -58,14 +70,19 @@ fn ask(tracker: &UnloadQuotaTracker, now: u64) -> Option<UnloadQuota> {
 	block_on(tracker.current_quota(now, &chain_params()))
 }
 
-#[test]
-fn one_read_answers_every_question_of_a_period() {
-	let chain = ScriptedChain::new([Some(unused_quota(20))]);
-	let tracker = UnloadQuotaTracker::new(chain.clone());
+/// Asks twice at once, so that the second question waits for the read of the first.
+fn ask_twice_at_once(tracker: &UnloadQuotaTracker) -> (Option<UnloadQuota>, Option<UnloadQuota>) {
 	let params = chain_params();
 	let questions =
 		async { join!(tracker.current_quota(NOW, &params), tracker.current_quota(NOW, &params)) };
-	let (first, second) = block_on(questions);
+	block_on(questions)
+}
+
+#[test]
+fn one_read_answers_every_question_of_a_period() {
+	let chain = ScriptedChain::new([Ok(Some(unused_quota(20)))]);
+	let tracker = UnloadQuotaTracker::new(chain.clone());
+	let (first, second) = ask_twice_at_once(&tracker);
 	assert_eq!(first, Some(unused_quota(20)));
 	assert_eq!(second, Some(unused_quota(20)), "it was asked during the read");
 	let last_second = 4 * DAY - 1;
@@ -75,7 +92,8 @@ fn one_read_answers_every_question_of_a_period() {
 
 #[test]
 fn a_new_period_reads_again() {
-	let chain = ScriptedChain::new([Some(quota_with_used(0..20)), Some(next_period_quota())]);
+	let chain =
+		ScriptedChain::new([Ok(Some(quota_with_used(0..20))), Ok(Some(next_period_quota()))]);
 	let tracker = UnloadQuotaTracker::new(chain.clone());
 	ask(&tracker, NOW);
 	assert_eq!(ask(&tracker, 4 * DAY), Some(next_period_quota()));
@@ -86,7 +104,11 @@ fn a_new_period_reads_again() {
 /// fall back to it.
 #[test]
 fn a_failed_read_leaves_no_answer_and_the_next_question_reads_again() {
-	let chain = ScriptedChain::new([Some(quota_with_used(0..20)), None, Some(next_period_quota())]);
+	let chain = ScriptedChain::new([
+		Ok(Some(quota_with_used(0..20))),
+		Err(ReadFailed),
+		Ok(Some(next_period_quota())),
+	]);
 	let tracker = UnloadQuotaTracker::new(chain.clone());
 	ask(&tracker, NOW);
 	assert_eq!(ask(&tracker, 4 * DAY), None);
@@ -94,15 +116,60 @@ fn a_failed_read_leaves_no_answer_and_the_next_question_reads_again() {
 	assert_eq!(chain.reads(), [3, 4, 4]);
 }
 
+/// Without a connection each read can take ten seconds. Five questions at once would
+/// otherwise wait for one read after the other.
+#[test]
+fn questions_that_wait_for_a_read_share_its_failure() {
+	let chain = ScriptedChain::new([Err(ReadFailed)]);
+	let tracker = UnloadQuotaTracker::new(chain.clone());
+	assert_eq!(ask_twice_at_once(&tracker), (None, None));
+	assert_eq!(chain.reads(), [3]);
+}
+
+/// A build of unloads passes on what it read, and must not wait without end.
+#[test]
+fn a_read_without_an_answer_ends_at_the_time_limit() {
+	let tracker = UnloadQuotaTracker {
+		read_time_limit: Duration::ZERO,
+		..UnloadQuotaTracker::new(Arc::new(SilentChain))
+	};
+	assert_eq!(ask(&tracker, NOW), None);
+}
+
+/// Someone who has used all tokens of a LitePerson becomes a member of People. The kept
+/// quota would refuse each payment from vouchers for the rest of the day.
+#[test]
+fn reading_again_replaces_a_quota_that_is_out_of_date() {
+	let collection = PersonhoodCollection::LitePeople;
+	let used_up = UnloadQuota { collection, ..quota_with_used(0..20) };
+	let chain = ScriptedChain::new([Ok(Some(used_up)), Ok(Some(unused_quota(20)))]);
+	let tracker = UnloadQuotaTracker::new(chain.clone());
+	ask(&tracker, NOW);
+	let read_again = block_on(tracker.read_again(NOW, &chain_params()));
+	assert_eq!(read_again, Some(unused_quota(20)));
+	assert_eq!(ask(&tracker, NOW), Some(unused_quota(20)));
+	assert_eq!(chain.reads(), [3, 3]);
+}
+
 /// Another phone with the same seed used tokens since the first question.
 #[test]
 fn what_a_build_read_answers_the_next_question() {
-	let chain = ScriptedChain::new([Some(unused_quota(20))]);
+	let chain = ScriptedChain::new([Ok(Some(unused_quota(20)))]);
 	let tracker = UnloadQuotaTracker::new(chain.clone());
 	ask(&tracker, NOW);
 	block_on(tracker.record_build(quota_with_used(0..5), &[]));
 	assert_eq!(ask(&tracker, NOW), Some(quota_with_used(0..5)));
 	assert_eq!(chain.reads(), [3]);
+}
+
+#[test]
+fn a_build_that_began_the_day_before_does_not_replace_the_quota_of_today() {
+	let chain = ScriptedChain::new([Ok(Some(next_period_quota()))]);
+	let tracker = UnloadQuotaTracker::new(chain.clone());
+	ask(&tracker, 4 * DAY);
+	block_on(tracker.record_build(unused_quota(20), &[]));
+	assert_eq!(ask(&tracker, 4 * DAY), Some(next_period_quota()));
+	assert_eq!(chain.reads(), [4]);
 }
 
 /// An unload that was built and failed on chain waits to be built again, and its
@@ -125,8 +192,4 @@ fn a_token_of_an_ended_attempt_is_not_free_until_the_next_read() {
 fn first_free_slot(tracker: &UnloadQuotaTracker, db: &Db) -> Option<u32> {
 	let quota = ask(tracker, NOW)?;
 	quota.free_tokens(&view(db)).next().map(|token| token.slot)
-}
-
-fn view(db: &Db) -> Snapshot {
-	block_on(db.read(snapshot)).unwrap()
 }
