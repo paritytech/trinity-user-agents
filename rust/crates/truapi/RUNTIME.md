@@ -389,18 +389,19 @@ see the device's address, as the descriptor's server does. A descriptor can
 have the device dial `ws` nodes on private addresses, and a node can redirect it
 to any address.
 
-Each chain starts at a random node. When a node fails, that chain is read from
-its next one, and the others keep what they have read. A node also fails when it
-sends nothing for 30 seconds. When all nodes of a chain failed, they are asked
-again after a second, up to three times in all. If none of them can be read by
-then, or within 60 seconds, the import fails with `Unreachable`, whose `reason`
-says what went wrong, and trying again later may work. If every node of the
-chain that issues the payment asset answers and none has one the core can use,
-the import fails with `Refused` without asking again. It does not finish without
-the missing facts: without the payment asset, for example, the app would start
-without a wallet and nothing would say why. A stack whose descriptor and build
-config give no payment asset, as [`PaymentAsset::of_stack`](src/stack/payment_asset.rs)
-says, is imported without one.
+Each chain's nodes are asked in a random order. When a node fails, that chain is
+read from its next one, and the others keep what they have read. A node also
+fails when it sends nothing for 30 seconds. When all nodes of a chain failed,
+they are asked again after a second, up to three times in all. If none of them
+can be read by then, or within 60 seconds, the import fails with `Unreachable`,
+whose `reason` says what went wrong, and trying again later may work. If every
+node of the chain that issues the payment asset answers and none has one the
+core can use, the import fails with `Refused` without asking again. It does not
+finish without the missing facts: without the payment asset, for example, the
+app would start without a wallet and nothing would say why. A stack whose
+descriptor and build config give no payment asset, as
+[`PaymentAsset::of_stack`](src/stack/payment_asset.rs) says, is imported without
+one.
 
 The facts are stored before the descriptor, so a first import that fails or is
 interrupted leaves no stack that starts without them.
