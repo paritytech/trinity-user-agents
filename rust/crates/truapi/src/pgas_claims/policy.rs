@@ -60,7 +60,8 @@ enum PreparedClaim {
 	Success(BuiltClaim),
 	/// Never to be built.
 	GiveUp,
-	/// Not built for now. The engine asks about it again, until its deadline.
+	/// Not built for now. The engine asks about it again, until its deadline if it has
+	/// one.
 	Retry,
 }
 

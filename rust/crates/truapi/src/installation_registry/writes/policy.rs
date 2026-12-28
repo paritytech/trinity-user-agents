@@ -34,7 +34,7 @@ impl RegistryWritePolicy {
 	}
 
 	/// The answer for `stored`. A write that cannot be built now waits, for example
-	/// without a connection, or while the call would fail on chain.
+	/// without a connection, or while the contract refuses the call.
 	async fn answer(&self, stored: &DeferredDurableTx) -> Preparation {
 		let Some(write) = RegistryWrite::from_params(&stored.plan.params) else {
 			tracing::error!(id = stored.id.0, "a stored installation registration does not decode");
@@ -93,8 +93,9 @@ impl RegistryWritePolicy {
 
 #[async_trait::async_trait]
 impl SubmissionPolicy for RegistryWritePolicy {
-	/// Every failure is built again. No coin transaction is built before the
-	/// registration, so nothing but an unusable write ends it.
+	/// Every failed attempt is built again, unless the stored write does not decode,
+	/// because no coin transaction is built before the registration. Only
+	/// [`prepare`](Self::prepare) gives a write up whose account cannot pay.
 	fn can_retry(&self, _: &DurableTxEntry, params: &PolicyParams, _: VerdictFailureKind) -> bool {
 		RegistryWrite::from_params(params).is_some()
 	}

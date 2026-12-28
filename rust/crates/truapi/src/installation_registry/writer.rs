@@ -118,8 +118,8 @@ impl ContractRegistryWriter {
 		contract: [u8; 20],
 		installation: InstallationId,
 	) -> Result<PreparedEvmTransaction<'a>, WriteError> {
-		let keys = upgrade_data_store_keys(&self.keys).map_err(WriteError::Keys)?;
-		let record = keys.encrypt_installation_record(installation).map_err(WriteError::Keys)?;
+		let keys = upgrade_data_store_keys(&self.keys)?;
+		let record = keys.encrypt_installation_record(installation)?;
 		let call = registerCoinageInstallationCall { record: record.into() }.abi_encode();
 		let prepared = self.caller.dry_run(signer, &contract, &call).await?;
 		Ok(prepared.with_limit_margin(LIMIT_MARGIN_PERCENT))
@@ -131,7 +131,7 @@ impl ContractRegistryWriter {
 enum WriteError {
 	/// The seed's keys are not available.
 	#[error(transparent)]
-	Keys(AuthorityError),
+	Keys(#[from] AuthorityError),
 	/// The simulation of the call failed.
 	#[error(transparent)]
 	Contract(#[from] EvmContractError),
