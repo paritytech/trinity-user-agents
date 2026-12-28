@@ -90,9 +90,9 @@ impl StackImportPrompt {
 
 /// Why an import failed, so a host can tell the person what to do about it.
 ///
-/// A `reason` can quote the link, its descriptor or its server. Such a reason
-/// is made safe to show as [`StackImportPrompt::name`] is, and cut to 512
-/// characters.
+/// A `reason` can quote the link, its descriptor, its server or a chain's
+/// node. Such a reason is made safe to show as [`StackImportPrompt::name`] is,
+/// and cut to 512 characters.
 #[must_use]
 #[derive(Debug, PartialEq, derive_more::Display, derive_more::Error)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
