@@ -1,8 +1,8 @@
-//! Why an operation did not start.
+//! [`StartError`]: why an operation did not start.
 
 use crate::{
 	coinage::{
-		ledger::MarkError, namespace::InvalidEntropy, registration::RegisterError,
+		Asset, ledger::MarkError, namespace::InvalidEntropy, registration::RegisterError,
 		selection::SelectError,
 	},
 	durable::RegistrationError,
@@ -20,6 +20,10 @@ pub enum StartError {
 		/// What the purse may take now or later.
 		available: u64,
 	},
+	/// The purse covers the request only with held-back value. The spend may take it once
+	/// the user has confirmed that.
+	#[display("the user has to confirm that the spend takes held-back value")]
+	NeedsConfirmation,
 	/// The unloads of the plan need more tokens than are free. A token that another
 	/// waiting unload needs is not free.
 	#[display("no unload token is free")]
@@ -32,10 +36,18 @@ pub enum StartError {
 		/// The largest amount one top-up may have, in cents.
 		largest: u64,
 	},
-	/// An input that the caller chose is in use by now, or its secret was handed out. A
-	/// failure of the store is [`Self::Db`] instead.
-	#[display("the registration was refused: {_0}")]
-	Refused(#[error(not(source))] RegisterError),
+	/// This input is in use by another transaction that has not failed.
+	#[display("the input is already in use: {_0:?}")]
+	#[from(skip)]
+	InputTaken(#[error(not(source))] Asset),
+	/// The secret of this input was handed out, and only a reclaim may take it back.
+	#[display("the secret of the input was handed out: {_0:?}")]
+	#[from(skip)]
+	InputDisclosed(#[error(not(source))] Asset),
+	/// This output exists already, although it was just allocated.
+	#[display("the output exists already: {_0:?}")]
+	#[from(skip)]
+	OutputNotFresh(#[error(not(source))] Asset),
 	/// The request has nothing to do, such as a spend of zero cents or an import of no
 	/// coins.
 	#[display("the request has nothing to do")]
@@ -54,6 +66,20 @@ pub enum StartError {
 	Db(DbError),
 }
 
+impl StartError {
+	/// Whether more free unload tokens could make the start succeed.
+	pub fn is_for_too_few_tokens(&self) -> bool {
+		matches!(self, Self::NoUnloadToken)
+	}
+
+	/// Whether more value could make the start succeed. The recycling that the policy
+	/// asks for stops while few tokens are free, and the coins that were due for it can
+	/// be spent then. So fewer tokens can mean more value.
+	pub fn is_for_too_little_value(&self) -> bool {
+		matches!(self, Self::InsufficientFunds { .. } | Self::NeedsConfirmation)
+	}
+}
+
 impl From<SelectError> for StartError {
 	fn from(error: SelectError) -> Self {
 		match error {
@@ -67,10 +93,10 @@ impl From<SelectError> for StartError {
 impl From<RegisterError> for StartError {
 	fn from(error: RegisterError) -> Self {
 		match error {
+			RegisterError::InputTaken(input) => Self::InputTaken(input),
+			RegisterError::Disclosed(input) => Self::InputDisclosed(input),
+			RegisterError::OutputNotFresh(output) => Self::OutputNotFresh(output),
 			RegisterError::Db(error) => Self::Db(error),
-			RegisterError::InputTaken(_) |
-			RegisterError::OutputNotFresh(_) |
-			RegisterError::Disclosed(_) => Self::Refused(error),
 		}
 	}
 }
@@ -78,32 +104,34 @@ impl From<RegisterError> for StartError {
 impl From<MarkError> for StartError {
 	fn from(error: MarkError) -> Self {
 		match error {
-			MarkError::AssetTaken(asset) => Self::Refused(RegisterError::InputTaken(asset)),
+			MarkError::AssetTaken(asset) => Self::InputTaken(asset),
 			MarkError::Db(error) => Self::Db(error),
 		}
 	}
 }
 
-/// What ends a start inside its store transaction, which is then rolled back.
+/// Why the store transaction of a start is rolled back.
 #[derive(Debug, derive_more::From)]
-pub enum Refusal {
+pub enum Rollback {
 	/// The key names an operation with the same kind and arguments, which is no
 	/// error for the caller.
-	Existing,
+	OperationExists,
 	/// The start failed.
-	#[from(StartError, RegisterError, InvalidEntropy, DbError)]
+	#[from(StartError, InvalidEntropy, DbError)]
 	Failed(StartError),
 }
 
-impl From<RegistrationError<Refusal>> for Refusal {
-	fn from(error: RegistrationError<Refusal>) -> Self {
+impl From<RegistrationError<Rollback>> for Rollback {
+	fn from(error: RegistrationError<Rollback>) -> Self {
 		match error {
-			RegistrationError::Hook(refusal) => refusal,
+			RegistrationError::Hook(rollback) => rollback,
 			RegistrationError::Db(error) => error.into(),
-			RegistrationError::UnknownDomain(_) |
+			RegistrationError::UnknownDomain(_) => StartError::NotServed.into(),
 			RegistrationError::UnknownDependency(_) |
 			RegistrationError::DependencyOnOtherChain { .. } |
-			RegistrationError::DependencyInUnservedDomain { .. } => StartError::NotServed.into(),
+			RegistrationError::DependencyInUnservedDomain { .. } => {
+				unreachable!("the transactions of a start depend on no other one")
+			},
 		}
 	}
 }

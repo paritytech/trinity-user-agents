@@ -1,12 +1,12 @@
 use super::*;
 use crate::coinage::{
-	PrivacyPolicy,
+	PolicyValues, PrivacyPolicy,
 	classification::WalletFacts,
 	selection::{Forms, SelectRequest, SpendKind, Want, select},
 	testing::{NOW, TestWallet, chain_params, observe_coin, peer_coin, present_coin, unused_quota},
 };
 
-fn spend_of(wallet: &TestWallet, amount: u64, to: Destination, forms: Forms) -> PlanInput {
+fn select_spend(wallet: &TestWallet, amount: u64, to: Destination, forms: Forms) -> PlanInput {
 	let request = SelectRequest {
 		purse: PurseId::MAIN,
 		want: Want::Amount(amount),
@@ -49,9 +49,9 @@ fn delivered(plan: &Plan) -> u64 {
 #[test]
 fn every_split_and_transfer_conserves_value_and_delivers_the_amount() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	wallet.coin(5);
-	wallet.coin(2);
-	let input = spend_of(&wallet, 27, Destination::Purse(PurseId(4)), Forms::Any);
+	wallet.add_coin(5);
+	wallet.add_coin(2);
+	let input = select_spend(&wallet, 27, Destination::Purse(PurseId(4)), Forms::Any);
 	let plan = plan(&input, &wallet.view(), &chain_params());
 	for planned in &plan.transactions {
 		assert_eq!(outputs_value(planned), value_of(&wallet, &planned.inputs), "{planned:?}");
@@ -67,20 +67,20 @@ fn every_split_and_transfer_conserves_value_and_delivers_the_amount() {
 #[test]
 fn an_export_hands_out_coins_already_in_shape_without_a_transaction() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let four = wallet.coin(2);
-	wallet.coin(3);
-	let input = spend_of(&wallet, 4, Destination::Export(PurseId::MAIN), Forms::Any);
+	let four = wallet.add_coin(2);
+	wallet.add_coin(3);
+	let input = select_spend(&wallet, 4, Destination::Export, Forms::Any);
 	let plan = plan(&input, &wallet.view(), &chain_params());
-	assert_eq!(plan.handed_out, [four]);
+	assert_eq!(plan.coins_exported_as_is, [four]);
 	assert!(plan.transactions.is_empty());
 }
 
 #[test]
 fn each_unload_group_needs_its_own_token_and_conserves_value() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	wallet.entry(4, 0);
-	wallet.entry(4, 1);
-	let input = spend_of(&wallet, 20, Destination::External([7; 32]), Forms::EntriesOnly);
+	wallet.add_entry(4, 0);
+	wallet.add_entry(4, 1);
+	let input = select_spend(&wallet, 20, Destination::External([7; 32]), Forms::EntriesOnly);
 	let plan = plan(&input, &wallet.view(), &chain_params());
 	assert_eq!(plan.tokens_needed(), 2, "one per ring");
 	assert_eq!(plan.transactions.len(), 2);
@@ -103,7 +103,7 @@ fn an_unload_into_more_than_32_coins_is_split() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	let params = chain_params();
 	let largest = params.largest_exponent();
-	let entries: Vec<Asset> = (0..40).map(|_| wallet.entry(largest.get(), 0)).collect();
+	let entries: Vec<Asset> = (0..40).map(|_| wallet.add_entry(largest.get(), 0)).collect();
 	let value = 40 * largest.value();
 	let selection = Selection {
 		purse: PurseId::MAIN,
@@ -111,7 +111,7 @@ fn an_unload_into_more_than_32_coins_is_split() {
 		splits: Vec::new(),
 		outputs: denominations(value - 1, &params),
 	};
-	let input = PlanInput::Spend { selection, to: Destination::Export(PurseId::MAIN) };
+	let input = PlanInput::Spend { selection, to: Destination::Export };
 
 	let plan = plan(&input, &wallet.view(), &params);
 
@@ -127,9 +127,9 @@ fn an_unload_into_more_than_32_coins_is_split() {
 }
 
 #[test]
-fn a_load_is_cut_at_the_per_load_cap() {
+fn a_top_up_is_cut_at_the_per_load_cap() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let input = PlanInput::Load { from: [3; 32], amount: (1 << 12) - 1, into: PurseId::MAIN };
+	let input = PlanInput::TopUp { from: [3; 32], amount: (1 << 12) - 1, into: PurseId::MAIN };
 	let plan = plan(&input, &wallet.view(), &chain_params());
 	let sizes: Vec<usize> = plan.transactions.iter().map(|planned| planned.outputs.len()).collect();
 	assert_eq!(sizes, [10, 2], "twelve entries, ten per load");
@@ -139,7 +139,7 @@ fn a_load_is_cut_at_the_per_load_cap() {
 #[test]
 fn a_recycle_turns_each_coin_into_an_entry_of_its_value() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let coin = wallet.coin(6);
+	let coin = wallet.add_coin(6);
 	let plan = plan(
 		&PlanInput::Recycle { coins: vec![coin], into: PurseId(2) },
 		&wallet.view(),
@@ -153,6 +153,27 @@ fn a_recycle_turns_each_coin_into_an_entry_of_its_value() {
 	let recycling =
 		PlannedTransaction { call: Call::Recycle, inputs: vec![coin], outputs: vec![output] };
 	assert_eq!(plan.transactions, [recycling]);
+}
+
+/// A policy can hide that two purses belong together. The recycler breaks the link that a
+/// transfer from one to the other would show.
+#[test]
+fn a_move_to_another_purse_goes_through_the_recycler_when_the_policy_asks_for_it() {
+	let fastest = PrivacyPolicy::fastest();
+	let calls = |move_through_recycler, to| {
+		let values = PolicyValues { move_through_recycler, ..fastest.values().clone() };
+		let wallet = TestWallet::new(PrivacyPolicy::new(values).unwrap());
+		wallet.add_coin(3);
+		let input = select_spend(&wallet, 8, to, Forms::Any);
+		let plan = plan(&input, &wallet.view(), &chain_params());
+		plan.transactions.iter().map(|planned| planned.call).collect::<Vec<Call>>()
+	};
+	let other_purse = Destination::Purse(PurseId(4));
+	let same_purse = Destination::Purse(PurseId::MAIN);
+
+	assert_eq!(calls(true, other_purse), [Call::Recycle]);
+	assert_eq!(calls(true, same_purse), [Call::Transfer]);
+	assert_eq!(calls(false, other_purse), [Call::Transfer]);
 }
 
 /// The payer names no amount for a coin, and a wrong one would show in the balance. So a
