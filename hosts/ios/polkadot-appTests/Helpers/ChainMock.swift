@@ -80,7 +80,7 @@ enum ChainMock {
             precision: precision,
             priceId: priceId,
             staking: nil,
-            type: statemineExtras.map { _ in "statemine" },
+            type: statemineExtras.map { _ in AssetType.statemine.rawValue },
             typeExtras: statemineExtras,
             buyProviders: nil
         )

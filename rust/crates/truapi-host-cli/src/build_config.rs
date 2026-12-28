@@ -98,8 +98,8 @@ pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<StackServices> {
 pub fn check_chain_facts(services: &StackServices, bundled: &BundledChainFacts) -> Result<()> {
 	if !bundled.cover(services) {
 		bail!(
-			"the chain facts lack one of the stack's chains or the asset it pays in; write them \
-			 again with `stack chain-facts`"
+			"the chain facts are another stack's, or lack one of the stack's chains or the asset it \
+			 pays in; write them again with `stack chain-facts`"
 		);
 	}
 	Ok(())

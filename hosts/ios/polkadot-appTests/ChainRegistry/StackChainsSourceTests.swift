@@ -21,7 +21,7 @@ struct StackChainsSourceTests {
 
         let people = Self.remoteChain(
             Self.stackPeople,
-            options: ["fullSyncByDefault"],
+            options: [RemoteOnlyChainOptions.fullSyncByDefault.rawValue],
             additional: .dictionaryValue([
                 RemoteChainAdditionalKey.defaultBlockTime.rawValue: .unsignedIntValue(2_000)
             ])

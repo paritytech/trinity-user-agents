@@ -209,6 +209,7 @@ fn a_host_keeps_what_it_launched_with_until_part_of_it_stops_working() {
 					now.chains.remove(0);
 				}),
 			),
+			("a chain under another role", after(|now| now.chains[0].role = "Other".to_owned())),
 			("another DUB", after(|now| now.dub = "https://dub.other.invalid/".to_owned())),
 		],
 		[
@@ -219,6 +220,7 @@ fn a_host_keeps_what_it_launched_with_until_part_of_it_stops_working() {
 			("no launch endpoint left", false),
 			("a chain restarted", false),
 			("a chain dropped", false),
+			("a chain under another role", false),
 			("another DUB", false),
 		]
 	);

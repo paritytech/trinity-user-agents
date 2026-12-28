@@ -92,8 +92,8 @@ pub enum StackCommand {
 		#[arg(long, conflicts_with = "stack")]
 		config: Option<PathBuf>,
 		/// The chain facts file the build ships beside that copy, as `chain-facts`
-		/// writes it. Also exits non-zero when it was written for another stack or
-		/// another payment asset.
+		/// writes it. Also exits non-zero when it was written for another stack, has no
+		/// entry for one of the chains or does not describe the payment asset.
 		#[arg(long, requires = "config", conflicts_with = "stack")]
 		chain_facts: Option<PathBuf>,
 	},
@@ -278,8 +278,9 @@ fn verify_config(path: &Path, chain_facts: Option<&Path>) -> Result<()> {
 		let facts = BundledChainFacts::parse(&file).with_context(|| {
 			format!("{} is not a file `stack chain-facts` writes", facts_path.display())
 		})?;
-		build_config::check_chain_facts(&services, &facts)
-			.with_context(|| format!("check {}", facts_path.display()))?;
+		build_config::check_chain_facts(&services, &facts).with_context(|| {
+			format!("check {} against {}", facts_path.display(), copy_path.display())
+		})?;
 	}
 	print_report(&copy_path.display().to_string(), config.pointer(), &copy)
 }

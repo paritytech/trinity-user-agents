@@ -75,7 +75,7 @@ public enum RemoteOnlyChainOptions: String {
     case fullSyncByDefault
 }
 
-/// The keys of `additional` that the app writes itself.
+/// The keys of `additional` that the app writes.
 public enum RemoteChainAdditionalKey: String {
     case defaultBlockTime
 }

@@ -10,9 +10,9 @@ chain an id of its own.
 refuses one that was written for another stack, has no entry for one of the chains, or does not describe the payment
 asset the config gives an id to.
 
-When none of a chain's nodes answers, `truapi-host stack chain-facts` now waits 5 seconds before it asks them again, and
-10 seconds before the third and last attempt. Most chains of the test networks have a single node, so there is no other
-one to ask in the meantime.
+When a chain cannot be read from any of its nodes, `truapi-host stack chain-facts` now waits 5 seconds before it asks
+them again, and 10 seconds before the third and last attempt. Most chains of the test networks have a single node, so
+there is no other one to ask in the meantime.
 
 Breaking: the core refuses a build config that has `chainIds`, so remove the field. A host uses `HostChain.role` where
 it used `HostChain.chainId` or `BundledStack.chainId(role)`. `StaleChainCaches.roles` replaces `chainIds`, and

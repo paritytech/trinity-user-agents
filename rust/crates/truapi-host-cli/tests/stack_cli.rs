@@ -329,7 +329,9 @@ fn verify_config_refuses_a_file_that_is_not_the_stacks_chain_facts() {
 	});
 
 	assert!(
-		another_stacks.contains(facts) && another_stacks.contains("the chain facts lack"),
+		[facts, "paseo-next-v2.json", "the chain facts are another stack's"]
+			.iter()
+			.all(|part| another_stacks.contains(part)),
 		"{another_stacks}"
 	);
 	assert!(
