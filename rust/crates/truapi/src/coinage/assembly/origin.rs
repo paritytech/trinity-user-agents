@@ -109,7 +109,7 @@ impl UnloadProofs<'_> {
 			ring: holder.ring().ring_index,
 			revision: holder.ring().revision,
 		};
-		let (period, counter) = (token.period, token.slot);
+		let (period, counter) = (token.period(), token.slot());
 		Ok(match holder.collection() {
 			PersonhoodCollection::LitePeople => {
 				AsCoinageInfo::AsUnloadTokenLitePeople { proof, period, counter, alias_proofs }

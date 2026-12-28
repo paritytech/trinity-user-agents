@@ -1,10 +1,13 @@
 use super::*;
 use crate::{
 	coinage::{
-		PrivacyPolicy, PurseId,
-		ledger::{AssetKind, CoinRead, ReadOutcome},
+		PrivacyPolicy,
+		ledger::{AssetKind, CoinRead},
 		registration::RecordAssets,
-		testing::{NOW, TestWallet, coin_read, register_with_status},
+		testing::{
+			NOW, TestWallet, allocate_asset, hold_coin, mint, observe_failed_coin_read,
+			present_coin, register_with_status, spend,
+		},
 	},
 	durable::DurableTxId,
 };
@@ -46,54 +49,50 @@ fn clock() -> ChainClock {
 
 /// A reclaim, requested at `from`, of a coin whose mint has `status`. `coin` is
 /// what a block showed 100 seconds before [`NOW`].
-fn reclaim_term_after_mint(
+fn reclaim_limit_after_mint(
 	from: u64,
-	coin: ReadOutcome,
+	coin: CoinRead,
 	status: &'static str,
 	failure: Option<&'static str>,
-) -> Term {
+) -> WaitLimit {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let coin = wallet.hold(PurseId::MAIN, AssetKind::Coin, 2, coin);
-	let mint = RecordAssets { inputs: Vec::new(), outputs: vec![coin] };
-	register_with_status(&wallet.db, 1, mint, status, failure);
-	waiting_reclaim_term(&wallet, from, RecordAssets { inputs: vec![coin], outputs: Vec::new() })
+	let coin = hold_coin(&wallet.db, 2, coin, NOW - 100);
+	register_with_status(&wallet.db, 1, mint(coin), status, failure);
+	find_waiting_reclaim_limit(&wallet, from, spend(coin))
 }
 
-fn waiting_reclaim_term(wallet: &TestWallet, from: u64, reclaim: RecordAssets) -> Term {
+fn find_waiting_reclaim_limit(wallet: &TestWallet, from: u64, reclaim: RecordAssets) -> WaitLimit {
 	let reclaim: DurableTxId =
 		register_with_status(&wallet.db, 2, reclaim, "PENDING_SUBMISSION", None);
 	let view = wallet.view();
 	let facts = view.registrations().record(reclaim).unwrap();
-	waiting_term(Retry::AfterMint { from }, facts, &view, clock())
-}
-
-fn absent() -> ReadOutcome {
-	ReadOutcome::Coin(CoinRead::Absent)
+	find_wait_limit(Retry::AfterMint { from }, facts, &view, clock())
 }
 
 /// The mint can still land after the 5 minutes. If they ran meanwhile, the coin
 /// would then be left to the payee.
 #[test]
 fn the_minutes_of_a_reclaim_do_not_run_while_its_mint_is_open() {
-	let term = |status| reclaim_term_after_mint(NOW - 5_000, absent(), status, None);
-	assert_eq!(term("PENDING_SUBMISSION"), Term::NotStarted);
-	assert_eq!(term("PENDING"), Term::NotStarted);
-	assert_eq!(term("PENDING_SUCCESS"), Term::NotStarted);
+	let limit = |status| reclaim_limit_after_mint(NOW - 5_000, CoinRead::Absent, status, None);
+	assert_eq!(limit("PENDING_SUBMISSION"), WaitLimit::MintOpen);
+	assert_eq!(limit("PENDING"), WaitLimit::MintOpen);
+	assert_eq!(limit("PENDING_SUCCESS"), WaitLimit::MintOpen);
 }
 
 #[test]
 fn a_reclaim_whose_mint_failed_has_no_coin_to_wait_for() {
-	let term = reclaim_term_after_mint(NOW, absent(), "FAILURE", Some("EXPIRED"));
-	assert_eq!(term, Term::MintFailed);
+	let limit = reclaim_limit_after_mint(NOW, CoinRead::Absent, "FAILURE", Some("EXPIRED"));
+	assert_eq!(limit, WaitLimit::MintFailed);
 }
 
 /// A block first showed the coin 100 seconds ago, and the user asked for it
 /// earlier or later.
 #[test]
 fn the_minutes_of_a_reclaim_start_with_its_coin_or_with_a_later_request() {
-	let term = |from| reclaim_term_after_mint(from, coin_read(2), "FINALIZED_SUCCESS", None);
-	assert_eq!(term(NOW - 5_000), Term::Until(NOW - 100 + FIVE_MINUTES));
-	assert_eq!(term(NOW - 40), Term::Until(NOW - 40 + FIVE_MINUTES));
+	let limit =
+		|from| reclaim_limit_after_mint(from, present_coin(2, 0, None), "FINALIZED_SUCCESS", None);
+	assert_eq!(limit(NOW - 5_000), WaitLimit::Deadline(NOW - 100 + FIVE_MINUTES));
+	assert_eq!(limit(NOW - 40), WaitLimit::Deadline(NOW - 40 + FIVE_MINUTES));
 }
 
 /// The payee took the coin before the app read a block that shows it. The mint
@@ -102,20 +101,26 @@ fn the_minutes_of_a_reclaim_start_with_its_coin_or_with_a_later_request() {
 #[test]
 fn a_reclaim_of_a_coin_no_block_showed_counts_from_the_block_of_its_mint() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let coin = wallet.hold(PurseId::MAIN, AssetKind::Coin, 2, ReadOutcome::Failed);
-	let mint = RecordAssets { inputs: Vec::new(), outputs: vec![coin] };
-	register_with_status(&wallet.db, 1, mint, "FINALIZED_SUCCESS", None);
-	let reclaim = RecordAssets { inputs: vec![coin], outputs: Vec::new() };
-	assert_eq!(waiting_reclaim_term(&wallet, 0, reclaim), Term::Until(NOW - 1_998 + FIVE_MINUTES));
+	let coin = allocate_asset(&wallet.db, AssetKind::Coin, 2);
+	observe_failed_coin_read(&wallet.db, coin, NOW - 100);
+	register_with_status(&wallet.db, 1, mint(coin), "FINALIZED_SUCCESS", None);
+	let reclaim = spend(coin);
+	assert_eq!(
+		find_waiting_reclaim_limit(&wallet, 0, reclaim),
+		WaitLimit::Deadline(NOW - 1_998 + FIVE_MINUTES)
+	);
 }
 
 /// A coin that an import or a scan found has no known mint.
 #[test]
 fn the_minutes_of_a_reclaim_start_at_once_without_a_known_mint() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let coin = wallet.coin(2);
-	let reclaim = RecordAssets { inputs: vec![coin], outputs: Vec::new() };
-	assert_eq!(waiting_reclaim_term(&wallet, NOW, reclaim), Term::Until(NOW + FIVE_MINUTES));
+	let coin = wallet.add_coin(2);
+	let reclaim = spend(coin);
+	assert_eq!(
+		find_waiting_reclaim_limit(&wallet, NOW, reclaim),
+		WaitLimit::Deadline(NOW + FIVE_MINUTES)
+	);
 }
 
 /// The verdict on an attempt is written without a look at the ledger, so the
@@ -123,10 +128,10 @@ fn the_minutes_of_a_reclaim_start_at_once_without_a_known_mint() {
 #[test]
 fn an_attempt_of_a_reclaim_stores_when_its_minutes_started() {
 	let requested = Retry::AfterMint { from: NOW - 5_000 };
-	let started = Term::Until(NOW - 100 + FIVE_MINUTES);
+	let started = WaitLimit::Deadline(NOW - 100 + FIVE_MINUTES);
 
 	let after_the_mint = retry_for_attempt(requested, started, NOW);
-	let while_the_mint_is_open = retry_for_attempt(requested, Term::NotStarted, NOW);
+	let while_the_mint_is_open = retry_for_attempt(requested, WaitLimit::MintOpen, NOW);
 
 	assert_eq!(after_the_mint, Retry::AfterMint { from: NOW - 100 });
 	assert_eq!(while_the_mint_is_open, Retry::AfterMint { from: NOW });

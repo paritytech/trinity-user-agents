@@ -50,6 +50,11 @@ impl Exponent {
 		let exponent = Self::new(raw)?;
 		(exponent <= params.largest_exponent()).then_some(exponent)
 	}
+
+	/// The exponent as the chain stores it.
+	pub fn to_chain(self) -> i8 {
+		i8::try_from(self.0).expect("every exponent is below 64")
+	}
 }
 
 /// The coins that make up `amount` with the fewest coins, largest first.

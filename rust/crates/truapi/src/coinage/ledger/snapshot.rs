@@ -9,7 +9,10 @@ use super::{
 	chain_reads::{CoinOnChain, CoinRead, EntryOnChain, EntryRead},
 	disclosure_marks::{Disclosure, all_disclosures},
 	installations::{KnownInstallation, known_installations},
-	observations::{EntryObservation, Observation, all_coin_observations, all_entry_observations},
+	observations::{
+		EntryObservation, FinalizedBlock, Observation, all_coin_observations,
+		all_entry_observations, highest_finalized_block,
+	},
 	purses::{PurseRecord, PurseState, all_purses},
 	stored_policy::read_policy,
 };
@@ -20,6 +23,7 @@ use crate::{
 		registration::{self, Registrations},
 	},
 	installation::{InstallationId, stored_installation_id},
+	platform::StackRun,
 	store::DbError,
 };
 
@@ -32,6 +36,7 @@ pub struct Snapshot {
 	assets: BTreeMap<Asset, AssetRecord>,
 	coin_observations: HashMap<Asset, Observation<CoinRead>>,
 	entry_observations: HashMap<Asset, EntryObservation>,
+	highest_finalized: Option<FinalizedBlock>,
 	disclosures: HashMap<Asset, Disclosure>,
 	policy: PrivacyPolicy,
 	known_installations: Vec<KnownInstallation>,
@@ -114,6 +119,14 @@ impl Snapshot {
 			.is_some_and(|entry| matches!(entry.observation.value, EntryRead::Unloaded(_)))
 	}
 
+	/// Whether a node whose best block has the number `best` is behind in `run`: a higher
+	/// block was finalized already. The node still syncs then, and nothing that it shows as
+	/// absent is evidence.
+	pub fn is_node_behind(&self, best: u64, run: &StackRun) -> bool {
+		let highest = self.highest_finalized.as_ref().filter(|block| block.run == *run);
+		highest.is_some_and(|block| best < block.number)
+	}
+
 	/// The asset's disclosure mark.
 	pub fn disclosure(&self, asset: &Asset) -> Option<Disclosure> {
 		self.disclosures.get(asset).copied()
@@ -179,6 +192,7 @@ fn load(conn: &Connection) -> Result<Snapshot, DbError> {
 		assets: all_assets(conn)?,
 		coin_observations: all_coin_observations(conn)?,
 		entry_observations: all_entry_observations(conn)?,
+		highest_finalized: highest_finalized_block(conn)?,
 		disclosures: all_disclosures(conn)?,
 		policy: read_policy(conn)?,
 		known_installations: known_installations(conn)?,

@@ -137,9 +137,9 @@ pub struct UnloadToExternalAndLoadedArgs {
 	pub max_fee: u128,
 }
 
-/// `split_into`: the output coins grouped by exponent, ascending, each group
-/// with its accounts.
-pub fn split_into(
+/// The accounts that receive the coins of `outputs`, grouped by exponent, the smallest
+/// first.
+pub fn group_split_outputs(
 	outputs: &[AssetRecord],
 	keys: &AssetKeys,
 ) -> Result<Vec<SplitGroup>, AssemblyError> {
@@ -150,11 +150,6 @@ pub fn split_into(
 			.or_default()
 			.push(keys.coin_account(&output.asset)?);
 	}
-	let group = |(exponent, accounts)| SplitGroup(chain_exponent(exponent), accounts);
+	let group = |(exponent, accounts): (Exponent, _)| SplitGroup(exponent.to_chain(), accounts);
 	Ok(groups.into_iter().map(group).collect())
-}
-
-/// `exponent` as the chain stores it.
-pub fn chain_exponent(exponent: Exponent) -> i8 {
-	i8::try_from(exponent.get()).unwrap_or(i8::MAX)
 }

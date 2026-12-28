@@ -6,7 +6,7 @@
 //! reaches the chain only through the interfaces the design's section 1 lists.
 
 pub mod assembly;
-pub mod asset_reads;
+pub mod asset_reader;
 pub mod balance;
 pub mod chain;
 pub mod classification;

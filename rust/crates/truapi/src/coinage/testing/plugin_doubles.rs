@@ -4,7 +4,7 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::{
 	collections::{HashMap, HashSet},
-	sync::OnceLock,
+	sync::{Arc, OnceLock},
 };
 
 use futures::executor::block_on;
@@ -16,11 +16,12 @@ use crate::{
 	chain::{HashAndNumber, Heads, StorageWatchError},
 	chain_runtime::RuntimeFailure,
 	coinage::{
-		assembly::token_alias,
-		chain::{AliasState, ChainCoin, CoinageChain, FreeTokenLimits, recycler_collection},
-		ledger::TokenId,
-		plugins::{PersonhoodSource, Seed},
+		assembly::Seed,
+		chain::{
+			AliasState, ChainCoin, CoinageChain, FreeTokenLimits, PeopleChain, recycler_collection,
+		},
 		testing::NOW,
+		tokens::{PersonhoodSource, TokenId},
 	},
 	runtime::{
 		membership::{
@@ -46,7 +47,7 @@ impl Seed for FixedSeed {
 	}
 }
 
-/// No person, so no unload is built and no token checked.
+/// A person whose keys are unavailable, as before the user signs in.
 pub struct NoPerson;
 
 #[async_trait::async_trait]
@@ -56,7 +57,8 @@ impl PersonhoodSource for NoPerson {
 	}
 }
 
-/// A person who is alone in ring 3 of People, on a chain of their own.
+/// A person who is alone in ring 3 of People. The ring that they prove in is on a chain of
+/// its own. A [`FakeChain`] knows them once they [join](Self::join) it.
 pub struct LonePerson(MembersChain);
 
 /// The entropy of the key of [`LonePerson`].
@@ -76,7 +78,7 @@ impl Default for LonePerson {
 	/// The person, once their chain runs.
 	fn default() -> Self {
 		let collection = PersonhoodCollection::People.ring_collection();
-		let member = signer_with_entropy(PERSON_ENTROPY).member_key().expect("a member key");
+		let member = person_key();
 		let mut entries = ring_in_collection(collection, PERSON_RING, &[member], 1);
 		entries.push(included_member_in_collection(collection, member, PERSON_RING));
 		let chain = MembersChain::empty();
@@ -86,11 +88,26 @@ impl Default for LonePerson {
 }
 
 impl LonePerson {
+	/// Puts the person into their ring on `chain`, whose root includes them.
+	pub fn join(&self, chain: &FakeChain) {
+		chain.set_person(MemberInclusion::Included { page: 0, position: 0, ring: person_ring(1) });
+	}
+
 	/// The alias that the chain lists once the person used `token`.
 	pub fn token_alias(&self, token: TokenId) -> [u8; 32] {
 		let prover = block_on(self.prover()).expect("the person's keys are fixed");
-		token_alias(&prover, token).expect("the person has a key in People")
+		token.alias(&prover).expect("the person has a key in People")
 	}
+}
+
+fn person_key() -> RingVrfPublicKey {
+	signer_with_entropy(PERSON_ENTROPY).member_key().expect("a member key")
+}
+
+/// The ring of the person, whose root includes `included` keys.
+pub fn person_ring(included: u32) -> RingState {
+	let ring_index = PERSON_RING;
+	RingState { ring_index, revision: 1, members: 1, included, immutable_since: None }
 }
 
 #[async_trait::async_trait]
@@ -151,6 +168,9 @@ pub struct FakeState {
 	/// The exponent that each member key was loaded under, and whether the key is in
 	/// a ring.
 	pub members: Mutex<HashMap<[u8; 32], (i8, MemberInclusion)>>,
+	/// The key of [`LonePerson`] and where it is in a ring of People, once a test puts it
+	/// there.
+	pub person: Mutex<Option<(RingVrfPublicKey, MemberInclusion)>>,
 	/// The state of each alias that has one.
 	pub aliases: Mutex<HashMap<[u8; 32], AliasState>>,
 	/// The unloaded count of each ring, by exponent and ring. A ring that is
@@ -169,6 +189,11 @@ impl FakeChain {
 	/// the one of the best block from now on.
 	pub fn split_finalized_state(&self) -> &FakeState {
 		self.finalized_state.get_or_init(FakeState::default)
+	}
+
+	/// Sets where the key of [`LonePerson`] is in a ring of People at the best block.
+	pub fn set_person(&self, inclusion: MemberInclusion) {
+		*self.best_state.person.lock() = Some((person_key(), inclusion));
 	}
 
 	/// The state of the block `at`, or an error while the reads fail.
@@ -191,6 +216,21 @@ impl FakeChain {
 }
 
 impl FakeState {
+	/// Whether and where `key` is in a ring of `collection`.
+	fn inclusion(
+		&self,
+		collection: RingCollectionId,
+		key: &RingVrfPublicKey,
+	) -> Option<MemberInclusion> {
+		if collection == PersonhoodCollection::People.ring_collection() {
+			let (person, inclusion) = (*self.person.lock())?;
+			return (*key == person).then_some(inclusion);
+		}
+		let members = self.members.lock();
+		let (exponent, inclusion) = members.get(&key.0)?;
+		(recycler_collection(INSTANCE, *exponent) == collection).then_some(*inclusion)
+	}
+
 	/// The keys that ring `ring` of `collection` includes, in ring order, with the
 	/// state of the ring.
 	fn ring_members(
@@ -308,12 +348,8 @@ impl MembersReader for FakeChain {
 		collection: RingCollectionId,
 		keys: &[RingVrfPublicKey],
 	) -> Result<Vec<Option<MemberInclusion>>, StorageWatchError> {
-		let members = self.state_at(at)?.members.lock();
-		let inclusion = |key: &RingVrfPublicKey| {
-			let (exponent, inclusion) = members.get(&key.0)?;
-			(recycler_collection(INSTANCE, *exponent) == collection).then_some(*inclusion)
-		};
-		Ok(keys.iter().map(inclusion).collect())
+		let state = self.state_at(at)?;
+		Ok(keys.iter().map(|key| state.inclusion(collection, key)).collect())
 	}
 
 	async fn read_ring_snapshot(
@@ -329,5 +365,15 @@ impl MembersReader for FakeChain {
 			.ok_or(MembersReadError::RingNotFound { collection, ring_index })?;
 		let (revision, exponent) = (state.revision, RingExponent::R2e9);
 		Ok(RingSnapshot { collection, ring_index, revision, exponent, members, at })
+	}
+}
+
+/// The People chain that `chain` answers for.
+pub fn people_chain(chain: &Arc<FakeChain>) -> PeopleChain {
+	PeopleChain {
+		coinage: chain.clone(),
+		members: chain.clone(),
+		genesis: H256([0xab; 32]),
+		instance: INSTANCE,
 	}
 }

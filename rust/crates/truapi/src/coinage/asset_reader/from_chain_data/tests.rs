@@ -1,5 +1,5 @@
 use super::*;
-use crate::coinage::testing::chain_params;
+use crate::{coinage::testing::chain_params, runtime::membership::RingState};
 
 const FULL_SINCE: u64 = 1_000;
 
@@ -44,7 +44,8 @@ fn an_entry_reads_with_its_position_its_lock_and_the_end_of_its_ring() {
 		unloaded: Some(3),
 	};
 	let read = |alias| {
-		EntryRead::from_chain_data(inclusion, RingReads { alias, unloaded: Some(3) }, &params)
+		let entry = ChainEntry { inclusion, alias, unloaded_in_ring: Some(3) };
+		EntryRead::from_chain_data(entry, &params)
 	};
 	let locked = EntryOnChain { locked_until: Some(60), ..entry };
 

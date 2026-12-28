@@ -5,7 +5,7 @@ use super::{
 	Arriving, AssetClass, AssetState, EntryClass, HeldBack, Selectability, WalletFacts,
 	usage::{Presence, Usage, presence, usage},
 };
-use crate::coinage::{Asset, ledger::EntryOnChain};
+use crate::coinage::{Asset, ChainParams, ledger::EntryOnChain};
 
 /// How far an entry is from a readiness rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

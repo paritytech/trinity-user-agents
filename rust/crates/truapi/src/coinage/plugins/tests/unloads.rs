@@ -1,48 +1,76 @@
-//! When a waiting unload is built, which token pays for it, and when it ends (C2
-//! invariants 3 and 5).
+//! When a waiting unload is built, which token pays for it, and when it ends.
 
 use super::*;
 use crate::{
 	coinage::{
-		ledger::{EntryRead, TokenId},
 		testing::{FINALIZED_HASH, NoPerson, entry_in_ring, set_status},
+		tokens::{MemberTokens, TokenId, UnloadQuota, token_period_number},
 	},
+	durable::VerdictFailureKind,
 	runtime::personhood::PersonhoodCollection,
 };
 
 fn token(slot: u32) -> TokenId {
-	let period = crate::coinage::tokens::token_period_number(NOW, &chain_params());
-	TokenId { collection: PersonhoodCollection::People, period, slot }
+	let period = token_period_number(NOW, &chain_params());
+	TokenId::new(PersonhoodCollection::People, period, slot)
+}
+
+impl Bench {
+	/// Lists `token` as used by the person at the best block.
+	fn use_token(&self, token: TokenId) {
+		let used = (token.period(), self.person.token_alias(token));
+		self.chain.best_state.consumed_tokens.lock().insert(used);
+	}
 }
 
 /// The first token was used by an attempt that failed on chain. With the same
 /// token again, every later attempt would be refused.
 #[test]
+fn an_unload_that_is_built_again_picks_another_token() {
+	let bench = Bench::new();
+	let (unload, _) = bench.unload(1);
+	assert_eq!(picked_token(&bench.answer(unload)), UnloadToken::Picked(token(0)));
+
+	bench.use_token(token(0));
+
+	assert_eq!(picked_token(&bench.answer(unload)), UnloadToken::Picked(token(1)));
+}
+
+/// Whoever waited for the payment has given it up at the deadline.
+#[test]
 fn a_failed_unload_is_built_until_its_deadline() {
 	let bench = Bench::new();
 	let (unload, _) = bench.unload(1);
-	let first = bench.answer(unload);
-	assert_eq!(picked_token(&first), UnloadToken::Picked(token(0)));
-
-	bench
-		.chain
-		.best_state
-		.consumed_tokens
-		.lock()
-		.insert((token(0).period, bench.person.token_alias(token(0))));
-	let second = bench.answer(unload);
-	assert_eq!(picked_token(&second), UnloadToken::Picked(token(1)));
-
+	let Preparation::Ready { params: Some(params), .. } = bench.answer(unload) else {
+		panic!("the unload is built")
+	};
 	let policy = CoinagePolicy::new(Arc::new(bench.deps()));
 	let is_retried = || {
-		let Preparation::Ready { params: Some(params), .. } = &first else { panic!("built") };
-		let failure = crate::durable::VerdictFailureKind::DispatchFailed;
-		policy.can_retry(&completion::sent(unload), params, failure)
+		let failure = VerdictFailureKind::DispatchFailed;
+		policy.can_retry(&completion::sent(unload), &params, failure)
 	};
+
 	bench.set_clock(DEADLINE);
 	assert!(is_retried());
 	bench.set_clock(DEADLINE + 1);
 	assert!(!is_retried());
+}
+
+/// The start of the next payment counts the free tokens without a read of the chain. So it
+/// has to know which ones the chain showed as used, and which one this round took.
+#[test]
+fn a_build_leaves_the_tokens_it_read_and_picked_with_the_tracker() {
+	let bench = Bench::new();
+	let (unload, _) = bench.unload(1);
+	bench.use_token(token(0));
+	let deps = bench.deps();
+	let tracker = deps.quota_tracker.clone();
+
+	bench.answers_with_deps(deps, &[unload]);
+
+	let quota = tracker.known_quota(NOW, &chain_params()).expect("the build read the quota");
+	let tokens = MemberTokens::new(PersonhoodCollection::People, 20, [0, 1].into());
+	assert_eq!(quota, UnloadQuota::of_member(token(0).period(), tokens));
 }
 
 /// The chain accepts each token once, so the second unload would fail.
@@ -61,10 +89,10 @@ fn two_unloads_of_one_batch_pick_different_tokens() {
 #[test]
 fn an_unload_does_not_pick_the_token_of_a_sent_one() {
 	let bench = Bench::new();
-	let entry = bench.wallet.entry(ENTRY_EXPONENT, RING);
+	let entry = bench.wallet.add_entry(ENTRY_EXPONENT, RING);
 	let sent = RecordAssets { inputs: vec![entry], outputs: vec![bench.fresh_coin(3)] };
 	let params = until_deadline(Call::UnloadToCoins);
-	let picked = RecordParams { token: UnloadToken::Picked(token(0)), ..params };
+	let picked = params.with_token(UnloadToken::Picked(token(0)));
 	let sent = bench.register(8, sent, picked);
 	set_status(&bench.wallet.db, sent, "PENDING", None);
 	let (unload, _) = bench.unload(1);
@@ -78,8 +106,7 @@ fn an_unload_does_not_pick_the_token_of_a_sent_one() {
 fn an_unload_without_a_free_token_ends_at_its_deadline() {
 	let bench = Bench::new();
 	let (unload, _) = bench.unload(1);
-	let used = (0..20).map(|slot| (token(slot).period, bench.person.token_alias(token(slot))));
-	bench.chain.best_state.consumed_tokens.lock().extend(used);
+	(0..20).for_each(|slot| bench.use_token(token(slot)));
 
 	bench.set_clock(DEADLINE);
 	assert_eq!(bench.answer(unload), asks_again());
@@ -91,7 +118,8 @@ fn an_unload_without_a_free_token_ends_at_its_deadline() {
 /// waited for one would hold its entries for ever.
 #[test]
 fn an_unload_of_a_person_in_no_ring_ends_at_its_deadline() {
-	let bench = Bench { person: Arc::new(LonePerson::in_no_ring()), ..Bench::new() };
+	let bench = Bench::new();
+	*bench.chain.best_state.person.lock() = None;
 	let (unload, _) = bench.unload(1);
 
 	assert_eq!(bench.answer(unload), asks_again());
@@ -106,7 +134,7 @@ fn an_unload_waits_past_its_deadline_while_the_tokens_cannot_be_read() {
 	let bench = Bench::new();
 	let (unload, _) = bench.unload(1);
 	bench.set_clock(DEADLINE + 1);
-	let without_keys = CoinageDeps { personhood: Arc::new(NoPerson), ..bench.deps() };
+	let without_keys = bench.deps_with_person(Arc::new(NoPerson));
 
 	assert_eq!(bench.answers_with_deps(without_keys, &[unload]), [asks_again()]);
 	assert!(is_built(&bench.answer(unload)));
@@ -141,17 +169,17 @@ fn an_unload_waits_past_its_deadline_while_an_alias_is_locked() {
 /// An entry that was in a ring before leaves it when its member is suspended. No
 /// proof can be made for it, so the payment would never end.
 #[test]
-fn an_unload_ends_at_its_deadline_when_its_voucher_is_in_no_ring() {
-	let ends_with = |inclusion| {
+fn an_unload_ends_at_its_deadline_when_its_entry_is_in_no_ring() {
+	let check_unload_of_entry = |inclusion| {
 		let bench = Bench::new();
 		let (unload, entry) = bench.unload(1);
 		bench.set_inclusion(entry, inclusion);
-		let before = bench.answer(unload);
+		assert_eq!(bench.answer(unload), waits_for(CoinageWaitTag::Input(entry)));
 		bench.set_clock(DEADLINE + 1);
-		(before == waits_for(CoinageWaitTag::Input(entry)), is_given_up(&bench.answer(unload)))
+		assert!(is_given_up(&bench.answer(unload)), "{inclusion:?}");
 	};
-	assert_eq!(ends_with(MemberInclusion::Onboarding), (true, true));
-	assert_eq!(ends_with(MemberInclusion::Suspended), (true, true));
+	check_unload_of_entry(MemberInclusion::Onboarding);
+	check_unload_of_entry(MemberInclusion::Suspended);
 }
 
 /// The root of the ring is built later than the key joins it, and nothing can be
@@ -171,7 +199,7 @@ fn an_unload_waits_for_the_root_of_its_ring() {
 #[test]
 fn an_unload_ends_at_its_deadline_when_its_entries_are_in_different_rings() {
 	let bench = Bench::new();
-	let entries = [(); 2].map(|()| bench.wallet.entry(ENTRY_EXPONENT, RING));
+	let entries = [(); 2].map(|()| bench.wallet.add_entry(ENTRY_EXPONENT, RING));
 	bench.set_inclusion(entries[0], in_ring(RING, 1));
 	bench.set_inclusion(entries[1], in_ring(RING + 1, 2));
 	let assets = RecordAssets { inputs: entries.to_vec(), outputs: vec![bench.fresh_coin(4)] };
@@ -190,17 +218,17 @@ fn a_waiting_unload_leaves_an_entry_of_an_ending_ring_to_the_rescue() {
 	let margin = chain_params().config().rescue_margin.as_secs();
 	let ending_at = |expiry| {
 		let entry = ledger::EntryOnChain { expires_at: Some(expiry), ..entry_in_ring(RING) };
-		ReadOutcome::Entry(EntryRead::Included(entry))
+		EntryRead::Included(entry)
 	};
 	let (unload, entry) = bench.unload(1);
-	bench.observe(entry, ending_at(NOW + margin + 1));
+	bench.observe_entry(entry, ending_at(NOW + margin + 1));
 	assert!(is_built(&bench.answer(unload)));
-	bench.observe(entry, ending_at(NOW + margin));
+	bench.observe_entry(entry, ending_at(NOW + margin));
 	assert!(is_given_up(&bench.answer(unload)));
 
 	let (rescue, entry) = bench.unload(2);
 	bench.begin(2, OpKind::Rescue);
-	bench.observe(entry, ending_at(NOW + margin));
+	bench.observe_entry(entry, ending_at(NOW + margin));
 	assert!(is_built(&bench.answer(rescue)));
 }
 
@@ -211,8 +239,7 @@ fn an_unload_is_built_from_the_best_block_and_born_at_the_finalized_one() {
 	let bench = Bench::new();
 	bench.chain.split_finalized_state();
 	let (unload, _) = bench.unload(1);
-	let used = (token(0).period, bench.person.token_alias(token(0)));
-	bench.chain.best_state.consumed_tokens.lock().insert(used);
+	bench.use_token(token(0));
 
 	let answer = bench.answer(unload);
 

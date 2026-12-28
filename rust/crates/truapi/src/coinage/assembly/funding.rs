@@ -9,11 +9,11 @@ use subxt::{
 	utils::{AccountId32, MultiSignature},
 };
 
-/// Signs a top-up for its funding account. The account's secrets never
-/// enter the layer (G1 invariant 6).
+/// Signs a top-up for the account that pays for it. The account's secrets never enter the
+/// layer.
 pub trait Funding: Send + Sync {
 	/// The account that pays.
-	fn account(&self) -> [u8; 32];
+	fn account(&self) -> AccountId32;
 	/// An sr25519 signature over `payload`, or none when the signer declines.
 	fn sign(&self, payload: &[u8]) -> Option<[u8; 64]>;
 }
@@ -23,8 +23,8 @@ pub trait Funding: Send + Sync {
 pub struct KeypairFunding(pub schnorrkel::Keypair);
 
 impl Funding for KeypairFunding {
-	fn account(&self) -> [u8; 32] {
-		self.0.public.to_bytes()
+	fn account(&self) -> AccountId32 {
+		AccountId32(self.0.public.to_bytes())
 	}
 
 	fn sign(&self, payload: &[u8]) -> Option<[u8; 64]> {
@@ -53,7 +53,7 @@ impl FundingSigner {
 
 impl Signer<SubstrateConfig> for FundingSigner {
 	fn account_id(&self) -> AccountId32 {
-		AccountId32(self.funding.account())
+		self.funding.account()
 	}
 
 	fn sign(&self, payload: &[u8]) -> MultiSignature {

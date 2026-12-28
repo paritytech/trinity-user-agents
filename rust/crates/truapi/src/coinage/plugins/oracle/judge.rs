@@ -1,16 +1,15 @@
-//! [`Judge`]: the oracle's rules for one record at one head.
+//! [`Judge`]: the rules that say what one head proves about one transaction.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 
-use super::{asset_keys::ChainKeys, chain_reads::ChainReads};
+use super::chain_reads::ChainReads;
 use crate::{
-	coinage::{
-		Asset, Snapshot, assembly::chain_exponent, chain::ChainCoin, registration::RecordFacts,
-	},
-	durable::{DurableTxId, Window},
+	coinage::{Asset, Exponent, Snapshot, chain::AliasState, registration::RecordFacts},
+	durable::DurableTxId,
+	runtime::membership::MemberInclusion,
 };
 
-/// What one head proves about one record.
+/// What one head proves about one transaction. It can prove neither.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Proof {
 	/// The transaction took effect.
@@ -19,39 +18,38 @@ pub struct Proof {
 	pub not_completed: bool,
 }
 
-/// The validity windows of the mints of a pass's inputs.
-pub struct MintWindows {
-	/// The window of each record that finally minted an input.
-	pub windows: HashMap<DurableTxId, Window>,
-	/// The finalized head's number.
-	pub finalized: u64,
-}
-
-impl MintWindows {
-	/// Whether the window of `mint` is closed at the finalized head: one
-	/// block past its death, as the durability layer closes a window.
-	fn is_closed(&self, mint: DurableTxId) -> bool {
-		self.windows.get(&mint).is_some_and(|window| self.finalized > window.death())
-	}
-}
-
-/// The oracle's rules for one record at one head.
-pub struct Judge<'a> {
-	/// The record.
-	pub facts: &'a RecordFacts,
+/// What the rules take from the store and the clock. It is the same for both heads.
+pub struct StoredEvidence<'a> {
 	/// The ledger.
 	pub view: &'a Snapshot,
-	/// The keys of its assets.
-	pub keys: &'a ChainKeys,
-	/// What the head shows for them.
-	pub reads: &'a ChainReads,
+	/// The transactions that created an input for good, see `read_settled_mints`.
+	pub settled_mints: HashSet<DurableTxId>,
+	/// The transactions whose loaded entries the chain must still list, see
+	/// `find_young_records`.
+	pub young_records: HashSet<DurableTxId>,
 	/// The current time, in Unix seconds.
 	pub now: u64,
-	/// The validity windows of the mints of its inputs.
-	pub mint_windows: &'a MintWindows,
-	/// Whether no ring that the record loaded an entry into can have been cleaned
-	/// up yet. An entry that the chain does not list was never loaded then.
-	pub is_young: bool,
+}
+
+/// Judges one transaction at one head.
+pub struct Judge<'a> {
+	/// The transaction.
+	pub facts: &'a RecordFacts,
+	/// What the store says.
+	pub evidence: &'a StoredEvidence<'a>,
+	/// What the head shows for its inputs and outputs.
+	pub reads: &'a ChainReads,
+}
+
+/// Whether the head shows an asset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shown {
+	/// It is there, with the denomination that the ledger knows.
+	Present,
+	/// It is not there.
+	Absent,
+	/// The read failed, or the chain shows another denomination. This proves nothing.
+	Unknown,
 }
 
 impl Judge<'_> {
@@ -60,76 +58,12 @@ impl Judge<'_> {
 		Proof { completed: self.is_completed(), not_completed: self.is_not_completed() }
 	}
 
-	/// The coin at `asset`'s account: some(some) present with the expected
-	/// exponent, some(none) absent, none when unknown.
-	fn coin(&self, asset: &Asset) -> Option<Option<ChainCoin>> {
-		let account = self.keys.accounts.get(asset)?;
-		let found = *self.reads.coins.as_ref()?.get(account)?;
-		match found {
-			Some(coin) if Some(coin.value) == self.expected_exponent(asset) => Some(Some(coin)),
-			Some(_) => None,
-			None => Some(None),
-		}
-	}
-
-	fn expected_exponent(&self, asset: &Asset) -> Option<i8> {
-		self.view.asset(asset).map(|record| chain_exponent(record.exponent))
-	}
-
-	/// The exponent that `entry` was loaded under: some(none) when the chain does
-	/// not list it, none when unknown.
-	fn loaded_exponent(&self, entry: &Asset) -> Option<Option<i8>> {
-		let member = self.keys.entries.get(entry)?.member;
-		self.reads.members.as_ref()?.get(&member).copied()
-	}
-
-	fn is_member(&self, entry: &Asset) -> bool {
-		let loaded = self.loaded_exponent(entry).flatten();
-		loaded.is_some() && loaded == self.expected_exponent(entry)
-	}
-
-	/// Whether `entry`'s alias is unloaded; none when unknown.
-	fn alias_unloaded(&self, entry: &Asset) -> Option<bool> {
-		self.reads.unloaded.get(entry).copied()
-	}
-
 	fn is_completed(&self) -> bool {
 		let inputs = &self.facts.assets.inputs;
-		let has_unloaded_input =
-			inputs.iter().any(|input| self.alias_unloaded(input) == Some(true));
+		let has_unloaded_input = inputs.iter().any(|input| self.is_unloaded(input));
 		let are_inputs_spent =
 			!inputs.is_empty() && inputs.iter().all(|input| self.is_settled_and_gone(input));
 		self.shows_an_output() || has_unloaded_input || are_inputs_spent || self.is_output_spent()
-	}
-
-	/// Whether the head shows an asset that only this record creates.
-	fn shows_an_output(&self) -> bool {
-		self.facts.assets.outputs.iter().any(|output| match output {
-			Asset::Entry { .. } => self.is_member(output),
-			Asset::Coin { .. } | Asset::PeerCoin(_) => matches!(self.coin(output), Some(Some(_))),
-		})
-	}
-
-	/// Whether a transaction that spends an output finally succeeded.
-	fn is_output_spent(&self) -> bool {
-		let outputs = &self.facts.assets.outputs;
-		let mut consumers =
-			outputs.iter().flat_map(|output| self.view.registrations().consumers(output));
-		consumers.any(RecordFacts::has_finally_succeeded)
-	}
-
-	/// Whether the coin `input` existed for good and is gone, so this record spent
-	/// it. This holds for a coin this layer minted, never disclosed, whose minter
-	/// succeeded finally and whose minter's window is closed.
-	fn is_settled_and_gone(&self, input: &Asset) -> bool {
-		let mint = self.view.registrations().creator(input);
-		let is_mint_settled = mint.is_some_and(|mint| {
-			mint.has_finally_succeeded() && self.mint_windows.is_closed(mint.record)
-		});
-		matches!(input, Asset::Coin { .. }) &&
-			self.view.mark(input).is_none() &&
-			is_mint_settled &&
-			matches!(self.coin(input), Some(None))
 	}
 
 	fn is_not_completed(&self) -> bool {
@@ -140,54 +74,124 @@ impl Judge<'_> {
 				self.has_failed_mint())
 	}
 
-	/// Whether a coin input may be locked by a failed dispatch of this record. The
-	/// block search can still find out then. The lock ends, so this holds the answer
-	/// back only for a time. A failed dispatch of an unload leaves nothing on its
-	/// entries, so it counts as an unload that never reached a block.
+	/// Whether the head shows an output, which only this transaction creates.
+	fn shows_an_output(&self) -> bool {
+		let mut outputs = self.facts.assets.outputs.iter();
+		outputs.any(|output| self.shown(output) == Shown::Present)
+	}
+
+	/// Whether a transaction that spends an output succeeded finally.
+	fn is_output_spent(&self) -> bool {
+		let registrations = self.evidence.view.registrations();
+		let outputs = self.facts.assets.outputs.iter();
+		let mut consumers = outputs.flat_map(|output| registrations.consumers(output));
+		consumers.any(RecordFacts::has_finally_succeeded)
+	}
+
+	/// Whether the coin `input` existed for good and is gone. This transaction has spent
+	/// it then, because the layer never handed out its secret, and no other transaction
+	/// of the layer may take it.
+	fn is_settled_and_gone(&self, input: &Asset) -> bool {
+		let view = self.evidence.view;
+		let mint = view.registrations().creator(input);
+		let is_settled =
+			mint.is_some_and(|mint| self.evidence.settled_mints.contains(&mint.record));
+		matches!(input, Asset::Coin { .. }) &&
+			view.disclosure(input).is_none() &&
+			is_settled &&
+			self.shown(input) == Shown::Absent
+	}
+
+	/// Whether a coin input may be locked by a failed dispatch of this transaction. Its
+	/// block can still be found, and it tells more than the coin. The lock ends, so this
+	/// holds the answer back only for a time. A failed unload leaves nothing on its
+	/// entries, so it counts as one that never reached a block.
 	fn may_have_failed_dispatch(&self) -> bool {
-		let is_unlocked = |coin: ChainCoin| coin.locked_until.is_none_or(|until| until <= self.now);
 		let mut coins = self.facts.assets.inputs.iter().filter(|input| !input.is_entry());
-		coins.any(|input| match self.coin(input) {
-			Some(coin) => !coin.is_none_or(is_unlocked),
-			None => true,
+		coins.any(|coin| match self.shown(coin) {
+			Shown::Present => self.is_locked(coin),
+			Shown::Absent => false,
+			Shown::Unknown => true,
 		})
 	}
 
-	/// Whether the head shows `input` unspent. A peer's coin and a disclosed one
-	/// prove nothing, because somebody else holds their keys too.
+	fn is_locked(&self, coin: &Asset) -> bool {
+		let on_chain = self.reads.coins.get(coin).copied().flatten();
+		let locked_until = on_chain.and_then(|coin| coin.locked_until);
+		locked_until.is_some_and(|until| until > self.evidence.now)
+	}
+
+	/// Whether the head shows `input` unspent. A peer's coin and one that was handed out
+	/// prove nothing. Somebody else has their key too, and can have spent the coin and
+	/// sent another one to the same account.
 	fn is_unspent(&self, input: &Asset) -> bool {
-		if self.view.mark(input).is_some() {
-			return false;
-		}
+		let is_known_by_others = self.evidence.view.disclosure(input).is_some();
+		let is_there = self.shown(input) == Shown::Present;
 		match input {
+			Asset::Coin { .. } => is_there && !is_known_by_others,
+			Asset::Entry { .. } => is_there && !is_known_by_others && self.can_be_unloaded(input),
 			Asset::PeerCoin(_) => false,
-			Asset::Entry { .. } => {
-				self.is_member(input) && self.alias_unloaded(input) == Some(false)
-			},
-			Asset::Coin { .. } => matches!(self.coin(input), Some(Some(_))),
 		}
 	}
 
 	/// Whether `output` is absent although nothing can have removed it.
 	fn was_never_created(&self, output: &Asset) -> bool {
-		let mut consumers = self.view.registrations().consumers(output);
-		let is_absent = match output {
-			Asset::Coin { .. } => self.coin(output) == Some(None),
-			Asset::Entry { .. } => self.is_young && self.loaded_exponent(output) == Some(None),
+		let view = self.evidence.view;
+		let must_be_listed = match output {
+			Asset::Coin { .. } => true,
+			Asset::Entry { .. } => self.evidence.young_records.contains(&self.facts.record),
 			Asset::PeerCoin(_) => false,
 		};
-		is_absent && self.view.mark(output).is_none() && consumers.all(RecordFacts::has_failed)
+		let mut consumers = view.registrations().consumers(output);
+		must_be_listed &&
+			self.shown(output) == Shown::Absent &&
+			view.disclosure(output).is_none() &&
+			consumers.all(RecordFacts::has_failed)
 	}
 
-	/// Whether the transaction that creates an input failed for good. The input
-	/// never existed then, so no block can hold this record's transaction.
+	/// Whether the transaction that creates an input failed for good. The input never
+	/// existed then, so no block can hold this transaction.
 	fn has_failed_mint(&self) -> bool {
-		let mut mints = self
-			.facts
-			.assets
-			.inputs
-			.iter()
-			.filter_map(|input| self.view.registrations().creator(input));
+		let registrations = self.evidence.view.registrations();
+		let inputs = self.facts.assets.inputs.iter();
+		let mut mints = inputs.filter_map(|input| registrations.creator(input));
 		mints.any(RecordFacts::has_failed)
+	}
+
+	/// Whether the head shows `asset`. For an entry it is enough that the chain lists its
+	/// key, whether or not it was unloaded.
+	fn shown(&self, asset: &Asset) -> Shown {
+		let on_chain: Option<Option<i8>> = match asset {
+			Asset::Entry { .. } => self.reads.loaded_exponents.get(asset).copied(),
+			Asset::Coin { .. } | Asset::PeerCoin(_) => {
+				self.reads.coins.get(asset).map(|coin| coin.map(|coin| coin.value))
+			},
+		};
+		let record = self.evidence.view.asset(asset);
+		let expected: Option<i8> = record.map(|record| Exponent::to_chain(record.exponent));
+		match on_chain {
+			None => Shown::Unknown,
+			Some(None) => Shown::Absent,
+			Some(found) if found == expected => Shown::Present,
+			Some(Some(_)) => Shown::Unknown,
+		}
+	}
+
+	/// Whether an unload has consumed `entry`.
+	fn is_unloaded(&self, entry: &Asset) -> bool {
+		let on_chain = self.reads.entries.get(entry);
+		on_chain.is_some_and(|entry| entry.alias == Some(AliasState::Unloaded))
+	}
+
+	/// Whether no unload has consumed `entry`. An onboarding entry was never in a ring, so
+	/// none can have. For a suspended entry the chain keeps no ring to look its alias up
+	/// in, so it may have been unloaded before.
+	fn can_be_unloaded(&self, entry: &Asset) -> bool {
+		let Some(on_chain) = self.reads.entries.get(entry) else { return false };
+		match on_chain.inclusion {
+			Some(MemberInclusion::Onboarding) => true,
+			Some(MemberInclusion::Included { .. }) => on_chain.alias != Some(AliasState::Unloaded),
+			Some(MemberInclusion::Suspended) | None => false,
+		}
 	}
 }

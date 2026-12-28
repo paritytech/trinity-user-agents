@@ -1,5 +1,7 @@
 //! [`AssetKeys`]: the keys of the layer's own coins and entries.
 
+use std::sync::Weak;
+
 use parity_scale_codec::Encode;
 use zeroize::Zeroizing;
 
@@ -9,8 +11,34 @@ use crate::{
 		Asset, CoinSecret,
 		namespace::{EntrySeed, coin_key, entry_seed},
 	},
-	runtime::{Vrf, membership::EntropyRingVrfSigner},
+	host_internal::sso_messages::RingVrfError,
+	runtime::{Vrf, load_vrf, membership::EntropyRingVrfSigner},
 };
+
+/// The recovery phrase's entropy, which derives every key the layer uses.
+pub trait Seed: Send + Sync {
+	/// The entropy, or none while it is unavailable. It is wiped from memory when
+	/// it is dropped.
+	fn entropy(&self) -> Option<Zeroizing<Vec<u8>>>;
+}
+
+impl<Source: Seed> Seed for Weak<Source> {
+	fn entropy(&self) -> Option<Zeroizing<Vec<u8>>> {
+		self.upgrade()?.entropy()
+	}
+}
+
+/// Why no keys can be derived now.
+#[must_use]
+#[derive(Debug, derive_more::Display, derive_more::Error)]
+pub enum KeysUnavailable {
+	/// The seed is unavailable, for example before a user signs in.
+	#[display("the seed is unavailable")]
+	Seed,
+	/// The ring-VRF module did not load.
+	#[display("the ring-VRF module did not load: {_0}")]
+	Vrf(#[error(not(source))] RingVrfError),
+}
 
 /// Derives the keys of the layer's own assets from the recovery phrase.
 #[derive(Clone)]
@@ -20,9 +48,11 @@ pub struct AssetKeys {
 }
 
 impl AssetKeys {
-	/// The keys under `entropy`, the recovery phrase's.
-	pub fn new(entropy: Zeroizing<Vec<u8>>, vrf: Vrf) -> Self {
-		Self { entropy, vrf }
+	/// The keys under the entropy of `seed`.
+	pub async fn load(seed: &dyn Seed) -> Result<Self, KeysUnavailable> {
+		let entropy = seed.entropy().ok_or(KeysUnavailable::Seed)?;
+		let vrf = load_vrf().await.map_err(KeysUnavailable::Vrf)?;
+		Ok(Self { entropy, vrf })
 	}
 
 	/// The secret and the account of the coin `asset`.
@@ -31,9 +61,7 @@ impl AssetKeys {
 			Asset::Coin { purse, installation, index } => {
 				Ok(coin_key(&self.entropy, *purse, *installation, *index)?)
 			},
-			Asset::PeerCoin(_) | Asset::Entry { .. } => {
-				Err(AssemblyError::Missing("a coin of this layer"))
-			},
+			Asset::PeerCoin(_) | Asset::Entry { .. } => Err(AssemblyError::NotAnOwnCoin),
 		}
 	}
 
@@ -48,7 +76,7 @@ impl AssetKeys {
 			Asset::Entry { purse, installation, index } => {
 				Ok(entry_seed(&self.entropy, *purse, *installation, *index))
 			},
-			Asset::Coin { .. } | Asset::PeerCoin(_) => Err(AssemblyError::Missing("an entry")),
+			Asset::Coin { .. } | Asset::PeerCoin(_) => Err(AssemblyError::NotAnEntry),
 		}
 	}
 
@@ -65,7 +93,7 @@ impl AssetKeys {
 
 	/// The key of the entry `asset`, and its signature over `account`, which
 	/// proves to the chain that the account loads a key it owns.
-	pub fn owned_member(
+	pub fn member_with_ownership_proof(
 		&self,
 		asset: &Asset,
 		account: [u8; 32],
@@ -73,8 +101,9 @@ impl AssetKeys {
 		let seed = self.entry_seed(asset)?;
 		let member = self.vrf.member(seed.as_bytes())?;
 		let signature = self.vrf.sign(seed.as_bytes(), &account.encode())?;
+		let length = signature.len();
 		let signature = <[u8; 64]>::try_from(signature)
-			.map_err(|_| AssemblyError::Missing("a signature of 64 bytes"))?;
+			.map_err(|_| AssemblyError::SignatureLength { length })?;
 		Ok((member, signature))
 	}
 

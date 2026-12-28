@@ -63,6 +63,11 @@ impl RecordParams {
 		Self { call, retry, token: UnloadToken::NotPicked }
 	}
 
+	/// The same parameters with another retry rule.
+	pub fn with_retry(self, retry: Retry) -> Self {
+		Self { retry, ..self }
+	}
+
 	/// The same parameters with the token that an attempt presents.
 	pub fn with_token(self, token: UnloadToken) -> Self {
 		Self { token, ..self }

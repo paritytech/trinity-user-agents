@@ -5,34 +5,32 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::{collections::HashMap, sync::Arc};
 
 use futures::executor::block_on;
-use subxt::utils::H256;
 
 use super::{policy::CoinagePolicy, *};
 use crate::{
 	Spawner,
 	chain::{MortalExtrinsic, extrinsic_service_serving},
 	coinage::{
-		Asset, Exponent, PeerCoin, PrivacyPolicy, PurseId,
+		Asset, PeerCoin, PrivacyPolicy, PurseId,
 		assembly::AssetKeys,
 		chain::{AliasState, ChainCoin},
-		ledger::{self, AssetKind, ReadOutcome, Subject},
+		ledger::{self, AssetKind, CoinRead, EntryRead},
 		operation::{self, OpKey, OpKind, Retry},
 		record_params::{Call, RecordParams, UnloadToken},
 		registration::{Admission, RecordAssets},
 		testing::{
-			FakeChain, FixedSeed, LonePerson, NOW, PEOPLE_METADATA_BYTES, TestWallet, chain_params,
-			peer_coin, reads_at_block_one, register_records, stack_run, unbuilt_engine,
+			FakeChain, FixedSeed, LonePerson, NOW, PEOPLE_METADATA_BYTES, TestWallet,
+			allocate_asset, chain_params, observe_coin, observe_entry, peer_coin, people_chain,
+			register_records, stack_run, unbuilt_engine,
 		},
+		tokens::ChainQuotaSource,
 	},
 	durable::{
 		DeferredDurableTx, DurableTxId, PolicyParams, Preparation, SubmissionPlan,
 		SubmissionPolicy, WaitCondition,
 	},
 	installation_registry::testing::CONTRACT,
-	runtime::{
-		load_vrf,
-		membership::{MemberInclusion, RingState},
-	},
+	runtime::membership::{MemberInclusion, RingState},
 };
 
 mod completion;
@@ -55,7 +53,7 @@ struct Bench {
 	wallet: TestWallet,
 	chain: Arc<FakeChain>,
 	clock: Arc<AtomicU64>,
-	running: Running,
+	layer_state: SharedLayerState,
 	person: Arc<LonePerson>,
 }
 
@@ -66,34 +64,37 @@ impl Bench {
 		Self::over(wallet)
 	}
 
-	/// The plug-ins over `wallet`, after the start sequence.
+	/// The plug-ins over `wallet`, after the layer has started. A ring holds the person.
 	fn over(wallet: TestWallet) -> Self {
-		let running = Running::new();
-		running.open(open_state());
-		Self {
-			wallet,
-			chain: Arc::default(),
-			clock: Arc::new(AtomicU64::new(NOW)),
-			running,
-			person: Arc::default(),
-		}
+		let layer_state = SharedLayerState::new();
+		layer_state.open(started_layer());
+		let (chain, person) = (Arc::<FakeChain>::default(), Arc::<LonePerson>::default());
+		person.join(&chain);
+		let clock = Arc::new(AtomicU64::new(NOW));
+		Self { wallet, chain, clock, layer_state, person }
 	}
 
 	fn deps(&self) -> CoinageDeps {
+		self.deps_with_person(self.person.clone())
+	}
+
+	/// The same, when `personhood` pays for the unloads.
+	fn deps_with_person(&self, personhood: Arc<dyn PersonhoodSource>) -> CoinageDeps {
 		let clock = self.clock.clone();
+		let people = people_chain(&self.chain);
+		let page_size = chain_params().config().ring_page_size;
+		let quota_source = ChainQuotaSource::new(people.clone(), personhood.clone(), page_size);
 		CoinageDeps {
 			store: self.wallet.db.clone(),
 			seed: Arc::new(FixedSeed),
 			clock: Arc::new(move || clock.load(Ordering::SeqCst)),
-			people: self.chain.clone(),
-			members: self.chain.clone(),
-			instance: 0,
-			people_genesis: H256([0xab; 32]),
+			people,
 			stack_run: stack_run(),
 			extrinsics: Arc::new(extrinsic_service_serving(PEOPLE_METADATA_BYTES, 0)),
-			personhood: self.person.clone(),
-			running: self.running.clone(),
-			contract: Some(CONTRACT),
+			personhood,
+			quota_tracker: Arc::new(UnloadQuotaTracker::new(Arc::new(quota_source))),
+			layer_state: self.layer_state.clone(),
+			registry_contract: Some(CONTRACT),
 			spawner: Spawner::for_test(),
 		}
 	}
@@ -109,49 +110,46 @@ impl Bench {
 		let begin = move |tx: &rusqlite::Transaction<'_>| {
 			operation::begin(tx, &OpKey::own([id; 32]), kind, &[])
 		};
-		block_on(self.wallet.db.write(begin)).unwrap().unwrap();
+		block_on(self.wallet.db.write_interactive(begin)).unwrap();
 	}
 
 	/// Registers one waiting transaction with `params` as the operation `id`.
 	fn register(&self, id: u8, assets: RecordAssets, params: RecordParams) -> DurableTxId {
 		let engine = unbuilt_engine(self.wallet.db.clone());
-		let admission = match assets.inputs.first() {
-			Some(Asset::PeerCoin(_)) => Admission::Import,
-			_ => Admission::Ordinary,
-		};
 		let records = vec![(assets, params.to_params())];
-		register_records(&engine, &OpKey::own([id; 32]), admission, records).unwrap()[0]
+		let operation = OpKey::own([id; 32]);
+		register_records(&engine, &operation, Admission::Ordinary, records).unwrap()[0]
 	}
 
 	/// A fresh coin that no block has shown.
 	fn fresh_coin(&self, exponent: u8) -> Asset {
-		let exponents = [Exponent::new(exponent).unwrap()];
-		let allocate = move |tx: &rusqlite::Transaction<'_>| {
-			ledger::allocate(tx, PurseId::MAIN, AssetKind::Coin, &exponents)
-		};
-		block_on(self.wallet.db.write(allocate)).unwrap()[0]
+		allocate_asset(&self.wallet.db, AssetKind::Coin, exponent)
 	}
 
-	/// Stores `read` as what the last observed block showed for `asset`.
-	fn observe(&self, asset: Asset, read: ReadOutcome) {
-		let reads = reads_at_block_one(vec![(Subject::Asset(asset), read)]);
-		let observe = move |tx: &rusqlite::Transaction<'_>| {
-			ledger::record_observations(tx, &reads, NOW - 100, 255)
-		};
-		block_on(self.wallet.db.write(observe)).unwrap();
+	/// Stores `read` as what the last observed block showed for `coin`.
+	fn observe_coin(&self, coin: Asset, read: CoinRead) {
+		observe_coin(&self.wallet.db, coin, read, NOW - 100);
+	}
+
+	/// Stores `read` as what the last observed block showed for `entry`.
+	fn observe_entry(&self, entry: Asset, read: EntryRead) {
+		observe_entry(&self.wallet.db, entry, read, NOW - 100);
 	}
 
 	/// A claim of a peer's coin that waits until [`DEADLINE`], as the operation `id`.
 	fn claim(&self, id: u8) -> (DurableTxId, PeerCoin) {
+		self.claim_into(id, self.fresh_coin(2))
+	}
+
+	/// The same claim, which creates `output`.
+	fn claim_into(&self, id: u8, output: Asset) -> (DurableTxId, PeerCoin) {
 		let coin = peer_coin(id);
 		let (stored, claim) = (coin.clone(), OpKey::own([id; 32]));
 		let store =
 			move |tx: &rusqlite::Transaction<'_>| ledger::store_peer_secrets(tx, &claim, &[stored]);
 		block_on(self.wallet.db.write(store)).unwrap();
-		let assets = RecordAssets {
-			inputs: vec![Asset::PeerCoin(coin.account())],
-			outputs: vec![self.fresh_coin(2)],
-		};
+		let assets =
+			RecordAssets { inputs: vec![Asset::PeerCoin(coin.account())], outputs: vec![output] };
 		(self.register(id, assets, until_deadline(Call::Transfer)), coin)
 	}
 
@@ -162,7 +160,7 @@ impl Bench {
 
 	/// An unload of a fresh entry in [`RING`] into a coin, as the operation `id`.
 	fn unload(&self, id: u8) -> (DurableTxId, Asset) {
-		let entry = self.wallet.entry(ENTRY_EXPONENT, RING);
+		let entry = self.wallet.add_entry(ENTRY_EXPONENT, RING);
 		self.set_inclusion(entry, in_ring(RING, u32::from(id)));
 		let outputs = vec![self.fresh_coin(ENTRY_EXPONENT)];
 		let assets = RecordAssets { inputs: vec![entry], outputs };
@@ -220,9 +218,9 @@ impl Bench {
 	}
 }
 
-/// The state that the start sequence opens the plug-ins with.
-fn open_state() -> RunningState {
-	RunningState { params: chain_params(), check_failed: false, funding: HashMap::new() }
+/// What a layer shares that has just started.
+fn started_layer() -> LayerState {
+	LayerState { params: chain_params(), check_failed: false, funding: HashMap::new() }
 }
 
 fn until_deadline(call: Call) -> RecordParams {
@@ -230,7 +228,7 @@ fn until_deadline(call: Call) -> RecordParams {
 }
 
 fn asset_keys() -> AssetKeys {
-	AssetKeys::new(FixedSeed.entropy().unwrap(), block_on(load_vrf()).unwrap())
+	block_on(AssetKeys::load(&FixedSeed)).unwrap()
 }
 
 /// A free coin of exponent 2 of the layer's instance.
@@ -250,7 +248,7 @@ fn picked_token(answer: &Preparation) -> UnloadToken {
 	let Preparation::Ready { params: Some(params), .. } = answer else {
 		panic!("the unload is built: {answer:?}")
 	};
-	RecordParams::from_params(params).unwrap().token
+	RecordParams::from_params(params).unwrap().token()
 }
 
 fn is_built(answer: &Preparation) -> bool {

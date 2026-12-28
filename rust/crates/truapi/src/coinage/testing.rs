@@ -2,7 +2,9 @@
 
 mod plugin_doubles;
 
-pub use plugin_doubles::{ENTROPY, FINALIZED_HASH, FakeChain, FixedSeed, LonePerson, NoPerson};
+pub use plugin_doubles::{
+	ENTROPY, FINALIZED_HASH, FakeChain, FixedSeed, LonePerson, NoPerson, people_chain, person_ring,
+};
 
 use core::iter;
 use std::{
@@ -43,7 +45,7 @@ use crate::{
 	installation::{InstallationId, load_or_create_installation},
 	installation_registry::{
 		store_write,
-		testing::{FakeRegistryWriter, Funds, registry_engine, registry_write, stored_writes},
+		testing::{FakeRegistryCallBuilder, Funds, registry_engine, registry_write, stored_writes},
 	},
 	nft::TestInstallation,
 	platform::StackRun,
@@ -261,11 +263,11 @@ impl TestWallet {
 	/// `installation_registry::testing` names.
 	pub fn register_installation(&self) {
 		let host = Arc::new(TestInstallation::active(INSTALLATION));
-		let writer = FakeRegistryWriter::with_funds(Funds::Unreadable);
+		let writer = FakeRegistryCallBuilder::with_funds(Funds::Unreadable);
 		let engine = registry_engine(self.db.clone(), writer, host);
 		let write = registry_write(INSTALLATION);
 		block_on(store_write(&engine, write, None)).expect("the write is stored once");
-		set_status(&self.db, stored_writes(&self.db, write)[0].0, "FINALIZED_SUCCESS", None);
+		set_status(&self.db, stored_writes(&self.db, write)[0].id, "FINALIZED_SUCCESS", None);
 	}
 
 	/// A coin that can be spent.

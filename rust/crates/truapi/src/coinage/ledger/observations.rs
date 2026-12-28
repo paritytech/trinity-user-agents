@@ -70,10 +70,12 @@ pub struct FirstSeen {
 }
 
 /// A finalized block's number, and the run of the stack's chains it belongs to.
-#[derive(Encode, Decode)]
-struct FinalizedBlock {
-	run: StackRun,
-	number: u64,
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct FinalizedBlock {
+	/// The run.
+	pub run: StackRun,
+	/// The number.
+	pub number: u64,
 }
 
 /// Stores what `reads` found at its best block, for each asset whose
@@ -90,7 +92,9 @@ pub fn record_observations(
 	now: u64,
 	page_size: u32,
 ) -> Result<(), DbError> {
-	let stored_highest = read_highest_finalized(tx, &reads.run)?;
+	let stored_highest = highest_finalized_block(tx)?
+		.filter(|stored| stored.run == reads.run)
+		.map(|stored| stored.number);
 	let highest_finalized =
 		stored_highest.map_or(reads.finalized, |stored| stored.max(reads.finalized));
 	if stored_highest != Some(highest_finalized) {
@@ -109,14 +113,12 @@ pub fn record_observations(
 	Ok(())
 }
 
-/// The highest finalized block seen so far in `run`.
+/// The highest finalized block seen so far.
 ///
-/// A block of another run does not count. After a wipe a chain starts again at
-/// block zero, and its reads would count as failed until it passes the old
-/// height.
-fn read_highest_finalized(conn: &Connection, run: &StackRun) -> Result<Option<u64>, DbError> {
-	let stored: Option<FinalizedBlock> = read_setting(conn, HIGHEST_FINALIZED)?;
-	Ok(stored.filter(|stored| stored.run == *run).map(|stored| stored.number))
+/// It says nothing about another run than its own. After a wipe a chain starts again at
+/// block zero, and its reads would count as failed until it passes the old height.
+pub fn highest_finalized_block(conn: &Connection) -> Result<Option<FinalizedBlock>, DbError> {
+	read_setting(conn, HIGHEST_FINALIZED)
 }
 
 /// Stores the observation of `coin` after `read` was made at `at`, if it

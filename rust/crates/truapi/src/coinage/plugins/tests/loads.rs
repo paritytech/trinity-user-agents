@@ -1,4 +1,4 @@
-//! When a waiting load of a top-up is built, waits and ends (C2 invariant 5).
+//! When a waiting load of a top-up is built, waits and ends.
 
 use parity_scale_codec::{Compact, Encode};
 use subxt::ext::frame_decode::extrinsics::decode_extrinsic;
@@ -6,7 +6,7 @@ use subxt::ext::frame_decode::extrinsics::decode_extrinsic;
 use super::*;
 use crate::coinage::{
 	assembly::{Funding, KeypairFunding},
-	testing::{people_metadata, set_status},
+	testing::{mint, people_metadata, set_status},
 };
 
 /// The account that pays for the top-ups here.
@@ -21,19 +21,14 @@ fn load(bench: &Bench, id: u8) -> DurableTxId {
 }
 
 fn load_with_retry(bench: &Bench, id: u8, retry: Retry) -> DurableTxId {
-	let exponents = [Exponent::new(3).unwrap()];
-	let allocate = move |tx: &rusqlite::Transaction<'_>| {
-		ledger::allocate(tx, PurseId::MAIN, AssetKind::Entry, &exponents)
-	};
-	let outputs = block_on(bench.wallet.db.write(allocate)).unwrap();
-	let assets = RecordAssets { inputs: Vec::new(), outputs };
-	bench.register(id, assets, RecordParams::unbuilt(Call::Load(payer().account()), retry))
+	let output = allocate_asset(&bench.wallet.db, AssetKind::Entry, 3);
+	bench.register(id, mint(output), RecordParams::unbuilt(Call::Load(payer().account()), retry))
 }
 
 /// Hands the layer the capability to sign for the operation `id`.
 fn fund(bench: &Bench, id: u8) {
 	let key = OpKey::own([id; 32]);
-	bench.running.update(|state| {
+	bench.layer_state.update(|state| {
 		state.funding.insert(key, Arc::new(payer()));
 	});
 }
@@ -44,7 +39,7 @@ fn fund(bench: &Bench, id: u8) {
 fn a_load_waits_for_the_signer_and_the_funds_of_its_payer() {
 	let bench = Bench::new();
 	let load = load(&bench, 1);
-	let set_funds = |funds| bench.chain.best_state.funds.lock().insert(payer().account(), funds);
+	let set_funds = |funds| bench.chain.best_state.funds.lock().insert(payer().account().0, funds);
 	set_funds(8 * 10_000);
 	assert_eq!(bench.answer(load), asks_again());
 
@@ -61,7 +56,7 @@ fn a_load_waits_for_the_signer_and_the_funds_of_its_payer() {
 #[test]
 fn a_load_waits_until_the_earlier_one_of_its_payer_is_final() {
 	let bench = Bench::new();
-	bench.chain.best_state.funds.lock().insert(payer().account(), u128::MAX);
+	bench.chain.best_state.funds.lock().insert(payer().account().0, u128::MAX);
 	let loads = [load(&bench, 1), load(&bench, 2)];
 	fund(&bench, 1);
 	fund(&bench, 2);
@@ -80,7 +75,7 @@ fn a_load_waits_until_the_earlier_one_of_its_payer_is_final() {
 #[test]
 fn the_window_of_a_load_ends_before_its_deadline() {
 	let bench = Bench::new();
-	bench.chain.best_state.funds.lock().insert(payer().account(), u128::MAX);
+	bench.chain.best_state.funds.lock().insert(payer().account().0, u128::MAX);
 	let load = load(&bench, 1);
 	fund(&bench, 1);
 	let period_with_time_left = |seconds: u64| {
@@ -107,7 +102,7 @@ fn a_load_that_never_retries_is_built_or_ends_at_the_first_look() {
 	fund(&bench, 1);
 	assert!(is_given_up(&bench.answer(load)));
 
-	bench.chain.best_state.funds.lock().insert(payer().account(), u128::MAX);
+	bench.chain.best_state.funds.lock().insert(payer().account().0, u128::MAX);
 	let Preparation::Ready { extrinsic, .. } = bench.answer(load) else { panic!("built") };
 	assert_eq!(extrinsic.mortality.period(), 128);
 }
@@ -118,8 +113,8 @@ fn a_load_that_never_retries_is_built_or_ends_at_the_first_look() {
 fn a_load_takes_the_balance_and_the_nonce_from_the_best_block() {
 	let bench = Bench::new();
 	bench.chain.split_finalized_state();
-	bench.chain.best_state.funds.lock().insert(payer().account(), u128::MAX);
-	bench.chain.best_state.nonces.lock().insert(payer().account(), 7);
+	bench.chain.best_state.funds.lock().insert(payer().account().0, u128::MAX);
+	bench.chain.best_state.nonces.lock().insert(payer().account().0, 7);
 	let load = load(&bench, 1);
 	fund(&bench, 1);
 

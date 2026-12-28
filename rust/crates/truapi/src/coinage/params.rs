@@ -9,8 +9,6 @@ mod limits;
 mod origins;
 mod validity;
 
-pub use validity::SHORTEST_WINDOW;
-
 use core::time::Duration;
 
 use subxt::{Metadata, metadata::PalletMetadata, utils::H256};
@@ -48,9 +46,10 @@ pub struct ChainConfig {
 	pub reserve_share: u8,
 	/// The age cutoff when the runtime reports no maximum coin age.
 	pub fallback_age_cutoff: u16,
-	/// How long a transaction stays valid after it was built, as on Android.
+	/// How long a transaction stays valid after it was built.
 	pub validity: Duration,
-	/// The longest validity window, in blocks, the layer gives a transaction.
+	/// The longest validity window, in blocks, the layer gives a transaction. It is a
+	/// power of two.
 	pub longest_window: u32,
 	/// The protocol's maximum claim validity window, in blocks.
 	pub max_claim_window: u32,

@@ -1,22 +1,21 @@
-//! When a failed attempt is built again, and the deadline that a waiting
-//! transaction has.
+//! When a failed attempt is built again, and how long a waiting transaction waits for a
+//! missing input.
 
 use core::time::Duration;
 
 use crate::{
-	coinage::{Snapshot, ledger::Subject, operation::Retry, registration::RecordFacts},
+	coinage::{Snapshot, operation::Retry, registration::RecordFacts},
 	durable::{DurableTxStatus, VerdictFailureKind},
 };
 
-/// How long a reclaim is tried once its coin exists, as in both apps.
-pub const RECLAIM_DURATION: Duration = Duration::from_mins(5);
+/// How long a reclaim is tried once its coin exists.
+const RECLAIM_DURATION: Duration = Duration::from_mins(5);
 
-/// Whether an attempt that failed for `failure` at `now` is built again
-/// (invariant 3).
+/// Whether an attempt that failed for `failure` at `now` is built again.
 ///
-/// An expiry says nothing about the inputs, so the transaction is built again at
-/// any time, and ends once an input is gone. Any other failure can repeat on
-/// the same inputs, so the deadline ends it.
+/// An expiry says nothing about the inputs, so the transaction is built again at any
+/// time, and ends once an input is gone. Any other failure can repeat on the same inputs,
+/// so the deadline ends it.
 pub fn is_retried(retry: Retry, failure: VerdictFailureKind, now: u64) -> bool {
 	let deadline = match retry {
 		Retry::Never => return false,
@@ -31,30 +30,29 @@ fn reclaim_deadline(start: u64) -> u64 {
 	start.saturating_add(RECLAIM_DURATION.as_secs())
 }
 
-/// How long a waiting transaction may wait for its inputs.
+/// How long a waiting transaction waits for a missing input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Term {
+pub enum WaitLimit {
 	/// Until this time, in Unix seconds.
-	Until(u64),
+	Deadline(u64),
 	/// Not at all. The transaction is built from the first look at its inputs, or
 	/// it ends.
 	FirstLook,
-	/// The transaction that creates a coin of the reclaim is still open, so the
-	/// minutes of the reclaim do not run.
-	NotStarted,
-	/// The transaction that creates a coin of the reclaim failed for good, so the
-	/// coin will never exist.
+	/// Without a limit for now. It is a reclaim, and the transaction that creates its coin
+	/// is still open. The minutes of the reclaim start once that one has ended.
+	MintOpen,
+	/// It has nothing to wait for. It is a reclaim, and the transaction that creates its
+	/// coin failed for good, so the coin will never exist.
 	MintFailed,
 }
 
-impl Term {
-	/// Whether the transaction waits no longer at `now` for an input that is
-	/// absent.
+impl WaitLimit {
+	/// Whether the transaction waits no longer at `now` for a missing input.
 	pub fn has_passed(self, now: u64) -> bool {
 		match self {
-			Self::Until(deadline) => now > deadline,
+			Self::Deadline(deadline) => now > deadline,
 			Self::FirstLook => true,
-			Self::NotStarted | Self::MintFailed => false,
+			Self::MintOpen | Self::MintFailed => false,
 		}
 	}
 }
@@ -80,50 +78,63 @@ impl ChainClock {
 	}
 }
 
-/// How long the waiting transaction `facts`, which retries by `retry`, may wait.
-pub fn waiting_term(retry: Retry, facts: &RecordFacts, view: &Snapshot, clock: ChainClock) -> Term {
+/// How long the waiting transaction `facts`, which retries by `retry`, waits.
+pub fn find_wait_limit(
+	retry: Retry,
+	facts: &RecordFacts,
+	view: &Snapshot,
+	clock: ChainClock,
+) -> WaitLimit {
 	match retry {
-		Retry::Never => Term::FirstLook,
-		Retry::Until(deadline) | Retry::UntilDispatched(deadline) => Term::Until(deadline),
-		Retry::AfterMint { from } => reclaim_term(from, facts, view, clock),
+		Retry::Never => WaitLimit::FirstLook,
+		Retry::Until(deadline) | Retry::UntilDispatched(deadline) => WaitLimit::Deadline(deadline),
+		Retry::AfterMint { from } => find_reclaim_limit(from, facts, view, clock),
 	}
 }
 
-/// The term of a reclaim that was requested at `from`. Its minutes start once
-/// every coin has been minted, or at `from` if that is later.
-fn reclaim_term(from: u64, facts: &RecordFacts, view: &Snapshot, clock: ChainClock) -> Term {
+/// How long a reclaim waits that was requested at `from`. Its minutes start once the
+/// coin exists, or at `from` if that is later. The coin exists since the block of its mint,
+/// or since a block showed it first.
+fn find_reclaim_limit(
+	from: u64,
+	facts: &RecordFacts,
+	view: &Snapshot,
+	clock: ChainClock,
+) -> WaitLimit {
 	let mut start = from;
 	for coin in &facts.assets.inputs {
-		let first_seen = view
-			.observation(&Subject::Asset(*coin))
-			.and_then(|observation| observation.first_seen);
-		start = start.max(first_seen.map_or(0, |first| first.at));
+		let first_seen = view.coin_observation(coin).and_then(|coin| coin.first_seen);
+		start = first_seen.map_or(start, |seen| start.max(seen.at));
 		let Some(mint) = view.registrations().creator(coin) else { continue };
 		match mint.state.status {
-			DurableTxStatus::Failure(_) => return Term::MintFailed,
+			DurableTxStatus::Failure(_) => return WaitLimit::MintFailed,
 			DurableTxStatus::FinalizedSuccess { at } => {
-				start = start.max(at.map_or(0, |at| clock.estimate_block_time(at.number)));
+				let minted_at = at.map(|block| clock.estimate_block_time(block.number));
+				start = minted_at.map_or(start, |minted_at| start.max(minted_at));
 			},
 			DurableTxStatus::PendingSubmission |
 			DurableTxStatus::Pending |
-			DurableTxStatus::PendingSuccess { .. } => return Term::NotStarted,
+			DurableTxStatus::PendingSuccess { .. } => return WaitLimit::MintOpen,
 		}
 	}
-	Term::Until(reclaim_deadline(start))
+	WaitLimit::Deadline(reclaim_deadline(start))
 }
 
-/// The retry policy that an attempt built at `now` is stored with, given the
-/// `term` of its transaction. [`is_retried`] sees no other record, so a reclaim
-/// stores when its minutes started. They have not started before `now` while
-/// the mint is open.
-pub fn retry_for_attempt(retry: Retry, term: Term, now: u64) -> Retry {
-	match (retry, term) {
-		(Retry::AfterMint { .. }, Term::Until(deadline)) => {
+/// The retry rule that an attempt built at `now` is stored with. `limit` is the one of its
+/// transaction.
+///
+/// [`is_retried`] sees only what is stored with the attempt, and not the coin. So the
+/// attempt of a reclaim stores when its minutes started. While the mint is open, they have
+/// not started before `now`.
+pub fn retry_for_attempt(retry: Retry, limit: WaitLimit, now: u64) -> Retry {
+	match (retry, limit) {
+		(Retry::AfterMint { .. }, WaitLimit::Deadline(deadline)) => {
 			Retry::AfterMint { from: deadline - RECLAIM_DURATION.as_secs() }
 		},
-		(Retry::AfterMint { .. }, Term::NotStarted | Term::MintFailed | Term::FirstLook) => {
-			Retry::AfterMint { from: now }
-		},
+		(
+			Retry::AfterMint { .. },
+			WaitLimit::MintOpen | WaitLimit::MintFailed | WaitLimit::FirstLook,
+		) => Retry::AfterMint { from: now },
 		(Retry::Until(_) | Retry::UntilDispatched(_) | Retry::Never, _) => retry,
 	}
 }
