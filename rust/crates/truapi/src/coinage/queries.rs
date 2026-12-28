@@ -41,20 +41,29 @@ fn decode_bytes<T: Decode>(mut bytes: &[u8], column: usize) -> rusqlite::Result<
 	})
 }
 
-/// A variant that a column stores by its name.
-pub struct Name<Variant>(pub Variant);
+/// Column `column` of `row`, which holds the name of a variant of `Name`.
+pub fn read_name<Name: FromStr>(row: &Row<'_>, column: &str) -> rusqlite::Result<Name> {
+	let stored: String = row.get(column)?;
+	parse_name(&stored)
+}
 
-impl<Variant: FromStr> FromSql for Name<Variant> {
-	fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
-		let stored = value.as_str()?;
-		let variant = stored.parse().map_err(|_| unknown_name(type_name::<Variant>(), stored))?;
-		Ok(Self(variant))
-	}
+/// The same for a column that can be null.
+pub fn read_optional_name<Name: FromStr>(
+	row: &Row<'_>,
+	column: &str,
+) -> rusqlite::Result<Option<Name>> {
+	let stored: Option<String> = row.get(column)?;
+	stored.map(|stored| parse_name(&stored)).transpose()
+}
+
+fn parse_name<Name: FromStr>(stored: &str) -> rusqlite::Result<Name> {
+	stored.parse().map_err(|_| unknown_name(type_name::<Name>(), stored))
 }
 
 /// The failure to read `stored` as the name of a `kind`.
-pub fn unknown_name(kind: &str, stored: &str) -> FromSqlError {
-	FromSqlError::Other(format!("{stored:?} is not the name of a {kind}").into())
+pub fn unknown_name(kind: &str, stored: &str) -> rusqlite::Error {
+	let reason = format!("{stored:?} is not the name of a {kind}");
+	FromSqlError::Other(reason.into()).into()
 }
 
 impl ToSql for Exponent {

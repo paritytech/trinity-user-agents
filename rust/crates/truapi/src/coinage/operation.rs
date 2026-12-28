@@ -17,7 +17,7 @@ use sp_crypto_hashing::blake2_256;
 use super::{
 	PurseId,
 	ledger::AssetRecord,
-	queries::{Name, decode_optional, rows},
+	queries::{decode_optional, read_name, read_optional_name, rows},
 };
 use crate::{durable::GroupId, store::DbError};
 
@@ -343,16 +343,14 @@ fn update(
 
 /// The operation in the columns of [`SELECT_OPERATIONS`].
 fn operation_record(row: &Row<'_>) -> rusqlite::Result<OperationRecord> {
-	let Name(kind) = row.get("kind")?;
-	let end: Option<Name<OperationEnd>> = row.get("ended")?;
 	Ok(OperationRecord {
 		key: OpKey { scope: row.get(0)?, id: row.get(1)? },
-		kind,
+		kind: read_name::<OpKind>(row, "kind")?,
 		arguments: row.get(3)?,
 		cancel_requested: row.get(4)?,
 		released: row.get(5)?,
 		offload_wait: decode_optional(row, 6)?,
-		end: end.map(|Name(end)| end),
+		end: read_optional_name::<OperationEnd>(row, "ended")?,
 		exported: decode_optional(row, 8)?.unwrap_or_default(),
 	})
 }

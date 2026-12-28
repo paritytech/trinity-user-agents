@@ -198,6 +198,6 @@ fn purse_state(row: &Row<'_>) -> rusqlite::Result<PurseState> {
 		"OPEN" => Ok(PurseState::Open),
 		"DELETING" => Ok(PurseState::Deleting { drain_into: drain_target()? }),
 		"CLOSED" => Ok(PurseState::Closed { drained_into: drain_target()? }),
-		other => Err(unknown_name("purse state", other).into()),
+		other => Err(unknown_name("purse state", other)),
 	}
 }

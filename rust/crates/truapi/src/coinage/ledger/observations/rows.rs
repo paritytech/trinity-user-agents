@@ -6,14 +6,14 @@ use const_format::concatcp;
 use parity_scale_codec::Encode;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, named_params};
 
-use super::{EntryObservation, FirstSeen, Observation};
+use super::{EntryObservation, FirstSeen, Observation, Observed};
 use crate::{
 	coinage::{
 		ledger::{
 			Asset,
 			chain_reads::{CoinOnChain, CoinRead, EntryOnChain, EntryRead},
 		},
-		queries::{Name, decode, rows, unknown_name},
+		queries::{decode, read_name, rows, unknown_name},
 	},
 	store::DbError,
 };
@@ -159,14 +159,19 @@ pub fn write_entry_observation(
 }
 
 fn coin_observation(row: &Row<'_>) -> rusqlite::Result<Observation<CoinRead>> {
-	let Name(observed) = row.get("observed")?;
-	Ok(Observation { value: coin_read(row)?, observed, first_seen: first_seen(row)? })
+	Ok(Observation {
+		value: coin_read(row)?,
+		observed: read_name::<Observed>(row, "observed")?,
+		first_seen: first_seen(row)?,
+	})
 }
 
 fn entry_observation(row: &Row<'_>) -> rusqlite::Result<EntryObservation> {
-	let Name(observed) = row.get("observed")?;
-	let observation =
-		Observation { value: entry_read(row)?, observed, first_seen: first_seen(row)? };
+	let observation = Observation {
+		value: entry_read(row)?,
+		observed: read_name::<Observed>(row, "observed")?,
+		first_seen: first_seen(row)?,
+	};
 	Ok(EntryObservation { observation, included_at: row.get("included_at")? })
 }
 
@@ -180,7 +185,7 @@ fn coin_read(row: &Row<'_>) -> rusqlite::Result<CoinRead> {
 			locked_until: row.get("locked_until")?,
 		})),
 		"OTHER_INSTANCE" => Ok(CoinRead::OtherInstance),
-		other => Err(unknown_name("coin state", other).into()),
+		other => Err(unknown_name("coin state", other)),
 	}
 }
 
@@ -192,7 +197,7 @@ fn entry_read(row: &Row<'_>) -> rusqlite::Result<EntryRead> {
 		"SUSPENDED" => Ok(EntryRead::Suspended),
 		"UNLOADED" => Ok(EntryRead::Unloaded),
 		"INCLUDED" => entry_in_ring(row).map(EntryRead::Included),
-		other => Err(unknown_name("entry state", other).into()),
+		other => Err(unknown_name("entry state", other)),
 	}
 }
 

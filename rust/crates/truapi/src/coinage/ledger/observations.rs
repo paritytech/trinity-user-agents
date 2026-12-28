@@ -90,13 +90,14 @@ pub fn record_observations(
 	now: u64,
 	page_size: u32,
 ) -> Result<(), DbError> {
-	let stored = read_highest_finalized(tx, &reads.run)?;
-	let highest = stored.map_or(reads.finalized, |stored| stored.max(reads.finalized));
-	if stored != Some(highest) {
-		let raised = FinalizedBlock { run: reads.run.clone(), number: highest };
+	let stored_highest = read_highest_finalized(tx, &reads.run)?;
+	let highest_finalized =
+		stored_highest.map_or(reads.finalized, |stored| stored.max(reads.finalized));
+	if stored_highest != Some(highest_finalized) {
+		let raised = FinalizedBlock { run: reads.run.clone(), number: highest_finalized };
 		write_setting(tx, HIGHEST_FINALIZED, &raised)?;
 	}
-	let is_node_behind = reads.at.number < highest;
+	let is_node_behind = reads.at.number < highest_finalized;
 	let node = if is_node_behind { Err(ReadFailed) } else { Ok(()) };
 	let at = FirstSeen { block: reads.at.number, at: now };
 	for (coin, read) in &reads.coins {
@@ -173,8 +174,7 @@ fn apply_entry_read(
 	at: FirstSeen,
 	page_size: u32,
 ) -> Option<EntryObservation> {
-	let shows_included_key =
-		matches!(read, Ok(EntryRead::Included(entry)) if entry.key_included(page_size));
+	let shows_included_key = read.is_ok_and(|entry| entry.shows_included_key(page_size));
 	let included_at = stored.and_then(|stored| stored.included_at);
 	let observation = apply_read(stored.map(|stored| stored.observation), read, at)?;
 	let included_at = included_at.or(shows_included_key.then_some(at.at));
