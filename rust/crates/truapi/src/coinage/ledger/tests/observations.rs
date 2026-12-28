@@ -81,10 +81,7 @@ fn a_found_asset_is_stored_with_the_value_the_scan_read() {
 	let entry = Asset::Entry { purse: PurseId::MAIN, installation, index: 5 };
 	let found = FoundAssets {
 		at: block(10),
-		coins: vec![
-			(AssetRecord { asset: known, exponent: exponent(3) }, coin_read(3)),
-			(AssetRecord { asset: coin, exponent: exponent(5) }, coin_read(5)),
-		],
+		coins: vec![(known, coin_on_chain(3)), (coin, coin_on_chain(5))],
 		entries: vec![(AssetRecord { asset: entry, exponent: exponent(6) }, entry_in_ring(300))],
 	};
 	block_on(db.write(move |tx| record_found_assets(tx, &found, 50, PAGE_SIZE))).unwrap();
@@ -105,6 +102,22 @@ fn a_found_asset_is_stored_with_the_value_the_scan_read() {
 	assert_eq!(known_value, Some(coin_read(2)));
 	assert_eq!(stored.asset(&known).map(|record| record.exponent), Some(exponent(2)));
 	assert_eq!(stored.asset(&entry).map(|record| record.exponent), Some(exponent(6)));
+}
+
+/// Observation reads only assets whose exponent is known. So the output of a claim
+/// would stay out of the balance for good if the scan did not fill in its value.
+#[test]
+fn a_scan_fills_in_the_missing_exponent_of_a_claimed_coin() {
+	let db = ledger();
+	let claimed = allocate_assets(&db, AssetKind::Coin, vec![None])[0];
+	let coins = vec![(claimed, coin_on_chain(5))];
+	let found = FoundAssets { at: block(10), coins, entries: Vec::new() };
+	block_on(db.write(move |tx| record_found_assets(tx, &found, 50, PAGE_SIZE))).unwrap();
+
+	let stored = view(&db);
+	assert_eq!(stored.asset(&claimed).map(|record| record.exponent), Some(exponent(5)));
+	let value = stored.coin_observation(&claimed).map(|observation| observation.value);
+	assert_eq!(value, Some(coin_read(5)));
 }
 
 #[test]

@@ -24,9 +24,13 @@ fn block(number: u8) -> HashAndNumber {
 	HashAndNumber { number: u64::from(number), hash: H256([number; 32]) }
 }
 
+fn coin_on_chain(raw: u8) -> CoinOnChain {
+	CoinOnChain { exponent: exponent(raw), age: 1, locked_until: None }
+}
+
 /// A read that shows a coin of denomination `raw`.
 fn coin_read(raw: u8) -> CoinRead {
-	CoinRead::Present(CoinOnChain { exponent: exponent(raw), age: 1, locked_until: None })
+	CoinRead::Present(coin_on_chain(raw))
 }
 
 fn balanced() -> PrivacyPolicy {
