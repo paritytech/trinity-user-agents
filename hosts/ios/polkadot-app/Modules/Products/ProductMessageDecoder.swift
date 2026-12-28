@@ -57,8 +57,7 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
                 ))
             },
             resolveImage: resolveImage,
-            materialsDrawer: viewModel.materialsDrawer,
-            touchAreas: viewModel.touchAreas
+            materialsDrawer: viewModel.materialsDrawer
         )
 
         return [SwiftUIContentConfiguration(view: widgetView)]
@@ -103,8 +102,7 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
                 }
             },
             resolveImage: resolveImage,
-            materialsDrawer: viewModel.materialsDrawer,
-            touchAreas: viewModel.touchAreas
+            materialsDrawer: viewModel.materialsDrawer
         )
     }
 

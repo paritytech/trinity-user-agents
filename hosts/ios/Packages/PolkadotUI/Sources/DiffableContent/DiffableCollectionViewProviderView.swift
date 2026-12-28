@@ -65,41 +65,7 @@ public class DiffableCollectionViewProviderView<SectionIdType: Hashable, ItemIdT
 
     public func updateCells() {
         var snapshot = dataSource.snapshot()
-        let refreshedItems = refreshVisibleCellsInPlace()
-        let itemsToReconfigure = snapshot.itemIdentifiers.filter { !refreshedItems.contains($0) }
-        guard !itemsToReconfigure.isEmpty else { return }
-        snapshot.reconfigureItems(itemsToReconfigure)
+        snapshot.reconfigureItems(snapshot.itemIdentifiers)
         dataSource.apply(snapshot)
-    }
-}
-
-private extension DiffableCollectionViewProviderView {
-    func refreshVisibleCellsInPlace() -> Set<ItemIdType> {
-        var refreshedItems: Set<ItemIdType> = []
-        for indexPath in collectionView.indexPathsForVisibleItems {
-            guard let item = dataSource.itemIdentifier(for: indexPath),
-                  let provider = itemProviderMap[item],
-                  let cell = collectionView.cellForItem(at: indexPath),
-                  cell.refreshInPlace(with: provider.configuration) else { continue }
-            refreshedItems.insert(item)
-        }
-        return refreshedItems
-    }
-}
-
-private extension UICollectionViewCell {
-    // Reconfiguring the item can make UIKit replace the content view, which cancels a touch in progress.
-    // The hosting view of a SwiftUI card takes only a hosting configuration, so it gets back the one the cell reports.
-    func refreshInPlace(with itemConfiguration: any UIContentConfiguration) -> Bool {
-        guard let contentView = contentView as? UIContentView else { return false }
-        if contentView.supports(itemConfiguration) {
-            contentView.configuration = itemConfiguration
-            return true
-        }
-        guard itemConfiguration is SwiftUIContentConfiguration,
-              let heldConfiguration = contentConfiguration,
-              contentView.supports(heldConfiguration) else { return false }
-        contentView.configuration = heldConfiguration
-        return true
     }
 }

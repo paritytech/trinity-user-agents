@@ -9,7 +9,7 @@ final class ProductWidgetViewModel: WidgetNodeProviding {
     @MainActor private(set) var node: CustomMessageWidgetNode?
 
     private(set) var renderTask: Task<Void, Never>?
-    /// Made with the first tree that holds Materials or Touch, so a message that never draws them holds no face.
+    /// Made with the first tree that holds Materials, so a message that never draws them holds no face.
     @MainActor private(set) var materialsFace: MaterialsFace?
     private let makeMaterialsFace: (@MainActor () -> MaterialsFace)?
 
@@ -72,32 +72,19 @@ final class ProductWidgetViewModel: WidgetNodeProviding {
     /// Draws this message's Materials nodes, or nil where the message draws them Plain.
     var materialsDrawer: WidgetMaterialsDrawer? {
         guard makeMaterialsFace != nil else { return nil }
-        return WidgetMaterialsDrawer { [weak self] index, bleed, children, state in
-            self?.materialsFace?.drawer(index, bleed: bleed, children, state: state) ?? children
+        return WidgetMaterialsDrawer { [weak self] index, children, state in
+            self?.materialsFace?.drawer(index, children, state: state) ?? children
         }
-    }
-
-    /// The state of this message's Touch nodes, or nil where they draw their children alone.
-    var touchAreas: WidgetTouchAreas? {
-        guard makeMaterialsFace != nil else { return nil }
-        return WidgetTouchAreas(
-            lookUp: { [weak self] index, size in
-                self?.materialsFace?.touchArea(at: Int(index), size: size)
-            },
-            make: { [weak self] index, size in
-                self?.materialsFace?.makeTouchArea(at: Int(index), size: size)
-            }
-        )
     }
 }
 
 private extension ProductWidgetViewModel {
-    /// A tree with no Materials and no Touch node needs no face until the message drew one. Once it has, every tree
+    /// A tree with no Materials needs no face until the message drew one. Once it has, every tree
     /// goes to the face, so the resolution of the old one ends.
     @MainActor
     func showMaterials(of tree: RendererNode) {
         if materialsFace == nil {
-            guard tree.holdsMaterialsOrTouch else { return }
+            guard tree.holdsMaterials else { return }
             materialsFace = makeMaterialsFace?()
         }
         materialsFace?.show(tree)

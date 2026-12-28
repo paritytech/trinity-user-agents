@@ -10,22 +10,19 @@ public struct ProductWidgetChatView: View, Hashable {
     let onAction: WidgetActionHandler?
     let resolveImage: WidgetImageResolver
     let materialsDrawer: WidgetMaterialsDrawer?
-    let touchAreas: WidgetTouchAreas?
 
     public init(
         messageId: String,
         nodeProvider: any WidgetNodeProviding,
         onAction: WidgetActionHandler?,
         resolveImage: WidgetImageResolver,
-        materialsDrawer: WidgetMaterialsDrawer? = nil,
-        touchAreas: WidgetTouchAreas? = nil
+        materialsDrawer: WidgetMaterialsDrawer? = nil
     ) {
         self.messageId = messageId
         self.nodeProvider = nodeProvider
         self.onAction = onAction
         self.resolveImage = resolveImage
         self.materialsDrawer = materialsDrawer
-        self.touchAreas = touchAreas
     }
 
     public var body: some View {
@@ -34,10 +31,8 @@ public struct ProductWidgetChatView: View, Hashable {
                 node: node,
                 onAction: onAction,
                 resolveImage: resolveImage,
-                materialsDrawer: materialsDrawer,
-                touchAreas: touchAreas
+                materialsDrawer: materialsDrawer
             )
-            .widgetLiftedSurfacesOverlay()
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             ProgressView()

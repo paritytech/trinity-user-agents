@@ -170,8 +170,7 @@ private extension RendererNode {
         switch self {
         case let .materials(props, children):
             props.layers.map(\.material) + children.flatMap(\.materialIDs)
-        case let .touch(_, children),
-             let .box(_, _, children),
+        case let .box(_, _, children),
              let .column(_, _, children),
              let .row(_, _, children),
              let .text(_, _, children),

@@ -875,8 +875,7 @@ impl Features for CliPlatform {
 	) -> Result<api::HostFeatureSupportedResponse, api::GenericError> {
 		let genesis_hash = match request {
 			api::HostFeatureSupportedRequest::Chain { genesis_hash } => genesis_hash,
-			api::HostFeatureSupportedRequest::Materials { .. } |
-			api::HostFeatureSupportedRequest::RendererTouch => {
+			api::HostFeatureSupportedRequest::Materials { .. } => {
 				return Ok(api::HostFeatureSupportedResponse { supported: false });
 			},
 		};

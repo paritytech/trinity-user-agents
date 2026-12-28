@@ -11,12 +11,6 @@ struct MaterialFrameInputs: Equatable {
     let rotation: simd_float3x3
     /// The target's size in pixels.
     let resolution: SIMD2<Float>
-    /// The finger's last position, then where that touch went down, in the enclosing Touch node's unit square.
-    var touch: SIMD4<Float> = .zero
-    /// 1 while the finger is down and 0 otherwise, then seconds since it last went down or lifted.
-    var touchState: SIMD2<Float> = SIMD2(0, -1)
-    var elapsed: Float = 0
-    var replay: Float = 0
 }
 
 /// What fills a texture slot.
@@ -24,8 +18,6 @@ enum MaterialSlotSource: Equatable {
     case base
     case input
     case noise
-    /// The trail of the enclosing Touch node.
-    case trail
     /// The image the layer's argument at this index names.
     case image(argument: UInt32)
 }
@@ -80,12 +72,7 @@ private extension TextureRole {
         case .noise:
             .noise
         case let .argument(position):
-            switch layer.imageArgument(at: position) {
-            case .noise: .noise
-            case .trail: .trail
-            case .source,
-                 nil: .image(argument: position)
-            }
+            layer.imageArgument(at: position) == .noise ? .noise : .image(argument: position)
         }
     }
 }
@@ -94,31 +81,13 @@ private extension MaterialSlotSource {
     func isFloat(inputIsFloat: Bool) -> Bool {
         switch self {
         case .base,
-             .noise,
-             .trail:
+             .noise:
             false
         case .input:
             inputIsFloat
         case .image:
             true
         }
-    }
-}
-
-extension ReadyLayer {
-    /// Whether a frame of this layer depends on the host clock, beyond the surface time its shader reads.
-    var readsTouchClock: Bool {
-        args.contains { [.touchState, .elapsed, .replay].contains($0) }
-    }
-
-    /// Whether this layer samples the trail of the enclosing Touch node.
-    var readsTrail: Bool {
-        args.contains { $0.sampledImage?.image == .trail }
-    }
-
-    /// Whether this layer reads the enclosing Touch node: the finger, its clock or its trail.
-    var readsTouch: Bool {
-        args.contains(.touch) || readsTouchClock || readsTrail
     }
 }
 
@@ -140,23 +109,8 @@ private extension ReadyLayer {
         case .samplerFloat,
              .samplerVec2,
              .samplerVec3,
-             .samplerVec4,
-             .touch,
-             .touchState,
-             .elapsed,
-             .replay:
+             .samplerVec4:
             return []
-        }
-    }
-
-    func touchValue(at position: UInt32) -> FrameUniform.Value? {
-        guard args.indices.contains(Int(position)) else { return nil }
-        switch args[Int(position)] {
-        case .touch: return .touch
-        case .touchState: return .touchState
-        case .elapsed: return .elapsed
-        case .replay: return .replay
-        default: return nil
         }
     }
 }
@@ -173,7 +127,7 @@ private struct StageBlock {
         var frameUniforms: [FrameUniform] = []
         for uniform in layer.shader.uniforms where uniform.stage == stage {
             let start = Int(uniform.offset) / 4
-            if let frameUniform = FrameUniform(role: uniform.role, layer: layer, start: start) {
+            if let frameUniform = FrameUniform(role: uniform.role, start: start) {
                 frameUniforms.append(frameUniform)
                 continue
             }
@@ -208,62 +162,49 @@ private extension UniformRole {
 
 /// A uniform whose words change every frame, with the word its first value lands on.
 private struct FrameUniform {
-    enum Value {
-        case time
-        case tilt
-        case orientation
-        case rotation
-        case resolution
-        case touch
-        case touchState
-        case elapsed
-        case replay
-    }
-
-    let value: Value
+    let role: UniformRole
     let start: Int
 
-    /// Nil for the uniforms whose words are fixed when the binding is made.
-    init?(role: UniformRole, layer: ReadyLayer, start: Int) {
+    /// Nil for the roles whose words are fixed when the binding is made.
+    init?(role: UniformRole, start: Int) {
         switch role {
-        case .time: value = .time
-        case .tilt: value = .tilt
-        case .orientation: value = .orientation
-        case .rotation: value = .rotation
-        case .resolution: value = .resolution
-        case let .argument(position):
-            guard let touchValue = layer.touchValue(at: position) else { return nil }
-            value = touchValue
-        case .samplingMode,
+        case .time,
+             .tilt,
+             .orientation,
+             .rotation,
+             .resolution:
+            self.role = role
+            self.start = start
+        case .argument,
+             .samplingMode,
              .targetFlip:
             return nil
         }
-        self.start = start
     }
 
     /// Words past the end of the block are dropped.
     func write(_ inputs: MaterialFrameInputs, into words: inout [UInt32]) {
-        switch value {
+        switch role {
         case .time:
             words.setFloat(inputs.time, at: start)
         case .tilt:
-            words.setFloats([inputs.tilt.x, inputs.tilt.y], at: start)
+            words.setFloat(inputs.tilt.x, at: start)
+            words.setFloat(inputs.tilt.y, at: start + 1)
         case .orientation:
-            words.setFloats([inputs.orientation.x, inputs.orientation.y, inputs.orientation.z], at: start)
+            words.setFloat(inputs.orientation.x, at: start)
+            words.setFloat(inputs.orientation.y, at: start + 1)
+            words.setFloat(inputs.orientation.z, at: start + 2)
         case .rotation:
             words.setPaddedVector(inputs.rotation.columns.0, at: start)
             words.setPaddedVector(inputs.rotation.columns.1, at: start + 4)
             words.setPaddedVector(inputs.rotation.columns.2, at: start + 8)
         case .resolution:
-            words.setFloats([inputs.resolution.x, inputs.resolution.y], at: start)
-        case .touch:
-            words.setFloats([inputs.touch.x, inputs.touch.y, inputs.touch.z, inputs.touch.w], at: start)
-        case .touchState:
-            words.setFloats([inputs.touchState.x, inputs.touchState.y], at: start)
-        case .elapsed:
-            words.setFloat(inputs.elapsed, at: start)
-        case .replay:
-            words.setFloat(inputs.replay, at: start)
+            words.setFloat(inputs.resolution.x, at: start)
+            words.setFloat(inputs.resolution.y, at: start + 1)
+        case .argument,
+             .samplingMode,
+             .targetFlip:
+            break
         }
     }
 }
@@ -272,12 +213,6 @@ private extension [UInt32] {
     mutating func setFloat(_ value: Float, at index: Int) {
         guard indices.contains(index) else { return }
         self[index] = value.bitPattern
-    }
-
-    mutating func setFloats(_ values: [Float], at index: Int) {
-        for (offset, value) in values.enumerated() {
-            setFloat(value, at: index + offset)
-        }
     }
 
     /// A vec3 padded to four words, as std140 lays out each column of a mat3.

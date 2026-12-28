@@ -1214,7 +1214,6 @@ impl Features for MockPlatform {
 			},
 			// The core answers the materials question, never a platform.
 			latest::HostFeatureSupportedRequest::Materials { .. } => false,
-			latest::HostFeatureSupportedRequest::RendererTouch => true,
 		};
 		Ok(latest::HostFeatureSupportedResponse {
 			supported: self.config.feature_supported && served,

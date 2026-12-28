@@ -48,11 +48,7 @@ extension Parameter {
         case .float,
              .vec2,
              .vec3,
-             .vec4,
-             .touch,
-             .touchState,
-             .elapsed,
-             .replay:
+             .vec4:
             nil
         }
     }

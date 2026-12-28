@@ -80,7 +80,7 @@ struct ProductWidgetViewModelTests {
     @Test func aTreeWithMaterialsIsHandedToTheMaterialsFace() async throws {
         // Given
         let resolver = RecordingMaterialsResolver()
-        let tree = RendererNode.materials(props: MaterialsProps(layers: [], bleed: 0), children: [])
+        let tree = RendererNode.materials(props: MaterialsProps(layers: []), children: [])
         let viewModel = try makeViewModel(drawing: [tree], resolver: resolver)
 
         // When
@@ -90,9 +90,9 @@ struct ProductWidgetViewModelTests {
         #expect(resolver.trees == [tree])
     }
 
-    /// Most cards hold no Materials and no Touch node, and a face for one would open a core resolution per message
+    /// Most cards hold no Materials, and a face for one would open a core resolution per message
     /// for nothing.
-    @Test func aTreeWithoutMaterialsOrTouchMakesNoFace() async throws {
+    @Test func aTreeWithoutMaterialsMakesNoFace() async throws {
         // Given
         let resolver = RecordingMaterialsResolver()
         let viewModel = try makeViewModel(drawing: [.spacer(modifiers: [])], resolver: resolver)
@@ -105,28 +105,13 @@ struct ProductWidgetViewModelTests {
         #expect(resolver.trees.isEmpty)
     }
 
-    /// A card that gains Touch with no Materials still needs a face: the face keeps the state of its Touch nodes.
-    @Test func aTreeWithTouchIsHandedToTheMaterialsFace() async throws {
-        // Given
-        let resolver = RecordingMaterialsResolver()
-        let touch = TouchProps(drag: .horizontal, trail: nil, triggers: [], replay: nil)
-        let tree = RendererNode.touch(props: touch, children: [])
-        let viewModel = try makeViewModel(drawing: [tree], resolver: resolver)
-
-        // When
-        await viewModel.renderTask?.value
-
-        // Then
-        #expect(resolver.trees == [tree])
-    }
-
     /// A card may gain Materials on a later update, and its face is made then. Every tree after that goes to the
     /// face, even one with no Materials, so the resolution of the earlier tree ends instead of drawing stale nodes.
     @Test func treesFromTheFirstWithMaterialsReachTheFace() async throws {
         // Given
         let resolver = RecordingMaterialsResolver()
         let plain = RendererNode.spacer(modifiers: [])
-        let materials = RendererNode.materials(props: MaterialsProps(layers: [], bleed: 0), children: [])
+        let materials = RendererNode.materials(props: MaterialsProps(layers: []), children: [])
         let viewModel = try makeViewModel(drawing: [plain, materials, plain], resolver: resolver)
 
         // When

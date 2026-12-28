@@ -1,43 +1,64 @@
 import DesignSystem
-import Materials
 import TrUAPIHost
 import PolkadotUI
 import SwiftUI
 
 extension RendererNode {
     func toWidgetNode() -> CustomMessageWidgetNode? {
-        var materialsCounter = MaterialsNodeCounter(numbering: MaterialsNumbering(tree: self))
+        var materialsCounter = MaterialsNodeCounter()
         return toWidgetNode(materialsCounter: &materialsCounter)
+    }
+
+    var holdsMaterials: Bool {
+        switch self {
+        case .materials:
+            true
+        case let .box(_, _, children),
+             let .column(_, _, children),
+             let .row(_, _, children),
+             let .text(_, _, children),
+             let .button(_, _, children):
+            children.contains(where: \.holdsMaterials)
+        case .nil,
+             .string,
+             .image,
+             .spacer,
+             .textField:
+            false
+        }
     }
 }
 
-/// Hands out the indices of `MaterialsNumbering` as the mapping meets each node, and steps over the children of a
-/// Text or a Button that the face does not draw.
+/// Numbers Materials nodes as the core does: depth first, each node before its children, children in order, and
+/// counting the ones inside a Text or a Button that the face does not draw.
 private struct MaterialsNodeCounter {
     private var next = 0
-    private var nextTouch = 0
-    private let numbering: MaterialsNumbering
-
-    init(numbering: MaterialsNumbering) {
-        self.numbering = numbering
-    }
 
     mutating func take() -> Int {
         defer { next += 1 }
         return next
     }
 
-    /// The next Touch node, and whether the core lets it take touch.
-    mutating func takeTouch() -> (index: UInt32, takesTouch: Bool) {
-        defer { nextTouch += 1 }
-        let takesTouch = (numbering.touchProps[safe: nextTouch] ?? nil) != nil
-        return (UInt32(nextTouch), takesTouch)
-    }
-
     mutating func skip(_ nodes: [RendererNode]) {
-        let counts = MaterialsNumbering.counts(in: nodes)
-        next += counts.materials
-        nextTouch += counts.touch
+        for node in nodes {
+            switch node {
+            case let .materials(_, children):
+                next += 1
+                skip(children)
+            case let .box(_, _, children),
+                 let .column(_, _, children),
+                 let .row(_, _, children),
+                 let .text(_, _, children),
+                 let .button(_, _, children):
+                skip(children)
+            case .nil,
+                 .string,
+                 .image,
+                 .spacer,
+                 .textField:
+                continue
+            }
+        }
     }
 }
 
@@ -56,26 +77,11 @@ private extension RendererNode {
             materialsCounter.skip(children)
             return leafWidgetNode()
 
-        case let .materials(props, children):
+        case let .materials(_, children):
             let index = materialsCounter.take()
             return CustomMessageWidgetNode(
                 content: .materials(
                     index: index,
-                    bleed: CGFloat(props.bleed),
-                    children: children.widgetNodes(materialsCounter: &materialsCounter)
-                ),
-                modifiers: .empty
-            )
-
-        case let .touch(props, children):
-            let (index, takesTouch) = materialsCounter.takeTouch()
-            return CustomMessageWidgetNode(
-                content: .touch(
-                    WidgetTouchNode(
-                        index: index,
-                        drag: props.drag == .horizontal ? .horizontal : .any,
-                        takesTouch: takesTouch
-                    ),
                     children: children.widgetNodes(materialsCounter: &materialsCounter)
                 ),
                 modifiers: .empty
@@ -142,7 +148,7 @@ private extension RendererNode {
                 return nil
             }
             .joined()
-            let labelStyle = props.style?.labelStyle ?? .init(typography: .bodyLarge)
+            let labelStyle = props.style?.labelStyle ?? .body16Regular()
             let color = (props.color ?? .fgPrimary).color
             return CustomMessageWidgetNode(
                 content: .text(.init(text: text, labelStyle: labelStyle, color: color)),
@@ -176,8 +182,7 @@ private extension RendererNode {
         case .box,
              .column,
              .row,
-             .materials,
-             .touch:
+             .materials:
             return nil
         }
     }
@@ -320,10 +325,9 @@ private extension TrUAPIHostTypographyStyle {
         case .titleExtraLarge: .init(typography: .titleExtraLarge)
         case .titleLarge: .init(typography: .titleLarge)
         case .titleMediumRegular: .init(typography: .titleMedium)
-        case .bodyLargeRegular: .init(typography: .bodyLarge)
-        case .bodyMediumRegular: .init(typography: .bodyMedium)
-        case .bodySmallRegular: .init(typography: .bodySmall)
-        case .bodyMediumMedium: .init(typography: .bodyMediumEmphasized)
+        case .bodyLargeRegular: .body16Regular()
+        case .bodyMediumRegular: .body14Regular()
+        case .bodySmallRegular: .caption12Regular()
         }
     }
 }
