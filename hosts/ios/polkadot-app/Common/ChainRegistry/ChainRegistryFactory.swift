@@ -4,29 +4,16 @@ import Operation_iOS
 import ChainRegistry
 import EventCenter
 import SubstrateSdk
+import Keystore_iOS
 
 enum ChainRegistryFactory {
-    ///  Creates chain registry with on-disk database manager. This function must be used by the application
-    ///  by default.
-    ///
-    ///  - Returns: new instance conforming to `ChainRegistryProtocol`.
-
-    static func createDefaultRegistry() -> ChainRegistryProtocol {
-        let repositoryFacade = SubstrateDataStorageFacade.shared
-        return createDefaultRegistry(from: repositoryFacade)
-    }
-
-    ///  Creates chain registry with provided database manager. This function must be used when
-    ///  there is a need to override `createDefaultRegistry()` behavior that stores database on disk.
-    ///  For example, in tests it is more conveinent to use in-memory database.
-    ///
-    ///  - Parameters:
-    ///      - repositoryFacade: Database manager to use for chain registry.
-    ///
-    ///  - Returns: new instance conforming to `ChainRegistryProtocol`.
+    /// - Parameter settings: Where the registry keeps the cache keys of the stack's chains, which describe the caches
+    /// in
+    ///   `repositoryFacade`.
     static func createDefaultRegistry(
-        from repositoryFacade: StorageFacadeProtocol
-    ) -> ChainRegistryProtocol {
+        from repositoryFacade: StorageFacadeProtocol = SubstrateDataStorageFacade.shared,
+        settings: SettingsManagerProtocol = SettingsManager.shared
+    ) -> (registry: ChainRegistryProtocol, chainSync: ChainSyncService) {
         let runtimeMetadataRepository: CoreDataRepository<RuntimeMetadataItem, CDRuntimeMetadataItem> =
             repositoryFacade.createRepository()
 
@@ -74,9 +61,12 @@ enum ChainRegistryFactory {
         let chainProvider = createChainProvider(from: repositoryFacade, chainRepository: chainRepository)
 
         let chainSyncService = ChainSyncService(
-            remoteConfigManager: FirebaseFacade.shared,
+            chainsSource: createStackChainsSource(),
+            coreRemoteConfig: FirebaseApplicationService.shared.coreRemoteConfig,
             chainConverter: ChainModelConverter(),
             repository: AnyDataProviderRepository(chainRepository),
+            runtimeSyncService: runtimeSyncService,
+            settings: settings,
             eventCenter: EventCenter.shared,
             operationQueue: OperationManagerFacade.runtimeSyncQueue,
             logger: Logger.shared
@@ -87,7 +77,7 @@ enum ChainRegistryFactory {
             logger: Logger.shared
         )
 
-        return ChainRegistry(
+        let registry = ChainRegistry(
             runtimeProviderPool: runtimeProviderPool,
             connectionPool: connectionPool,
             chainSyncService: chainSyncService,
@@ -95,6 +85,27 @@ enum ChainRegistryFactory {
             commonTypesSyncService: nil,
             chainProvider: chainProvider,
             specVersionSubscriptionFactory: specVersionSubscriptionFactory,
+            logger: Logger.shared
+        )
+        return (registry, chainSyncService)
+    }
+
+    private static func createStackChainsSource() -> StackChainsSourceProtocol {
+        StackChainsSource(
+            launchServices: { TrUAPIBundledStack.openedServices?.services },
+            chainFacts: { services in
+                let directory: String?
+                do {
+                    directory = try CoreDatabaseDirectory().directory()
+                } catch {
+                    Logger.shared.warning("[truapi] taking the chain facts from the file the build ships: \(error)")
+                    directory = nil
+                }
+                return try services.chainFacts(
+                    databaseDirectory: directory,
+                    bundled: TrUAPIBundledStack.chainFacts()
+                )
+            },
             logger: Logger.shared
         )
     }

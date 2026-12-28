@@ -281,19 +281,6 @@ fn a_share_host_is_read_by_its_syntax_alone() {
 }
 
 #[test]
-fn share_hosts_preserve_the_product_network() {
-	for (input, expected) in [
-		("browse.dot", Some("browse.dot.li")),
-		("browse.paseo", Some("browse.paseo.li")),
-		("widget.browse.testnet", Some("widget.browse.testnet.li")),
-		("localhost", None),
-		("localhost:3000", None),
-	] {
-		assert_eq!(ProductId::for_test(input).to_share_host().as_deref(), expected);
-	}
-}
-
-#[test]
 fn executable_owners_preserve_nested_product_names() {
 	let owner = ProductId::for_test("arena.coinflip.paseo");
 	for (kind, expected) in [

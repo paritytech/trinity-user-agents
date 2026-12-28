@@ -247,6 +247,7 @@ fn load_stack(
 		Pointer::from_link(&link).expect("test link is a stack link"),
 		&bundled,
 		reserved_values,
+		AppIds::default(),
 		Box::new(records),
 		timer,
 		Box::new(clock),
@@ -340,6 +341,7 @@ fn a_policy_fault_is_reported_before_the_pointer() {
 		crate::test_support::test_stack_pointer(None),
 		b"not a descriptor",
 		policy,
+		AppIds::default(),
 		Box::new(Arc::<MemoryRecords>::default()),
 		Arc::new(ManualTimer::default()),
 		Box::new(manual_clock()),
@@ -620,6 +622,7 @@ fn a_record_read_that_never_finishes_starts_from_the_bundled_copy() {
 		Pointer::from_link(&link).expect("test link is a stack link"),
 		&bundled,
 		ReservedValuesPolicy::default(),
+		AppIds::default(),
 		Box::new(records),
 		timer.clone(),
 		Box::new(manual_clock()),
@@ -1253,9 +1256,7 @@ fn a_people_suffix_of_the_wrong_length_leaves_the_listing_as_it_was() {
 
 	std::assert_matches!(
 		read,
-		Some(Err(StatementAllowanceError::Slot(SlotError::InvalidNetworkSuffixLength {
-			len: 0
-		}))),
+		Some(Err(StatementAllowanceError::Slot(SlotError::InvalidNetworkSuffixLength { len: 0 }))),
 		"the empty suffix fails the read: {read:?}"
 	);
 	assert_eq!(listed, testnet_suffix_listed());
@@ -1268,7 +1269,8 @@ fn a_people_suffix_that_is_missing_leaves_the_listing_as_it_was() {
 	let (read, listed) = read_after_testnet_was_listed(None);
 
 	std::assert_matches!(
-		read, Some(Err(StatementAllowanceError::Slot(SlotError::MissingNetworkSuffix))),
+		read,
+		Some(Err(StatementAllowanceError::Slot(SlotError::MissingNetworkSuffix))),
 		"the missing suffix fails the read: {read:?}"
 	);
 	assert_eq!(listed, testnet_suffix_listed());
@@ -1619,6 +1621,7 @@ fn an_unsigned_server_below_the_bundled_copy_asks_for_one_restart() {
 			crate::test_support::test_stack_pointer(None),
 			&bundled,
 			ReservedValuesPolicy::default(),
+			AppIds::default(),
 			Box::new(records.clone()),
 			Arc::new(ManualTimer::default()),
 			Box::new(manual_clock()),

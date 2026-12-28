@@ -47,10 +47,10 @@ use sp_crypto_hashing::twox_128;
 use thiserror::Error;
 use tracing::{debug, warn};
 
-use subxt::utils::H256;
+use subxt::{ext::frame_metadata::META_RESERVED, utils::H256};
 
 use crate::{
-	chain::ExtrinsicService,
+	chain::{self, ExtrinsicService},
 	runtime::{
 		key_hash::blake2_128_concat,
 		membership::{MembershipProofError, RingVrfSignerError},
@@ -198,12 +198,12 @@ async fn fetch_metadata_at_version(
 	let hex_str = value.as_str().ok_or(MetadataError::MetadataResultNotString)?;
 	let bytes = hex::decode(hex_str.strip_prefix("0x").unwrap_or(hex_str))
 		.map_err(MetadataError::MetadataHex)?;
-	let Some(opaque) =
-		Option::<Vec<u8>>::decode(&mut &bytes[..]).map_err(MetadataError::OpaqueMetadata)?
+	let Some(prefixed) =
+		chain::runtime_metadata_bytes(&bytes).map_err(MetadataError::OpaqueMetadata)?
 	else {
 		return Ok(None);
 	};
-	Metadata::decode(&opaque).map(Some)
+	Metadata::decode(&prefixed).map(Some)
 }
 
 /// Fetch and decode the runtime metadata through the legacy `state_getMetadata`.
@@ -215,8 +215,7 @@ async fn fetch_legacy_metadata(rpc: &RpcClient) -> Result<Metadata, StatementAll
 	// `state_getMetadata` may return either the raw `RuntimeMetadataPrefixed`
 	// (starts with the `meta` magic) or an OpaqueMetadata wrapper
 	// (`Vec<u8>` = compact(len) ‖ bytes). Strip the wrapper only when present.
-	const META_MAGIC: [u8; 4] = *b"meta";
-	if bytes.get(..4) == Some(&META_MAGIC) {
+	if bytes.starts_with(&META_RESERVED.to_le_bytes()) {
 		Metadata::decode(&bytes)
 	} else {
 		let inner = Vec::<u8>::decode(&mut &bytes[..]).map_err(MetadataError::OpaqueMetadata)?;

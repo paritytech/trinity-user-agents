@@ -6,9 +6,9 @@ import io.paritytech.polkadotapp.chains.multiNetwork.ChainRegistry
 import io.paritytech.polkadotapp.chains.multiNetwork.KnownChains
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.model.ChainId
 import io.paritytech.polkadotapp.chains.multiNetwork.getRuntime
-import io.paritytech.polkadotapp.feature_transactions.api.data.TransactionExtensionVersions
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import io.paritytech.polkadotapp.tools_remoteconfig_api.getSyncedJsonObject
+import uniffi.truapi.CoreRemoteConfig
 import javax.inject.Inject
 
 interface DefaultExtrinsicVersionProvider {
@@ -19,9 +19,8 @@ class RealDefaultExtrinsicVersionProvider @Inject constructor(
     private val knownChains: KnownChains,
     private val remoteConfigService: RemoteConfigService,
     private val chainRegistry: ChainRegistry,
-) : DefaultExtrinsicVersionProvider, TransactionExtensionVersions {
+) : DefaultExtrinsicVersionProvider {
     private companion object {
-        const val TX_EXTENSION_VERSIONS_KEY = "transaction_extension_versions"
         const val TX_EXTENSION_VERSION_DEFAULT = 0
     }
 
@@ -46,17 +45,11 @@ class RealDefaultExtrinsicVersionProvider @Inject constructor(
             .any { it.id == VerifySignature.ID }
     }
 
-    override suspend fun forGeneralTransactionChains(): Result<Map<ChainId, Byte>> {
-        return getTransactionExtensionVersions().map { versions ->
-            generalTransactionChains().associateWith { chainId -> versions.versionOf(chainId) }
-        }
-    }
-
     private fun generalTransactionChains(): List<ChainId> = listOf(knownChains.people, knownChains.assetHub)
 
     // Gson receives only the raw Class, so map values arrive as Double regardless of the declared type
     private suspend fun getTransactionExtensionVersions(): Result<Map<String, Number>> {
-        return remoteConfigService.getSyncedJsonObject<Map<String, Number>>(TX_EXTENSION_VERSIONS_KEY)
+        return remoteConfigService.getSyncedJsonObject<Map<String, Number>>(CoreRemoteConfig.TRANSACTION_EXTENSION_VERSIONS)
     }
 
     private fun Map<String, Number>.versionOf(chainId: ChainId): Byte {

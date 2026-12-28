@@ -155,22 +155,6 @@ export interface BulletinCid {
 }
 
 /**
- * A chain the host builds as V5 general transactions, and the transaction
- * extension pipeline it uses there.
- */
-export interface ChainExtensionVersion {
-  /**
-   * Genesis hash of the chain.
-   */
-  genesisHash: Bytes32;
-
-  /**
-   * The pipeline's number in the chain's metadata.
-   */
-  extensionVersion: number;
-}
-
-/**
  * What a host did with one change to the messages of a room.
  *
  * It is the answer of the host, not an error, so a host returns it as it
@@ -443,7 +427,11 @@ export type CoreStorageKey =
    * state. A host that keeps product storage per user keeps this slot per
    * user too.
    */
-  | { tag: "UnscopedProductStorageOwner"; value?: undefined };
+  | { tag: "UnscopedProductStorageOwner"; value?: undefined }
+  /**
+   * Device overrides set by a native debug menu, keyed by Remote Config name.
+   */
+  | { tag: "RemoteConfigOverrides"; value?: undefined };
 
 /**
  * Review shown before a product creates a ring-VRF proof (RFC 0004).
@@ -533,17 +521,6 @@ export type ExpandedCardTurnOutcome =
   | "UserMoving"
   | "Unsupported"
   | "NoBack";
-
-/**
- * The chains a host builds as V5 general transactions. A chain not listed is
- * built as V4.
- */
-export interface ExtensionVersionMap {
-  /**
-   * One entry per V5 chain.
-   */
-  chains: Array<ChainExtensionVersion>;
-}
 
 /**
  * Why an amount cannot go ahead.
@@ -1369,18 +1346,6 @@ export const BulletinCid: S.Codec<BulletinCid> = S.lazy(
 );
 
 /**
- * A chain the host builds as V5 general transactions, and the transaction
- * extension pipeline it uses there.
- */
-export const ChainExtensionVersion: S.Codec<ChainExtensionVersion> = S.lazy(
-  (): S.Codec<ChainExtensionVersion> =>
-    S.Struct({
-      genesisHash: Bytes32,
-      extensionVersion: S.u8,
-    }) as S.Codec<ChainExtensionVersion>,
-);
-
-/**
  * What a host did with one change to the messages of a room.
  *
  * It is the answer of the host, not an error, so a host returns it as it
@@ -1560,6 +1525,7 @@ export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy(
       PendingSessionRotation: [19, S._void] as const,
       UndeliveredGrants: [20, S._void] as const,
       UnscopedProductStorageOwner: [21, S._void] as const,
+      RemoteConfigOverrides: [22, S._void] as const,
     }),
 );
 
@@ -1639,17 +1605,6 @@ export const ExpandedCardCoverOutcome: S.Codec<ExpandedCardCoverOutcome> =
 export const ExpandedCardTurnOutcome: S.Codec<ExpandedCardTurnOutcome> = S.lazy(
   (): S.Codec<ExpandedCardTurnOutcome> =>
     S.Status("Applied", "NotPresented", "UserMoving", "Unsupported", "NoBack"),
-);
-
-/**
- * The chains a host builds as V5 general transactions. A chain not listed is
- * built as V4.
- */
-export const ExtensionVersionMap: S.Codec<ExtensionVersionMap> = S.lazy(
-  (): S.Codec<ExtensionVersionMap> =>
-    S.Struct({
-      chains: S.Vector(ChainExtensionVersion),
-    }) as S.Codec<ExtensionVersionMap>,
 );
 
 /**
@@ -2613,18 +2568,6 @@ export interface ExpandedCardHost {
 }
 
 /**
- * Which chains the host builds as V5 general transactions. The core builds
- * its own extrinsics the same way, so both agree on every chain.
- */
-export interface ExtrinsicVersionHost {
-  /**
-   * The chains the host builds as V5, each with its pipeline. A host that
-   * never builds V5 lists none.
-   */
-  transactionExtensionVersions?(): Promise<ExtensionVersionMap>;
-}
-
-/**
  * Feature-support probing. The host answers whether it can service a given
  * capability (currently scoped to per-chain support).
  */
@@ -3126,7 +3069,6 @@ export interface HostCallbacks {
   notifications: Notifications;
   permissions: Permissions;
   features: Features;
-  extrinsicVersion: ExtrinsicVersionHost;
   productStorage: ProductStorage;
   coreStorage: CoreStorage;
   chain: ChainProvider;
@@ -3148,7 +3090,6 @@ export interface RequiredHostCallbacks {
   notifications: Required<Notifications>;
   permissions: Required<Permissions>;
   features: Required<Features>;
-  extrinsicVersion: Required<ExtrinsicVersionHost>;
   productStorage: Required<ProductStorage>;
   coreStorage: Required<CoreStorage>;
   chain: Required<ChainProvider>;

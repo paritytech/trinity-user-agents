@@ -57,8 +57,7 @@ extension SSStoreAllowanceManager {
 
         guard
             let chatChain = chainRegistry.getChain(for: AppConfig.Chains.chatChain),
-            let monitorFactory = try? extrinsicFacade.createMonitorFactory(chain: chatChain),
-            let operationFactory = try? extrinsicFacade.createOperationFactory(chain: chatChain)
+            let monitorFactory = try? extrinsicFacade.createMonitorFactory(chain: chatChain, building: .statementStore)
         else {
             return nil
         }
@@ -105,7 +104,7 @@ extension SSStoreAllowanceManager {
                 slotInfoProvider: slotInfoProvider,
                 replacementValidator: makeReplacementValidator(
                     chain: chatChain,
-                    operationFactory: operationFactory,
+                    extrinsicFacade: extrinsicFacade,
                     chainRegistry: chainRegistry,
                     operationQueue: operationQueue,
                     logger: Logger.shared
@@ -142,13 +141,13 @@ extension SSStoreAllowanceManager {
 private extension SSStoreAllowanceManager {
     static func makeReplacementValidator(
         chain: ChainModel,
-        operationFactory: ExtrinsicOperationFactoryProtocol,
+        extrinsicFacade: ExtrinsicSubmissionMonitorFacade,
         chainRegistry: ChainRegistryProtocol,
         operationQueue: OperationQueue,
         logger: LoggerProtocol
     ) -> SlotReplacementValidator {
         SlotReplacementValidator(
-            operationFactory: operationFactory,
+            factoryProvider: StatementStoreDryRunFactoryProvider(chain: chain, extrinsicFacade: extrinsicFacade),
             validationApi: TaggedTransactionQueueApi(chainRegistry: chainRegistry, operationQueue: operationQueue),
             blockInfoProvider: BlockInfoProvider(
                 chainRegistry: chainRegistry,

@@ -1073,8 +1073,9 @@ script passes it for each stack with a `stacks/light-specs/<name>.json`, which
 the binary ships.
 [SPEC.md](SPEC.md#67-top-level-stack) has every option.
 
-A host build config names the one stack a build runs and the build's policy on
-reserved values, and sits next to that stack's descriptor copy. `stacks/` holds
+A host build config names the one stack a build runs, the build's policy on
+reserved values and the ids the build's apps keep the stack's chains and
+payment asset under, and sits next to that stack's descriptor copy. `stacks/` holds
 Parity's: `nightly.build.json`, `preview.build.json` and `release.build.json`.
 
 ```json
@@ -1082,17 +1083,27 @@ Parity's: `nightly.build.json`, `preview.build.json` and `release.build.json`.
   "$v": 1,
   "name": "paseo-next-v2",
   "link": "polkadotapp://stack?key=0x…&url=…",
-  "reservedValues": { "allowed": false }
+  "reservedValues": { "allowed": false },
+  "chainIds": { "People": "nightly-people" }
 }
 ```
 
 `name` is the copy's file name without `.json`, and `reservedValues` takes the
 fields of the core's `ReservedValuesPolicy`: `allowed`, and optionally
-`extraGenesisHashes` and `extraTlds`. `truapi-host stack verify --config
+`extraGenesisHashes` and `extraTlds`. The optional `chainIds` maps a chain's
+role to the id the build's apps keep that chain under, and the optional
+`paymentAssetIds` maps it to the `assetId` they keep the payment asset under
+in that chain's entry, which may not be 0, the chain's native token. `truapi-host stack verify --config
 stacks/nightly.build.json` checks a config and its copy together without the
 network, and exits non-zero on, for instance, a copy the core would refuse
 under the config or one past `expiresAt`. It cannot check the link's URL.
 [SPEC.md](SPEC.md#67-top-level-stack) lists every check.
+
+`truapi-host stack chain-facts --config stacks/nightly.build.json --out
+stacks/chain-facts/paseo-next-v2.json` reads each chain's native token and address
+prefix and the payment asset's details over the chains' RPC nodes. A build ships
+the file beside its copy of the stack. The app takes the address prefixes only from
+it, and the tokens until the core has read the chains.
 
 ## Statement-store allowance
 

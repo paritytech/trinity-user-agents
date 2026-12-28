@@ -126,7 +126,8 @@ private extension CoreModuleProvider {
             operationQueue: operationQueue
         )
         guard let monitorFactory = try? extrinsicMonitorFacade.createMonitorFactory(
-            chain: chain
+            chain: chain,
+            building: .coinage
         ) else {
             logger.error("Failed to create extrinsic monitor factory")
             return nil
@@ -215,8 +216,7 @@ private extension CoreModuleProvider {
             pgasProvisioner: pgasProvisioner,
             feeEstimator: CoinageRegistrationFeeEstimator(
                 chain: assetHub,
-                extrinsicFacade: extrinsicMonitorFacade,
-                versionProvider: ExtrinsicVersionProvider()
+                extrinsicFacade: extrinsicMonitorFacade
             )
         )
     }

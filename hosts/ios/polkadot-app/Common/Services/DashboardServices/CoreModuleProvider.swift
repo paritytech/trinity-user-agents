@@ -1,6 +1,7 @@
 import BackgroundExecution
 import ChainRegistry
 import Coinage
+import EventCenter
 import Foundation
 import Keystore_iOS
 import KeyDerivation
@@ -170,6 +171,7 @@ private extension CoreModuleProvider {
             fundingHandler: fundingService,
             payments: makePayments(on: paymentsSupport, confirmationRouter: confirmationRouter),
             backedUpInstallation: paymentsSupport.coinageService.backedUpInstallationProvider,
+            coreRemoteConfig: FirebaseApplicationService.shared.coreRemoteConfig,
             remoteConfig: FirebaseFacade.shared,
             launchServices: TrUAPIBundledStack.openedServices?.services,
             stackNotices: stackStatuses,
@@ -180,6 +182,7 @@ private extension CoreModuleProvider {
             ),
             contactsDataProviderFactory: ChatContactDataProviderFactory(),
             databaseDirectory: databaseDirectory,
+            eventCenter: EventCenter.shared,
             logger: logger
         )
     }

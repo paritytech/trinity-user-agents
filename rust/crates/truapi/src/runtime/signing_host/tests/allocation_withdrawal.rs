@@ -363,13 +363,6 @@ fn host_with(
 			submit_gate,
 		)])),
 		core_storage_override: Some(storage),
-		// Registration is an authorized extrinsic, which only V5 can carry.
-		transaction_extension_versions: crate::platform::ExtensionVersionMap {
-			chains: vec![crate::platform::ChainExtensionVersion {
-				genesis_hash: [0; 32],
-				extension_version: 0,
-			}],
-		},
 		..StubPlatform::default()
 	});
 	let (services, signing_host) = signing_runtime_with_platform(platform.clone());

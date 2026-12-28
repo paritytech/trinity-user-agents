@@ -106,6 +106,7 @@ private extension TrUAPIHostRuntimeProviderTests {
             fundingHandler: fundingHandler,
             payments: MockProductPayments(),
             backedUpInstallation: StubBackedUpInstallation(installation: .test),
+            coreRemoteConfig: CoreRemoteConfigStore.open(storage: nil),
             appliedConfig: { nil },
             deviceEncryptionKeys: DeviceEncryptionKeyManager(
                 keychain: InMemoryKeychain(),
@@ -117,6 +118,7 @@ private extension TrUAPIHostRuntimeProviderTests {
             contacts: contacts ?? makeContactsBridge(),
             contactsDataProviderFactory: contactsFactory,
             databaseDirectory: databaseDirectory ?? FixedCoreDatabaseDirectory(path: self.databaseDirectory.path),
+            eventCenter: MockEventCenter(),
             logger: Logger.shared
         )
     }

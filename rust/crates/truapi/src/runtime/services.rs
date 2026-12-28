@@ -18,7 +18,7 @@ use crate::durable::{DurableTxEngine, DurableWorkObserver};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::store::{Db, DbError};
 use crate::{
-	Spawner,
+	CoreRemoteConfig, CoreRemoteConfigTable, CoreRemoteConfigValue, Spawner,
 	chain::ExtrinsicService,
 	chain_runtime::{ChainRuntime, HostChainProvider},
 	host_logic::statement_store::statement_expiry_elapsed,
@@ -152,8 +152,9 @@ pub struct RuntimeServices {
 	/// The materials on the device, over the core database, installed with it.
 	#[cfg(not(target_arch = "wasm32"))]
 	materials: OnceLock<Materials>,
-	/// Whether the host draws materials, from its configuration.
-	materials_enabled: AtomicBool,
+	/// The core's Remote Config values, installed once at startup by a host
+	/// that has any. Unset reads every key's fallback.
+	remote_config: OnceLock<Arc<CoreRemoteConfigTable>>,
 	/// The secret that opens `Static` NFT cheques, installed with the ledger.
 	#[cfg(not(target_arch = "wasm32"))]
 	static_receive_secret: OnceLock<Arc<dyn StaticReceiveSecret>>,
@@ -247,7 +248,7 @@ impl RuntimeServices {
 			stack.chains().people,
 			spawner.clone(),
 		);
-		let extrinsics = Arc::new(ExtrinsicService::over_chain(chain.clone(), platform.clone()));
+		let extrinsics = Arc::new(ExtrinsicService::over_chain(chain.clone()));
 		let bulletin = BulletinRpc::new(chain.clone(), extrinsics.clone(), stack.chains().bulletin);
 		// The funding registry follows sessions through the services it
 		// belongs to, so it is built holding them.
@@ -283,7 +284,7 @@ impl RuntimeServices {
 			nft_ledger: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
 			materials: OnceLock::new(),
-			materials_enabled: AtomicBool::new(false),
+			remote_config: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
 			static_receive_secret: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
@@ -587,14 +588,29 @@ impl RuntimeServices {
 		self.materials.get().cloned()
 	}
 
-	/// Let the host draw materials, as its configuration asks.
-	pub fn enable_materials(&self) {
-		self.materials_enabled.store(true, Ordering::Relaxed);
+	/// Install the core's Remote Config values.
+	///
+	/// Set-once, so every reader follows the table the host fills. Returns
+	/// whether this call installed them.
+	pub fn install_remote_config(&self, remote_config: Arc<CoreRemoteConfigTable>) -> bool {
+		self.remote_config.set(remote_config).is_ok()
+	}
+
+	/// What `key` reads, as [`CoreRemoteConfigTable::value`] answers.
+	///
+	/// Its [`CoreRemoteConfig::default_value`] until
+	/// [`Self::install_remote_config`] has run.
+	pub fn remote_config_value(&self, key: CoreRemoteConfig) -> CoreRemoteConfigValue {
+		match self.remote_config.get() {
+			Some(table) => table.value(key),
+			None => key.default_value(),
+		}
 	}
 
 	/// Whether the host draws materials at all.
 	pub fn materials_enabled(&self) -> bool {
-		self.materials_enabled.load(Ordering::Relaxed)
+		self.remote_config_value(CoreRemoteConfig::MaterialsEnabled) ==
+			CoreRemoteConfigValue::Bool(true)
 	}
 
 	/// Whether the host draws materials of format `version` requiring
@@ -804,10 +820,11 @@ impl RuntimeServices {
 	/// Keep a statement `product` submitted, so its own subscriptions show it
 	/// before the Statement Store does.
 	pub fn cache_statement(&self, product: &ProductId, statement: latest::SignedStatement) {
-		self.statement_cache
-			.lock()
-			.expect("statement cache mutex poisoned")
-			.insert(product.clone(), statement, current_unix_secs());
+		self.statement_cache.lock().expect("statement cache mutex poisoned").insert(
+			product.clone(),
+			statement,
+			current_unix_secs(),
+		);
 	}
 
 	/// The unexpired statements `product` submitted that match a Statement
@@ -818,10 +835,12 @@ impl RuntimeServices {
 		kind: crate::host_logic::statement_store::TopicFilterKind,
 		topics: &[[u8; 32]],
 	) -> Vec<latest::SignedStatement> {
-		self.statement_cache
-			.lock()
-			.expect("statement cache mutex poisoned")
-			.matching(product, kind, topics, current_unix_secs())
+		self.statement_cache.lock().expect("statement cache mutex poisoned").matching(
+			product,
+			kind,
+			topics,
+			current_unix_secs(),
+		)
 	}
 
 	/// Drop kept statements once a remote subscription reports them, whichever

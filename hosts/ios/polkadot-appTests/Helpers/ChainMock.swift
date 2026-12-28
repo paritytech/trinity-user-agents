@@ -55,13 +55,17 @@ enum ChainMock {
         )
     }
 
-    static func makeRemoteAsset(id: AssetModel.Id = 0) -> RemoteAssetModel {
+    static func makeRemoteAsset(
+        id: AssetModel.Id = 0,
+        symbol: String = "DOT",
+        precision: UInt16 = 10
+    ) -> RemoteAssetModel {
         RemoteAssetModel(
             assetId: id,
             icon: nil,
             name: "DOT",
-            symbol: "DOT",
-            precision: 10,
+            symbol: symbol,
+            precision: precision,
             priceId: nil,
             staking: nil,
             type: nil,

@@ -38,7 +38,7 @@ use truapi::{
 };
 
 use crate::{
-	Spawner, WorkerExecution,
+	CoreRemoteConfigTable, Spawner, WorkerExecution,
 	frame::ProtocolMessage,
 	host_logic::root_entropy::RootEntropy,
 	runtime::{
@@ -334,6 +334,15 @@ impl<Role> HostRuntime<Role> {
 	#[instrument(skip_all, fields(runtime.method = "host_runtime.set_contacts_platform"))]
 	pub fn set_contacts_platform(&self, platform: Arc<dyn ContactsPlatform>) -> bool {
 		self.services.install_contacts_platform(platform)
+	}
+
+	/// Install the core's Remote Config values.
+	///
+	/// The host fills the table and the core reads it. Set-once: returns
+	/// whether this call installed them. A host that installs none runs with
+	/// every key at its fallback.
+	pub fn set_remote_config(&self, remote_config: Arc<CoreRemoteConfigTable>) -> bool {
+		self.services.install_remote_config(remote_config)
 	}
 
 	/// The stack this host runs.
@@ -864,9 +873,6 @@ impl HostRuntime<SigningHost> {
 			chat_platform,
 			contacts_platform,
 		);
-		if config.materials_enabled {
-			services.enable_materials();
-		}
 		let signing_host = SigningHost::new(services.clone());
 		Self::from_role(services, signing_host)
 	}
@@ -1157,6 +1163,48 @@ impl HostRuntime<SigningHost> {
 			return;
 		};
 		self.start_nft_purses(db, engine).await;
+	}
+
+	/// Starts reading into the core database what
+	/// [`StackServices::chain_facts`] gives of the chains of `services`, the
+	/// services the host launched with: the payment asset's facts and each
+	/// chain's native token. Calls `changed` from the read's task when what it
+	/// keeps changes those facts.
+	///
+	/// Both run at once, each asking again on its own schedule: the payment
+	/// asset until it has the facts or a failure that is permanent, and a
+	/// chain's token until the chain answers. The read stops when the
+	/// returned task drops. Without a core database nothing is read and this
+	/// answers `None`. When `services` names no payment asset, only the tokens
+	/// are read.
+	///
+	/// [`StackServices::chain_facts`]: crate::platform::StackServices::chain_facts
+	#[cfg(not(target_arch = "wasm32"))]
+	#[must_use = "dropping the task stops the read"]
+	pub fn read_from_chains(
+		&self,
+		services: &crate::platform::StackServices,
+		changed: impl Fn() + Send + Sync + 'static,
+	) -> Option<crate::BackgroundTask> {
+		let db = self.services.core_db().ok()?;
+		let chain = &self.services.chain;
+		let payment_asset = crate::stack::IssuedPaymentAsset::of(services).map(|asset| {
+			(crate::stack::PaymentAssetReads { chain: chain.clone(), db: db.clone() }, asset)
+		});
+		let tokens = crate::stack::NativeTokenReads {
+			chain: chain.clone(),
+			timer: crate::time::RealTimer,
+			db,
+		};
+		let chains = services.chains.clone();
+		Some(self.services.spawner.create_task(async move {
+			let payment_asset = async {
+				if let Some((reads, asset)) = payment_asset {
+					reads.run(asset, &changed).await;
+				}
+			};
+			futures::join!(payment_asset, tokens.run(chains, &changed));
+		}))
 	}
 
 	/// Installs the NFT ledger over `db` and `durable`, whose new purses wait
