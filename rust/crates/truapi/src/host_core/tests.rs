@@ -2612,3 +2612,131 @@ fn a_host_clears_what_was_stored_under_an_id_the_stack_does_not_serve() {
 		.expect("clear product state");
 	assert_eq!(stored(), [true, false, false]);
 }
+
+/// A getcash top-up job with `session_id`, as its worker stores it once the
+/// deposit was seen.
+fn getcash_top_up_jobs(session_id: &str) -> Vec<u8> {
+	serde_json::json!({
+		session_id: {
+			"v": 2,
+			"sessionId": session_id,
+			"settleAmount": "2500000",
+			"phase": "swap",
+			"done": false,
+			"createdAt": 1_700_000_000_000_u64,
+			"state": { "fundsSeenAt": 1_700_000_060_000_u64 },
+		}
+	})
+	.to_string()
+	.into_bytes()
+}
+
+/// What getcash kept outside the core lands in its product storage for the
+/// wallet signed in, where its worker reads it, and its job that still owes
+/// the user becomes a session getcash serves. A value the wallet already
+/// holds is kept, the jobs adopted are the ones storage holds, and a repeat
+/// changes nothing.
+#[test]
+fn getcash_values_are_stored_for_the_wallet_and_its_jobs_adopted() {
+	use crate::{
+		host_logic::funding::getcash_jobs::TOP_UPS_KEY,
+		platform::{ProductStorage, ProductStorageKey, ProductValue},
+	};
+
+	let platform = Arc::new(StubPlatform::default());
+	let runtime = activated_signing_runtime(platform.clone());
+	runtime.set_core_db(crate::store::open_memory_core_db());
+	let getcash = ProductId::for_test("getcash.testnet");
+	let scope = runtime.role.session_state().current().expect("signed in").storage_scope();
+	let stored = |key: &str| {
+		let key = ProductStorageKey::new(getcash.clone(), scope, key).encode();
+		futures::executor::block_on(platform.read(key)).expect("read")
+	};
+	let values = || {
+		vec![
+			ProductValue { key: TOP_UPS_KEY.to_string(), value: getcash_top_up_jobs("dot:1") },
+			ProductValue { key: "getsome:requests".to_string(), value: b"[1]".to_vec() },
+			ProductValue { key: "getsome:probed".to_string(), value: b"[2]".to_vec() },
+		]
+	};
+	let probed = ProductStorageKey::new(getcash.clone(), scope, "getsome:probed").encode();
+	futures::executor::block_on(platform.write(probed, b"[9]".to_vec())).expect("seed write");
+
+	let adopted = futures::executor::block_on(runtime.adopt_getcash_funding(&getcash, values()))
+		.expect("adopted");
+	let again = futures::executor::block_on(runtime.adopt_getcash_funding(&getcash, values()))
+		.expect("adopted");
+
+	let session = runtime.funding_session("dot:1").expect("held");
+	assert_eq!(
+		(
+			adopted,
+			again,
+			stored(TOP_UPS_KEY),
+			stored("getsome:requests"),
+			stored("getsome:probed"),
+			session.money_moved(),
+			session.provider_id,
+		),
+		(
+			vec!["dot:1".to_string()],
+			Vec::new(),
+			Some(getcash_top_up_jobs("dot:1")),
+			Some(b"[1]".to_vec()),
+			Some(b"[9]".to_vec()),
+			true,
+			Some(getcash),
+		)
+	);
+}
+
+/// The jobs adopted are the ones getcash's storage holds: jobs it already
+/// keeps there for the wallet are not replaced by the ones handed over, so
+/// no session is opened for a job its worker cannot find.
+#[test]
+fn getcash_jobs_already_in_its_storage_are_the_ones_adopted() {
+	use crate::{
+		host_logic::funding::getcash_jobs::TOP_UPS_KEY,
+		platform::{ProductStorage, ProductStorageKey, ProductValue},
+	};
+
+	let platform = Arc::new(StubPlatform::default());
+	let runtime = activated_signing_runtime(platform.clone());
+	runtime.set_core_db(crate::store::open_memory_core_db());
+	let getcash = ProductId::for_test("getcash.testnet");
+	let scope = runtime.role.session_state().current().expect("signed in").storage_scope();
+	let jobs = ProductStorageKey::new(getcash.clone(), scope, TOP_UPS_KEY).encode();
+	futures::executor::block_on(platform.write(jobs, getcash_top_up_jobs("dot:held")))
+		.expect("seed write");
+
+	let adopted = futures::executor::block_on(runtime.adopt_getcash_funding(
+		&getcash,
+		vec![ProductValue { key: TOP_UPS_KEY.to_string(), value: getcash_top_up_jobs("dot:1") }],
+	))
+	.expect("adopted");
+
+	assert_eq!(adopted, vec!["dot:held".to_string()]);
+}
+
+/// With nobody signed in there is no wallet to store the values for, so
+/// nothing is stored and nothing adopted.
+#[test]
+fn getcash_values_are_refused_while_nobody_is_signed_in() {
+	use crate::{host_logic::funding::getcash_jobs::TOP_UPS_KEY, platform::ProductValue};
+
+	let platform = Arc::new(StubPlatform::default());
+	let runtime = activated_signing_runtime(platform.clone());
+	runtime.role.session_state().clear_session();
+	let getcash = ProductId::for_test("getcash.testnet");
+
+	let result = futures::executor::block_on(runtime.adopt_getcash_funding(
+		&getcash,
+		vec![ProductValue { key: TOP_UPS_KEY.to_string(), value: getcash_top_up_jobs("dot:1") }],
+	));
+
+	let stored = platform.local_storage.lock().expect("local storage mutex poisoned");
+	assert_eq!(
+		(result.is_err(), stored.keys().any(|key| key.contains("getcash"))),
+		(true, false)
+	);
+}

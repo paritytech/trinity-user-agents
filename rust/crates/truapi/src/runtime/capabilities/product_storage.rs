@@ -12,11 +12,34 @@ use truapi::latest::{
 
 use crate::{
 	host_logic::session::SessionInfo,
-	platform::{ProductId, ProductStorageKey, ProductStorageScope},
+	platform::{ProductId, ProductStorageKey, ProductStorageScope, ProductValue},
 	runtime::{ProductConnection, RuntimeServices},
 };
 
 impl RuntimeServices {
+	/// Stores `values` as `product_id`'s own in `scope`, keeping any value the
+	/// scope already holds under the same key, and returns what the scope then
+	/// holds under each of those keys, read back from the host. Storing the
+	/// same values again changes nothing.
+	pub async fn seed_product_storage(
+		&self,
+		product_id: &ProductId,
+		scope: ProductStorageScope,
+		values: Vec<ProductValue>,
+	) -> Result<Vec<ProductValue>, HostLocalStorageWriteError> {
+		let mut held = Vec::with_capacity(values.len());
+		for ProductValue { key, value } in values {
+			let stored = ProductStorageKey::new(product_id.clone(), scope, key.clone()).encode();
+			if self.platform.read(stored.clone()).await?.is_none() {
+				self.platform.write(stored.clone(), value).await?;
+			}
+			if let Some(value) = self.platform.read(stored).await? {
+				held.push(ProductValue { key, value });
+			}
+		}
+		Ok(held)
+	}
+
 	/// Removes every value `product_id` keeps in product storage: each
 	/// wallet's, the signed-out state's, and its unscoped ones that have not
 	/// moved yet.

@@ -1307,6 +1307,16 @@ pub enum ProductStorageScope {
 	Account(Bytes32),
 }
 
+/// A value a product keeps in product storage under one of its own keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct ProductValue {
+	/// The key, as the product names it.
+	pub key: String,
+	/// The bytes stored under it.
+	pub value: Vec<u8>,
+}
+
 /// The key [`ProductStorage`] stores one product's value under for one
 /// scope.
 ///

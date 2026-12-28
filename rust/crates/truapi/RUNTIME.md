@@ -1063,17 +1063,27 @@ for raw bytes signed inside the `<Bytes>` watermark.
   nothing hashed in, so the core follows that one once the provider reports
   `Delivered`; `Released` is a withdrawal whose payment reached the provider,
   released for the amount it sought and kept with the provider until it
-  reports the payout. Every other step is the provider's to report. Progress
-  the direction cannot have is passed over.
-  `adopt_getcash_funding(provider_id, top_ups, withdrawals)` reads getcash's
-  stored job records, the values its product storage held under
-  `getsome.funding.jobs` and `getsome.withdraw.jobs`, and adopts each job
-  that still owes the user something: a finished job, a failed one with
-  nothing on its key, a withdrawal's own way home, and a record of another
-  version or shape are passed over, and the newest 64 jobs of each kind are
-  read. A top-up is read as not started, payment received once its deposit
-  was seen, or crediting once its claim is registered with the host; a
-  withdrawal as not started, or released once its payment was seen.
+  reports the payout, and a cancel of it is a request to the provider. Every
+  other step is the provider's to report. Progress the direction cannot have
+  is passed over.
+  `adopt_getcash_funding(provider_id, values)` takes over what getcash kept
+  outside the core. `values` is everything its earlier product storage held,
+  each a `ProductValue` of the key getcash named and the bytes under it. The
+  core stores them as `provider_id`'s for the wallet signed in, keeping any
+  value that wallet already holds under the same key, so getcash's worker
+  finds its records where it reads them. It then reads the job records that
+  storage holds under `getsome.funding.jobs` and `getsome.withdraw.jobs`, and
+  adopts each job that still owes the user something: a finished job, a
+  failed one with nothing on its key, a withdrawal's own way home, and a
+  record of another version or shape are passed over, and at most 64 jobs of
+  each kind are read, those whose money moved before the newest of the rest.
+  A top-up is read as not started, payment received once its deposit was
+  seen, or crediting once its claim is registered with the host; a
+  withdrawal as not started, or released once its payment was seen. The call
+  fails with nothing adopted when no wallet is signed in, when a value cannot
+  be stored or read back, or when a job store is not a map of jobs, and it
+  can be repeated: a host removes its own copy of the values only after it
+  succeeds.
   `funding_progress(intent)` gives the session's progress: the milestones it draws, each with when it was reached: in, `Started`, `Received` (the
   provider saw the payment) and `Added`; out, `Started`, `Received` (released
   to the provider) and `Sent` (paid out). A milestone the provider skipped

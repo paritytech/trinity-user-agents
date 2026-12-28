@@ -1490,21 +1490,20 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         try await inner.adoptFundingSessions(providerId: providerId, funding: funding)
     }
 
-    /// Take over the funding getcash's stored jobs still owe the user, as
-    /// sessions provider `providerId` serves. `topUps` and `withdrawals` are
-    /// the bytes its product storage held under `getsome.funding.jobs` and
-    /// `getsome.withdraw.jobs`. Answers the intents adopted.
+    /// Take over what getcash kept outside the core, as provider
+    /// `providerId`'s. `values` is everything its earlier product storage
+    /// held, each under the key getcash named: they are stored as that
+    /// product's for the wallet signed in, keeping any value it already
+    /// holds, and its jobs that still owe the user something become sessions
+    /// it serves. Throws with nothing adopted when no wallet is signed in or
+    /// a value cannot be stored, and can be called again. Answers the
+    /// intents adopted.
     @discardableResult
     public func adoptGetcashFunding(
         providerId: ProductId,
-        topUps: Data?,
-        withdrawals: Data?
+        values: [ProductValue]
     ) async throws -> [String] {
-        try await inner.adoptGetcashFunding(
-            providerId: providerId,
-            topUps: topUps,
-            withdrawals: withdrawals
-        )
+        try await inner.adoptGetcashFunding(providerId: providerId, values: values)
     }
 
     /// Install the host's top-up engine. Set-once; answers whether this call

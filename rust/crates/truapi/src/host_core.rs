@@ -1085,18 +1085,44 @@ impl HostRuntime<SigningHost> {
 		Ok(self.services.adopt_funding_sessions(provider_id, funding).await?)
 	}
 
-	/// Take over the funding getcash's stored jobs still owe the user, as
-	/// sessions `provider_id` serves. `top_ups` and `withdrawals` are the
-	/// values its product storage held under `getsome.funding.jobs` and
-	/// `getsome.withdraw.jobs`. Returns the intents adopted.
+	/// Take over what getcash kept outside the core, as `provider_id`'s.
+	///
+	/// `values` is everything its earlier product storage held, each under
+	/// the key getcash named. They are stored as `provider_id`'s for the
+	/// wallet signed in, keeping any value it already holds under the same
+	/// key, so getcash's worker finds its records where it reads them. The
+	/// jobs that storage then holds under `getsome.funding.jobs` and
+	/// `getsome.withdraw.jobs` and that still owe the user something become
+	/// sessions `provider_id` serves.
+	///
+	/// Fails with nothing adopted when no wallet is signed in or a value
+	/// cannot be stored or read back, and can be called again. Returns the
+	/// intents adopted.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.adopt_getcash_funding"))]
 	pub async fn adopt_getcash_funding(
 		&self,
 		provider_id: &ProductId,
-		top_ups: Option<&[u8]>,
-		withdrawals: Option<&[u8]>,
+		values: Vec<crate::platform::ProductValue>,
 	) -> Result<Vec<String>, v01::GenericError> {
-		Ok(self.services.adopt_getcash_funding(provider_id, top_ups, withdrawals).await?)
+		use crate::host_logic::funding::getcash_jobs::{TOP_UPS_KEY, WITHDRAWALS_KEY};
+
+		let sessions = self.role.session_state();
+		sessions.restored().await;
+		let Some(session) = sessions.current() else {
+			return Err(v01::GenericError { reason: "no wallet is signed in".to_string() });
+		};
+		let held = self
+			.services
+			.seed_product_storage(provider_id, session.storage_scope(), values)
+			.await
+			.map_err(|error| v01::GenericError { reason: error.to_string() })?;
+		let held_under =
+			|key| held.iter().find(|value| value.key == key).map(|value| value.value.as_slice());
+		let adopted = self
+			.services
+			.adopt_getcash_funding(provider_id, held_under(TOP_UPS_KEY), held_under(WITHDRAWALS_KEY))
+			.await?;
+		Ok(adopted)
 	}
 
 	/// Hand open funding session `intent` to the provider the user chose,
