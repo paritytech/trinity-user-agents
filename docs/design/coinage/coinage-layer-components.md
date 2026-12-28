@@ -1059,9 +1059,9 @@ waiting to be built ──prepare: bytes──▶ submitted ──▶ succeeded 
 
 Unloading a recycler entry costs one **unload token**. The layer uses only the free tokens of the user's personhood credential (§6). One key produces a fresh token identity per counter value, so a single key covers a whole period's allowance. Every wallet holds such a credential. A **period** is the chain's accounting window for the allowance, and a **slot** is one counter value within a period, that is, one token identity. The **allowance**, the free tokens of one period, is the chain's: its `get_free_unload_token_info` view function gives one for members of People and one for members of LitePeople, each the allowance at the current unload fee capped by the pallet, so it can change at any block.
 
-**The tracker.** Neither the allowance nor the used tokens are observed at each block, and B2 stores neither. As in both shipped wallets, a tracker keeps the last answer of the chain for the user's collection in memory, the **quota**. It reads the chain when somebody asks and it has no quota of the current period. When that read fails, there is no answer, and the next question reads again. Each build of an unload reads the tokens at the best block anyway and passes the result on. A token that another phone with the same seed used therefore counts as free until the next build or the next period, and an operation can start that then waits for a token.
+**The tracker.** Neither the allowance nor the used tokens are observed at each block, and B2 stores neither. As in both shipped wallets, a tracker keeps the last answer of the chain for the user's collection in memory, the **quota**. It reads the chain when somebody asks and it has no quota of the current period. When that read fails, the quota is *not known*, and the next question reads again. That no personhood ring holds the user is a known answer: the user has no free token, so an operation that needs one is refused like any other with too few tokens. Each build of an unload reads the tokens at the best block anyway and passes the result on. A token that another phone with the same seed used therefore counts as free until the next build or the next period, and an operation can start that then waits for a token.
 
-The kept quota can also show too few tokens: after the user became a member of People, after the allowance rose, or when picked tokens expired unused. So before an operation is refused, or waits for the next period, because of too few tokens, the caller asks the tracker to read again and counts once more.
+The kept quota can also show too few tokens: after the user became a member of People, after the allowance rose, or when picked tokens expired unused. So before an operation is refused, or waits for the next period, because of too few tokens, the caller asks the tracker to read again and counts once more. When that read fails, the kept quota is still the answer, because it is the last one the chain gave for this period.
 
 A read ends after ten seconds at the latest, because everybody who asks waits for it. Questions that wait for a read share its answer, also when it failed.
 
@@ -1072,14 +1072,13 @@ An unload that presents a token is **feeless**: it declares a fee ceiling of zer
 ```rust
 struct TokenId { collection: PersonhoodCollection, period: u32, slot: u32 }   // one unload-token identity; collection: People or LitePeople
 struct UnloadQuota {                 // the tokens of one period, as the chain last showed them
-    collection: PersonhoodCollection,
     period: u32,
-    allowance: u32,
-    used_slots: Set<u32>,
+    member_tokens: Option<MemberTokens>,   // none: no personhood ring holds the user, who then has no free token
 }
+struct MemberTokens { collection: PersonhoodCollection, allowance: u32, used_slots: Set<u32> }
 
 trait UnloadQuotaSource {
-    async fn read_quota(period: u32) -> Result<Option<UnloadQuota>, ReadFailed>;   // none: no personhood ring holds the user
+    async fn read_quota(period: u32) -> Result<UnloadQuota, ReadFailed>;
 }
 impl UnloadQuotaTracker {
     async fn current_quota(now: Time, params: ChainParams) -> Option<UnloadQuota>;   // none: not known

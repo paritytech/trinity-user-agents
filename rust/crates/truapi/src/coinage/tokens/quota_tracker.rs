@@ -20,9 +20,10 @@ const READ_TIME_LIMIT: Duration = Duration::from_secs(10);
 /// Reads the user's unload quota from the chain.
 #[async_trait::async_trait]
 pub trait UnloadQuotaSource: Send + Sync {
-	/// The quota of `period` at the best block. None when no personhood ring holds the
-	/// user. The source logs why a read failed.
-	async fn read_quota(&self, period: u32) -> Result<Option<UnloadQuota>, ReadFailed>;
+	/// The quota of `period` at the best block. That no personhood ring holds the user is
+	/// an answer too, see [`UnloadQuota::member_tokens`]. The source logs why a read
+	/// failed.
+	async fn read_quota(&self, period: u32) -> Result<UnloadQuota, ReadFailed>;
 }
 
 /// Keeps the last quota that the chain showed.
@@ -32,8 +33,8 @@ pub trait UnloadQuotaSource: Send + Sync {
 /// an unload reads the tokens anyway and passes the result on with
 /// [`record_build`](Self::record_build).
 ///
-/// It answers none while the quota is not known. That does not mean that no token is
-/// free.
+/// It answers none while the quota is not known, because no read of the period has
+/// succeeded yet. That does not mean that no token is free.
 pub struct UnloadQuotaTracker {
 	source: Arc<dyn UnloadQuotaSource>,
 	read_time_limit: Duration,
@@ -67,7 +68,8 @@ impl UnloadQuotaTracker {
 		kept.clone()
 	}
 
-	/// The same, but reads the chain also when a quota is kept.
+	/// The same, but reads the chain also when a quota is kept. When the read fails, the
+	/// kept one is still the answer.
 	///
 	/// The kept one can show too few tokens, for example after the user became a member
 	/// of People. So this has to be called before an operation is refused, or waits for
@@ -80,24 +82,40 @@ impl UnloadQuotaTracker {
 		kept.clone()
 	}
 
-	/// Replaces `kept` with a new read of `period`. Does nothing when another read has
-	/// ended since `ended_reads` was counted, unless it read another period.
+	/// Reads the quota of `period` into `kept`, unless the question shares the read of
+	/// another one.
+	///
+	/// For example, five payments start at once without a connection. The first question
+	/// reads, and the other four wait for the lock. When the read has failed after ten
+	/// seconds, they take that result and do not each read for ten seconds more.
+	///
+	/// `ended_reads_when_asked` is how many reads had ended when the question came. A
+	/// higher number now means that it waited for a read.
 	async fn read_unless_shared(
 		&self,
 		kept: &mut Option<UnloadQuota>,
 		period: u32,
-		ended_reads: u64,
+		ended_reads_when_asked: u64,
 	) {
-		let has_read_ended = self.ended_reads.load(Ordering::Relaxed) != ended_reads;
-		if has_read_ended && kept.as_ref().is_none_or(|quota| quota.period == period) {
+		let has_waited_for_read = self.ended_reads.load(Ordering::Relaxed) != ended_reads_when_asked;
+		let is_of_period = |quota: &UnloadQuota| quota.period == period;
+		if has_waited_for_read && kept.as_ref().is_none_or(is_of_period) {
 			return;
 		}
-		let read = within(self.read_time_limit, self.source.read_quota(period)).await;
-		if read.is_none() {
-			tracing::warn!(period, "the read of the unload quota took too long");
+		match self.read_within_time_limit(period).await {
+			Ok(quota) => *kept = Some(quota),
+			// The last answer is still the best one, unless it is about another period.
+			Err(ReadFailed) => *kept = kept.take().filter(is_of_period),
 		}
-		*kept = read.and_then(Result::ok).flatten();
 		self.ended_reads.fetch_add(1, Ordering::Relaxed);
+	}
+
+	async fn read_within_time_limit(&self, period: u32) -> Result<UnloadQuota, ReadFailed> {
+		let read = within(self.read_time_limit, self.source.read_quota(period)).await;
+		read.unwrap_or_else(|| {
+			tracing::warn!(period, "the read of the unload quota took too long");
+			Err(ReadFailed)
+		})
 	}
 
 	/// Replaces the kept quota with `quota`, which a build of unloads just read, and
@@ -107,7 +125,9 @@ impl UnloadQuotaTracker {
 	/// A record forgets the token of an attempt that ended, although the chain may
 	/// have used it. So a picked token stays used here until the next read.
 	pub async fn record_build(&self, mut quota: UnloadQuota, picked: &[TokenId]) {
-		quota.used_slots.extend(picked.iter().map(|token| token.slot));
+		if let Some(tokens) = &mut quota.member_tokens {
+			tokens.used_slots.extend(picked.iter().map(|token| token.slot));
+		}
 		let mut kept = self.kept.lock().await;
 		if kept.as_ref().is_none_or(|kept| kept.period <= quota.period) {
 			*kept = Some(quota);

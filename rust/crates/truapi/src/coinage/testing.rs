@@ -1,9 +1,7 @@
 //! Fixtures shared by the coinage layer's tests.
 
-use std::{
-	collections::{BTreeSet, HashMap},
-	sync::Arc,
-};
+use core::iter;
+use std::{collections::HashMap, sync::Arc};
 
 use frame_metadata::{
 	RuntimeMetadata, RuntimeMetadataPrefixed,
@@ -27,7 +25,7 @@ use super::{
 	registration::{
 		Admission, RecordAssets, RegisterError, coinage_domain, register, registry_domain,
 	},
-	tokens::UnloadQuota,
+	tokens::{MemberTokens, UnloadQuota},
 };
 use crate::{
 	chain::HashAndNumber,
@@ -263,8 +261,23 @@ pub fn set_status(
 
 /// The quota of a member of People with `allowance` tokens a period, none of them used.
 pub fn unused_quota(allowance: u32) -> UnloadQuota {
-	let collection = PersonhoodCollection::People;
-	UnloadQuota { collection, period: 3, allowance, used_slots: BTreeSet::new() }
+	quota_with_used(PersonhoodCollection::People, allowance, iter::empty())
+}
+
+/// The quota in period 3 of a member of `collection` with `allowance` tokens, of which
+/// the chain shows those in `used_slots` as used.
+pub fn quota_with_used(
+	collection: PersonhoodCollection,
+	allowance: u32,
+	used_slots: impl IntoIterator<Item = u32>,
+) -> UnloadQuota {
+	let used_slots = used_slots.into_iter().collect();
+	UnloadQuota { period: 3, member_tokens: Some(MemberTokens { collection, allowance, used_slots }) }
+}
+
+/// The quota in period 3 of a user that no personhood ring holds.
+pub fn quota_without_membership() -> UnloadQuota {
+	UnloadQuota { period: 3, member_tokens: None }
 }
 
 /// The committed state of `db`.
@@ -306,6 +319,11 @@ pub fn allocate_asset(db: &Db, kind: AssetKind, exponent: u8) -> Asset {
 /// Stores `read` of `coin` as made at `now`.
 pub fn observe_coin(db: &Db, coin: Asset, read: CoinRead, now: u64) {
 	store_reads(db, HashMap::from([(coin, Ok(read))]), HashMap::new(), now);
+}
+
+/// Notes that the read of `coin` failed at `now`.
+pub fn observe_failed_coin_read(db: &Db, coin: Asset, now: u64) {
+	store_reads(db, HashMap::from([(coin, Err(ReadFailed))]), HashMap::new(), now);
 }
 
 /// Stores `read` of `entry` as made at `now`.

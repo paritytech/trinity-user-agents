@@ -5,7 +5,8 @@ use crate::{
 		ledger::{CoinRead, EntryOnChain, EntryRead},
 		testing::{
 			chain_params, entry_in_ring, hold_coin, hold_entry, mint, present_coin,
-			register_with_status, set_status, store_with_policy, unused_quota, view,
+			quota_without_membership, register_with_status, set_status, store_with_policy,
+			unused_quota, view,
 		},
 		tokens::UnloadQuota,
 	},
@@ -142,6 +143,17 @@ fn a_payment_from_entries_starts_while_nobody_knows_how_many_tokens_are_free() {
 	assert_eq!(selection.inputs, [voucher]);
 }
 
+/// That no ring holds the user is an answer of the chain. The payment could not be
+/// built, and it would hold its vouchers for hours until its deadline.
+#[test]
+fn a_payment_from_entries_is_refused_while_no_ring_holds_the_user() {
+	let db = wallet();
+	entry(&db, 3, 0);
+	let quota = quota_without_membership();
+	let refused = select_with_quota(&db, request(Want::Amount(8)), Some(&quota));
+	assert_eq!(refused, Err(SelectError::NoUnloadToken));
+}
+
 #[test]
 fn an_amount_of_zero_is_refused() {
 	let db = wallet();
@@ -150,8 +162,8 @@ fn an_amount_of_zero_is_refused() {
 }
 
 /// Taking a voucher before its time is up gives up some of the privacy it was
-/// loaded for. Only the user can decide that, and `held_back` carries the
-/// decision.
+/// loaded for. Only the user can decide that, and
+/// `may_take_held_back` carries the decision.
 #[test]
 fn an_entry_that_is_not_ready_is_taken_only_with_held_back_value() {
 	let db = store_with_policy(PrivacyPreset::Balanced.policy(&PrivacyThresholds::default()));

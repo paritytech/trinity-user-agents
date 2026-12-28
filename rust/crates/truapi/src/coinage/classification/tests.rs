@@ -15,12 +15,13 @@ use crate::{
 		registration::{Admission, RecordAssets},
 		testing::{
 			allocate_asset, chain_params, entry_in_ring, hold_coin, mint, observe_coin,
-			observe_entry, present_coin, register_rows, set_status, spend, store_with_policy,
-			unbuilt_engine, unused_quota, view,
+			observe_entry, observe_failed_coin_read, present_coin, quota_with_used, register_rows,
+			set_status, spend, store_with_policy, unbuilt_engine, unused_quota, view,
 		},
 	},
 	durable::DurableTxId,
 	installation::InstallationId,
+	runtime::personhood::PersonhoodCollection,
 	store::Db,
 };
 
@@ -240,7 +241,7 @@ fn recycling_admits_the_oldest_coins_while_the_share_allows() {
 fn a_low_quota_stops_recycling_and_an_unknown_one_does_not() {
 	let wallet = Wallet::new(recycling_policy());
 	let old = wallet.coin(1, 9);
-	let four_free = UnloadQuota { used_slots: (4..20).collect(), ..unused_quota(20) };
+	let four_free = quota_with_used(PersonhoodCollection::People, 20, 4..20);
 	let with_quota = |quota| wallet.state_with(&old, NOW, quota).selectability;
 	assert_eq!(with_quota(Some(&four_free)), Selectability::Now);
 	assert_eq!(with_quota(None), Selectability::HeldBack(HeldBack::RecycleDue));
@@ -377,6 +378,30 @@ fn a_coin_that_no_block_has_shown_is_still_arriving() {
 	let state = wallet.state(&coin);
 	assert_eq!(state.class, AssetClass::Coin(CoinClass::Minting));
 	assert_eq!(state.selectability, Selectability::Arriving(Arriving::Minting));
+}
+
+/// The account holds a coin that this layer cannot spend, so the balance must not
+/// promise it.
+#[test]
+fn a_coin_of_another_instance_counts_nowhere() {
+	let wallet = Wallet::new(PrivacyPolicy::fastest());
+	let coin = wallet.coin(1, 0);
+	wallet.observe_coin(coin, CoinRead::OtherInstance);
+	let state = wallet.state(&coin);
+	assert_eq!(state.class, AssetClass::Coin(CoinClass::Gone));
+	assert_eq!(state.selectability, Selectability::Never);
+}
+
+/// The connection drops for a moment. The user's money must not leave the balance or
+/// become unusable because of it.
+#[test]
+fn a_coin_stays_spendable_after_a_failed_read() {
+	let wallet = Wallet::new(PrivacyPolicy::fastest());
+	let coin = wallet.coin(1, 0);
+	observe_failed_coin_read(&wallet.db, coin, NOW);
+	let state = wallet.state(&coin);
+	assert_eq!(state.class, AssetClass::Coin(CoinClass::Available));
+	assert_eq!(state.selectability, Selectability::Now);
 }
 
 /// Without the first sight, the voucher would stay in the arriving balance for

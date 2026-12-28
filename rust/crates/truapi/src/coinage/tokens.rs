@@ -40,27 +40,43 @@ pub struct TokenId {
 /// showed them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnloadQuota {
-	/// The collection the user is a member of.
-	pub collection: PersonhoodCollection,
 	/// The period.
 	pub period: u32,
-	/// How many tokens the collection gives each member in the period.
+	/// The tokens of the collection the user is a member of. None when no personhood
+	/// ring holds the user, who then has no free token.
+	pub member_tokens: Option<MemberTokens>,
+}
+
+/// The tokens that a personhood collection gives one of its members in a period.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberTokens {
+	/// The collection.
+	pub collection: PersonhoodCollection,
+	/// How many tokens each member has in the period.
 	pub allowance: u32,
 	/// The slots whose token is used.
 	pub used_slots: BTreeSet<u32>,
+}
+
+impl MemberTokens {
+	/// The tokens of `period` that the chain does not show as used, the lowest slot
+	/// first.
+	fn unused_tokens(&self, period: u32) -> impl Iterator<Item = TokenId> {
+		let collection = self.collection;
+		(0..self.allowance)
+			.filter(|slot| !self.used_slots.contains(slot))
+			.map(move |slot| TokenId { collection, period, slot })
+	}
 }
 
 impl UnloadQuota {
 	/// The tokens that can still be spent, the lowest slot first. The chain does not
 	/// show them as used, and no record in `view` may have used them.
 	pub fn free_tokens(&self, view: &Snapshot) -> impl Iterator<Item = TokenId> {
-		let Self { collection, period, .. } = *self;
-		(0..self.allowance)
-			.filter(|slot| !self.used_slots.contains(slot))
-			.map(move |slot| TokenId { collection, period, slot })
-			.filter(|token| {
-				!view.registrations().records_with_token(token).any(may_have_used_token)
-			})
+		let unused = self.member_tokens.iter().flat_map(|tokens| tokens.unused_tokens(self.period));
+		unused.filter(|token| {
+			!view.registrations().records_with_token(token).any(may_have_used_token)
+		})
 	}
 
 	/// How many tokens a new operation can count on: the free ones, less one for each
@@ -74,7 +90,8 @@ impl UnloadQuota {
 	/// Whether the free tokens are no more than the reserve, which stops the
 	/// recycling the policy asks for.
 	pub fn is_running_low(&self, view: &Snapshot, params: &ChainParams) -> bool {
-		let reserve = self.allowance * u32::from(params.config().reserve_share) / 100;
+		let allowance = self.member_tokens.as_ref().map_or(0, |tokens| tokens.allowance);
+		let reserve = allowance * u32::from(params.config().reserve_share) / 100;
 		self.free_tokens(view).count() <= reserve as usize
 	}
 }

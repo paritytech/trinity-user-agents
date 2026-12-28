@@ -7,8 +7,8 @@ use crate::{
 		record_params::{Call, RecordParams, UnloadToken},
 		registration::{Admission, RecordAssets},
 		testing::{
-			allocate_asset, chain_params, register_records, register_with_status, set_status,
-			spend, store_with_policy, unbuilt_engine, unused_quota, view,
+			allocate_asset, chain_params, quota_with_used, register_records, register_with_status,
+			set_status, spend, store_with_policy, unbuilt_engine, unused_quota, view,
 		},
 	},
 	durable::DurableTxId,
@@ -69,7 +69,7 @@ fn a_token_is_free_unless_a_record_that_presents_it_may_have_used_it() {
 
 #[test]
 fn a_token_the_chain_shows_as_used_is_not_free() {
-	let quota = UnloadQuota { used_slots: BTreeSet::from([2]), ..unused_quota(4) };
+	let quota = quota_with_used(PersonhoodCollection::People, 4, [2]);
 	let free: Vec<TokenId> = quota.free_tokens(&view(&ledger())).collect();
 	assert_eq!(free, [token(0), token(1), token(3)]);
 }
@@ -100,7 +100,7 @@ fn a_token_stays_used_after_the_upgrade_to_people() {
 	let unload = present(&db, 1, as_lite_person);
 	set_status(&db, unload, "FINALIZED_SUCCESS", None);
 
-	let lite_quota = UnloadQuota { collection, ..unused_quota(20) };
+	let lite_quota = quota_with_used(collection, 20, []);
 	assert!(!is_free(&db, &lite_quota, as_lite_person));
 	assert!(is_free(&db, &unused_quota(20), token(0)));
 	assert_eq!(tokens_for_new_send(&db), 20);
@@ -128,7 +128,7 @@ fn the_free_tokens_run_low_at_the_reserve() {
 
 /// A quota of 20 tokens, of which the chain shows all but `free` as used.
 fn quota_with_free(free: u32) -> UnloadQuota {
-	UnloadQuota { used_slots: (free..20).collect(), ..unused_quota(20) }
+	quota_with_used(PersonhoodCollection::People, 20, free..20)
 }
 
 /// Only a new operation has to leave a token for each waiting unload. Whether the
