@@ -6,8 +6,8 @@ Three persistence layers: CoreData (primary), UserDefaults (preferences), and iC
 
 ## Data of each Trinity stack
 
-The app runs one Trinity stack per launch: the imported one the person picked, or else the one the build ships. A
-Release build always runs its own. `TrUAPIBundledStack` reads the pick from `SettingsManager.shared`. The seed, the
+The app runs one Trinity stack per launch. It is the build's own, unless the person picked an imported one. A Release
+build always runs its own. `TrUAPIBundledStack` reads the pick from `SettingsManager.shared`. The seed, the
 Remote Config overrides, the coin privacy choice (`CoinageRecyclingStrategyStore`) and the settings of the app or the
 device are the same on every stack.
 Everything else belongs to one stack, and `StackStorage` (`Common/Storage/`) decides where that stack keeps it:

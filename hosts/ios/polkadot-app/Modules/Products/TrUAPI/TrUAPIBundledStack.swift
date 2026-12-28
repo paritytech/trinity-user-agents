@@ -2,7 +2,7 @@ import Foundation
 import Keystore_iOS
 import TrUAPIHost
 
-/// The Trinity stack the app runs: the imported one the person picked, or else the one this build ships.
+/// The Trinity stack the app runs: this build's own, unless the person picked an imported one.
 ///
 /// The app target's "Bundle Trinity stacks" build phase copies the build config
 /// that `TRINITY_STACK_BUILD_CONFIG` names as `stack.build.json`, and the
