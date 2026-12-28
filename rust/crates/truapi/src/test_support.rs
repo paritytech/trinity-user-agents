@@ -630,6 +630,12 @@ pub fn on_testnet(mut descriptor: serde_json::Value) -> serde_json::Value {
 	descriptor
 }
 
+/// `descriptor` past its `expiresAt`.
+pub fn expired(mut descriptor: serde_json::Value) -> serde_json::Value {
+	descriptor["expiresAt"] = 1.into();
+	descriptor
+}
+
 /// `descriptor` without its Bulletin chain. It still passes the descriptor
 /// rules, but the core cannot run it.
 pub fn without_bulletin(mut descriptor: serde_json::Value) -> serde_json::Value {
@@ -643,7 +649,16 @@ const STORED_TEST_ETAG: &str = "\"stored\"";
 /// The record a store holds once a reader stored `descriptor`, fetched at
 /// the Unix time `fetched_at` and served with an `ETag`.
 pub fn stored_test_record(descriptor: &serde_json::Value, fetched_at: i64) -> Vec<u8> {
-	let (link, bytes) = sign_test_descriptor(descriptor);
+	stored_test_record_with(descriptor, fetched_at, &TEST_STACK_SECRET)
+}
+
+/// [`stored_test_record`] with `secret` as the key.
+pub fn stored_test_record_with(
+	descriptor: &serde_json::Value,
+	fetched_at: i64,
+	secret: &[u8; 32],
+) -> Vec<u8> {
+	let (link, bytes) = sign_test_descriptor_with(descriptor, secret);
 	let pointer = trinity_stack::Pointer::from_link(&link).expect("test link is a stack link");
 	let served = trinity_stack::Served::Document { bytes: &bytes, etag: Some(STORED_TEST_ETAG) };
 	trinity_stack::StackReader::new(trinity_stack::Refresh::Never)
@@ -1297,6 +1312,26 @@ pub fn pairing_device_from_deeplink(deeplink: &str) -> ([u8; 32], [u8; 32]) {
 		.expect("handshake should decode");
 	let pairing::VersionedHandshakeProposal::V2(proposal) = decoded;
 	(proposal.device.statement_account_id, proposal.device.encryption_public_key)
+}
+
+/// A pairing host as a signing host knows it.
+pub fn paired_peer() -> PairedSsoPeer {
+	PairedSsoPeer {
+		statement_account_id: [0x31; 32],
+		encryption_public_key: X25519PublicKey::from(&X25519SecretKey::from([0x42; 32])).to_bytes(),
+	}
+}
+
+/// The deeplink the pairing host [`paired_peer`] shows on `stack`.
+pub fn pairing_deeplink_on(stack: crate::platform::Stack) -> String {
+	let config = pairing_config_on(stack);
+	let peer = paired_peer();
+	pairing::build_pairing_deeplink(
+		&config.pairing_deeplink_scheme,
+		peer.statement_account_id,
+		peer.encryption_public_key,
+		&config,
+	)
 }
 
 /// The handshake proposal that offers `peer` with `metadata`.

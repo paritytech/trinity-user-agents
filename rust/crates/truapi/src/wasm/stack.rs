@@ -13,8 +13,8 @@ use truapi::latest::GenericError;
 use wasm_bindgen::{JsCast, JsValue};
 
 use super::{
-	await_optional_promise, call_js_function, get_optional_function, get_optional_property,
-	get_optional_string_at, get_required_object, js_to_string,
+	await_optional_promise, call_js_function, get_function, get_optional_function,
+	get_optional_property, get_optional_string_at, get_required_object, js_to_string,
 };
 #[cfg(feature = "test-host")]
 use super::{
@@ -88,11 +88,7 @@ pub async fn import_stack_from_js(
 	let Some(pointer) = pointer else {
 		return Ok(object(&[("kind", JsValue::from_str("bundled"))]));
 	};
-	let fetch = get_optional_function(callbacks, "fetchStackDescriptor")
-		.map_err(invalid)?
-		.ok_or_else(|| {
-			invalid(JsValue::from_str("an import fetches through fetchStackDescriptor"))
-		})?;
+	let fetch = get_function(callbacks, "fetchStackDescriptor").map_err(invalid)?;
 	let fetcher = JsStackHost { fetch: SendWrapper::new(fetch), changed: None };
 	let prompt = config
 		.import(&descriptor, pointer, &CoreStorageRecords::new(storage), &fetcher)

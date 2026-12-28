@@ -148,9 +148,10 @@ pub fn light_client_chains(descriptor: &Descriptor) -> impl Iterator<Item = &Cha
 /// `contracts`, `dotns.popController`, chain roles, genesis hashes and `rpc`
 /// lists, and the same `dub`, `turn`, `ipfs-gateway` and `hop` services.
 ///
-/// `sequence`, `network` and a chain's `paraId` do not count, although the core
-/// reads them. [`bundles_same`] also compares the light specs and the fields the
-/// core pins, and `stack bundle` also compares `expiresAt` and `validUntil`.
+/// `sequence`, `network`, a chain's `paraId` and the `web-gateway` service do not
+/// count, although the core reads them. [`bundles_same`] also compares the light
+/// specs and the fields the core pins, and `stack bundle` also compares
+/// `expiresAt` and `validUntil`.
 ///
 /// Each chain's full `rpc` list counts, because the Polkadot fork check
 /// contacts every node the reference lists. The light specs do not, because a
