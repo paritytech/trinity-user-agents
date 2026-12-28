@@ -168,13 +168,7 @@ fn stack_id() -> String {
 
 /// A store that holds `record` for the test stack.
 fn holding(record: Vec<u8>) -> Arc<MemoryStackRecords> {
-	let records = Arc::<MemoryStackRecords>::default();
-	records
-		.records
-		.lock()
-		.expect("records mutex poisoned")
-		.insert(stack_id(), record);
-	records
+	MemoryStackRecords::holding(stack_id(), record)
 }
 
 /// The record `records` holds for the test stack.

@@ -2944,16 +2944,9 @@ fn serve_chains(
 /// again, and they describe the asset and the token as the chains do.
 #[test]
 fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_tells_the_host() {
-	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
-	let mut bundled =
-		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
-	bundled["services"] = serde_json::json!([
-		{ "kind": "dub", "urls": ["https://dub.test.invalid/"] },
-		{ "kind": "turn", "urls": ["https://turn.test.invalid/"] },
-		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/ipfs/"] },
-	]);
-	bundled["dotns"] = serde_json::json!({ "contentResolver": address(0xb2) });
-	bundled["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+	let mut bundled = crate::test_support::with_host_services(
+		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]),
+	);
 	bundled["assets"] = serde_json::json!([
 		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 7 },
 	]);
@@ -5481,7 +5474,7 @@ fn importable_descriptor(tld: &str) -> serde_json::Value {
 /// unsigned descriptor.
 fn import(
 	stack: BundledStack,
-	directory: &std::path::Path,
+	directory: &Path,
 	served: serde_json::Value,
 ) -> Result<StackImport, StackImportError> {
 	import_served(stack, directory, serde_json::to_vec(&served).expect("a JSON value serialises"))
@@ -5490,7 +5483,7 @@ fn import(
 /// Imports `stack` into `directory`, its stack server serving `served`.
 fn import_served(
 	stack: BundledStack,
-	directory: &std::path::Path,
+	directory: &Path,
 	served: Vec<u8>,
 ) -> Result<StackImport, StackImportError> {
 	let directory = directory.to_string_lossy().into_owned();

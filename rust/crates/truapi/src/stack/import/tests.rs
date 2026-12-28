@@ -6,14 +6,12 @@ use truapi::latest::GenericError;
 
 use super::*;
 use crate::{
-	stack::{
-		AppIds, POLKADOT_PEOPLE_GENESIS, ReservedValuesPolicy, StackFetchAnswer, StackFetchRequest,
-	},
+	stack::{AppIds, POLKADOT_PEOPLE_GENESIS, StackFetchAnswer, StackFetchRequest},
 	test_support::{
 		IMPORTED_STACK_SECRET, MemoryStackRecords, published_test_descriptor,
 		reserved_test_descriptor, sign_test_descriptor, sign_test_descriptor_with,
-		test_build_config, test_descriptor, test_descriptor_chain, test_stack_pointer,
-		with_host_services,
+		stored_test_record_with, test_build_config, test_chain, test_descriptor,
+		test_stack_pointer, with_host_services,
 	},
 	time::ManualTimer,
 };
@@ -21,17 +19,15 @@ use crate::{
 /// A descriptor on `tld` whose People chain lists `people_rpc`.
 fn descriptor_with(tld: &str, people_rpc: &str) -> Descriptor {
 	let mut descriptor = test_descriptor(tld, [0xa1; 32], [0xbb; 32], [0xcc; 32]);
-	let mut people = test_descriptor_chain("People", [0xa1; 32], Some(1004));
-	people["rpc"] = serde_json::json!([people_rpc]);
-	descriptor["chains"][2] = people;
+	test_chain(&mut descriptor, "People")["rpc"] = serde_json::json!([people_rpc]);
 	serde_json::from_value(descriptor).expect("test descriptor is valid")
 }
 
 /// The prompt is the person's only warning before a stack they cannot judge
 /// runs. Each fact it states must therefore follow from the one thing that
-/// makes it true: no key in the link, a URL without TLS in the link or the
-/// descriptor, or the TLD the build's own stack derives accounts under. A
-/// fork's source is another stack's descriptor, so its URL is no risk of this
+/// makes it true: no key in the link, an `http` or `ws` URL in the link, a
+/// chain or a service, or the TLD the build's own stack derives accounts under.
+/// A fork's source is another stack's descriptor, so its URL is no risk of this
 /// one.
 #[test]
 fn the_prompt_states_each_risk_the_stack_carries() {
@@ -310,22 +306,11 @@ fn open_stored(
 	futures::executor::block_on(opened).map(|refresh| refresh.status().expired)
 }
 
-/// A store that holds the copy a server serving `descriptor` gives.
+/// A store that holds a copy of `descriptor`, signed as an imported stack's.
 fn holding(descriptor: &serde_json::Value) -> Arc<MemoryStackRecords> {
-	let (pointer, server) = imported_stack(descriptor);
-	let stack_id = pointer.stack_id();
-	let (_, record) = futures::executor::block_on(refresh::fetch_first_copy(
-		pointer,
-		ReservedValuesPolicy::ALLOWED,
-		AppIds::default(),
-		&server,
-		&ManualTimer::default(),
-		&SystemClock,
-	))
-	.expect("the server serves the stack");
-	let records = Arc::<MemoryStackRecords>::default();
-	records.records.lock().expect("records mutex poisoned").insert(stack_id, record);
-	records
+	let record = stored_test_record_with(descriptor, 0, &IMPORTED_STACK_SECRET);
+	let pointer = test_stack_pointer(Some(&IMPORTED_STACK_SECRET));
+	MemoryStackRecords::holding(pointer.stack_id(), record)
 }
 
 fn holds_a_record(records: &MemoryStackRecords) -> bool {
@@ -503,5 +488,17 @@ fn a_build_allowed_reserved_values_runs_no_imported_stack_that_names_one() {
 			Ok("Test".to_owned()),
 			Err(reserved_tld()),
 		)
+	);
+}
+
+/// An app update can reserve a TLD no stack can have after the person imported
+/// a stack. That build's config is at fault, so the start says so.
+#[test]
+fn a_build_that_reserves_a_tld_no_stack_can_have_opens_no_imported_stack() {
+	let build = serde_json::json!({ "allowed": false, "extraTlds": ["li"] });
+
+	assert_eq!(
+		open_stored(build, &launchable([0xa1; 32])),
+		Err(StackError::UnsupportedReservedTld { tld: "li".to_owned() })
 	);
 }

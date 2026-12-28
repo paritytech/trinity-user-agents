@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use trinity_stack::{Descriptor, Pointer};
+use url::Url;
 
 use super::{
 	BuildConfig, Stack, StackError, StackFetcher, StackRecords, StackRefresh, refresh,
@@ -56,11 +57,7 @@ impl StackImportPrompt {
 	/// The prompt for the stack at `pointer` whose descriptor is `descriptor`,
 	/// in a build whose own stack has the TLD `bundled_tld`.
 	fn new(pointer: &Pointer, descriptor: &Descriptor, bundled_tld: &str) -> Self {
-		let unencrypted = |url: &str| {
-			url.split_once("://").is_some_and(|(scheme, _)| {
-				scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("ws")
-			})
-		};
+		let unencrypted = |url: &Url| matches!(url.scheme(), "http" | "ws");
 		let chain_urls = descriptor.chains.iter().flat_map(|chain| {
 			let specs = [&chain.light_spec, &chain.full_spec];
 			chain.rpc.iter().chain(specs.into_iter().flatten().map(|spec| &spec.url))
@@ -71,8 +68,8 @@ impl StackImportPrompt {
 			name: display_text::sanitize_for_display(&descriptor.name, MAX_PROMPT_NAME_CHARS)
 				.unwrap_or_default(),
 			unsigned: pointer.key().is_none(),
-			local_unencrypted: unencrypted(pointer.url().as_str()) ||
-				descriptor_urls.any(|url| unencrypted(url)),
+			local_unencrypted: unencrypted(pointer.url()) ||
+				descriptor_urls.any(|url| Url::parse(url).is_ok_and(|url| unencrypted(&url))),
 			shares_bundled_tld: descriptor.tld == bundled_tld,
 		}
 	}

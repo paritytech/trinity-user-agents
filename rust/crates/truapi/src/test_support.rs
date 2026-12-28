@@ -645,7 +645,16 @@ const STORED_TEST_ETAG: &str = "\"stored\"";
 /// The record a store holds once a reader stored `descriptor`, fetched at
 /// the Unix time `fetched_at` and served with an `ETag`.
 pub fn stored_test_record(descriptor: &serde_json::Value, fetched_at: i64) -> Vec<u8> {
-	let (link, bytes) = sign_test_descriptor(descriptor);
+	stored_test_record_with(descriptor, fetched_at, &TEST_STACK_SECRET)
+}
+
+/// [`stored_test_record`] with `secret` as the key.
+pub fn stored_test_record_with(
+	descriptor: &serde_json::Value,
+	fetched_at: i64,
+	secret: &[u8; 32],
+) -> Vec<u8> {
+	let (link, bytes) = sign_test_descriptor_with(descriptor, secret);
 	let pointer = trinity_stack::Pointer::from_link(&link).expect("test link is a stack link");
 	let served = trinity_stack::Served::Document { bytes: &bytes, etag: Some(STORED_TEST_ETAG) };
 	trinity_stack::StackReader::new(trinity_stack::Refresh::Never)
