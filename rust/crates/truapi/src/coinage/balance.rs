@@ -1,14 +1,14 @@
-//! B2's balance: a purse's holdings as a three-way partition, computed from
-//! one snapshot and never waiting on a chain read.
+//! The balance of a purse, as three parts that sum to what the purse holds. It is
+//! computed from one snapshot and never waits for a chain read.
 //!
-//! Every holding is in exactly one bucket. *Held back* is value the user
-//! could have now by choosing a different policy; *arriving* is value no
-//! choice makes available sooner. The free unload tokens play no part here. An
-//! operation that finds too few of them is refused when it starts (D1).
+//! Every holding is in exactly one part. *Held back* is value the user could have
+//! now by choosing a different policy. *Arriving* is value no choice makes
+//! available sooner. A ready entry counts as spendable also when no unload token
+//! is free. An operation that finds too few tokens is refused when it starts.
 
 use super::{
 	Asset, ChainParams, Exponent, PurseId, Snapshot,
-	classification::{Selectability, classify},
+	classification::{ClassifiedAsset, Selectability, classify_purse},
 	ledger::AssetRecord,
 	tokens::UnloadQuota,
 };
@@ -24,7 +24,8 @@ pub struct Balance {
 	pub arriving: u64,
 }
 
-/// The balance of `purse` at `now`.
+/// The balance of `purse` at `now`. `quota` is the unload quota of the current
+/// period, or none while it is not known.
 pub fn balance(
 	view: &Snapshot,
 	purse: PurseId,
@@ -32,10 +33,14 @@ pub fn balance(
 	now: u64,
 	params: &ChainParams,
 ) -> Balance {
+	sum_buckets(&classify_purse(view, purse, quota, now, params))
+}
+
+fn sum_buckets(assets: &[ClassifiedAsset]) -> Balance {
 	let mut balance = Balance::default();
-	for record in view.assets(purse) {
+	for ClassifiedAsset { record, state } in assets {
 		let value = record.exponent.value();
-		match classify(&record.asset, view, quota, now, params).selectability {
+		match state.selectability {
 			Selectability::Now => balance.spendable += value,
 			Selectability::HeldBack(_) => balance.held_back += value,
 			Selectability::Arriving(_) => balance.arriving += value,
@@ -46,7 +51,7 @@ pub fn balance(
 }
 
 /// A purse's balance and the rows behind it, from one snapshot, so a screen
-/// that shows both never shows them disagreeing (B2 `holdings`).
+/// that shows both never shows them disagreeing.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct Holdings {
 	/// The purse's balance.
@@ -77,7 +82,7 @@ pub struct Holding {
 	pub fungibility: Option<u8>,
 }
 
-/// The holdings of `purse` at `now`.
+/// The holdings of `purse` at `now`, with `quota` as for [`balance`].
 pub fn holdings(
 	view: &Snapshot,
 	purse: PurseId,
@@ -85,32 +90,22 @@ pub fn holdings(
 	now: u64,
 	params: &ChainParams,
 ) -> Holdings {
-	let rows = view
-		.assets(purse)
-		.filter_map(|record| {
-			let selectability = classify(&record.asset, view, quota, now, params).selectability;
-			(selectability != Selectability::Never)
-				.then(|| build_holding(record, selectability == Selectability::Now, view, params))
-		})
-		.collect();
-	Holdings { balance: balance(view, purse, quota, now, params), rows }
+	let assets = classify_purse(view, purse, quota, now, params);
+	let counted = assets.iter().filter(|asset| asset.state.selectability != Selectability::Never);
+	let rows = counted.map(|asset| build_holding(asset, view, params)).collect();
+	Holdings { balance: sum_buckets(&assets), rows }
 }
 
-fn build_holding(
-	record: &AssetRecord,
-	ready: bool,
-	view: &Snapshot,
-	params: &ChainParams,
-) -> Holding {
-	let AssetRecord { asset, exponent } = *record;
-	let age = view.coin_on_chain(&asset).map(|coin| coin.age);
-	let quality_ring = find_source_entry(view, &asset).and_then(|entry| view.entry_in_ring(&entry));
+fn build_holding(asset: &ClassifiedAsset, view: &Snapshot, params: &ChainParams) -> Holding {
+	let ClassifiedAsset { record: AssetRecord { asset, exponent }, state } = asset;
+	let age = view.coin_on_chain(asset).map(|coin| coin.age);
+	let quality_ring = find_source_entry(view, asset).and_then(|entry| view.entry_in_ring(&entry));
 	Holding {
-		asset,
-		exponent,
-		ready,
+		asset: *asset,
+		exponent: *exponent,
+		ready: state.selectability == Selectability::Now,
 		age,
-		batch_unloaded: is_created_by_unload(view, &asset) && age == Some(1),
+		batch_unloaded: is_created_by_unload(view, asset) && age == Some(1),
 		fungibility: quality_ring
 			.and_then(|ring| Some(fungibility(params.ring_size(), ring.included, ring.unloaded?))),
 	}

@@ -1,14 +1,15 @@
 //! The state of a coin: its class, whether it may be selected, and what became
 //! of it once it was handed out.
 
+use std::collections::HashSet;
+
 use super::{
-	Arriving, CoinClass, ExportStatus, HeldBack, Selectability, coins_due_for_recycling,
+	Arriving, CoinClass, ExportStatus, HeldBack, Selectability,
 	usage::{Presence, Usage, presence, usage},
 };
 use crate::{
 	coinage::{
 		Asset, ChainParams, Snapshot, operation::OpKind, registration::RecordFacts,
-		tokens::UnloadQuota,
 	},
 	durable::DurableTxStatus,
 };
@@ -31,12 +32,12 @@ pub fn coin_class(coin: &Asset, view: &Snapshot) -> CoinClass {
 }
 
 /// A coin's selectability: the first condition that fails, the arriving ones
-/// before the held-back one.
+/// before the held-back one. `due_coins` are the coins that are due for recycling.
 pub fn coin_selectability(
 	asset: &Asset,
 	class: &CoinClass,
+	due_coins: &HashSet<Asset>,
 	view: &Snapshot,
-	quota: Option<&UnloadQuota>,
 	now: u64,
 	params: &ChainParams,
 ) -> Selectability {
@@ -46,10 +47,7 @@ pub fn coin_selectability(
 	if let Some(arriving) = arriving_coin(asset, view, now, params) {
 		return Selectability::Arriving(arriving);
 	}
-	let is_due_for_recycling = view.holding_purse(asset).is_some_and(|purse| {
-		coins_due_for_recycling(view, purse, quota, now, params).contains(asset)
-	});
-	if is_due_for_recycling {
+	if due_coins.contains(asset) {
 		Selectability::HeldBack(HeldBack::RecycleDue)
 	} else {
 		Selectability::Now

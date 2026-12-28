@@ -71,20 +71,15 @@ impl Snapshot {
 		self.assets.get(asset)
 	}
 
-	/// The purse that holds `asset`. That is its own purse, or the main purse for
-	/// an asset under another installation, whatever purse it was found under.
-	/// None for a peer's coin.
-	pub fn holding_purse(&self, asset: &Asset) -> Option<PurseId> {
-		let purse = asset.purse()?;
-		let is_current = asset.installation() == self.current_installation;
-		Some(if is_current { purse } else { PurseId::MAIN })
-	}
-
-	/// The assets a purse holds.
+	/// The assets a purse holds: those under the current installation, and
+	/// for the main purse also every asset under another installation,
+	/// whatever purse it was found under.
 	pub fn assets(&self, purse: PurseId) -> impl Iterator<Item = &AssetRecord> {
-		self.assets
-			.values()
-			.filter(move |record| self.holding_purse(&record.asset) == Some(purse))
+		let current = self.current_installation;
+		self.assets.values().filter(move |record| {
+			let is_other = record.asset.installation() != current;
+			if is_other { purse == PurseId::MAIN } else { record.asset.purse() == Some(purse) }
+		})
 	}
 
 	/// Every coin and entry the layer knows whose exponent is known.

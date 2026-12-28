@@ -1,25 +1,27 @@
-//! B1 · Asset classification: one coin's or entry's state, computed from one
-//! snapshot, the current time and the chain parameters.
+//! What state each coin and entry of a purse is in, computed from one snapshot, the
+//! current time, the unload quota and the chain parameters.
 //!
 //! No asset has a stored status. Its state is computed from facts that each
-//! have one owner: the records that create and consume it (the durability
-//! layer, with C1's rows), its disclosure mark and observation (B2), and the
-//! policy (A4). Selectability is recomputed at every read, because
-//! four of an entry's conditions change with the clock alone (invariant 3).
+//! have one owner: the records that create and consume it, its disclosure mark
+//! and observation, and the policy. [`classify_purse`] computes it at every read,
+//! because an entry can become selectable by the clock alone.
 
 mod coins;
 mod entries;
 mod recycling;
 mod usage;
 
+pub use coins::export_status;
 pub use recycling::coins_due_for_recycling;
 
+use std::collections::HashSet;
+
 use self::{
-	coins::{coin_class, coin_selectability, export_status},
+	coins::{coin_class, coin_selectability},
 	entries::{EntryState, entry_state},
 };
 use super::{
-	Asset, ChainParams, Snapshot, operation::OpKey, tokens::UnloadQuota,
+	Asset, ChainParams, PurseId, Snapshot, ledger::AssetRecord, operation::OpKey, tokens::UnloadQuota,
 };
 
 /// A coin's class: the first line that applies.
@@ -168,34 +170,54 @@ pub struct AssetState {
 	pub class: Class,
 	/// Whether, and why not, it may be selected now.
 	pub selectability: Selectability,
-	/// For an exported coin, what became of it.
-	pub export: Option<ExportStatus>,
 }
 
-/// One asset's state at `now`. `classify` is never asked about a peer's
-/// coin, and answers `Never` for one.
-pub fn classify(
-	asset: &Asset,
+/// An asset of a purse and its state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClassifiedAsset {
+	/// The coin or entry.
+	pub record: AssetRecord,
+	/// Its state.
+	pub state: AssetState,
+}
+
+/// The state of every asset of `purse` at `now`. `quota` is the quota of the
+/// current period, or none while it is not known.
+///
+/// Which coins are due for recycling depends on the whole purse. So the states of
+/// a purse are computed together, and the due coins only once.
+pub fn classify_purse(
 	view: &Snapshot,
+	purse: PurseId,
 	quota: Option<&UnloadQuota>,
 	now: u64,
 	params: &ChainParams,
-) -> AssetState {
-	let (class, selectability) = match asset {
-		Asset::PeerCoin(_) => (Class::Coin(CoinClass::Available), Selectability::Never),
-		Asset::Coin { .. } => {
-			let class = coin_class(asset, view);
-			let selectability = coin_selectability(asset, &class, view, quota, now, params);
-			(Class::Coin(class), selectability)
-		},
-		Asset::Entry { .. } => {
-			let EntryState { ring, local, selectability } = entry_state(asset, view, now, params);
-			(Class::Entry { ring, local }, selectability)
-		},
+) -> Vec<ClassifiedAsset> {
+	let due_coins = coins_due_for_recycling(view, purse, quota, now, params);
+	let due_coins: HashSet<Asset> = due_coins.into_iter().collect();
+	let classify = |record: &AssetRecord| ClassifiedAsset {
+		record: *record,
+		state: classify(&record.asset, view, &due_coins, now, params),
 	};
-	let is_exported = class == Class::Coin(CoinClass::Exported);
-	let export = is_exported.then(|| export_status(asset, view));
-	AssetState { class, selectability, export }
+	view.assets(purse).map(classify).collect()
+}
+
+/// The state of `asset`, when `due_coins` are the coins of its purse that are due
+/// for recycling.
+fn classify(
+	asset: &Asset,
+	view: &Snapshot,
+	due_coins: &HashSet<Asset>,
+	now: u64,
+	params: &ChainParams,
+) -> AssetState {
+	if asset.is_entry() {
+		let EntryState { ring, local, selectability } = entry_state(asset, view, now, params);
+		return AssetState { class: Class::Entry { ring, local }, selectability };
+	}
+	let class = coin_class(asset, view);
+	let selectability = coin_selectability(asset, &class, due_coins, view, now, params);
+	AssetState { class: Class::Coin(class), selectability }
 }
 
 #[cfg(test)]

@@ -79,7 +79,15 @@ impl Wallet {
 	}
 
 	fn state_at(&self, asset: &Asset, now: u64) -> AssetState {
-		classify(asset, &self.view(), Some(&unused_quota(20)), now, &chain_params())
+		let quota = unused_quota(20);
+		let view = self.view();
+		let assets = classify_purse(&view, PurseId::MAIN, Some(&quota), now, &chain_params());
+		let mut assets = assets.into_iter();
+		assets.find(|classified| classified.record.asset == *asset).unwrap().state
+	}
+
+	fn export_status(&self, coin: &Asset) -> ExportStatus {
+		export_status(coin, &self.view())
 	}
 
 	fn due_coins(&self) -> Vec<Asset> {
@@ -177,11 +185,9 @@ fn a_coin_takes_the_first_class_line_that_applies() {
 	let exported = wallet.coin(3, 0);
 	wallet.disclose(exported);
 	let state = wallet.state(&exported);
-	assert_eq!(
-		(state.class, state.selectability),
-		(Class::Coin(CoinClass::Exported), Selectability::Never)
-	);
-	assert_eq!(state.export, Some(ExportStatus::AwaitingPayee));
+	assert_eq!(state.class, Class::Coin(CoinClass::Exported));
+	assert_eq!(state.selectability, Selectability::Never);
+	assert_eq!(wallet.export_status(&exported), ExportStatus::AwaitingPayee);
 }
 
 #[test]
@@ -363,20 +369,20 @@ fn an_exported_coin_reports_what_became_of_it() {
 	let minting = wallet.allocate(AssetKind::Coin, 2);
 	let record = wallet.register(mint(minting), "PENDING", None);
 	wallet.disclose(minting);
-	assert_eq!(wallet.state(&minting).export, Some(ExportStatus::NotYetMinted));
+	assert_eq!(wallet.export_status(&minting), ExportStatus::NotYetMinted);
 	set_status(&wallet.db, record, "FAILURE", Some("ABANDONED"));
-	assert_eq!(wallet.state(&minting).export, Some(ExportStatus::NeverMinted));
+	assert_eq!(wallet.export_status(&minting), ExportStatus::NeverMinted);
 
 	let claimed = wallet.coin(2, 0);
 	wallet.disclose(claimed);
 	wallet.observe_coin(claimed, CoinRead::Absent);
-	assert_eq!(wallet.state(&claimed).export, Some(ExportStatus::Claimed { stable: false }));
+	assert_eq!(wallet.export_status(&claimed), ExportStatus::Claimed { stable: false });
 	block_on(wallet.db.write(move |tx| {
 		commit_marks(tx, &[claimed])?;
 		record_final_claims(tx, &[claimed], NOW)
 	}))
 	.unwrap();
-	assert_eq!(wallet.state(&claimed).export, Some(ExportStatus::Claimed { stable: true }));
+	assert_eq!(wallet.export_status(&claimed), ExportStatus::Claimed { stable: true });
 }
 
 #[test]

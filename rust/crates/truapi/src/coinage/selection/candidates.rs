@@ -5,7 +5,7 @@ use core::cmp::{Ordering, Reverse};
 use super::{Forms, SelectRequest};
 use crate::coinage::{
 	Asset, ChainParams, Snapshot,
-	classification::{Arriving, Selectability, classify},
+	classification::{Arriving, ClassifiedAsset, Selectability, classify_purse},
 	ledger::{AssetRecord, total_value},
 	tokens::UnloadQuota,
 };
@@ -51,8 +51,9 @@ pub fn find_candidates(
 	params: &ChainParams,
 ) -> Candidates {
 	let (mut usable_now, mut usable_later) = (Vec::new(), Vec::new());
-	for record in view.assets(request.purse) {
-		let selectability = classify(&record.asset, view, quota, now, params).selectability;
+	let assets = classify_purse(view, request.purse, quota, now, params);
+	for ClassifiedAsset { record, state } in assets {
+		let selectability = state.selectability;
 		let candidate = build_candidate(record, selectability, view);
 		match spend_timing(&record.asset, selectability, request) {
 			Some(SpendTiming::Now) => usable_now.push(candidate),
@@ -66,13 +67,13 @@ pub fn find_candidates(
 }
 
 fn build_candidate(
-	record: &AssetRecord,
+	record: AssetRecord,
 	selectability: Selectability,
 	view: &Snapshot,
 ) -> Candidate {
 	let is_held_back = matches!(selectability, Selectability::HeldBack(_));
 	Candidate {
-		record: *record,
+		record,
 		age: view.coin_on_chain(&record.asset).map_or(0, |coin| coin.age),
 		gaining_privacy: record.asset.is_entry() && is_held_back,
 	}
