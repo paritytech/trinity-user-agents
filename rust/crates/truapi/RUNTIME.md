@@ -397,10 +397,15 @@ a chain still cannot be read, the import stores nothing and fails with:
 The descriptor is stored last, so an interrupted first import never leaves a
 stack without its facts.
 
-Importing a stack again reads its chains if the import fetched the descriptor,
-or if the database has no facts for one of these chains or for the payment
-asset. A descriptor refresh does not read them. If it brings another payment
-asset, the app has no facts for that asset until a running core has read them.
+Importing the same stack again normally uses the stored facts and does not
+contact the chains. The import reads the chains again only if:
+
+- it had to fetch the descriptor, for example because the stored copy expired
+- the facts of a chain or of the payment asset are missing, for example because
+  a refresh changed the payment asset
+
+A descriptor refresh does not read the chains. If it changes the payment asset,
+the app has no facts for the new asset until a running core has read them.
 
 A token or payment asset that a running core has read is used in place of the
 stored one. The address prefixes stay as the import read them.
