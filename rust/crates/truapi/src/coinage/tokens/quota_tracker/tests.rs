@@ -131,7 +131,8 @@ fn the_known_quota_is_answered_without_a_read_also_while_one_runs() {
 	assert_eq!(tracker.known_quota(4 * DAY, &params), None);
 }
 
-/// A build of unloads passes on what it read, and must not wait without end.
+/// Neither a start nor a build may wait without end. The builds of a whole batch wait for
+/// the read.
 #[test]
 fn a_read_without_an_answer_ends_at_the_time_limit() {
 	let tracker = UnloadQuotaTracker {
@@ -139,6 +140,7 @@ fn a_read_without_an_answer_ends_at_the_time_limit() {
 		..UnloadQuotaTracker::new(Arc::new(SilentChain))
 	};
 	assert_eq!(ask(&tracker, NOW), None);
+	assert_eq!(block_on(tracker.read_for_build(NOW, &chain_params())), Err(ReadFailed));
 }
 
 /// Someone who has used all tokens of a LitePerson becomes a member of People. The kept
