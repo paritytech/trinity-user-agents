@@ -417,20 +417,19 @@ The planner receives counts, never records: a split names the exponent of the co
 
 #### B1 · Asset classification
 
-**Owns** nothing; it classifies a single coin or entry. **Band:** pure + clock.
+**Owns** nothing; it classifies the coins and entries of a purse. **Band:** pure + clock.
 
 A **coin** is a chain account holding one denomination. A **recycler entry** is a key placed in a ring. An entry can later be unloaded back into coins or into an external asset.
 
 ```rust
 enum CoinClass  { Exported, Void, Spent, InUse(OpKey), Available, Gone, Minting }
-enum RingAxis   { Missing, Waiting, Ready, Degraded(u32), Expired }   // Degraded: the ring closed with this many members, and no rule holds yet
-enum EntryLocal { Minting, Available, InUse(OpKey), Consumed, Void, UnloadedElsewhere }
-enum Class { Coin(CoinClass), Entry { ring: RingAxis, local: EntryLocal } }
+enum EntryClass { Void, Consumed, InUse(OpKey), UnloadedElsewhere, Expired, Minting, Available }
+enum AssetClass { Coin(CoinClass), Entry(EntryClass) }
 
-enum Observed { UpToDate, Stale }        // the third axis, below; an asset that was never observed has none
+enum Observed { UpToDate, Stale }        // whether the chain has reported on the asset, below; an asset that was never observed has none
 
-enum HeldBack { Dwell, RingBelowThreshold, RecycleDue }      // unavailable by the policy's choice
-enum Arriving { NeverObserved, Minting, Locked, NotIncluded, RescueMargin, AgeCutoff }   // unavailable, by no one's choice
+enum HeldBack { Dwell, RingBelowThreshold, RecycleDue }      // the policy keeps it back, to gain privacy
+enum Arriving { NeverObserved, Minting, Locked, NotIncluded, RescueMargin, AgeCutoff }   // it cannot be spent yet, whatever the policy says
 enum Selectability {
     Now,                        // selectable at `now`
     HeldBack(HeldBack),
@@ -438,17 +437,22 @@ enum Selectability {
     Never,                      // in no bucket: in use, spent, void, exported, expired, consumed, gone, unloaded elsewhere
 }
 
-struct AssetState { class: Class, selectability: Selectability }
+struct AssetState { class: AssetClass, selectability: Selectability }
 struct ClassifiedAsset { record: AssetRecord, state: AssetState }
 
-// quota: the unload quota of the current period from D1's tracker; none while it is not known
-fn classify_purse(view: Snapshot, purse: PurseId, quota: Option<UnloadQuota>, now: Time, params: ChainParams) -> Vec<ClassifiedAsset>;
-fn coins_due_for_recycling(view: Snapshot, purse: PurseId, quota: Option<UnloadQuota>, now: Time, params: ChainParams) -> Vec<Asset>;
-fn export_status(coin: Asset, view: Snapshot) -> ExportStatus;   // G1's type; for an exported coin
+struct WalletFacts {              // what the state of a wallet's assets is computed from
+    view: Snapshot,
+    quota: Option<UnloadQuota>,   // the unload quota of the current period from D1's tracker; none while it is not known
+    now: Time,
+    params: ChainParams,
+}
+fn classify_purse(facts: WalletFacts, purse: PurseId) -> Vec<ClassifiedAsset>;
+fn coins_due_for_recycling(facts: WalletFacts, purse: PurseId) -> Vec<Asset>;
+fn export_status(coin: Asset, view: Snapshot) -> Option<ExportStatus>;   // G1's type; none for a coin without a disclosure mark
 ```
 
-- **`classify_purse`** computes the state of every asset of a purse from the facts in the table below, all read from the snapshot `view`, from `now`, from D1's `quota`, and from `params`, which give the age cutoff, the ring size and the rescue margin (A3). It reads the stored policy (A4) from the same snapshot, and it stores nothing. It works on a whole purse, because which coins are due for recycling depends on everything the purse holds. It calls `coins_due_for_recycling` once. Asking for one asset at a time would repeat that calculation for each coin. B2's `balance` puts an asset into a bucket by its `selectability`, and B3 selects by it. C2's `prepare` judges an input by a rule of its own (C2 invariant 5). A coin a peer sent is not one of this layer's assets, so no purse contains it.
-- **`export_status`** computes what became of a coin that was handed out, by the table of export statuses below. G2 reports it.
+- **`classify_purse`** computes the state of every asset of a purse from its `WalletFacts`: the facts in the table below, all read from the snapshot `view`, the time `now`, D1's `quota`, and `params`, which give the age cutoff, the ring size and the rescue margin (A3). It reads the stored policy (A4) from the same snapshot, and it stores nothing. It works on a whole purse, because which coins are due for recycling depends on everything the purse holds. It first computes each state as if no coin were due, takes the due coins from these states, and then marks them. Asking for one asset at a time would repeat that calculation for each coin. B2's `balance` puts an asset into a bucket by its `selectability`, and B3 selects by it. C2's `prepare` judges an input by a rule of its own (C2 invariant 5). A coin a peer sent is not one of this layer's assets, so no purse contains it.
+- **`export_status`** computes what became of a coin that was handed out, by the table of export statuses below. G2 reports it. A coin of an export that was given up has lost its mark, so it has no status.
 - **`coins_due_for_recycling`** returns the coins of `purse` that the recycling sweep takes now (F2), and in that order. It returns none while D1's `is_running_low` holds for `quota` (D1 invariant 2). Otherwise it walks the purse's coins of class `Available` whose observed age is at least A4's `recycle_age`, oldest first, ties broken by installation and index. It admits a coin while the *unavailable value* is below `max_unavailable_share` percent of the *purse total*, and each admitted coin adds its value to the unavailable value, so the last coin admitted may take the unavailable value past the cap. The purse total is the value of every coin and entry of the purse that the `Never` row of the table below does not cover. The unavailable value starts as the value of the purse's coins of class `Minting`, plus its entries that are neither selectable now nor covered by the `Never` row. None of these values depends on a coin's selectability, so `coins_due_for_recycling` does not depend on itself. A coin at the age cutoff is walked like any other; F2 recycles it whether or not it is admitted.
 
 **No asset has a stored status.** An asset's state is computed from facts that each have one owner, all read from one snapshot:
@@ -492,41 +496,41 @@ A coin is selectable (`Now`) when it is `Available`, any chain lock on it has el
 
 | Status | Meaning |
 |---|---|
-| Not yet minted | The transaction creating it has neither succeeded nor failed, and no best block has shown the coin |
-| Awaiting the payee | The best block shows it. Also when its minting succeeded and no best block has shown it yet |
-| Claimed | A best block has shown it, and the best block does not show it any more, or this layer's own import moved it. Final under the rule below |
-| Reclaiming | This layer's reclaim of it has not ended |
+| Not yet minted | The transaction creating it is not final and has not failed. A best block may already show the coin |
+| Awaiting the payee | Its minting is final, and nobody has moved it. Also while no best block has shown it yet, and while a reclaim of it is under way or has failed |
+| Claimed | A best block has shown it, and the best block does not show it any more. Final under the rule below |
 | Reclaimed | Moved back by this layer's reclaim. Final once the reclaim is stable |
-| Reclaim failed | This layer's reclaim of it ended without moving it, and the coin is still there |
 | Never minted | The transaction creating it failed. The secret controls nothing |
 
 **A claim is final** when the coin's minting is final and a finalized block at or above the minting's block shows the coin absent. When the minting's block is not known, the best block that first showed the coin takes its place. A coin that no block has shown is never called claimed. Until the claim is final, a reorganisation can bring the coin back, and its status is then *awaiting the payee* again. The layer does not look for the transaction that took the coin, because that would need a search through old blocks and nothing depends on the answer.
 
-An entry has **two independent axes**. Reading one axis as the other loses information that an operation needs. The ring axis is observed. The local axis is computed in the same way as a coin's class:
+An entry's class is the first line that applies:
 
 ```
-in the ring:   Missing ──▶ Waiting ──▶ Ready
-                               └─────▶ Degraded(n)   ring closed to new members with n, and no rule holds yet
-               any ──▶ Expired                       ring cleaned up while the entry was unconsumed; also an entry
-                                                     that no transaction of this layer creates and that is not on chain
-
-locally:       Minting │ Available │ InUse(op) │ Consumed │ Void │ UnloadedElsewhere
+Void                its creating transaction failed
+Consumed            its consumer succeeded finally
+InUse(op)           an input of a transaction that has not failed
+UnloadedElsewhere   the chain marks its alias as unloaded
+Expired             its ring reached its end; or no transaction of this layer creates it, or its creating
+                    transaction succeeded finally after a best block had shown it, and it is not on chain
+Minting             created by a transaction that has not failed; the best block does not show it
+Available           the best block shows it; nothing consumes it
 ```
 
 `UnloadedElsewhere` means that the chain marks the entry's alias as unloaded although no transaction of this layer unloaded it. Another device on the same seed did. Such an entry counts nowhere, as in both shipped wallets.
 
-`Ready` needs one of the policy's readiness rules to hold (A4 `ready_when`): the ring's root includes enough members, **or** enough time has passed since this entry's key was first observed included in that root. So that instant is stored per entry (B2), and it starts again when the entry's ring index changes. The time an entry still has to wait by such a rule is its **dwell**. The time rule makes an entry in a small ring wait longer, because fewer members hide it. It does not make such an entry safe: in a ring with one unclaimed member left, *Balanced* makes the entry ready after 80 minutes by time alone, although nobody else hides it. Both shipped wallets accept this, so that value in a ring that never fills does not stay unavailable. The layer adds no random delay of its own: the shipped wallet has none, and the time rule is the one timing protection the policy sets.
+An entry is **ready** when one of the policy's readiness rules holds (A4 `ready_when`): the ring's root includes enough members, **or** enough time has passed since this entry's key was first observed included in that root. So that instant is stored per entry (B2), and it starts again when the entry's ring index changes. The time an entry still has to wait by such a rule is its **dwell**. The time rule makes an entry in a small ring wait longer, because fewer members hide it. It does not make such an entry safe: in a ring with one unclaimed member left, *Balanced* makes the entry ready after 80 minutes by time alone, although nobody else hides it. Both shipped wallets accept this, so that value in a ring that never fills does not stay unavailable. The layer adds no random delay of its own: the shipped wallet has none, and the time rule is the one timing protection the policy sets.
 
 An `Expired` entry counts in no bucket, and nothing selects it. The chain archives the entries of a ring that has reached the end of its life. Its value still exists there, but an unload with a free token no longer reaches it. Only a separate call can recover it, which a signed account has to pay for, and this layer does not make that call (§6). So for the user the value is out of reach.
 
-An entry is selectable (`Now`) when all of these hold: it is locally `Available`, it is `Ready` in the ring, its key is included in the ring root (invariant 4), any chain lock on it has elapsed, and its ring is not within the rescue margin of expiry (F2 invariant 1). An entry whose ring is within the rescue margin is left to the rescue sweep. A `Degraded` entry can no longer become `Ready` by its ring filling, only by time. Until then it is held back, so only a spend that may take held-back value takes it (A4).
+An entry is selectable (`Now`) when all of these hold: it is `Available`, it is ready, its key is included in the ring root (invariant 4), any chain lock on it has elapsed, and its ring is not within the rescue margin of expiry (F2 invariant 1). An entry whose ring is within the rescue margin is left to the rescue sweep. In a ring that is closed to new members, an entry can no longer become ready by its ring filling, only by time. Until then it is held back, so only a spend that may take held-back value takes it (A4).
 
 When an asset is not selectable now, `classify_purse` names the first condition that fails, and that condition decides between *held back* and *arriving*:
 
 | Condition that fails | Selectability |
 |---|---|
 | Never observed | `Arriving(NeverObserved)` |
-| Coin `Minting`, entry locally `Minting`, or ring axis `Missing` | `Arriving(Minting)` |
+| Class `Minting`, or an entry whose key is in no ring yet | `Arriving(Minting)` |
 | A chain lock has not elapsed | `Arriving(Locked)` |
 | Entry in a ring, its key not yet included in the ring root | `Arriving(NotIncluded)` |
 | Ring within the rescue margin | `Arriving(RescueMargin)` |
@@ -534,13 +538,13 @@ When an asset is not selectable now, `classify_purse` names the first condition 
 | Coin returned by `coins_due_for_recycling` | `HeldBack(RecycleDue)` |
 | No rule holds, and a time rule will hold at a known time | `HeldBack(Dwell)` |
 | No rule holds, and none will by time alone: the ring is not full enough, and the number of its unclaimed members is zero or unknown | `HeldBack(RingBelowThreshold)` |
-| Class `InUse`, `Spent`, `Void`, `Exported`, `Gone`, `Consumed`, `UnloadedElsewhere`, or ring `Expired` | `Never` |
+| Class `InUse`, `Spent`, `Void`, `Exported`, `Gone`, `Consumed`, `UnloadedElsewhere` or `Expired` | `Never` |
 
 The `Arriving` rows are checked before the `HeldBack` rows, so a holding that fits both is *arriving* (B2). The free unload tokens play no part here: a ready entry is `Now` also when no token is left, and D1 refuses the operation that would need one.
 
 A product cannot make a held-back entry spendable, and neither can the ring it is in. Besides time, only two parties can. The **rescue sweep** (F2) may unload any entry whose ring is about to expire, because otherwise only a paid call could recover its value. And the **user** may let a spend take held-back value, which trades anonymity for availability. That choice is a privacy preference like the others, so it arrives with the policy (A4 `held_back_for_user` and `held_back_for_products`), and `AfterConfirmation` asks the user each time. No primitive accepts a product's decision on it.
 
-**A third axis applies to coins and entries alike: has the chain reported on the asset at all?**
+**Whether the chain has reported on an asset at all** is a fact of its own, for coins and entries alike:
 
 ```
 Never observed ──▶ Up to date ⇄ Stale (reads have failed since the last value)
@@ -606,7 +610,7 @@ enum EntryRead { Absent, Onboarding, Suspended, Unloaded(EntryOnChain), Included
 struct FirstSeen { block: u64, at: Time }        // the best block that first showed the asset
 struct Observation<Read> {                       // what is stored about an asset once a read of it has returned
     value: Read,                                 // the last value read
-    observed: Observed,                          // B1's third axis
+    observed: Observed,                          // B1: whether reads have failed since
     first_seen: Option<FirstSeen>,
 }
 struct EntryObservation {
@@ -668,8 +672,8 @@ fn policy() -> PrivacyPolicy;
 fn next_operation_id(txn: StoreTxn) -> [u8; 32];
 
 // reads for others
-fn balance(view: Snapshot, purse: PurseId, quota: Option<UnloadQuota>, now: Time, params: ChainParams) -> Balance;     // G1's type
-fn holdings(view: Snapshot, purse: PurseId, quota: Option<UnloadQuota>, now: Time, params: ChainParams) -> Holdings;   // G1's type
+fn balance(facts: WalletFacts, purse: PurseId) -> Balance;     // B1's WalletFacts, G1's type
+fn holdings(facts: WalletFacts, purse: PurseId) -> Holdings;   // G1's type
 fn snapshot() -> Snapshot;
 ```
 
@@ -686,8 +690,8 @@ An operation that takes neither a `Snapshot` nor a `StoreTxn`, here and in B4 an
 - **`mark_disclosed`** writes uncommitted marks. For a coin an export hands out as it is, which no registration holds, it refuses a coin that is already marked or held, in the same store transaction (invariant 2). **`commit_marks`** makes marks committed. **`delete_uncommitted_marks`** deletes uncommitted marks and leaves committed ones; G1's `release_export` and G3's start sequence (G3 invariant 5, using `uncommitted_assets`) call it.
 - **`add_installations`** records installations that the registry lists (F4), and a known one keeps its scan progress. They are the *other installations* of the seed: those of other phones, and those of this phone before a reinstall. **`mark_first_scan_done`** and **`save_scan_position`** store how far F4 has scanned one.
 - **`set_policy`** replaces the stored policy; nothing stored changes with it (invariant 1). **`policy`** returns *Fastest* until one was stored. **`next_operation_id`** returns the next id from the counter for the layer's own operations.
-- **`balance`** computes the three-way partition below from `view` at `now` with `params`. It takes each asset's bucket from B1's `selectability` and from nothing else. `quota` is the last answer of D1's tracker. It only decides whether the recycling sweep takes coins, which are then held back.
-- **`holdings`** returns `balance` together with one row per coin or entry of the purse that B1 does not classify `Never`, all from `view`, so a screen that shows the balance and the rows never shows them disagreeing. A row's `ready` is B1's `Now`. A coin's `age` is the age the chain last showed. A coin is `batch_unloaded` when an unload of this layer created it (C1 `creator`) and its age is 1. `fungibility` is how much of a ring's anonymity the row hides in, as both shipped wallets compute it: `round(100 · (I² − U²) / (I · L))`, where `L` is the recycler ring size (A3), `I` the members the ring's root includes, and `U` the ring's unloaded count, clamped to `I`, and zero when `I` or `L` is zero. For an entry it is the ring the entry was last observed in. For a coin, it is the ring of the unload the coin comes from, read from that unload's first input entry. The unload is found by following C1's `creator` back through splits, transfers and reclaims, so the change of a payment keeps the quality of its source coin. It is none for a coin that comes from no unload of this layer, and when the ring or its unloaded count is unknown.
+- **`balance`** computes the three-way partition below from B1's `WalletFacts`. It takes each asset's bucket from B1's `selectability` and from nothing else. The quota among the facts is the last answer of D1's tracker. It only decides whether the recycling sweep takes coins, which are then held back.
+- **`holdings`** returns `balance` together with one row per coin or entry of the purse that B1 does not classify `Never`, all from the same facts, so a screen that shows the balance and the rows never shows them disagreeing. A row's `ready` is B1's `Now`. A coin's `age` is the age the chain last showed. A coin is `batch_unloaded` when an unload of this layer created it (C1 `creator`) and its age is 1. `fungibility` is how much of a ring's anonymity the row hides in, as both shipped wallets compute it: `round(100 · (I² − U²) / (I · L))`, where `L` is the recycler ring size (A3), `I` the members the ring's root includes, and `U` the ring's unloaded count, clamped to `I`. It is zero when `I` is zero. For an entry it is the ring the entry was last observed in. For a coin, it is the ring of the unload the coin comes from, read from that unload's first input entry. The unload is found by following C1's `creator` back through splits, transfers and reclaims, so the change of a payment keeps the quality of its source coin. It is none for a coin that comes from no unload of this layer, and when the ring or its unloaded count is unknown.
 - **`snapshot`** returns a consistent read-only view (invariant 3).
 
 **Invariants**
@@ -728,10 +732,11 @@ B3 decides which assets an operation should consume to produce a requested amoun
 ```rust
 enum Want { Amount(Amount), Everything }        // Everything: a drain (G1 invariant 4)
 enum Forms { Any, EntriesOnly }                  // EntriesOnly: an offload phase (F3)
+enum SpendKind { User, Product, PurseMove }      // who asked for the spend, or that it moves value between two purses
 struct SelectRequest {
     purse: PurseId, want: Want, forms: Forms,
-    initiator: Option<Initiator>,                // who asked, which fixes the order (invariant 2); none for a move between purses
-    held_back: bool,                             // held-back inputs count as usable now (A4)
+    kind: SpendKind,                             // fixes the order of the strategies (invariant 2)
+    may_take_held_back: bool,                    // held-back inputs count as usable now (A4)
 }
 
 struct Selection {
@@ -741,18 +746,18 @@ struct Selection {
     outputs: Vec<Exponent>,                      // the denominations delivered to the destination
 }
 struct CoinSplit { coin: Asset, produce: Vec<Exponent> }   // the exponents of the coins it becomes
-enum SelectError { InsufficientFunds { available: Amount }, NoUnloadToken }
+enum SelectError { ZeroAmount, InsufficientFunds { available: Amount }, NoUnloadToken }
 
-fn select(view: Snapshot, request: SelectRequest, quota: Option<UnloadQuota>, now: Time, params: ChainParams) -> Result<Selection, SelectError>;
+fn select(facts: WalletFacts, request: SelectRequest) -> Result<Selection, SelectError>;
 ```
 
-- **`select`** chooses inputs from `request.purse` (resolved by the caller with B2's `resolve_purse`), using each asset's classification (B1), the tokens that D1 counts from `quota` and `view`, and A5's split plan. It returns the inputs, the splits to perform, and the denominations of the value delivered. The value of `inputs` covers `outputs` plus whatever the splits and unload groups keep as change, which E1 places back in the purse. It fails with `InsufficientFunds` or `NoUnloadToken` only as invariant 4 says. `Everything` takes every asset of the purse that selection may take, and does not fail for lack of value. What it may not take yet is drained later, such as an asset still being minted or a coin at the age cutoff (G1 invariant 4). Export, rebalance and payments pass `Amount` and `Any`; a drain passes `Everything` and `Any`; an offload's offboarding phase passes `EntriesOnly`. The sweeps (F2) and an offload's recycle phase choose their inputs themselves and do not call `select`. `initiator` is none and `held_back` is off except where E3 and F3 set them.
+- **`select`** chooses inputs from `request.purse` (resolved by the caller with B2's `resolve_purse`), using each asset's classification (B1), the tokens that D1 counts, and A5's split plan. It returns the inputs, the splits to perform, and the denominations of the value delivered. The value of `inputs` covers `outputs` plus whatever the splits and unload groups keep as change, which E1 places back in the purse. It refuses an amount of zero with `ZeroAmount`, and fails with `InsufficientFunds` or `NoUnloadToken` only as invariant 4 says. `Everything` takes every asset of the purse that selection may take, and does not fail for lack of value. What it may not take yet is drained later, such as an asset still being minted or a coin at the age cutoff (G1 invariant 4). Export, rebalance and payments pass `Amount` and `Any`; a drain passes `Everything` and `Any`; an offload's offboarding phase passes `EntriesOnly`. The sweeps (F2) and an offload's recycle phase choose their inputs themselves and do not call `select`. `kind` is `PurseMove` and `may_take_held_back` is off except where E3 and F3 set them.
 
-Selection takes only assets that the best block shows. A coin or an entry that is still being minted is never taken, so no transaction is built on an output that may never exist. An entry no readiness rule holds for yet is taken only with `held_back`.
+Selection takes only assets that the best block shows. A coin or an entry that is still being minted is never taken, so no transaction is built on an output that may never exist. An entry no readiness rule holds for yet is taken only with `may_take_held_back`.
 
 One kind of input is not usable yet and is still taken: a coin inside a chain lock, because the lock ends at a known time. The operation registers it at once, which holds it (B1 invariant 2), and its transaction waits to be built until the lock has elapsed (B4 `Waiting`).
 
-With `held_back`, every held-back input (B1 `HeldBack`) counts as usable now: an entry no readiness rule holds for yet, and a coin the recycling sweep would take. E3 and F3 set it only as the policy allows (A4). Entries that are usable without `held_back` are still taken before held-back entries, as the shipped wallet spends entries that are already private before those still gaining privacy. The strategies' own order applies within each of the two groups.
+With `may_take_held_back`, every held-back input (B1 `HeldBack`) counts as usable now: an entry no readiness rule holds for yet, and a coin the recycling sweep would take. E3 and F3 set it only as the policy allows (A4). Entries that are usable without `may_take_held_back` are still taken before held-back entries, as the shipped wallet spends entries that are already private before those still gaining privacy. The strategies' own order applies within each of the two groups.
 
 Selection has four strategies:
 - **exact coins**: spend coins that already sum to the amount;
@@ -760,22 +765,22 @@ Selection has four strategies:
 - **entries**: unload recycler entries, the largest first until they cover the amount, which costs one unload token per unload transaction (E1 invariant 4);
 - **coins and entries**: spend every coin whole, since together they fall short of the amount, and unload entries for the rest as the entry strategy chooses them. The unload's surplus returns to the purse as change, so no more entries are unloaded, and no more tokens used, than the rest needs.
 
-The order depends on who asked for the spend:
+The order depends on the kind of the spend:
 
-| Initiator | Order |
+| Kind | Order |
 |---|---|
 | `User` | exact coins, split, coins and entries |
 | `Product` | entries, exact coins, split, coins and entries |
-| none: a move between two purses | exact coins, split, entries, coins and entries |
+| `PurseMove` | exact coins, split, entries, coins and entries |
 
-So in a spend of the user, entries only ever cover what the coins do not, as in both shipped wallets, and a purse without coins pays from entries alone. Selection tries the strategies in this order, first over the inputs usable now and then over all inputs (invariant 5), and the first that succeeds is used. A strategy that needs entries succeeds only when the free tokens (D1 `count_tokens_for_new_operation`) reach the unload transactions that E1 would plan for them. So a product's payment whose entries need too many tokens is paid with coins when they cover it. When no strategy succeeds and one of them was short of tokens, selection fails with `NoUnloadToken`.
+So in a spend of the user, entries only ever cover what the coins do not, as in both shipped wallets, and a purse without coins pays from entries alone. Selection tries the strategies in this order, first over the inputs usable now and then over all inputs (invariant 5), and the first that succeeds is used. A strategy that needs entries succeeds only when the free tokens (D1 `count_tokens_for_new_operation`) reach the unload transactions that E1 would plan for them, or when nobody knows how many tokens are free (D1 invariant 1). So a product's payment whose entries need too many tokens is paid with coins when they cover it. When no strategy succeeds and one of them was short of tokens, selection fails with `NoUnloadToken`.
 
 **Invariants**
 1. **Selection reads a classification, never a policy.** Readiness is defined by B1 and computed at the time given to selection, so an entry's state already includes A4's thresholds. A chain lock is likewise already part of selectability. Selection applies no threshold of its own.
 2. **The order of the strategies is fixed by who asked for the spend**, as in the shipped wallet (§5), and the policy does not set it (A4 invariant 2). A spend layer 2 makes for a product takes entries first, because spending an entry that is already private is better than creating one; every other spend takes coins first. A move between two purses has no counterpart in the shipped wallet. It mixes coins and entries only when neither covers the amount alone. After invariant 5's preference, this order is the sort key. Selection's own tie-breaks come after it and decide every remaining tie. Between two coins of one denomination it takes the older one, as both shipped wallets do, so that fewer coins reach the age cutoff. So two implementations with the same records and the same request choose the same records. This is required for conformance, not for performance.
 3. Selection does **not** decide how to reshape coins. It establishes that the coins cover the amount, hands the per-exponent counts to A5, and applies A5's plan exactly as returned (A5, What it relies on). It chooses which individual coin of each exponent is consumed, using its own ordering.
-4. **Selection fails only for lack of value or of unload tokens.** It fails when the value it may take does not cover the request. Value that is still being minted does not count, so a payment can fail while the purse's own value is still settling, for example the change of a payment made a second before. Both shipped wallets do the same. It also fails when the request needs entries, alone or with every coin, and D1 cannot promise their tokens (D1 invariant 1). No request fails because of the denominations of its coins. Every operation accepts any coins that sum to its amount, and a split can always produce such coins from larger ones (A5's precondition).
-5. **Usable now comes before usable later.** Among inputs that would cover the request, selection prefers those usable at once. This preference applies before the policy's spend order and before the tie-breaks of invariant 2. A payment waits only when nothing usable now covers it. With `held_back`, held-back inputs are usable now.
+4. **An amount above zero fails only for lack of value or of unload tokens.** It fails when the value it may take does not cover the request. Value that is still being minted does not count, so a payment can fail while the purse's own value is still settling, for example the change of a payment made a second before. Both shipped wallets do the same. It also fails when the request needs entries, alone or with every coin, and D1 counts too few tokens (D1 invariant 1). No request fails because of the denominations of its coins. Every operation accepts any coins that sum to its amount, and a split can always produce such coins from larger ones (A5's precondition).
+5. **Usable now comes before usable later.** Among inputs that would cover the request, selection prefers those usable at once. This preference applies before the policy's spend order and before the tie-breaks of invariant 2. A payment waits only when nothing usable now covers it. With `may_take_held_back`, held-back inputs are usable now.
 
 **Verified by** the determinism property, by exhaustively checking which purses fail over generated purses, and by checking a returned plan's outputs sum to the request.
 
@@ -1054,7 +1059,11 @@ waiting to be built ──prepare: bytes──▶ submitted ──▶ succeeded 
 
 Unloading a recycler entry costs one **unload token**. The layer uses only the free tokens of the user's personhood credential (§6). One key produces a fresh token identity per counter value, so a single key covers a whole period's allowance. Every wallet holds such a credential. A **period** is the chain's accounting window for the allowance, and a **slot** is one counter value within a period, that is, one token identity. The **allowance**, the free tokens of one period, is the chain's: its `get_free_unload_token_info` view function gives one for members of People and one for members of LitePeople, each the allowance at the current unload fee capped by the pallet, so it can change at any block.
 
-**The tracker.** Neither the allowance nor the used tokens are observed at each block, and B2 stores neither. As in both shipped wallets, a tracker keeps the last answer of the chain for the user's collection in memory, the **quota**. It reads the chain when somebody asks and it has no quota of the current period. When that read fails, there is no answer, and the next question reads again. Each build of an unload reads the tokens at the best block anyway and passes the result on, so no other refresh is needed. A token that another phone with the same seed used therefore counts as free until the next build or the next period. This can let an operation start that then waits for a token.
+**The tracker.** Neither the allowance nor the used tokens are observed at each block, and B2 stores neither. As in both shipped wallets, a tracker keeps the last answer of the chain for the user's collection in memory, the **quota**. It reads the chain when somebody asks and it has no quota of the current period. When that read fails, there is no answer, and the next question reads again. Each build of an unload reads the tokens at the best block anyway and passes the result on. A token that another phone with the same seed used therefore counts as free until the next build or the next period, and an operation can start that then waits for a token.
+
+The kept quota can also show too few tokens: after the user became a member of People, after the allowance rose, or when picked tokens expired unused. So before an operation is refused, or waits for the next period, because of too few tokens, the caller asks the tracker to read again and counts once more.
+
+A read ends after ten seconds at the latest, because everybody who asks waits for it. Questions that wait for a read share its answer, also when it failed.
 
 What this layer used since the last answer is known from its own records. The exception is an attempt that has ended: its record waits to be built again and no longer blocks the token, although the chain may have used it. So a build also passes on the tokens it picked, and the tracker counts them as used until the next read.
 
@@ -1065,32 +1074,35 @@ struct TokenId { collection: PersonhoodCollection, period: u32, slot: u32 }   //
 struct UnloadQuota {                 // the tokens of one period, as the chain last showed them
     collection: PersonhoodCollection,
     period: u32,
-    tokens: u32,                     // the allowance
-    used: Set<u32>,                  // the slots of the used tokens
+    allowance: u32,
+    used_slots: Set<u32>,
 }
 
 trait UnloadQuotaSource {
-    async fn read_quota(period: u32) -> Option<UnloadQuota>;   // none: a read failed, or no personhood ring holds the user
+    async fn read_quota(period: u32) -> Result<Option<UnloadQuota>, ReadFailed>;   // none: no personhood ring holds the user
 }
 impl UnloadQuotaTracker {
-    async fn current_quota(now: Time, params: ChainParams) -> Option<UnloadQuota>;
+    async fn current_quota(now: Time, params: ChainParams) -> Option<UnloadQuota>;   // none: not known
+    async fn read_again(now: Time, params: ChainParams) -> Option<UnloadQuota>;
     async fn record_build(quota: UnloadQuota, picked: Vec<TokenId>);   // what a build of unloads read and picked
 }
 
-impl UnloadQuota { fn free_tokens(view: Snapshot) -> Iterator<TokenId>; }   // the lowest slot first
-fn count_tokens_for_new_operation(quota: Option<UnloadQuota>, view: Snapshot) -> u32;   // how many tokens a new operation can count on
-fn is_running_low(quota: Option<UnloadQuota>, view: Snapshot, params: ChainParams) -> bool;
+impl UnloadQuota {
+    fn free_tokens(view: Snapshot) -> Iterator<TokenId>;          // the lowest slot first
+    fn count_tokens_for_new_operation(view: Snapshot) -> usize;   // how many tokens a new operation can count on
+    fn is_running_low(view: Snapshot, params: ChainParams) -> bool;
+}
 ```
 
-- **`current_quota`** returns the quota of the period that contains `now`. Questions that arrive during a read share its answer. Everything that depends on the quota is a pure function that takes it as a parameter, so an operation asks before its store transaction begins.
+- **`current_quota`** returns the quota of the period that contains `now`. **`read_again`** reads the chain also when a quota of that period is kept. **`record_build`** ignores a quota of an earlier period than the kept one. Everything that depends on the quota is a pure function that takes it as a parameter, so an operation asks before its store transaction begins.
 - **`free_tokens`** returns the tokens of the quota that can still be spent, as defined below. The identity of a token names the collection too, so a token used as a member of LitePeople does not look free after the user becomes a member of People.
-- **`count_tokens_for_new_operation`** is the number of free slots of the current period minus the number of unloads that are registered and not submitted, whatever period they were registered in. Each of those needs a token when it is built. It is what an operation is checked against before it starts (invariant 1). Without a quota it is zero.
-- **`is_running_low`** holds when the number of free slots is at most the reserve (invariant 2). Without a quota it does not hold: a quota not read is no evidence of an exhausted one.
+- **`count_tokens_for_new_operation`** is the number of free slots of the current period minus the number of unloads that are registered and not submitted, whatever period they were registered in. Each of those needs a token when it is built. It is what an operation is checked against before it starts (invariant 1).
+- **`is_running_low`** holds when the number of free slots is at most the reserve (invariant 2). While the quota is not known, recycling goes on: a quota not read is no evidence of an exhausted one.
 
-**The start counts tokens, and the build picks them.** E3 compares the tokens an operation needs with `count_tokens_for_new_operation` and refuses the operation when they are too few. It reserves no particular token. C2's `prepare` picks one of `free_tokens` each time it builds an unload, and the durability layer stores it with the attempt, so an attempt built again in a later period never presents a token of a period that has ended. B1's `coins_due_for_recycling` calls `is_running_low`. The balance does not depend on tokens: an entry that is ready counts as ready also when no token is left, as in both shipped wallets. G1 reports a short supply as `NoUnloadToken`.
+**The start counts tokens, and the build picks them.** E3 compares the tokens an operation needs with `count_tokens_for_new_operation` and refuses the operation when they are too few. When the quota is not known, for example after a restart without a connection, E3 starts the operation, because a thousand tokens may be free. Its build reads the tokens itself. It reserves no particular token. C2's `prepare` picks one of `free_tokens` each time it builds an unload, and the durability layer stores it with the attempt, so an attempt built again in a later period never presents a token of a period that has ended. B1's `coins_due_for_recycling` calls `is_running_low`. The balance does not depend on tokens: an entry that is ready counts as ready also when no token is left, as in both shipped wallets. G1 reports a short supply as `NoUnloadToken`.
 
 **Invariants**
-1. **An operation that is short of even one token is refused whole**, before anything is written. A partial start would spend its tokens and then fail anyway. This holds for every operation that unloads for a caller: a payment, an export to a merchant, an offload, and a payment a product asked for. A purse deletion that finds too few tokens registers nothing and stays open until a later `run_due` finds enough (G1 invariant 4). The tokens that waiting unloads need count as used, so an accepted operation has its tokens. Only an unload that failed on chain and is built again can find none. It then waits for the next period, or ends at its deadline.
+1. **An operation that is short of even one token is refused whole**, before anything is written. A partial start would spend its tokens and then fail anyway. This holds for every operation that unloads for a caller: a payment, an export to a merchant, an offload, and a payment a product asked for. A purse deletion that finds too few tokens registers nothing and stays open until a later `run_due` finds enough (G1 invariant 4). The tokens that waiting unloads need count as used. A build can still find no free token: another phone used them, the allowance fell, the quota was not known at the start, or the unload failed on chain and is built again. It then waits for the next period, or ends at its deadline.
 2. **The reserve only stops the recycling the policy asks for.** Every operation may take any free slot. While `is_running_low` holds, B1's `coins_due_for_recycling` admits no coin, so the layer does not turn coins into entries that the remaining tokens may not be able to unload. Recycling a coin at the age cutoff is not stopped (F2 invariant 6). The reserve is the allowance times a per-network share (A3), rounded down: the shipped wallet's share is 20 percent, so an allowance below five has a reserve of zero. The reserve is outside the policy, so no setting changes it. No token is kept for the rescue sweep: it takes free slots like every other operation, and a rescue that finds none waits for the next period (P10).
 3. **The pick is deterministic**: lowest free slot first, one record of the batch after the other, and no token twice. This is needed for conformance, because which token a payment spends is visible on chain. Without it, two implementations could satisfy every other invariant and still spend different tokens.
 
@@ -1220,7 +1232,7 @@ fn needs_confirmation(view: Snapshot, request: Request, now: Time, params: Chain
 
 The registration is made in the domain `coinage` (§1). Step 1 refuses a plan with no transactions, because the durability layer would otherwise register an operation with no records. C1 `register` is called with `Admission::Reclaim` for `PlanInput::Reclaim`, and with `Admission::Ordinary` for everything else. For `Select`, C1 never refuses an input B3 chose, because selection reads the state the registration commits against (invariant 1). For `Given`, the caller chose the inputs from its own snapshot; if C1 refuses one because another registration took it first, the registration rolls back and `start` fails with `InputTaken`, and the caller decides again from a fresh snapshot. Otherwise `start` fails, with nothing written, only when selection fails (`InsufficientFunds`, B3 invariant 4) or the tokens are short (`NoUnloadToken`, D1 invariant 1). On success it returns the records, and for an export the coins and their secrets (invariant 4). Nothing is built at registration. The bytes are built later, when the inputs are usable and, for an export, once the handoff is committed.
 
-**Held-back value (A4).** For `Select`, B3 selects with the request's `initiator`, and first with `held_back` off. If that fails with `InsufficientFunds` and the request has an initiator, E3 reads the stored policy's setting for it, `held_back_for_user` or `held_back_for_products`. It selects again with `held_back` on when the setting is `Always`, or `AfterConfirmation` and `confirmed` is set; otherwise `start` fails with `InsufficientFunds`. **`needs_confirmation`** is the check G1's `export` makes before B4 `begin` (G1): it holds when the setting is `AfterConfirmation`, `confirmed` is not set, selection with `held_back` off fails with `InsufficientFunds`, and selection with `held_back` on succeeds.
+**Held-back value (A4).** For `Select`, B3 selects with the `SpendKind` of the request's `initiator`, or `PurseMove` when it has none, and first with `may_take_held_back` off. If that fails with `InsufficientFunds` and the request has an initiator, E3 reads the stored policy's setting for it, `held_back_for_user` or `held_back_for_products`. It selects again with `may_take_held_back` on when the setting is `Always`, or `AfterConfirmation` and `confirmed` is set; otherwise `start` fails with `InsufficientFunds`. **`needs_confirmation`** is the check G1's `export` makes before B4 `begin` (G1): it holds when the setting is `AfterConfirmation`, `confirmed` is not set, selection with `may_take_held_back` off fails with `InsufficientFunds`, and selection with `may_take_held_back` on succeeds.
 
 **The retry policy is an argument, not a global setting**, because the right policy depends on what the caller is doing, not on the user's privacy preference. It is G1's `Retry`, given in each operation's `Op`, and stored in each record's policy parameters, where C2's `can_retry` reads it:
 
@@ -1347,14 +1359,14 @@ F3 is the behaviour of G1's `offload(op, from, amount, to, initiator, confirmed)
 ```
 
 **Plan** runs at the offload's start and then from the entry point (F2), and decides the next phase from a fresh snapshot of `from` and the remaining amount (the requested amount less the value already offboarded, B4 invariant 6). The order is that of both shipped wallets: entries that are ready, then all entries, then coins. Each transaction of a phase has a deadline of one token period, counted from the start of its phase:
-- **Offboard** when usable entries cover the remaining amount: it selects them with B3 `select` (`Forms::EntriesOnly`, the remaining amount, `held_back` as below), and starts their unload into `to` (`PlanInput::Spend` with `Destination::External(to)`).
+- **Offboard** when usable entries cover the remaining amount: it selects them with B3 `select` (`Forms::EntriesOnly`, the remaining amount, `may_take_held_back` as below), and starts their unload into `to` (`PlanInput::Spend` with `Destination::External(to)`).
 - **Recycle** when they do not, and the coins of `from` cover the deficit, which is above zero: it takes coins, the largest first, up to the deficit, and starts their recycling into fresh entries of `from` (`PlanInput::Recycle`). It also takes coins that are due for recycling or at the age cutoff, because recycling accepts a coin of any age. A chat payment, a merchant payment and a cheque cannot use those coins. When the recycling sweep has already taken such a coin, C1 refuses it here, and the offload waits for the entry the sweep creates. This recycling is the caller's request, so A4's `max_unavailable_share` does not apply to it (F2 invariant 6).
 - **Wait(ready_at)** when what is missing is in entries still **ripening**: entries counted as *held back* whose wait ends at a known time (their dwell), with `ready_at` the earliest such time. B4 stores `ready_at` (B4 `record_offload_wait`), the offload's status is `Waiting`, and the next Plan runs at the first `run_due` at or after `ready_at`.
 - **Wait(next period)** when only a free unload token is missing. A recycle phase needs a token later, and none is held for it. If the day's tokens are used up by then, the offload goes on in the next token period instead of failing.
 - **Wait(short)** when what is missing is held only by **transient holders**: value counted as *arriving* (still being minted, inside a chain lock, or an input of another operation). B4 stores a wait with no time, the status is `Waiting`, and the next Plan runs at the next `run_due`.
 - **Failed** when nothing in `from`, usable now or later, covers the remaining amount.
 
-**Held-back value (A4).** Plan reads the stored policy's setting for the offload's initiator. When it is `Always`, or `AfterConfirmation` and the offload was started with `confirmed`, held-back entries are usable now (B3 `held_back`): an entry a recycle phase created is offboarded once its key is included, without waiting for the readiness rules. Otherwise Plan waits for held-back entries as below. **`needs_confirmation(view, from, amount, initiator, confirmed, now, params) -> bool`** is the check G1's `offload` makes before B4 `begin`: it holds when the setting is `AfterConfirmation`, `confirmed` is not set, and the entries of `from` that are selectable now do not cover `amount`. It is pure, like the choice of phase.
+**Held-back value (A4).** Plan reads the stored policy's setting for the offload's initiator. When it is `Always`, or `AfterConfirmation` and the offload was started with `confirmed`, held-back entries are usable now (B3 `may_take_held_back`): an entry a recycle phase created is offboarded once its key is included, without waiting for the readiness rules. Otherwise Plan waits for held-back entries as below. **`needs_confirmation(view, from, amount, initiator, confirmed, now, params) -> bool`** is the check G1's `offload` makes before B4 `begin`: it holds when the setting is `AfterConfirmation`, `confirmed` is not set, and the entries of `from` that are selectable now do not cover `amount`. It is pure, like the choice of phase.
 
 The **deficit** is the remaining amount minus the value of the entries of `from` that are usable now, still ripening, or *arriving*. Recycle takes coins only to cover the deficit. When the deficit is zero but usable entries do not cover the remaining amount, Plan chooses one of the two waits.
 
@@ -1527,7 +1539,7 @@ fn importing(coins: Vec<CoinSecret>) -> bool;  // a claim without a stable verdi
 struct Export { started: Started, coins: Vec<ExportedCoin> }   // the same coins however often it is joined
 struct ExportedCoin { account: AccountId, secret: CoinSecret, exponent: Exponent }
 enum ExportStatus {                                           // B1
-    NotYetMinted, AwaitingPayee, Claimed { stable: bool }, Reclaiming, Reclaimed { stable: bool }, ReclaimFailed, NeverMinted,
+    NotYetMinted, AwaitingPayee, Claimed { stable: bool }, Reclaimed { stable: bool }, NeverMinted,
 }
 
 // ---- Maintenance and recovery ----
@@ -1993,7 +2005,7 @@ The property is about keys, because A2's reason for forbidding reuse applies to 
 | A product decides to spend entries below that threshold | B1: only the user's policy can allow it; no primitive accepts a caller's request for it |
 | The rescue sweep's exemption from the availability cap is used as a general bypass | F2: the exemption applies only to the rescue sweep, which unloads entries only into fresh coins of the purse they belong to, never to a payee |
 | Offload surplus lands as a fresh coin, linking the entry set again | F3 invariant 3, which A3 invariant 3's per-load cap always makes possible |
-| An offload silently uses a weak anonymity set | B1: only if the user's policy allows Degraded entries, never because a product asks |
+| An offload silently uses a weak anonymity set | B1: only if the user's policy lets such entries be spent, never because a product asks |
 | Recycling a coin only to spend it again gains nothing but looks private | B3 invariant 2: a spend for a product takes entries, which are already private, before coins |
 | A product makes the layer spend value that is still gaining privacy | A4: held-back value is spent only as the user's policy allows, and `AfterConfirmation` asks the user first (E3, F3, G1 `NeedsConfirmation`); a product can only ask |
 | A move between purses links the two purses' coins on chain | A4 `move_through_recycler`: `rebalance` and `delete_purse` move value through the recycler when the user's policy says so (E1 `plan`); a direct move is the user's choice, never a product's |
@@ -2037,7 +2049,7 @@ The property is about keys, because A2's reason for forbidding reuse applies to 
 | A coin counts, and a reorganisation then removes it | Accepted. F1 acts on best blocks, as both shipped wallets do, and the next block takes the coin out of the balance. No transaction can spend it by then, because the transaction names the coin (C2 invariant 1) |
 | A coin or an entry that another device has used still counts | B1: it is *gone* or *unloaded elsewhere* and counts in no bucket |
 | A never-observed record counts as spendable | B1 invariant 1 and B2's partition: it counts as *arriving* |
-| An entry not yet included in its ring root, or in a degraded ring, counts as spendable | B1 invariant 4 and B1 `classify_purse`: an entry not yet included counts as *arriving*, and a `Degraded` entry counts as *held back* |
+| An entry not yet included in its ring root, or in a degraded ring, counts as spendable | B1 invariant 4 and B1 `classify_purse`: an entry not yet included counts as *arriving*, and an entry for which no readiness rule holds counts as *held back* |
 | A reserved or in-flight record counts as spendable | B2's three-way partition |
 | An input and the outputs it becomes are both counted | B2: an input is in no bucket; only the operation's outputs count |
 | Entries count as spendable although no token can unload them this period | **Accepted.** The balance does not depend on tokens, as in both shipped wallets. A send that needs more tokens than are free is refused with `NoUnloadToken` before anything is written (D1 invariant 1), and the app tells the user that the day's free transfers are used up |

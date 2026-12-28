@@ -262,7 +262,7 @@ The `Done` and `Failed` statuses of a rebalance, a deletion, a refund or a cance
 | Export status | Counted as |
 |---|---|
 | `NotYetMinted` | `minting` |
-| `AwaitingPayee`, `Claimed { stable: false }`, `Reclaiming`, `Reclaimed { stable: false }`, `ReclaimFailed` | `claimable` |
+| `AwaitingPayee`, `Claimed { stable: false }`, `Reclaimed { stable: false }` | `claimable` |
 | `Claimed { stable: true }` | `claimed` |
 | `Reclaimed { stable: true }`, `NeverMinted` | `returned` |
 
