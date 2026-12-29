@@ -1,4 +1,6 @@
 //! The arguments of the pallet's calls, encoded by field name.
+//!
+//! A free token pays for every unload, so `max_fee` is always zero.
 
 use std::collections::BTreeMap;
 
@@ -7,6 +9,7 @@ use subxt::ext::scale_encode::EncodeAsType;
 use super::{AssemblyError, AssetKeys};
 use crate::coinage::{Exponent, ledger::AssetRecord};
 
+/// Splits the coin that signs.
 #[derive(EncodeAsType)]
 #[encode_as_type(crate_path = "subxt::ext::scale_encode")]
 pub struct SplitArgs {
@@ -19,12 +22,14 @@ pub struct SplitArgs {
 #[encode_as_type(crate_path = "subxt::ext::scale_encode")]
 pub struct SplitGroup(pub i8, pub Vec<[u8; 32]>);
 
+/// Moves the coin that signs to another account.
 #[derive(EncodeAsType)]
 #[encode_as_type(crate_path = "subxt::ext::scale_encode")]
 pub struct TransferArgs {
 	pub to: [u8; 32],
 }
 
+/// Recycles the coin that signs into an entry.
 #[derive(EncodeAsType)]
 #[encode_as_type(crate_path = "subxt::ext::scale_encode")]
 pub struct LoadWithCoinArgs {
@@ -32,12 +37,14 @@ pub struct LoadWithCoinArgs {
 	pub proof_of_ownership: [u8; 64],
 }
 
+/// Whether a load may empty the account that pays. The layer always allows it.
 #[derive(EncodeAsType)]
 #[encode_as_type(crate_path = "subxt::ext::scale_encode")]
 pub enum CodecPreservation {
 	Expendable,
 }
 
+/// One entry of a load. Its `value` is an exponent.
 #[derive(EncodeAsType)]
 #[encode_as_type(crate_path = "subxt::ext::scale_encode")]
 pub struct UnpaidLoadInput {
@@ -47,6 +54,7 @@ pub struct UnpaidLoadInput {
 	pub proof_of_ownership: [u8; 64],
 }
 
+/// Loads entries from the external asset of the account that signs.
 #[derive(EncodeAsType)]
 #[encode_as_type(crate_path = "subxt::ext::scale_encode")]
 pub struct UnpaidBatchArgs {
@@ -56,10 +64,15 @@ pub struct UnpaidBatchArgs {
 
 /// The arguments that every unload has.
 pub struct UnloadArgs {
+	/// The coinage instance.
 	pub instance_id: u32,
+	/// The alias of each entry.
 	pub aliases: Vec<[u8; 32]>,
+	/// The exponent of the entries.
 	pub value: i8,
+	/// The index of the ring that holds the entries.
 	pub index: u32,
+	/// The revision of that ring.
 	pub revision: u32,
 }
 
@@ -99,6 +112,7 @@ impl UnloadArgs {
 	}
 }
 
+/// Unloads entries into coins.
 #[derive(EncodeAsType)]
 #[encode_as_type(crate_path = "subxt::ext::scale_encode")]
 pub struct UnloadToCoinsArgs {
@@ -111,6 +125,7 @@ pub struct UnloadToCoinsArgs {
 	pub max_fee: u128,
 }
 
+/// Unloads entries and pays their whole value to an account.
 #[derive(EncodeAsType)]
 #[encode_as_type(crate_path = "subxt::ext::scale_encode")]
 pub struct UnloadToExternalArgs {
@@ -123,6 +138,7 @@ pub struct UnloadToExternalArgs {
 	pub max_fee: u128,
 }
 
+/// Unloads entries, pays a part of their value to an account and loads the rest again.
 #[derive(EncodeAsType)]
 #[encode_as_type(crate_path = "subxt::ext::scale_encode")]
 pub struct UnloadToExternalAndLoadedArgs {

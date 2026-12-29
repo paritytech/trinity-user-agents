@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// What one head proves about one transaction. It can prove neither.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub struct Proof {
 	/// The transaction took effect.
 	pub completed: bool,

@@ -32,7 +32,7 @@ pub enum Decision {
 }
 
 /// Why the policy ends a transaction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display)]
+#[derive(derive_more::Display)]
 pub enum EndReason {
 	/// Only the registration writes the parameters, so they never become readable.
 	#[display("its stored parameters do not decode")]
@@ -52,8 +52,9 @@ pub enum EndReason {
 	/// An input did not come in time, or is gone.
 	#[display("an input is missing after the deadline")]
 	InputMissing,
-	/// The key of the peer's coin was deleted, which happens at the end of its claim.
-	#[display("the key of its coin is not stored")]
+	/// The key of a peer's coin was deleted, which happens at the end of its claim, or the
+	/// key of an own coin cannot be derived.
+	#[display("there is no key for its coin")]
 	NoCoinKey,
 	/// The rescue sweep has to unload its entries.
 	#[display("the ring of its entries ends soon")]

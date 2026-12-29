@@ -39,6 +39,7 @@ struct BatchBuilder {
 }
 
 /// Why a transaction could not be built now.
+#[must_use]
 #[derive(Debug, derive_more::Display, derive_more::Error, derive_more::From)]
 enum BuildError {
 	Assembly(AssemblyError),

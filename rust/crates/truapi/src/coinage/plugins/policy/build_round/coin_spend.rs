@@ -88,7 +88,10 @@ impl BuildRound {
 		match store.read(move |conn| ledger::read_peer_secret(conn, &claim, &account)).await {
 			Ok(Some(secret)) => Ok(secret),
 			Ok(None) => Err(Decision::End(EndReason::NoCoinKey)),
-			Err(_) => Err(Decision::ask_again()),
+			Err(error) => {
+				tracing::warn!(id = facts.record.0, %error, "the key of a claim could not be read");
+				Err(Decision::ask_again())
+			},
 		}
 	}
 

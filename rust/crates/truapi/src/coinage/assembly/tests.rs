@@ -5,6 +5,7 @@ use subxt::{
 	ext::frame_decode::extrinsics::decode_extrinsic,
 	utils::{AccountId32, H256},
 };
+use verifiable::{GenerateVerifiable, ring::bandersnatch::BandersnatchVrfVerifiable};
 
 use super::{origin::AsCoinageInfo, *};
 use crate::{
@@ -123,9 +124,11 @@ fn a_recycle_loads_the_entry_key_and_proves_the_coin_owns_it() {
 	let (_, call, args, _) = decoded(&extrinsic);
 	let vrf = block_on(load_vrf()).unwrap();
 	let (_, member) = entry_key(&ENTROPY, PurseId::MAIN, INSTALLATION, 0, &vrf).unwrap();
+	let (_, account) = coin_key(&ENTROPY, PurseId::MAIN, INSTALLATION, 0).unwrap();
+	let ownership_proof: [u8; 64] = args[32..].try_into().unwrap();
 	assert_eq!(call, "load_recycler_with_coin");
 	assert_eq!(args[..32], member);
-	assert_eq!(args.len(), 32 + 64);
+	assert!(BandersnatchVrfVerifiable::verify_signature(&ownership_proof, &account, &member));
 }
 
 struct Declining;
@@ -165,7 +168,7 @@ fn person_in_collection(collection: PersonhoodCollection) -> TokenHolder {
 		members: vec![member],
 		at: H256::zero(),
 	};
-	TokenHolder::in_ring(Arc::new(prover_in(collection)), collection, ring)
+	TokenHolder::in_ring(Arc::new(prover_in(collection)), ring)
 }
 
 fn prover_in(collection: PersonhoodCollection) -> PersonhoodProver<'static> {

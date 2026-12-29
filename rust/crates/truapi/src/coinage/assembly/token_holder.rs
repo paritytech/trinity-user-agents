@@ -17,7 +17,6 @@ use crate::{
 #[derive(Clone)]
 pub struct TokenHolder {
 	prover: Arc<PersonhoodProver<'static>>,
-	collection: PersonhoodCollection,
 	ring: Arc<RingSnapshot>,
 }
 
@@ -30,21 +29,12 @@ impl TokenHolder {
 	) -> Result<Option<Self>, PersonhoodProofError> {
 		let memberships = prover.memberships(&[collection]).await?;
 		let ring = memberships.into_iter().next().map(PersonhoodMembership::into_ring);
-		Ok(ring.map(|ring| Self::in_ring(Arc::new(prover), collection, ring)))
+		Ok(ring.map(|ring| Self::in_ring(Arc::new(prover), ring)))
 	}
 
-	/// The person of `prover` in `ring`, a ring of `collection` that holds them.
-	pub fn in_ring(
-		prover: Arc<PersonhoodProver<'static>>,
-		collection: PersonhoodCollection,
-		ring: RingSnapshot,
-	) -> Self {
-		Self { prover, collection, ring: Arc::new(ring) }
-	}
-
-	/// The collection whose key signs.
-	pub fn collection(&self) -> PersonhoodCollection {
-		self.collection
+	/// The person of `prover` in `ring`, a personhood ring that holds them.
+	pub fn in_ring(prover: Arc<PersonhoodProver<'static>>, ring: RingSnapshot) -> Self {
+		Self { prover, ring: Arc::new(ring) }
 	}
 
 	/// The ring that the proofs are made in.
@@ -52,9 +42,10 @@ impl TokenHolder {
 		&self.ring
 	}
 
-	/// The proof that a person of the ring spends `token` on `message`.
+	/// The proof that a person of the ring spends `token` on `message`. The ring has to be
+	/// one of the token's collection.
 	pub fn prove(&self, token: TokenId, message: &[u8]) -> Result<Vec<u8>, PersonhoodProofError> {
-		let signer = self.prover.signer(self.collection)?;
+		let signer = self.prover.signer(token.collection())?;
 		Ok(self.ring.create_proof(signer.as_ref(), &token.context(), message)?.proof)
 	}
 }

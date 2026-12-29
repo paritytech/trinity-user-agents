@@ -9,6 +9,8 @@ use subxt::{
 	utils::{AccountId32, MultiSignature},
 };
 
+use crate::host_logic::product_account::SR25519_SIGNING_CONTEXT;
+
 /// Signs a top-up for the account that pays for it. The account's secrets never enter the
 /// layer.
 pub trait Funding: Send + Sync {
@@ -35,7 +37,7 @@ impl Funding for KeypairFunding {
 	}
 
 	fn sign(&self, payload: &[u8]) -> Option<[u8; 64]> {
-		Some(self.0.sign_simple(b"substrate", payload).to_bytes())
+		Some(self.0.sign_simple(SR25519_SIGNING_CONTEXT, payload).to_bytes())
 	}
 }
 

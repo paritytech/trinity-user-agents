@@ -49,7 +49,6 @@ use crate::{
 pub const UNLOADING_RECYCLER_CONTEXT: [u8; 32] = *b"pop:polkadot.network/coinrecyclr";
 
 /// One transaction to build, as it was registered.
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transaction {
 	/// The call.
 	pub call: Call,
@@ -145,7 +144,7 @@ impl Assembler {
 	) -> Result<MortalExtrinsic, AssemblyError> {
 		let signer = Sr25519Signer::from_secret_bytes(secret.as_bytes())
 			.map_err(AssemblyError::CoinSecret)?;
-		let builder = self.with_coin_call(tx, signer.account_id().0)?;
+		let builder = self.with_coin_call(tx, &signer.account_id())?;
 		let builder = builder.with_extension(AsCoinageExtension::Coin).with_origin(&signer);
 		Ok(builder.with_nonce(0).build().await?)
 	}
@@ -154,7 +153,7 @@ impl Assembler {
 	fn with_coin_call(
 		&self,
 		tx: &Transaction,
-		account: [u8; 32],
+		account: &AccountId32,
 	) -> Result<ExtrinsicBuilder<'_>, AssemblyError> {
 		let builder = self.start_build();
 		let output = tx.outputs.first().ok_or(AssemblyError::NoOutput)?;
@@ -182,7 +181,7 @@ impl Assembler {
 	fn recycle_args(
 		&self,
 		output: &AssetRecord,
-		account: [u8; 32],
+		account: &AccountId32,
 	) -> Result<LoadWithCoinArgs, AssemblyError> {
 		let (member_key, proof_of_ownership) =
 			self.keys.member_with_ownership_proof(&output.asset, account)?;
@@ -198,8 +197,8 @@ impl Assembler {
 		nonce: u32,
 	) -> Result<Option<MortalExtrinsic>, AssemblyError> {
 		let signer = FundingSigner::new(funding);
-		let account = signer.account_id().0;
-		let items = tx.outputs.iter().map(|output| self.load_item(output, account));
+		let account = signer.account_id();
+		let items = tx.outputs.iter().map(|output| self.load_item(output, &account));
 		let args = UnpaidBatchArgs {
 			instance_id: self.params.config().instance,
 			items: items.collect::<Result<_, _>>()?,
@@ -219,7 +218,7 @@ impl Assembler {
 	fn load_item(
 		&self,
 		output: &AssetRecord,
-		account: [u8; 32],
+		account: &AccountId32,
 	) -> Result<UnpaidLoadInput, AssemblyError> {
 		let (member_key, proof_of_ownership) =
 			self.keys.member_with_ownership_proof(&output.asset, account)?;

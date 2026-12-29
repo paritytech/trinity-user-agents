@@ -23,6 +23,7 @@ pub struct ChainQuotaSource {
 }
 
 /// Why the quota is not known.
+#[must_use]
 #[derive(Debug, derive_more::Display, derive_more::Error, derive_more::From)]
 enum QuotaReadError {
 	/// Nobody is signed in, for example.

@@ -2,7 +2,7 @@
 
 use std::sync::Weak;
 
-use parity_scale_codec::Encode;
+use subxt::utils::AccountId32;
 use zeroize::Zeroizing;
 
 use super::{AssemblyError, UNLOADING_RECYCLER_CONTEXT};
@@ -96,11 +96,11 @@ impl AssetKeys {
 	pub fn member_with_ownership_proof(
 		&self,
 		asset: &Asset,
-		account: [u8; 32],
+		account: &AccountId32,
 	) -> Result<([u8; 32], [u8; 64]), AssemblyError> {
 		let seed = self.entry_seed(asset)?;
 		let member = self.vrf.member(seed.as_bytes())?;
-		let signature = self.vrf.sign(seed.as_bytes(), &account.encode())?;
+		let signature = self.vrf.sign(seed.as_bytes(), &account.0)?;
 		let length = signature.len();
 		let signature = <[u8; 64]>::try_from(signature)
 			.map_err(|_| AssemblyError::SignatureLength { length })?;
