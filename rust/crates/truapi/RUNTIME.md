@@ -256,7 +256,7 @@ People's suffix to the `tld`. A corrected descriptor on another TLD does not
 help a running build, and the entry stays listed. A host that fetches the
 descriptor sees that copy refused in `last_refresh`. The bundled stack runs on
 the new TLD only in a new host build that bundles that descriptor. An imported
-stack needs its storage deleted, as
+stack needs new storage, as
 [Importing a stack again](#importing-a-stack-again) says.
 
 The check has three limits:
@@ -383,10 +383,11 @@ whether another try can work:
 - `TldChanged`: the server gives a copy on another TLD than the stored one. The
   publisher moved the stack, or someone else controls what the server gives.
   Accounts derive under the TLD, so the stored copy pins it, and trying again
-  fails while the server gives that copy. The core may refuse that copy for
-  another reason too, so the host first tries the import with empty storage. If
-  that works and the person agrees, the host deletes the stack's storage and
-  imports the stack again, which loses what the person did there.
+  fails while the server gives that copy. To run it, the host first imports the
+  stack into empty storage, in another directory on native, because the core may
+  refuse the copy for another reason too. If that works and the person agrees,
+  the new storage replaces the stack's old one, which loses what the person did
+  there.
 - `NoUsableCopy`: the publisher's own copy is expired, or the core refuses it
   for another reason. Trying again works only once they publish a new one.
 

@@ -157,11 +157,11 @@ pub enum RenewalFailure {
 	/// gives.
 	///
 	/// Accounts derive under the TLD, so the stored copy pins it, and trying
-	/// again fails while the server gives that copy. The core may refuse that
-	/// copy for another reason too, so the host first tries the import with
-	/// empty storage. If that works and the person agrees, the host deletes the
-	/// stack's storage and imports the stack again, which loses what the person
-	/// did there.
+	/// again fails while the server gives that copy. To run it, the host first
+	/// imports the stack into empty storage, in another directory on native,
+	/// because the core may refuse the copy for another reason too. If that
+	/// works and the person agrees, the new storage replaces the stack's old
+	/// one, which loses what the person did there.
 	TldChanged,
 	/// The publisher's own copy is expired, or the core refuses it for another
 	/// reason. Trying again works only once they publish a new one.

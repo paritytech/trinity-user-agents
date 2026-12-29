@@ -86,9 +86,10 @@ A refused import saves nothing. `importStack` rejects with a `StackImportError`,
 - `expired`: the descriptor is past its `expiresAt`, and the core got no renewed one. The error's `renewal` says why:
   - `unreachable`: the descriptor could not be fetched. Trying again later may work.
   - `tldChanged`: the server gives a copy on another TLD than the stored one. The publisher moved the stack, or someone
-    else controls what the server gives. Trying again fails while the server gives that copy. The core may refuse it for
-    another reason too, so first try the import with empty storage. If that works and the person agrees, delete the
-    stack's storage and import the stack again, which loses what the person did there.
+    else controls what the server gives. Trying again fails while the server gives that copy. To run it, first import
+    the stack with callbacks that use empty core storage, because the core may refuse the copy for another reason too.
+    If that works and the person agrees, replace the stack's old storage with the new one, which loses what the person
+    did there.
   - `noUsableCopy`: the publisher's own copy is expired, or the core refuses it for another reason. Trying again works
     only once they publish a new one.
 - `notStored`: the descriptor was fetched but could not be saved. After a first import, a later start may find no copy
