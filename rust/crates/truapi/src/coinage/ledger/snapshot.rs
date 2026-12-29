@@ -142,7 +142,9 @@ impl Snapshot {
 	/// block was finalized already. The node still syncs then, and nothing that it shows as
 	/// absent is evidence.
 	pub fn is_node_behind(&self, best: u64, run: &StackRun) -> bool {
-		self.highest_finalized.as_ref().is_some_and(|block| block.is_ahead_of(best, run))
+		self.highest_finalized
+			.as_ref()
+			.is_some_and(|block| block.is_ahead_of(best, run))
 	}
 
 	/// The asset's disclosure mark.

@@ -11,6 +11,7 @@ use futures::executor::block_on;
 use parity_scale_codec::Encode;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
+use sp_crypto_hashing::twox_128;
 use subxt::{
 	Metadata,
 	utils::{AccountId32, H256},
@@ -24,6 +25,7 @@ use crate::{
 	Spawner,
 	chain::{ContractResult, ExecReturnValue, MortalExtrinsic, Node, StorageDeposit, Weight},
 	chain_runtime::{ChainAccess, ChainRuntime},
+	coinage::testing::NOW,
 	durable::{DurableRegistry, DurableTxEngine, DurableTxId, engine_on, extrinsic},
 	host_internal::extrinsic::Sr25519Signer,
 	installation::{InstallationId, InstallationProvider},
@@ -163,15 +165,30 @@ pub fn stored_writes(db: &Db, write: RegistryWrite) -> Vec<StoredWrite> {
 pub fn registered_installations(
 	listed: &[InstallationId],
 ) -> (Arc<dyn DataStoreKeys>, RegisteredInstallations) {
+	registered_installations_at(NOW, listed)
+}
+
+/// The same, on a node whose blocks have the time `block_time`, in Unix seconds.
+pub fn registered_installations_at(
+	block_time: u64,
+	listed: &[InstallationId],
+) -> (Arc<dyn DataStoreKeys>, RegisteredInstallations) {
 	let listed = listed.to_vec();
-	registered_installations_by_block(move |_| listed.clone())
+	read_installations_through(block_time, move |_| listed.clone())
 }
 
 /// The same, when [`CONTRACT`] lists `listed_at(hash)` at the block with `hash`.
 pub fn registered_installations_by_block(
 	listed_at: impl Fn(H256) -> Vec<InstallationId> + Send + Sync + 'static,
 ) -> (Arc<dyn DataStoreKeys>, RegisteredInstallations) {
-	let asset_hub = scripted_asset_hub(move |method, params| {
+	read_installations_through(NOW, listed_at)
+}
+
+fn read_installations_through(
+	block_time: u64,
+	listed_at: impl Fn(H256) -> Vec<InstallationId> + Send + Sync + 'static,
+) -> (Arc<dyn DataStoreKeys>, RegisteredInstallations) {
+	let asset_hub = asset_hub_with_block_time(block_time, move |method, params| {
 		if method != "state_call" || params[0] != "ReviveApi_call" {
 			return None;
 		}
@@ -211,8 +228,19 @@ pub fn asset_hub_metadata() -> Metadata {
 pub fn scripted_asset_hub(
 	answer: impl Fn(&str, &Value) -> Option<Vec<u8>> + Send + Sync + 'static,
 ) -> ChainAccess {
-	let mut node = Node::new(4, 6);
+	asset_hub_with_block_time(NOW, answer)
+}
+
+/// The same, on a node whose finalized block has the time `block_time`, in Unix seconds.
+fn asset_hub_with_block_time(
+	block_time: u64,
+	answer: impl Fn(&str, &Value) -> Option<Vec<u8>> + Send + Sync + 'static,
+) -> ChainAccess {
+	let finalized = 4;
+	let mut node = Node::new(finalized, 6);
 	node.metadata = ASSET_HUB_METADATA;
+	let timestamp_key = [twox_128(b"Timestamp"), twox_128(b"Now")].concat();
+	node.store_at_block(finalized, vec![(timestamp_key, (block_time * 1000).encode())]);
 	let node = Mutex::new(node);
 	let provider = ScriptedProvider::with_frames(move |request| {
 		let parsed: Value = serde_json::from_str(request).expect("a request is JSON");

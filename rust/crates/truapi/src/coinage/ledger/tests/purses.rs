@@ -39,15 +39,38 @@ fn a_new_database_has_an_open_main_purse_and_the_fastest_policy() {
 		created: main.created,
 		tag: Vec::new(),
 		state: PurseState::Open,
+		created_here: false,
 	};
 	assert_eq!(main, expected);
 }
 
+/// A new purse with the identifier of a recovered one would show its owner the money of the old
+/// purse.
 #[test]
-fn product_purses_count_up() {
+fn product_purses_count_up_and_skip_the_identifiers_of_recovered_purses() {
 	let db = ledger();
 	assert_eq!(new_purse(&db, "a"), PurseId(0));
 	assert_eq!(new_purse(&db, "b"), PurseId(1));
+
+	block_on(db.write(|tx| create_recovered_purse(tx, PurseId(5), 0))).unwrap();
+
+	assert_eq!(new_purse(&db, "c"), PurseId(6));
+}
+
+/// A scan finds value in a purse that the store has, again and again.
+#[test]
+fn a_purse_that_the_store_has_is_not_recovered_a_second_time() {
+	let db = ledger();
+	let purse = new_purse(&db, "tickets");
+	let before = view(&db);
+
+	block_on(db.write(move |tx| {
+		create_recovered_purse(tx, purse, 9)?;
+		create_recovered_purse(tx, PurseId::MAIN, 9)
+	}))
+	.unwrap();
+
+	assert_eq!(view(&db), before);
 }
 
 /// With the identifier of a closed purse, a new purse would derive the keys that

@@ -24,7 +24,7 @@ pub fn timestamp_now_entry() -> DynamicAddress<(), u64> {
 
 /// The time of the block `at` on the chain with `genesis`, in Unix seconds.
 pub async fn read_block_time(
-	storage: &dyn WatchedStorage,
+	storage: &(dyn WatchedStorage + 'static),
 	genesis: H256,
 	at: H256,
 ) -> Result<u64, StorageWatchError> {

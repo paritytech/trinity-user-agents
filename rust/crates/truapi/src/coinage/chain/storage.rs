@@ -18,9 +18,7 @@ use super::{
 	},
 };
 use crate::{
-	chain::{
-		ChainHeads, HashAndNumber, Heads, StorageWatchError, WatchedStorage, read_block_time,
-	},
+	chain::{ChainHeads, HashAndNumber, Heads, StorageWatchError, WatchedStorage, read_block_time},
 	chain_runtime::RuntimeFailure,
 };
 

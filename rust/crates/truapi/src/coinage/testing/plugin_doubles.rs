@@ -144,6 +144,9 @@ pub struct FakeChain {
 	/// Whether every read of the state fails. The heads and their time can still be
 	/// read.
 	pub failing: AtomicBool,
+	/// The account whose coin cannot be read. A read of several coins fails when it is among
+	/// them.
+	pub failing_account: Mutex<Option<[u8; 32]>>,
 	/// Whether the states of aliases cannot be read.
 	pub failing_aliases: AtomicBool,
 	/// Whether the unloaded counts of rings cannot be read.
@@ -221,11 +224,12 @@ impl FakeChain {
 
 /// An error when the test has set `failing`.
 fn fail_if(failing: &AtomicBool) -> Result<(), StorageWatchError> {
-	if failing.load(Ordering::SeqCst) {
-		let failure = RuntimeFailure::host_failure("fake_chain", "the test fails this read");
-		return Err(StorageWatchError::Chain(failure));
-	}
-	Ok(())
+	if failing.load(Ordering::SeqCst) { Err(failed_read()) } else { Ok(()) }
+}
+
+fn failed_read() -> StorageWatchError {
+	let failure = RuntimeFailure::host_failure("fake_chain", "the test fails this read");
+	StorageWatchError::Chain(failure)
 }
 
 /// Waits until the test opens `gate`, if it has set one.
@@ -308,6 +312,10 @@ impl CoinageChain for FakeChain {
 		accounts: &[[u8; 32]],
 	) -> Result<Vec<Option<ChainCoin>>, StorageWatchError> {
 		yield_now().await;
+		let failing = *self.failing_account.lock();
+		if failing.is_some_and(|account| accounts.contains(&account)) {
+			return Err(failed_read());
+		}
 		let shown = {
 			let coins = self.state_at(at)?.coins.lock();
 			accounts.iter().map(|account| coins.get(account).copied()).collect()

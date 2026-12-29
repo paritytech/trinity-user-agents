@@ -2,8 +2,6 @@
 
 use super::*;
 
-const PRODUCT: &[u8] = b"product";
-
 /// The empty tag is the one of a purse that no product owns.
 #[test]
 fn a_recovered_purse_keeps_its_id_and_its_coins() {
@@ -11,7 +9,7 @@ fn a_recovered_purse_keeps_its_id_and_its_coins() {
 	let coin = earlier_coin(PurseId(1), 2);
 	bench.put_coin(coin);
 
-	bench.reconstruct(&ReconstructionScope::FIRST_SCAN).unwrap();
+	bench.start().unwrap();
 
 	let recovered = PurseRecord {
 		id: PurseId(1),
@@ -19,10 +17,22 @@ fn a_recovered_purse_keeps_its_id_and_its_coins() {
 		created: NOW,
 		tag: Vec::new(),
 		state: PurseState::Open,
+		created_here: false,
 	};
 	assert_eq!(bench.wallet.view().purse(PurseId(1)), Some(&recovered));
 	assert_eq!(bench.assets(PurseId(1)), [coin]);
 	assert_eq!(bench.assets(PurseId::MAIN), []);
+}
+
+/// A new purse derives its keys under the current installation, but its owner would see the
+/// money of the old one with the same identifier.
+#[test]
+fn a_purse_that_is_created_after_a_scan_gets_an_identifier_above_the_recovered_ones() {
+	let bench = Bench::listing(&[EARLIER]);
+	bench.put_coin(earlier_coin(PurseId(1), 0));
+	bench.start().unwrap();
+
+	assert_eq!(bench.create_purse("tickets"), PurseId(2));
 }
 
 /// The first scan did not reach the old purse, because too many empty ones lie before it.
@@ -30,109 +40,75 @@ fn a_recovered_purse_keeps_its_id_and_its_coins() {
 #[test]
 fn a_reused_purse_id_shows_no_old_value() {
 	let bench = Bench::listing(&[EARLIER]);
-	let created = bench
-		.wallet
-		.db
-		.write(|tx| create_purse(tx, "tickets".to_owned(), PRODUCT.to_vec(), 0));
-	let reused = block_on(created).unwrap();
+	let reused = bench.create_purse("tickets");
 	let coin = earlier_coin(reused, 2);
 	bench.put_coin(coin);
 
-	bench.reconstruct(&ReconstructionScope::FIRST_SCAN).unwrap();
+	bench.start().unwrap();
 
 	assert_eq!(bench.assets(reused), []);
 	assert_eq!(bench.assets(PurseId::MAIN), [coin]);
 }
 
-#[test]
-fn a_product_keeps_the_purse_its_backup_names() {
-	let bench = Bench::over(wallet_from_backup(|_, _| Ok(())), &[EARLIER]);
-	let coin = earlier_coin(PurseId(0), 2);
-	bench.put_coin(coin);
-
-	bench.reconstruct(&ReconstructionScope::FIRST_SCAN).unwrap();
-
-	assert_eq!(bench.wallet.view().purse(PurseId(0)).unwrap().tag, PRODUCT);
-	assert_eq!(bench.assets(PurseId(0)), [coin]);
-}
-
 /// A closed purse is not shown anywhere, so its value would be lost to the user.
 #[test]
 fn value_found_in_a_closed_purse_counts_in_the_purse_it_was_drained_into() {
-	let wallet = wallet_from_backup(|tx, purse| {
-		let target = create_purse(tx, "target".to_owned(), Vec::new(), 0)?;
-		begin_delete(tx, purse, target)?.expect("both purses are open");
-		close_purse(tx, purse)
-	});
-	let bench = Bench::over(wallet, &[EARLIER]);
-	let coin = earlier_coin(PurseId(0), 2);
-	bench.put_coin(coin);
+	let bench = Bench::listing(&[EARLIER]);
+	bench.put_coin(earlier_coin(PurseId(0), 0));
+	bench.start().unwrap();
+	let target = bench.create_purse("target");
+	let close_recovered_purse = move |tx: &rusqlite::Transaction<'_>| {
+		begin_delete(tx, PurseId(0), target).expect("both purses are open");
+		close_purse(tx, PurseId(0))
+	};
+	block_on(bench.wallet.db.write(close_recovered_purse)).unwrap();
+	let late_coin = earlier_coin(PurseId(0), 5);
+	bench.put_coin(late_coin);
 
-	bench.reconstruct(&ReconstructionScope::FIRST_SCAN).unwrap();
+	bench.search_deeper().unwrap();
 
 	assert_eq!(bench.assets(PurseId(0)), []);
-	assert_eq!(bench.assets(PurseId(1)), [coin]);
+	assert_eq!(bench.assets(target), [earlier_coin(PurseId(0), 0), late_coin]);
 }
 
-/// The walk ends after two empty purses. A purse that the backup names is read however many
-/// empty ones lie before it.
+/// The search for unknown purses ends after two empty ones. A purse that the store knows is
+/// read however many empty ones lie before it.
 #[test]
-fn a_purse_the_backup_names_is_scanned_behind_empty_ones() {
-	let wallet = wallet_from_backup(|tx, _| {
-		for name in ["second", "third", "fourth"] {
-			create_purse(tx, name.to_owned(), Vec::new(), 0)?;
-		}
-		Ok(())
-	});
-	let bench = Bench::over(wallet, &[EARLIER]);
+fn a_purse_that_the_store_knows_is_scanned_behind_empty_ones() {
+	let bench = Bench::listing(&[EARLIER]);
+	for name in ["first", "second", "third", "fourth"] {
+		bench.create_purse(name);
+	}
 	let coin = earlier_coin(PurseId(3), 0);
 	bench.put_coin(coin);
 
-	bench.reconstruct(&ReconstructionScope::FIRST_SCAN).unwrap();
+	bench.start().unwrap();
 
-	assert_eq!(bench.assets(PurseId(3)), [coin]);
+	assert_eq!(bench.assets(PurseId::MAIN), [coin]);
 }
 
-/// The user starts a deep search for money that the first scan missed. A walk over unknown
+/// The user starts a deep search for money that the first scan missed. A search for unknown
 /// purses would take minutes for each installation.
 #[test]
 fn a_deep_search_covers_the_known_purses_and_no_other() {
-	let bench = Bench::over(wallet_from_backup(|_, _| Ok(())), &[EARLIER]);
-	let coins = [PurseId::MAIN, PurseId(0), PurseId(1)].map(|purse| earlier_coin(purse, 5));
-	coins.into_iter().for_each(|coin| bench.put_coin(coin));
+	let bench = Bench::listing(&[EARLIER]);
+	bench.put_coin(earlier_coin(PurseId(0), 0));
+	bench.start().unwrap();
+	let [in_main, in_known, in_unknown] =
+		[PurseId::MAIN, PurseId(0), PurseId(1)].map(|purse| earlier_coin(purse, 6));
+	[in_main, in_known, in_unknown]
+		.into_iter()
+		.for_each(|coin| bench.put_coin(coin));
 
-	let deep_search = ReconstructionScope { purses: Purses::Known, depth: ScanDepth::Deep };
-	bench.reconstruct(&deep_search).unwrap();
+	bench.search_deeper().unwrap();
 
-	assert_eq!(bench.assets(PurseId::MAIN), [coins[0]]);
-	assert_eq!(bench.assets(PurseId(0)), [coins[1]]);
-	assert_eq!(bench.assets(PurseId(1)), []);
-}
-
-/// A new wallet that restores the purse backup of an old one. The old wallet has the
-/// purse 0 of a product, and `change` ran on it before the backup.
-fn wallet_from_backup(
-	change: impl FnOnce(&rusqlite::Transaction<'_>, PurseId) -> Result<(), DbError> + Send + 'static,
-) -> TestWallet {
-	let old = started_store(PrivacyPolicy::fastest());
-	let changed = old.write(move |tx| {
-		let purse = create_purse(tx, "tickets".to_owned(), PRODUCT.to_vec(), 0)?;
-		change(tx, purse)
-	});
-	block_on(changed).unwrap();
-	let backup = block_on(old.read(purse_backup)).unwrap();
-
-	let db = open_memory_core_db();
-	let started = db.write(move |tx| {
-		load_or_create_installation(tx, INSTALLATION, 0)?;
-		initialize_on_first_start(tx, &PrivacyPolicy::fastest(), Some(&backup), 0)
-	});
-	block_on(started).unwrap().unwrap();
-	TestWallet { db }
+	assert_eq!(bench.assets(PurseId::MAIN), [in_main]);
+	assert_eq!(bench.assets(PurseId(0)), [earlier_coin(PurseId(0), 0), in_known]);
+	assert_eq!(bench.wallet.view().purse(PurseId(1)), None);
 }
 
 /// All installations number their purses in the same sequence. Counted for one alone, the
-/// first two purses would end the walk before the last one.
+/// first two purses would end the search before the last one.
 #[test]
 fn a_purse_is_empty_only_under_every_installation() {
 	let bench = Bench::listing(&[EARLIER, OTHER]);
@@ -140,7 +116,7 @@ fn a_purse_is_empty_only_under_every_installation() {
 	let last = earlier_coin(PurseId(3), 0);
 	bench.put_coin(last);
 
-	bench.reconstruct(&ReconstructionScope::FIRST_SCAN).unwrap();
+	bench.start().unwrap();
 
 	assert_eq!(bench.assets(PurseId(3)), [last]);
 }

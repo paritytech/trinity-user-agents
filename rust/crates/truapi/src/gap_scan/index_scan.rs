@@ -67,7 +67,11 @@ pub struct ScanPosition {
 impl ScanPosition {
 	/// The position after reading `scanned_indices`, in which `last_hit` is the highest index
 	/// that held something, if any did.
-	pub fn advance_for_scan_result(&self, scanned_indices: Range<u32>, last_hit: Option<u32>) -> Self {
+	pub fn advance_for_scan_result(
+		&self,
+		scanned_indices: Range<u32>,
+		last_hit: Option<u32>,
+	) -> Self {
 		let empty_run = match last_hit {
 			Some(hit) => scanned_indices.end - hit - 1,
 			None => self.empty_run.saturating_add(scanned_indices.end - scanned_indices.start),

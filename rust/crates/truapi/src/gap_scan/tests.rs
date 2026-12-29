@@ -83,7 +83,7 @@ impl HoldingLookup for ScriptedChain {
 	}
 }
 
-/// Keeps every key recorded, as its purse and index, and saves no positions.
+/// Keeps every key recorded, as its purse and index, and saves no progress.
 #[derive(Default)]
 struct RecordedKeys(Mutex<Vec<(u32, u32)>>);
 
@@ -165,6 +165,7 @@ fn scanner(chain: ScriptedChain) -> PurseScanner<IndexKeys, ScriptedChain, Recor
 		installations: vec![INSTALLATION],
 		store: RecordedKeys::default(),
 		scan: config(0, 1).into(),
+		progress: None,
 	}
 }
 
@@ -257,12 +258,12 @@ async fn a_failed_purse_ends_every_pass() {
 	assert_eq!(purses.keys.purses_scanned(), [0, 1]);
 }
 
-/// Keeps what [`RecordedKeys`] keeps, and the position of each index space. It outlives the
-/// scanner, as a database does.
+/// Keeps what [`RecordedKeys`] keeps, and the progress of each purse. It outlives the scanner,
+/// as a database does.
 #[derive(Clone, Default)]
 struct SavedScan {
 	recorded: Arc<RecordedKeys>,
-	positions: Arc<Mutex<HashMap<u32, ScanPosition>>>,
+	progress: Arc<Mutex<HashMap<u32, IndexSpaceProgress>>>,
 }
 
 #[async_trait::async_trait]
@@ -275,17 +276,16 @@ impl ScannedPursesStore<u32, (u32, u32), ()> for SavedScan {
 	) -> Result<(), DbError> {
 		self.recorded.record_recovered_keys(purse, installation, found).await
 	}
+}
 
-	fn saves_positions(&self) -> bool {
-		true
-	}
-
-	async fn saved_position(
+#[async_trait::async_trait]
+impl ScanProgressStore<u32> for SavedScan {
+	async fn read_progress(
 		&self,
 		purse: &u32,
 		_installation: InstallationId,
-	) -> Result<Option<ScanPosition>, DbError> {
-		Ok(self.positions.lock().unwrap().get(purse).copied())
+	) -> Result<IndexSpaceProgress, DbError> {
+		Ok(self.progress.lock().unwrap().get(purse).copied().unwrap_or_default())
 	}
 
 	async fn save_position(
@@ -294,12 +294,12 @@ impl ScannedPursesStore<u32, (u32, u32), ()> for SavedScan {
 		_installation: InstallationId,
 		position: ScanPosition,
 	) -> Result<(), DbError> {
-		self.positions.lock().unwrap().insert(*purse, position);
+		self.progress.lock().unwrap().entry(*purse).or_default().position = position;
 		Ok(())
 	}
 }
 
-/// A scanner over `chain` that goes on from the positions in `store`.
+/// A scanner over `chain` that goes on from the progress in `store`.
 fn resuming_scanner(
 	chain: ScriptedChain,
 	store: &SavedScan,
@@ -307,6 +307,7 @@ fn resuming_scanner(
 ) -> PurseScanner<IndexKeys, ScriptedChain, SavedScan> {
 	let (keys, chain) = (Arc::default(), Arc::new(chain));
 	PurseScanner::new(keys, chain, vec![INSTALLATION], store.clone(), scan)
+		.with_saved_progress(Arc::new(store.clone()))
 }
 
 /// The app can stop in the middle of a recovery, and each purse costs thousands of reads. The
@@ -347,23 +348,88 @@ async fn a_scan_that_stops_keeps_what_its_batches_found() {
 	assert!(stopped.is_err());
 	assert_eq!(*store.recorded.0.lock().unwrap(), [(0, 1)]);
 	let position = ScanPosition { next_index: 2, empty_run: 0, held_anything: true };
-	assert_eq!(store.positions.lock().unwrap().get(&0), Some(&position));
+	assert_eq!(store.progress.lock().unwrap()[&0].position, position);
 }
 
-/// The deep search reads past the end of the last scan, however many keys there are empty.
+/// The deep search has to get past an empty run that ended every scan before. It also reads
+/// the keys before that again, because they can hold something by now.
 #[tokio::test]
-async fn a_scan_of_some_batches_reads_past_the_gap_of_the_last_scan() {
+async fn a_scan_past_the_finished_ones_reads_a_number_of_batches_more() {
 	let store = SavedScan::default();
-	let until_gap = resuming_scanner(ScriptedChain::holding([9]), &store, config(3, 2));
-	until_gap.scan_purse_passes(&[listed([0])]).await.unwrap();
-	assert_eq!(until_gap.holdings.keys_read(), 4);
+	let finished = IndexSpaceProgress { finished_scans_end: 4, ..IndexSpaceProgress::default() };
+	store.progress.lock().unwrap().insert(0, finished);
+	let (batches, batch_size) = (NonZeroU32::new(3).unwrap(), NonZeroU32::new(2).unwrap());
 
-	let batch = NonZeroU32::new(2).unwrap();
-	let three_batches =
-		IndexScan::Batches { count: NonZeroU32::new(3).unwrap(), batch_size: batch };
-	let deep = resuming_scanner(ScriptedChain::holding([9]), &store, three_batches);
+	let deep = resuming_scanner(
+		ScriptedChain::holding([1, 9]),
+		&store,
+		IndexScan::PastFinishedScans { batches, batch_size },
+	);
 	deep.scan_purse_passes(&[listed([0])]).await.unwrap();
 
-	assert_eq!(deep.holdings.keys_read(), 6);
-	assert_eq!(*store.recorded.0.lock().unwrap(), [(0, 9)]);
+	assert_eq!(*store.recorded.0.lock().unwrap(), [(0, 1), (0, 9)]);
+	assert_eq!(deep.holdings.keys_read(), 10, "four keys and then three batches of two");
+}
+
+/// Counts the writes of a scan.
+#[derive(Default)]
+struct CountedWrites(Mutex<Vec<usize>>);
+
+#[async_trait::async_trait]
+impl ScannedPursesStore<u32, (u32, u32), ()> for CountedWrites {
+	async fn record_recovered_keys(
+		&self,
+		_purse: &u32,
+		_installation: InstallationId,
+		found: &[FoundKey<(u32, u32), ()>],
+	) -> Result<(), DbError> {
+		self.0.lock().unwrap().push(found.len());
+		Ok(())
+	}
+}
+
+/// NFT recovery saves no progress, and expects one write for each purse and installation.
+#[tokio::test]
+async fn a_scan_without_saved_progress_records_a_purse_in_one_write() {
+	let chain = Arc::new(ScriptedChain::holding([1, 3, 5]));
+	let scanner = PurseScanner::new(
+		Arc::<IndexKeys>::default(),
+		chain,
+		vec![INSTALLATION],
+		CountedWrites::default(),
+		config(3, 2),
+	);
+
+	scanner.scan_purse_passes(&[listed([0])]).await.unwrap();
+
+	assert_eq!(*scanner.store.0.lock().unwrap(), [3]);
+}
+
+/// Each installation of a purse takes several requests one after the other. Read in turn, a
+/// wallet of three installations would recover in three times the time.
+#[tokio::test]
+async fn the_installations_of_a_purse_are_scanned_at_the_same_time() {
+	struct WaitForBoth(tokio::sync::Barrier);
+
+	#[async_trait::async_trait]
+	impl HoldingLookup for WaitForBoth {
+		type Key = (u32, u32);
+		type Holding = ();
+
+		async fn read_holdings(&self, keys: &[(u32, u32)]) -> anyhow::Result<Vec<Option<()>>> {
+			self.0.wait().await;
+			Ok(keys.iter().map(|_| None).collect())
+		}
+	}
+
+	let lookup = Arc::new(WaitForBoth(tokio::sync::Barrier::new(2)));
+	let installations = vec![INSTALLATION, InstallationId([0x2b; 32])];
+	let (keys, store) = (Arc::<IndexKeys>::default(), RecordedKeys::default());
+	let scanner = PurseScanner::new(keys, lookup, installations, store, config(0, 1));
+	let passes = [listed([0])];
+
+	let scan = scanner.scan_purse_passes(&passes);
+
+	let finished = tokio::time::timeout(core::time::Duration::from_secs(5), scan).await;
+	finished.expect("no installation waits for the other").unwrap();
 }

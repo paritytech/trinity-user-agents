@@ -182,54 +182,6 @@ fn a_coin_with_an_uncommitted_mark_is_never_claimed() {
 }
 
 #[test]
-fn other_installations_count_toward_the_main_purse() {
-	let db = ledger();
-	let other = InstallationId([1; 32]);
-	let purse = block_on(db.write(|tx| create_purse(tx, "product".into(), Vec::new(), 0))).unwrap();
-	let found = AssetRecord {
-		asset: Asset::Entry { purse, installation: other, index: 5 },
-		exponent: exponent(2),
-	};
-	let entries = vec![(found, EntryRead::Onboarding)];
-	let recovered = FoundAssets { at: block(1), coins: Vec::new(), entries };
-	block_on(db.write(move |tx| {
-		add_installations(tx, &[other])?;
-		record_found_assets(tx, &recovered, 0, PAGE_SIZE)
-	}))
-	.unwrap();
-	let outputs = [Some(exponent(0))];
-	let current =
-		block_on(db.write(move |tx| allocate(tx, purse, AssetKind::Coin, &outputs))).unwrap()[0];
-	let snapshot = view(&db);
-	let assets = |purse| snapshot.assets(purse).map(|record| record.asset).collect::<Vec<_>>();
-	assert_eq!(assets(PurseId::MAIN), [found.asset]);
-	assert_eq!(assets(purse), [current]);
-	let known: Vec<_> = snapshot.known_installations().iter().map(|known| known.id).collect();
-	assert_eq!(known, [other]);
-	assert_eq!(snapshot.current_installation(), Some(INSTALLATION));
-}
-
-/// The list of installations is read again on each start, so adding one twice must
-/// not make recovery scan it again.
-#[test]
-fn an_installation_that_is_added_again_keeps_its_scan_progress() {
-	let db = ledger();
-	let (scanned, new) = (InstallationId([1; 32]), InstallationId([2; 32]));
-	block_on(db.write(move |tx| {
-		add_installations(tx, &[new, scanned])?;
-		mark_first_scan_done(tx, scanned)?;
-		add_installations(tx, &[scanned, new])
-	}))
-	.unwrap();
-
-	let expected = [
-		KnownInstallation { id: scanned, first_scan_done: true },
-		KnownInstallation { id: new, first_scan_done: false },
-	];
-	assert_eq!(view(&db).known_installations(), expected);
-}
-
-#[test]
 fn operation_ids_count_up() {
 	let db = ledger();
 	let first = block_on(db.write(next_operation_id)).unwrap();
@@ -260,6 +212,7 @@ fn the_end_of_a_claim_deletes_only_its_own_key() {
 	assert_eq!(stored(2), Some(coin.secret().clone()));
 }
 
+mod installations;
 mod observations;
 mod purses;
 mod restart;

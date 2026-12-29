@@ -241,10 +241,7 @@ impl<Keys: KeyRange + ?Sized, Lookup: ?Sized, Store> PurseScanner<Keys, Lookup, 
 
 	/// The same scanner, which goes on from the progress in `progress` and saves its position
 	/// there after each batch.
-	pub fn with_saved_progress(
-		self,
-		progress: Arc<dyn ScanProgressStore<Keys::PurseId>>,
-	) -> Self {
+	pub fn with_saved_progress(self, progress: Arc<dyn ScanProgressStore<Keys::PurseId>>) -> Self {
 		Self { progress: Some(progress), ..self }
 	}
 }

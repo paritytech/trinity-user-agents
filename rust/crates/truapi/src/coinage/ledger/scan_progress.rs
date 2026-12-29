@@ -71,10 +71,7 @@ pub fn save_scan_position(
 ///
 /// The next scan of their purses starts at index 0. A key that held nothing when it was read can
 /// hold something later, for example when a transaction from before a reinstall lands.
-pub fn finish_scans(
-	tx: &Transaction<'_>,
-	installations: &[InstallationId],
-) -> Result<(), DbError> {
+pub fn finish_scans(tx: &Transaction<'_>, installations: &[InstallationId]) -> Result<(), DbError> {
 	installations.iter().try_for_each(|installation| finish_scan(tx, *installation))
 }
 

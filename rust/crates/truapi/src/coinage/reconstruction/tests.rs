@@ -5,21 +5,22 @@ use futures::executor::block_on;
 use super::*;
 use crate::{
 	coinage::{
-		Asset, PrivacyPolicy,
-		chain::{AliasState, ChainCoin},
+		Asset, Exponent, PrivacyPolicy,
+		chain::{AliasState, ChainCoin, RecyclerRing},
 		ledger::{
-			PurseRecord, PurseState, begin_delete, close_purse, create_purse,
-			initialize_on_first_start, purse_backup,
+			BlockReads, PurseRecord, PurseState, begin_delete, close_purse, create_purse,
+			record_observations,
 		},
 		testing::{
-			FakeChain, FixedSeed, INSTALLATION, NOW, TestWallet, chain_params, stack_run,
-			started_store,
+			FakeChain, FixedSeed, INSTALLATION, NOW, TestWallet, chain_params, people_chain,
+			stack_run,
 		},
 	},
-	installation::load_or_create_installation,
-	installation_registry::{DataStoreKeys, testing::registered_installations},
-	runtime::membership::{GENESIS, MemberInclusion, RingState},
-	store::open_memory_core_db,
+	installation_registry::{
+		DataStoreKeys,
+		testing::{registered_installations, registered_installations_at},
+	},
+	runtime::membership::{MemberInclusion, RingState},
 };
 
 mod purses;
@@ -28,73 +29,69 @@ mod scans;
 /// An installation the seed ran as before the reinstall.
 const EARLIER: InstallationId = InstallationId([4; 32]);
 
-/// Another earlier installation.
+/// Another installation of the seed.
 const OTHER: InstallationId = InstallationId([6; 32]);
 
-/// Four indices are read at a time, and four empty ones in a row end a default scan. A
-/// deep scan reads eight more. Two empty purses in a row end the walk.
+/// Four keys are read at a time, and four empty ones in a row end a first scan. The deep search
+/// reads eight more. Two empty purses in a row end the search for unknown ones.
 const SHALLOW: ScanConfig = {
-	let four = NonZeroU32::new(4).unwrap();
 	let two = NonZeroU32::new(2).unwrap();
 	ScanConfig {
-		recovery: IndexScan::UntilGap(GapScanConfig { gap_size: 3, batch_size: four }),
-		deep: IndexScan::Batches { count: two, batch_size: four },
+		key_gap: GapScanConfig { gap_size: 3, batch_size: NonZeroU32::new(4).unwrap() },
+		deep_search_batches: two,
 		purse_gap: two,
 	}
 };
 
-const DEEP_WALK: ReconstructionScope =
-	ReconstructionScope { purses: Purses::Walk, depth: ScanDepth::Deep };
-
-/// A wallet after a reinstall, and what its reconstructions read.
+/// A wallet after a reinstall, and what its recovery reads.
 struct Bench {
 	wallet: TestWallet,
 	chain: Arc<FakeChain>,
-	deps: ReconstructionDeps,
-	/// The registry reads with these only while they live.
+	reconstructor: Reconstructor,
+	/// The registry is read with these only while they live.
 	keys: Option<Arc<dyn DataStoreKeys>>,
 }
 
 impl Bench {
-	/// A fresh wallet whose registry lists `listed`.
+	/// A new wallet whose registry lists `listed`.
 	fn listing(listed: &[InstallationId]) -> Self {
-		Self::over(TestWallet::new(PrivacyPolicy::fastest()), listed)
+		Self::with_registry(registered_installations(listed))
 	}
 
-	fn over(wallet: TestWallet, listed: &[InstallationId]) -> Self {
+	fn with_registry(
+		(keys, registered): (Arc<dyn DataStoreKeys>, RegisteredInstallations),
+	) -> Self {
+		let wallet = TestWallet::new(PrivacyPolicy::fastest());
 		let chain: Arc<FakeChain> = Arc::default();
-		let (keys, registered) = registered_installations(listed);
-		let deps = ReconstructionDeps {
+		let reconstructor = Reconstructor::new(ReconstructionDeps {
 			store: wallet.db.clone(),
 			seed: Arc::new(FixedSeed),
-			chain: chain.clone(),
-			members: chain.clone(),
-			people_genesis: GENESIS,
+			clock: Arc::new(|| NOW),
+			people: people_chain(&chain),
 			stack_run: stack_run(),
 			registered: Some(Arc::new(registered)),
 			scan_config: SHALLOW,
-		};
-		Self { wallet, chain, deps, keys: Some(keys) }
+		});
+		Self { wallet, chain, reconstructor, keys: Some(keys) }
 	}
 
 	/// Puts a coin of the layer's instance on chain.
 	fn put_coin(&self, coin: Asset) {
-		self.put_coin_of_instance(coin, 0);
-	}
-
-	fn put_coin_of_instance(&self, coin: Asset, instance: u32) {
-		let on_chain = ChainCoin { instance, value: 5, age: 1, locked_until: None };
-		self.chain.best_state.coins.lock().insert(self.account(coin), on_chain);
+		self.chain.best_state.coins.lock().insert(self.account(coin), usable_coin());
 	}
 
 	/// Puts the key of `entry`, loaded under `exponent`, on chain.
 	fn put_entry(&self, entry: Asset, exponent: i8, inclusion: MemberInclusion) {
-		let member = asset_keys(&self.deps).member(&entry).unwrap();
+		let member = self.asset_keys().member(&entry).unwrap();
 		self.chain.best_state.members.lock().insert(member, (exponent, inclusion));
 	}
 
+	fn asset_keys(&self) -> AssetKeys {
+		block_on(AssetKeys::load(&FixedSeed)).unwrap()
+	}
+
 	fn account(&self, coin: Asset) -> [u8; 32] {
-		asset_keys(&self.deps).coin_account(&coin).unwrap()
+		self.asset_keys().coin_account(&coin).unwrap()
 	}
 
 	/// Makes every read of coins fail that asks for `coin`, and no other.
@@ -102,17 +99,14 @@ impl Bench {
 		*self.chain.failing_account.lock() = Some(self.account(coin));
 	}
 
-	/// Observes nothing but the heads, at the time `now`.
-	fn observe_heads(&self, best: u32, finalized: u32, now: u64) {
-		let at = ledger::BlockRef { number: best, hash: [1; 32] };
-		let reads = ledger::BlockReads { at, finalized, run: stack_run(), reads: Vec::new() };
-		let store = &self.wallet.db;
-		let observed = store.write(move |tx| ledger::record_observations(tx, &reads, now, 255));
-		block_on(observed).unwrap();
+	/// What the core does at a start: it reads the registry and runs the first scans.
+	fn start(&self) -> Result<(), ReconstructError> {
+		block_on(self.reconstructor.add_registered_installations())?;
+		block_on(self.reconstructor.run_first_scans(&chain_params()))
 	}
 
-	fn reconstruct(&self, scope: &ReconstructionScope) -> Result<(), ReconstructError> {
-		block_on(reconstruct(&self.deps, scope, &chain_params(), NOW))
+	fn search_deeper(&self) -> Result<(), ReconstructError> {
+		block_on(self.reconstructor.run_deep_search(&chain_params()))
 	}
 
 	/// The assets that `purse` holds.
@@ -120,15 +114,18 @@ impl Bench {
 		self.wallet.view().assets(purse).map(|record| record.asset).collect()
 	}
 
-	fn is_first_scan_done(&self, installation: InstallationId) -> bool {
-		let view = self.wallet.view();
-		let mut installations = view.installations().iter();
-		installations.any(|(id, progress)| *id == installation && progress.first_scan_done)
+	fn create_purse(&self, name: &'static str) -> PurseId {
+		let created = self
+			.wallet
+			.db
+			.write(move |tx| create_purse(tx, name.into(), b"product".to_vec(), 0));
+		block_on(created).unwrap()
 	}
 }
 
-fn asset_keys(deps: &ReconstructionDeps) -> AssetKeys {
-	block_on(load_keys(deps)).unwrap()
+/// A coin of the layer's instance as the chain shows it.
+fn usable_coin() -> ChainCoin {
+	ChainCoin { instance: 0, value: 5, age: 1, locked_until: None }
 }
 
 /// The coin at `index` of `purse` under [`EARLIER`].

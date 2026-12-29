@@ -73,6 +73,7 @@ fn a_purse_keeps_its_fields_in_each_state() {
 		created: 7,
 		tag: name.as_bytes().to_vec(),
 		state,
+		created_here: true,
 	};
 	let product_purses: Vec<_> =
 		restarted.purses().filter(|purse| purse.id != PurseId::MAIN).cloned().collect();
