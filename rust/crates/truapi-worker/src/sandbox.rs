@@ -8,12 +8,15 @@
 #![allow(unsafe_code)]
 
 use core::{cell::RefCell, ffi::c_void, ptr::NonNull, slice};
-use std::{rc::Rc, sync::Once};
+use std::{borrow::Cow, rc::Rc, sync::Once};
 
 use truapi_worker_guest::{GuestHost, GuestLimits, LogLevel, StartError};
 use truapi_worker_module::abi;
 
-use crate::{Trap, WorkerStop, session::GuestEngine};
+use crate::{
+	Trap, WorkerStop,
+	session::{GuestEngine, MAX_TEXT_BYTES},
+};
 
 /// Bytes in one page of wasm memory.
 const PAGE_BYTES: u64 = 64 << 10;
@@ -24,6 +27,12 @@ const MAX_PAGES: u64 = 1 << 16;
 /// What the module's memory holds beside the script's heap: QuickJS's code and tables,
 /// the guest's own stack and heap, and buffers in transit.
 const MEMORY_BESIDE_HEAP_BYTES: u64 = 8 << 20;
+
+/// Most bytes of a text the host reads from the guest.
+///
+/// It is one character past [`MAX_TEXT_BYTES`], so that the session still marks a log
+/// line cut here. The error of a start or an entry that failed is cut here with no mark.
+const MAX_TEXT_READ_BYTES: usize = MAX_TEXT_BYTES + 4;
 
 /// The instance `shim.c` allocates.
 #[repr(C)]
@@ -173,6 +182,14 @@ unsafe fn guest_bytes<'a>(bytes: *const u8, len: usize) -> &'a [u8] {
 	unsafe { slice::from_raw_parts(bytes, len) }
 }
 
+/// The text at the start of `bytes`, which the guest chose the length of.
+///
+/// A byte that is not UTF-8 becomes three, so the host reads at most [`MAX_TEXT_READ_BYTES`]
+/// and a guest cannot have it allocate several times the guest's own memory.
+fn guest_text(bytes: &[u8]) -> Cow<'_, str> {
+	String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT_READ_BYTES)])
+}
+
 /// The `len` bytes of guest memory at `bytes`, to write.
 ///
 /// # Safety
@@ -272,7 +289,7 @@ extern "C" fn truapi_worker_sandbox_log(
 		abi::LOG_WARN => LogLevel::Warn,
 		_ => LogLevel::Error,
 	};
-	host.host.log(level, &String::from_utf8_lossy(message));
+	host.host.log(level, &guest_text(message));
 }
 
 #[unsafe(no_mangle)]
@@ -285,7 +302,7 @@ extern "C" fn truapi_worker_sandbox_entry_failed(
 	let host = unsafe { context(host) };
 	// SAFETY: `shim.c` checked that the range lies inside the guest's memory.
 	let message = unsafe { guest_bytes(message, len) };
-	host.host.entry_failed(&String::from_utf8_lossy(message));
+	host.host.entry_failed(&guest_text(message));
 }
 
 #[unsafe(no_mangle)]
@@ -305,5 +322,8 @@ extern "C" fn truapi_worker_sandbox_start_error(
 	let host = unsafe { context(host) };
 	// SAFETY: `shim.c` checked that the range lies inside the guest's memory.
 	let message = unsafe { guest_bytes(message, len) };
-	host.start_error.replace(Some(String::from_utf8_lossy(message).into_owned()));
+	host.start_error.replace(Some(guest_text(message).into_owned()));
 }
+
+#[cfg(test)]
+mod tests;

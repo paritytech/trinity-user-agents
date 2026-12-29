@@ -27,8 +27,10 @@ const SCRIPT_STACK_BYTES: usize = 1 << 20;
 /// limit, and no worker needs more. One more ends the worker.
 const MAX_PENDING_TIMERS: usize = 10_000;
 
-/// Where a log line is cut. The host receives at most this many bytes of it, then `…`.
-const MAX_LOG_LINE_BYTES: usize = 64 << 10;
+/// Most bytes the host keeps of one text a script wrote.
+///
+/// A log line is cut here, and the host receives `…` after it.
+pub const MAX_TEXT_BYTES: usize = 64 << 10;
 
 /// What the worker's owner asks of its thread.
 pub enum Command {
@@ -256,11 +258,11 @@ impl<H: WorkerHost> GuestHost for Session<H> {
 }
 
 /// `message` as the host may log it: the script chose its content, so control characters
-/// other than tab and line feed are replaced and a line past [`MAX_LOG_LINE_BYTES`] is cut.
+/// other than tab and line feed are replaced and a line past [`MAX_TEXT_BYTES`] is cut.
 fn printable_line(message: &str) -> String {
-	let mut line = String::with_capacity(message.len().min(MAX_LOG_LINE_BYTES));
+	let mut line = String::with_capacity(message.len().min(MAX_TEXT_BYTES));
 	for character in message.chars() {
-		if line.len() + character.len_utf8() > MAX_LOG_LINE_BYTES {
+		if line.len() + character.len_utf8() > MAX_TEXT_BYTES {
 			line.push('…');
 			break;
 		}
