@@ -336,3 +336,76 @@ fn only_an_onboarding_entry_proves_its_alias_is_not_unloaded() {
 	assert_eq!(proven_at(MemberInclusion::Onboarding), Proven::NotCompleted);
 	assert_eq!(proven_at(MemberInclusion::Suspended), Proven::Nothing);
 }
+
+/// The lock of a failed dispatch holds the answer back only while the coin is locked. After
+/// that the coin can be spent again, so the transfer must not stay open for ever.
+#[test]
+fn a_lock_that_has_ended_holds_no_answer_back() {
+	let transfer = Transfer::new();
+	let unlocked_again = ChainCoin { locked_until: Some(NOW), ..chain_coin() };
+	assert_eq!(transfer.proven_with(transfer.input, unlocked_again), Proven::NotCompleted);
+}
+
+/// Somebody else put this coin there. The layer cannot even use it, so it does not show that
+/// our transfer landed.
+#[test]
+fn a_coin_of_another_instance_at_an_output_account_proves_nothing() {
+	let transfer = Transfer::new();
+	let foreign = ChainCoin { instance: 7, ..chain_coin() };
+	assert_eq!(transfer.proven_with(transfer.output, foreign), Proven::Nothing);
+}
+
+/// A failed dispatch leaves our own coin behind, so the lock of another coin at the account
+/// is not from it. It must not hold the answer back, or the transfer stays open for ever.
+#[test]
+fn the_lock_of_another_coin_at_an_input_account_holds_no_answer_back() {
+	for other in [ChainCoin { value: 5, ..chain_coin() }, ChainCoin { instance: 7, ..chain_coin() }]
+	{
+		let transfer = Transfer::new();
+		let locked = ChainCoin { locked_until: Some(NOW + 60), ..other };
+		assert_eq!(transfer.proven_with(transfer.input, locked), Proven::NotCompleted, "{other:?}");
+	}
+}
+
+/// A sent claim of a peer's coin. Its new coin decides, because the peer has the key of the
+/// old one too. The old one still tells when it is locked, which a failed dispatch of the
+/// claim leaves behind.
+#[test]
+fn a_sent_claim_is_judged_by_the_coin_it_creates() {
+	let bench = Bench::new();
+	let received = bench.fresh_coin(2);
+	let (claim, coin) = bench.claim_into(1, received);
+	assert_eq!(proven(&bench, claim), Proven::NotCompleted, "neither coin is there");
+
+	bench.put_coin(coin.account(), chain_coin());
+	assert_eq!(proven(&bench, claim), Proven::NotCompleted, "the peer's coin is still there");
+	let locked = ChainCoin { locked_until: Some(NOW + 60), ..chain_coin() };
+	bench.put_coin(coin.account(), locked);
+	assert_eq!(proven(&bench, claim), Proven::Nothing, "its dispatch may have failed");
+
+	bench.put_coin(asset_keys().coin_account(&received).unwrap(), chain_coin());
+	assert_eq!(proven(&bench, claim), Proven::Completed);
+}
+
+/// The entry is there, but nobody knows whether it was unloaded.
+#[test]
+fn an_unload_is_not_judged_while_the_alias_of_its_entry_cannot_be_read() {
+	let (bench, unload, _) = sent_unload(UnloadToken::Unknown);
+	assert_eq!(proven(&bench, unload), Proven::NotCompleted);
+
+	bench.chain.failing_aliases.store(true, Ordering::SeqCst);
+
+	assert_eq!(proven(&bench, unload), Proven::Nothing);
+}
+
+/// The payer knows the ownership proof of the key, and could load it into another coinage
+/// instance. That does not show that our load landed.
+#[test]
+fn an_entry_that_was_loaded_into_another_instance_proves_nothing() {
+	let (bench, load, entry) = sent_load();
+	bench.set_inclusion(entry, MemberInclusion::Onboarding);
+	let member = asset_keys().member(&entry).unwrap();
+	bench.chain.best_state.members_of_other_instance.lock().insert(member);
+
+	assert_eq!(proven(&bench, load), Proven::Nothing);
+}

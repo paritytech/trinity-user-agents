@@ -5,14 +5,23 @@ use subxt::ext::frame_decode::extrinsics::decode_extrinsic;
 
 use super::*;
 use crate::coinage::{
-	assembly::{Funding, KeypairFunding},
+	assembly::{KeypairTopUpSigner, TopUpSigner},
 	testing::{mint, people_metadata, set_status},
 };
 
 /// The account that pays for the top-ups here.
-fn payer() -> KeypairFunding {
-	let seed = schnorrkel::MiniSecretKey::from_bytes(&[8; 32]).unwrap();
-	KeypairFunding::new(seed.expand_to_keypair(schnorrkel::ExpansionMode::Ed25519))
+fn payer() -> KeypairTopUpSigner {
+	signer_from_seed(8)
+}
+
+/// Another account that pays for top-ups.
+fn other_payer() -> KeypairTopUpSigner {
+	signer_from_seed(9)
+}
+
+fn signer_from_seed(seed: u8) -> KeypairTopUpSigner {
+	let seed = schnorrkel::MiniSecretKey::from_bytes(&[seed; 32]).unwrap();
+	KeypairTopUpSigner::new(seed.expand_to_keypair(schnorrkel::ExpansionMode::Ed25519))
 }
 
 /// A load of one entry of exponent 3, paid by [`payer`], as the operation `id`.
@@ -29,7 +38,7 @@ fn load_with_retry(bench: &Bench, id: u8, retry: Retry) -> DurableTxId {
 fn fund(bench: &Bench, id: u8) {
 	let key = OpKey::own([id; 32]);
 	bench.layer_state.update(|state| {
-		state.funding.insert(key, Arc::new(payer()));
+		state.top_up_signers.insert(key, Arc::new(payer()));
 	});
 }
 
@@ -140,4 +149,40 @@ fn a_load_takes_the_balance_and_the_nonce_from_the_best_block() {
 	let extensions = decoded.transaction_extension_payload().unwrap();
 	let nonce = extensions.iter().find(|extension| extension.name() == "CheckNonce").unwrap();
 	assert_eq!(bytes[nonce.range()], Compact(7u32).encode());
+}
+
+/// A slow top-up from one account must not hold up those from others. Each account has its
+/// own nonce.
+#[test]
+fn loads_of_different_payers_do_not_wait_for_each_other() {
+	let bench = Bench::new();
+	let other = other_payer();
+	for account in [payer().account(), other.account()] {
+		bench.chain.best_state.funds.lock().insert(account.0, u128::MAX);
+	}
+	let first = load(&bench, 1);
+	let output = allocate_asset(&bench.wallet.db, AssetKind::Entry, 3);
+	let second = bench.register(2, mint(output), until_deadline(Call::Load(other.account())));
+	fund(&bench, 1);
+	bench.layer_state.update(|state| {
+		state.top_up_signers.insert(OpKey::own([2; 32]), Arc::new(other_payer()));
+	});
+
+	let answers = bench.answers(&[first, second]);
+
+	assert!(is_built(&answers[0]));
+	assert!(is_built(&answers[1]));
+}
+
+/// The first load has failed for good, so its nonce is free again.
+#[test]
+fn a_load_is_built_once_the_earlier_one_of_its_payer_has_failed() {
+	let bench = Bench::new();
+	bench.chain.best_state.funds.lock().insert(payer().account().0, u128::MAX);
+	let loads = [load(&bench, 1), load(&bench, 2)];
+	fund(&bench, 2);
+
+	set_status(&bench.wallet.db, loads[0], "FAILURE", Some("ABANDONED"));
+
+	assert!(is_built(&bench.answer(loads[1])));
 }

@@ -1,9 +1,12 @@
 //! When a waiting unload is built, which token pays for it, and when it ends.
 
+use core::time::Duration;
+
 use super::*;
 use crate::{
 	coinage::{
-		testing::{FINALIZED_HASH, NoPerson, entry_in_ring, set_status},
+		chain::FreeTokenLimits,
+		testing::{FINALIZED_HASH, NoPerson, PERSON_RING, entry_in_ring, present_coin, set_status},
 		tokens::{MemberTokens, TokenId, UnloadQuota, token_period_number},
 	},
 	durable::VerdictFailureKind,
@@ -44,7 +47,7 @@ fn a_failed_unload_is_built_until_its_deadline() {
 	let Preparation::Ready { params: Some(params), .. } = bench.answer(unload) else {
 		panic!("the unload is built")
 	};
-	let policy = CoinagePolicy::new(Arc::new(bench.deps()));
+	let policy = CoinageSubmissionPolicy::new(Arc::new(bench.deps()));
 	let is_retried = || {
 		let failure = VerdictFailureKind::DispatchFailed;
 		policy.can_retry(&completion::sent(unload), &params, failure)
@@ -69,7 +72,7 @@ fn a_build_leaves_the_tokens_it_read_and_picked_with_the_tracker() {
 	bench.answers_with_deps(deps, &[unload]);
 
 	let quota = tracker.known_quota(NOW, &chain_params()).expect("the build read the quota");
-	let tokens = MemberTokens::new(PersonhoodCollection::People, 20, [0, 1].into());
+	let tokens = MemberTokens::new(PERSON_RING, 20, [0, 1].into());
 	assert_eq!(quota, UnloadQuota::of_member(token(0).period(), tokens));
 }
 
@@ -245,4 +248,93 @@ fn an_unload_is_built_from_the_best_block_and_born_at_the_finalized_one() {
 
 	assert_eq!(picked_token(&answer), UnloadToken::Picked(token(1)));
 	assert_eq!(attempt(&answer).mortality.birth().hash, FINALIZED_HASH);
+}
+
+/// The first unload of the round takes the last token. The other one has to say so, and not
+/// hold up the first.
+#[test]
+fn the_last_free_token_pays_for_the_first_unload_of_a_round() {
+	let bench = Bench::new();
+	*bench.chain.free_tokens.lock() = Some(FreeTokenLimits { people: 1, lite_people: 1 });
+	let unloads = [bench.unload(1).0, bench.unload(2).0];
+
+	let answers = bench.answers(&unloads);
+
+	assert_eq!(picked_token(&answers[0]), UnloadToken::Picked(token(0)));
+	assert_eq!(answers[1], asks_again());
+}
+
+/// The clock of the device jumped ahead, or the node still shows old blocks. The tokens of
+/// the next day may come in time.
+#[test]
+fn an_unload_without_a_free_token_does_not_end_while_the_node_shows_an_old_block() {
+	let bench = Bench::new();
+	let (unload, _) = bench.unload(1);
+	(0..20).for_each(|slot| bench.use_token(token(slot)));
+	bench.set_clock(DEADLINE + 1);
+	*bench.chain.time.lock() = Some(DEADLINE);
+
+	assert_eq!(bench.answer(unload), asks_again());
+	*bench.chain.time.lock() = Some(DEADLINE + 1);
+	assert!(is_given_up(&bench.answer(unload)));
+}
+
+/// A token is free, only the proof for it cannot be made now. If that read as "no token",
+/// the unload would end although it can be paid for.
+#[test]
+fn an_unload_waits_past_its_deadline_while_the_ring_of_the_person_cannot_be_read() {
+	let bench = Bench::new();
+	let (unload, _) = bench.unload(1);
+	bench.set_clock(DEADLINE + 1);
+	bench.chain.failing_ring_keys.store(true, Ordering::SeqCst);
+
+	assert_eq!(bench.answer(unload), asks_again());
+	bench.chain.failing_ring_keys.store(false, Ordering::SeqCst);
+	assert!(is_built(&bench.answer(unload)));
+}
+
+/// An unload can wait a whole day for a token and is asked about every 30 seconds. Each time
+/// the core would load all keys of the ring for nothing.
+#[test]
+fn the_ring_of_the_person_is_not_read_without_a_free_token() {
+	let bench = Bench::new();
+	let (unload, _) = bench.unload(1);
+	(0..20).for_each(|slot| bench.use_token(token(slot)));
+	bench.set_clock(DEADLINE + 1);
+	bench.chain.failing_ring_keys.store(true, Ordering::SeqCst);
+
+	assert!(is_given_up(&bench.answer(unload)), "a read of the ring would leave it waiting");
+}
+
+/// The tokens of a day are gone with the day. A token of the day before would be refused.
+#[test]
+fn an_unload_that_is_built_the_next_day_picks_a_token_of_that_day() {
+	let bench = Bench::new();
+	let (unload, _) = bench.unload(1);
+	bench.use_token(token(0));
+	let next_day = NOW + chain_params().token_period().as_secs();
+	bench.set_clock(next_day);
+
+	let first_of_next_day = TokenId::new(PersonhoodCollection::People, token(0).period() + 1, 0);
+	assert_eq!(picked_token(&bench.answer(unload)), UnloadToken::Picked(first_of_next_day));
+}
+
+/// The answers of a round come together. Without a limit a node that does not answer about
+/// the tokens would hold up every received coin.
+#[test]
+fn a_claim_is_built_although_the_node_does_not_answer_about_the_tokens() {
+	let bench = Bench::new();
+	let (unload, _) = bench.unload(1);
+	let (claim, coin) = bench.claim(2);
+	bench.observe_coin(Asset::PeerCoin(coin.account()), present_coin(2, 0, None));
+	bench.chain.silent_free_tokens.store(true, Ordering::SeqCst);
+	let mut deps = bench.deps();
+	let source = bench.quota_source(bench.person.clone());
+	let tracker = UnloadQuotaTracker::new(Arc::new(source)).with_build_time_limit(Duration::ZERO);
+	deps.quota_tracker = Arc::new(tracker);
+
+	let answers = bench.answers_with_deps(deps, &[unload, claim]);
+
+	assert_eq!(answers[0], asks_again());
+	assert!(is_built(&answers[1]));
 }

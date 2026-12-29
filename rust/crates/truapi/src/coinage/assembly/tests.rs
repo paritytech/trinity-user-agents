@@ -7,7 +7,7 @@ use subxt::{
 };
 use verifiable::{GenerateVerifiable, ring::bandersnatch::BandersnatchVrfVerifiable};
 
-use super::{origin::AsCoinageInfo, *};
+use super::{as_coinage_extension::AsCoinageInfo, *};
 use crate::{
 	chain::{
 		ExtrinsicVersion, HashAndNumber, InheritedImplication, TransactionExtension,
@@ -17,12 +17,14 @@ use crate::{
 		PurseId,
 		namespace::{coin_key, entry_key},
 		testing::{ENTROPY, FixedSeed, PEOPLE_METADATA_BYTES, chain_params, people_metadata},
+		tokens::TokenId,
 	},
 	installation::InstallationId,
 	runtime::{
 		load_vrf,
 		membership::{
-			RingExponent, RingVrfPublicKey, RingVrfSigner, signer_with_entropy, verified_alias,
+			RingExponent, RingSnapshot, RingVrfPublicKey, RingVrfSigner, signer_with_entropy,
+			verified_alias,
 		},
 		personhood::{CollectionCandidate, PersonhoodCollection, PersonhoodProver, fixed_prover},
 	},
@@ -133,7 +135,7 @@ fn a_recycle_loads_the_entry_key_and_proves_the_coin_owns_it() {
 
 struct Declining;
 
-impl Funding for Declining {
+impl TopUpSigner for Declining {
 	fn account(&self) -> AccountId32 {
 		AccountId32([5; 32])
 	}
@@ -144,7 +146,7 @@ impl Funding for Declining {
 }
 
 #[test]
-fn a_load_its_funding_signer_declines_builds_nothing() {
+fn a_load_that_its_signer_declines_is_not_built() {
 	let tx = Transaction {
 		call: Call::Load(AccountId32([5; 32])),
 		inputs: Vec::new(),
@@ -168,7 +170,7 @@ fn person_in_collection(collection: PersonhoodCollection) -> TokenHolder {
 		members: vec![member],
 		at: H256::zero(),
 	};
-	TokenHolder::in_ring(Arc::new(prover_in(collection)), ring)
+	TokenHolder::in_ring(prover_in(collection), ring)
 }
 
 fn prover_in(collection: PersonhoodCollection) -> PersonhoodProver<'static> {
@@ -315,6 +317,85 @@ fn an_unload_to_an_external_account_pays_out_what_is_not_change() {
 	let loaded = vec![(2i8, keys().member(&entry(1)).unwrap())];
 	assert_eq!(call, "unload_recycler_into_external_asset_and_loaded_coins");
 	assert!(args.ends_with(&([0x88u8; 32], paid_out, loaded, 0u128).encode()));
+}
+
+/// Without change the pallet pays out everything, and there is another call for that.
+#[test]
+fn an_unload_without_change_pays_everything_to_the_external_account() {
+	let account = AccountId32([0x88; 32]);
+	let tx = Transaction {
+		call: Call::UnloadToExternal(account),
+		inputs: vec![entry(0)],
+		outputs: Vec::new(),
+	};
+	let presented = unload_presented(PersonhoodCollection::People);
+	let unload = block_on(assembler().assemble_unload(&tx, &presented)).unwrap();
+
+	let (_, call, args, _) = decoded(&unload);
+	let aliases = vec![keys().alias(&entry(0)).unwrap()];
+	let (instance, ring, revision, max_fee) = (0u32, 5u32, 6u32, 0u128);
+	assert_eq!(call, "unload_recycler_into_external_asset");
+	assert_eq!(args, (instance, aliases, 4i8, ring, revision, account, max_fee).encode());
+}
+
+/// Such an unload was planned wrongly. Paying out nothing instead of the difference would hide
+/// that, and the external account would get less than it is owed.
+#[test]
+fn an_unload_whose_change_is_worth_more_than_its_entries_is_not_built() {
+	let tx = Transaction {
+		call: Call::UnloadToExternal(AccountId32([0x88; 32])),
+		inputs: vec![entry(0)],
+		outputs: vec![output(entry(1), 5)],
+	};
+	let presented = unload_presented(PersonhoodCollection::People);
+	let refused = block_on(assembler().assemble_unload(&tx, &presented));
+
+	let expected = AssemblyError::ChangeTooLarge { change: 32, unloaded: 16 };
+	assert_eq!(refused.err().unwrap().to_string(), expected.to_string());
+}
+
+/// An unload has proofs of its entries, and no signature. A call that needs a signature would
+/// be refused by the chain with them.
+#[test]
+fn a_call_that_is_no_unload_is_not_built_with_the_proofs_of_entries() {
+	let tx = Transaction {
+		call: Call::Transfer,
+		inputs: vec![entry(0)],
+		outputs: vec![output(coin(1), 4)],
+	};
+	let presented = unload_presented(PersonhoodCollection::People);
+
+	let refused = block_on(assembler().assemble_unload(&tx, &presented));
+
+	assert!(matches!(refused, Err(AssemblyError::NotAnUnloadCall(Call::Transfer))));
+}
+
+/// The key decides who can spend the money of a load, and the proof ties it to the account
+/// that pays. With a wrong value the ledger and the chain would disagree.
+#[test]
+fn a_load_names_the_value_the_key_and_the_ownership_proof_of_each_entry() {
+	let seed = schnorrkel::MiniSecretKey::from_bytes(&[8; 32]).unwrap();
+	let keypair = seed.expand_to_keypair(schnorrkel::ExpansionMode::Ed25519);
+	let signer = KeypairTopUpSigner::new(keypair);
+	let payer = signer.account();
+	let tx = Transaction {
+		call: Call::Load(payer),
+		inputs: Vec::new(),
+		outputs: vec![output(entry(0), 4), output(entry(1), 2)],
+	};
+	let load = block_on(assembler().assemble_load(&tx, Arc::new(signer), 3)).unwrap().unwrap();
+
+	let (_, call, args, _) = decoded(&load);
+	type Item = (u8, i8, [u8; 32], [u8; 64]);
+	let (instance, items) = <(u32, Vec<Item>)>::decode_all(&mut args.as_slice()).unwrap();
+	assert_eq!(call, "load_recycler_with_external_asset_unpaid_batch");
+	assert_eq!(instance, 0);
+	let named: Vec<(i8, [u8; 32])> = items.iter().map(|item| (item.1, item.2)).collect();
+	let member = |index| keys().member(&entry(index)).unwrap();
+	assert_eq!(named, [(4, member(0)), (2, member(1))]);
+	for (_, _, member, proof) in &items {
+		assert!(BandersnatchVrfVerifiable::verify_signature(proof, &payer.0, member));
+	}
 }
 
 #[test]

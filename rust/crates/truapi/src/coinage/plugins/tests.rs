@@ -6,7 +6,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use futures::executor::block_on;
 
-use super::{policy::CoinagePolicy, *};
+use super::{submission_policy::CoinageSubmissionPolicy, *};
 use crate::{
 	Spawner,
 	chain::{MortalExtrinsic, extrinsic_service_serving},
@@ -19,7 +19,7 @@ use crate::{
 		record_params::{Call, RecordParams, UnloadToken},
 		registration::{Admission, RecordAssets},
 		testing::{
-			FakeChain, FixedSeed, LonePerson, NOW, PEOPLE_METADATA_BYTES, TestWallet,
+			AliasInRing, FakeChain, FixedSeed, LonePerson, NOW, PEOPLE_METADATA_BYTES, TestWallet,
 			allocate_asset, chain_params, observe_coin, observe_entry, peer_coin, people_chain,
 			register_records, stack_run, unbuilt_engine,
 		},
@@ -81,14 +81,12 @@ impl Bench {
 	/// The same, when `personhood` pays for the unloads.
 	fn deps_with_person(&self, personhood: Arc<dyn PersonhoodSource>) -> CoinageDeps {
 		let clock = self.clock.clone();
-		let people = people_chain(&self.chain);
-		let page_size = chain_params().config().ring_page_size;
-		let quota_source = ChainQuotaSource::new(people.clone(), personhood.clone(), page_size);
+		let quota_source = self.quota_source(personhood.clone());
 		CoinageDeps {
 			store: self.wallet.db.clone(),
 			seed: Arc::new(FixedSeed),
 			clock: Arc::new(move || clock.load(Ordering::SeqCst)),
-			people,
+			people: people_chain(&self.chain),
 			stack_run: stack_run(),
 			extrinsics: Arc::new(extrinsic_service_serving(PEOPLE_METADATA_BYTES, 0)),
 			personhood,
@@ -97,6 +95,11 @@ impl Bench {
 			registry_contract: Some(CONTRACT),
 			spawner: Spawner::for_test(),
 		}
+	}
+
+	fn quota_source(&self, personhood: Arc<dyn PersonhoodSource>) -> ChainQuotaSource {
+		let page_size = chain_params().config().ring_page_size;
+		ChainQuotaSource::new(people_chain(&self.chain), personhood, page_size)
 	}
 
 	/// Moves the clock of the device, and the chain with it.
@@ -177,13 +180,11 @@ impl Bench {
 			.insert(member, (ENTRY_EXPONENT as i8, inclusion));
 	}
 
-	/// Sets the state of the alias of `entry` on chain.
+	/// Sets the state of the alias of `entry` in [`RING`] on chain.
 	fn set_alias(&self, entry: Asset, state: AliasState) {
-		self.chain
-			.best_state
-			.aliases
-			.lock()
-			.insert(asset_keys().alias(&entry).unwrap(), state);
+		let alias = asset_keys().alias(&entry).unwrap();
+		let alias = AliasInRing { exponent: ENTRY_EXPONENT as i8, ring: RING, alias };
+		self.chain.best_state.aliases.lock().insert(alias, state);
 	}
 
 	/// The policy's answer for each of `records`, asked in one batch with the
@@ -194,7 +195,7 @@ impl Bench {
 
 	fn answers_with_deps(&self, deps: CoinageDeps, records: &[DurableTxId]) -> Vec<Preparation> {
 		let batch: Vec<_> = records.iter().map(|record| self.waiting(*record)).collect();
-		let policy = CoinagePolicy::new(Arc::new(deps));
+		let policy = CoinageSubmissionPolicy::new(Arc::new(deps));
 		let mut answers = block_on(policy.prepare(&batch)).unwrap();
 		let answer = |record| answers.remove(record).expect("every record gets an answer");
 		records.iter().map(answer).collect()
@@ -220,7 +221,7 @@ impl Bench {
 
 /// What a layer shares that has just started.
 fn started_layer() -> LayerState {
-	LayerState { params: chain_params(), check_failed: false, funding: HashMap::new() }
+	LayerState { params: chain_params(), check_failed: false, top_up_signers: HashMap::new() }
 }
 
 fn until_deadline(call: Call) -> RecordParams {
