@@ -28,6 +28,7 @@ use crate::{
 	runtime::membership::{GENESIS, MemberInclusion, MembersChain, RingState},
 };
 
+mod changed_values;
 mod final_claims;
 mod node_requests;
 

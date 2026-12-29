@@ -137,16 +137,27 @@ pub trait AssetRead {
 	/// Whether the chain shows the asset itself: a coin of this layer's
 	/// instance, or an entry's key wherever it stands.
 	fn shows_asset(&self) -> bool;
+	/// Whether the chain shows something at the asset's account that this layer can
+	/// never use.
+	fn shows_unusable_asset(&self) -> bool;
 }
 
 impl AssetRead for CoinRead {
 	fn shows_asset(&self) -> bool {
 		matches!(self, Self::Present(_))
 	}
+
+	fn shows_unusable_asset(&self) -> bool {
+		matches!(self, Self::OtherInstance)
+	}
 }
 
 impl AssetRead for EntryRead {
 	fn shows_asset(&self) -> bool {
 		!matches!(self, Self::Absent)
+	}
+
+	fn shows_unusable_asset(&self) -> bool {
+		false
 	}
 }

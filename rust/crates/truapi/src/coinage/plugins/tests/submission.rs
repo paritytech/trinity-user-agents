@@ -193,8 +193,8 @@ fn call_arguments(answer: &Preparation) -> Vec<u8> {
 	bytes[decoded.call_data_args_range()].to_vec()
 }
 
-/// The value was stored from the coin that the claim names. A node that shows another one
-/// later must not change the balance.
+/// The claim has not landed, so nobody knows yet which coin it brings. The observation of
+/// blocks corrects the value once the claim has succeeded.
 #[test]
 fn a_claim_does_not_change_a_value_that_is_stored() {
 	let bench = Bench::new();

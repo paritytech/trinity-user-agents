@@ -63,6 +63,10 @@ pub enum Presence {
 /// final. After that, a block that does not show it yet may only be too old,
 /// so it counts as gone only once some block has shown it. Without a creating
 /// transaction nothing can bring it.
+///
+/// A coin of another instance at the account of a transaction that succeeded is what the
+/// transaction moved there. The payer had exchanged the coin before the claim landed.
+/// So the coin that the ledger expects will never come.
 pub fn presence<Read: AssetRead>(
 	asset: &Asset,
 	observation: Option<&Observation<Read>>,
@@ -72,11 +76,8 @@ pub fn presence<Read: AssetRead>(
 	if observation.value.shows_asset() {
 		return Presence::OnChain;
 	}
-	match view.registrations().creator(asset) {
-		None => Presence::Gone,
-		Some(facts) if facts.has_finally_succeeded() && observation.first_seen.is_some() => {
-			Presence::Gone
-		},
-		Some(_) => Presence::Expected,
-	}
+	let Some(creator) = view.registrations().creator(asset) else { return Presence::Gone };
+	let has_left = creator.has_finally_succeeded() && observation.first_seen.is_some();
+	let was_exchanged = creator.has_succeeded() && observation.value.shows_unusable_asset();
+	if has_left || was_exchanged { Presence::Gone } else { Presence::Expected }
 }

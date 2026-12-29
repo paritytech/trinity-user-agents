@@ -34,8 +34,9 @@ enum Shown {
 	/// It is not there.
 	Absent,
 	/// Another coin is at its account, or another entry was loaded with its key. It has
-	/// another denomination or belongs to another coinage instance. Somebody else put it
-	/// there, so it says nothing about our asset.
+	/// another denomination or belongs to another coinage instance. Somebody else may have
+	/// put it there. Or our claim moved it there, after the payer had exchanged the coin that
+	/// the ledger expects. Nobody can tell which, so it proves nothing.
 	Other,
 	/// It could not be read, or the ledger does not know its denomination. So nobody can say
 	/// whether what is there is the asset.

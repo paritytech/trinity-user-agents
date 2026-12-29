@@ -114,7 +114,7 @@ impl BuildRound {
 	///
 	/// A transfer keeps the denomination of its coin. So the ledger stores the one of
 	/// `on_chain` for the output now, before the claim is built. One that is set already
-	/// never changes.
+	/// stays.
 	async fn store_claimed_denomination(
 		&self,
 		facts: &RecordFacts,

@@ -22,8 +22,8 @@ mod stored_policy;
 
 pub use allocation::allocate;
 pub use assets::{
-	Asset, AssetKind, AssetRecord, FoundAssets, record_found_assets, set_missing_exponent,
-	total_value,
+	Asset, AssetKind, AssetRecord, FoundAssets, change_exponent, record_found_assets,
+	set_missing_exponent, total_value,
 };
 pub use chain_reads::{
 	AssetRead, BlockReads, CoinOnChain, CoinRead, EntryOnChain, EntryRead, ReadFailed,

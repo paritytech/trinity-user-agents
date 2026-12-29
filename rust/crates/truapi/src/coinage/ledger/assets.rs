@@ -156,8 +156,8 @@ pub fn record_found_assets(
 	Ok(())
 }
 
-/// Sets the exponent of `asset`, which was allocated without one. An exponent
-/// that is set already never changes.
+/// Sets the exponent of `asset`, which was allocated without one. Leaves one that
+/// is set already.
 pub fn set_missing_exponent(
 	tx: &Transaction<'_>,
 	asset: &Asset,
@@ -169,6 +169,23 @@ pub fn set_missing_exponent(
 			SET exponent = :exponent
 			WHERE asset = :asset
 				AND exponent IS NULL
+		"#,
+		named_params! { ":asset": asset.encode(), ":exponent": exponent },
+	)?;
+	Ok(())
+}
+
+/// Replaces the exponent of `asset` by the one that the chain shows at its account.
+pub fn change_exponent(
+	tx: &Transaction<'_>,
+	asset: &Asset,
+	exponent: Exponent,
+) -> Result<(), DbError> {
+	tx.execute(
+		r#"
+			UPDATE coinage_asset
+			SET exponent = :exponent
+			WHERE asset = :asset
 		"#,
 		named_params! { ":asset": asset.encode(), ":exponent": exponent },
 	)?;

@@ -6,7 +6,8 @@
 //! 2. reads each coin and entry that can still change, and the peer coins of open claims,
 //! 3. finds the handed-out coins that their payees have claimed for good, for which it also reads
 //!    the finalized block,
-//! 4. stores all of that in one store transaction,
+//! 4. stores all of that in one store transaction, and the value of an own coin where the chain
+//!    shows another one than the ledger has,
 //! 5. wakes the waiting transactions whose input arrived.
 //!
 //! A round stores what it saw and concludes nothing from it. For example, an empty account can

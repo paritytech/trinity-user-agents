@@ -1,5 +1,6 @@
 //! [`ObservationRound`]: the reads at one best block, and the write that stores them.
 
+mod changed_values;
 mod final_claims;
 pub mod waiting_transactions;
 
@@ -8,6 +9,7 @@ use std::collections::HashMap;
 use futures::future::join;
 use subxt::utils::H256;
 
+use self::changed_values::find_changed_values;
 use super::{ObserveError, ObserverDeps};
 use crate::{
 	chain::{HashAndNumber, Heads},
@@ -16,8 +18,8 @@ use crate::{
 		assembly::AssetKeys,
 		asset_reader::AssetReader,
 		ledger::{
-			self, AssetRecord, BlockReads, CoinRead, EntryRead, ReadFailed, record_final_claims,
-			record_observations,
+			self, AssetRecord, BlockReads, CoinRead, EntryRead, ReadFailed, change_exponent,
+			record_final_claims, record_observations,
 		},
 	},
 };
@@ -114,8 +116,9 @@ impl<'a> ObservationRound<'a> {
 	}
 
 	/// Stores what `reads` show for the `requested` assets, and that the claims of
-	/// `final_claims` are final, in one store transaction. An asset that is missing in
-	/// `reads` is stored as one whose read failed.
+	/// `final_claims` are final. Changes the value of each own coin that the chain shows with
+	/// another one. All of that is one store transaction. An asset that is missing in `reads`
+	/// is stored as one whose read failed.
 	pub async fn store(
 		&self,
 		requested: &RequestedAssets,
@@ -133,9 +136,13 @@ impl<'a> ObservationRound<'a> {
 			coins: requested.coins.iter().map(coin).collect(),
 			entries: requested.entries.iter().map(entry).collect(),
 		};
+		let changed_values = find_changed_values(&self.view, &reads.coins);
 		let (now, ring_page_size) = (self.now, self.params.config().ring_page_size);
 		let write = self.deps.store.write(move |tx| {
 			record_observations(tx, &block_reads, now, ring_page_size)?;
+			for (coin, exponent) in &changed_values {
+				change_exponent(tx, coin, *exponent)?;
+			}
 			record_final_claims(tx, &final_claims, now)
 		});
 		Ok(write.await?)

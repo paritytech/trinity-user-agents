@@ -45,6 +45,12 @@ impl RecordFacts {
 		matches!(self.state.status, DurableTxStatus::FinalizedSuccess { .. })
 	}
 
+	/// Whether the record's transaction succeeded, finally or only in the best chain.
+	pub fn has_succeeded(&self) -> bool {
+		matches!(self.state.status, DurableTxStatus::PendingSuccess { .. }) ||
+			self.has_finally_succeeded()
+	}
+
 	/// Whether the record's transaction has no final result yet.
 	pub fn is_open(&self) -> bool {
 		!self.state.status.is_final()
