@@ -172,33 +172,19 @@ struct StackStorageTests {
         #expect(try stores[1].fetch(groupId: groupId) == nil)
     }
 
-    @Test("two stacks keep the core's secrets apart")
-    func coreSecrets() throws {
-        let keychain = InMemoryKeychain()
-        let storages = [StackStorage.bundled, .imported].map { TrUAPIEncryptedStorage(keychain: keychain, stack: $0) }
+    // MARK: The core's storage
 
-        try storages[0].write(key: Data([1]), value: Data([0xAA]))
-
-        #expect(try storages.map { try $0.read(key: Data([1])) } == [Data([0xAA]), nil])
-        #expect(try keychain.checkKey(for: "truapi.encrypted.01"))
-    }
-
-    // MARK: Core and product storage
-
-    @Test("two stacks keep the core's and a product's storage apart")
+    /// The core puts another stack's name before its keys itself, so the app only has to keep every key where it is.
+    @Test("the core's and a product's values stay under the keys installed apps have")
     func hostStorage() throws {
-        let coreStorages = [StackStorage.bundled, .imported].map {
-            TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults, stack: $0)
-        }
-        let productStorages = [StackStorage.bundled, .imported].map {
-            TrUAPILocalStorage.createProductLocalStorage(productId: product, defaults: defaults, stack: $0)
-        }
+        let keychain = InMemoryKeychain()
 
-        try coreStorages[0].write(key: "key", value: Data([1]))
-        try productStorages[0].write(key: "key", value: Data([1]))
+        try TrUAPIEncryptedStorage(keychain: keychain).write(key: Data([1]), value: Data([1]))
+        try TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults).write(key: "key", value: Data([1]))
+        try TrUAPILocalStorage.createProductLocalStorage(productId: product, defaults: defaults)
+            .write(key: "key", value: Data([1]))
 
-        #expect(try coreStorages.map { try $0.read(key: "key") } == [Data([1]), nil])
-        #expect(try productStorages.map { try $0.read(key: "key") } == [Data([1]), nil])
+        #expect(try keychain.checkKey(for: "truapi.encrypted.01"))
         #expect(defaults.data(forKey: "io.polkadotapp.truapi.core.key") == Data([1]))
         #expect(defaults.data(forKey: "io.polkadotapp.truapi.product.store.product.dot.key") == Data([1]))
     }

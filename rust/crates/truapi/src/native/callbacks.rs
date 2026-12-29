@@ -126,6 +126,10 @@ pub trait HostCallbacks: Send + Sync {
 
 	/// Host-wide storage shared by the runtime and product executions.
 	///
+	/// Every stack the host runs uses the same backend: the core puts an
+	/// imported stack's name before its keys, as [`HostCoreStorage`] describes.
+	/// It does the same in encrypted and product storage.
+	///
 	/// Called once when creating a runtime or product execution. Return the
 	/// backend without doing I/O.
 	fn core_storage(&self) -> Arc<dyn HostCoreStorage>;
@@ -256,22 +260,27 @@ pub trait HostCallbacks: Send + Sync {
 	/// Every key in the host's scoped key-value store that starts with
 	/// `prefix`, in any order.
 	///
-	/// `prefix` names one product, as
-	/// [`ProductStorage::keys`](crate::platform::ProductStorage::keys)
-	/// describes.
+	/// `prefix` names one product, which
+	/// [`product_storage_key_owner`](super::product_storage_key_owner) gives.
 	async fn local_storage_keys(
 		&self,
 		prefix: String,
 	) -> Result<Vec<String>, truapi::v01::HostLocalStorageReadError>;
-	/// Remove every value `product_id` owns from the host's scoped key-value
-	/// store. Idempotent.
+	/// Remove every value whose key starts with `prefix` from product storage.
+	/// Idempotent. To clear one product the core calls it twice, for the values
+	/// under unscoped keys and for the rest.
+	///
+	/// `prefix` names one product, which
+	/// [`product_storage_key_owner`](super::product_storage_key_owner) gives. A
+	/// store kept per product also holds that product's values on other stacks,
+	/// so the host does not drop the whole store.
 	///
 	/// Runtime-wide, so invoked only on the callbacks the runtime was built
 	/// with, from [`NativeTrUApiHostRuntime::clear_product_state`]: a product
 	/// that is not running has no callbacks of its own.
 	async fn clear_product_storage(
 		&self,
-		product_id: ProductId,
+		prefix: String,
 	) -> Result<(), truapi::v01::HostLocalStorageReadError>;
 }
 
