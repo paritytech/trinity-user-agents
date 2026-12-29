@@ -3,9 +3,12 @@
 
 use super::{
 	Arriving, AssetClass, AssetState, EntryClass, HeldBack, Selectability, WalletFacts,
-	usage::{Presence, Usage, presence, usage},
+	usage::{Presence, Usage, presence_of_absent, usage},
 };
-use crate::coinage::{Asset, ChainParams, ledger::EntryOnChain};
+use crate::coinage::{
+	Asset, ChainParams, Snapshot,
+	ledger::{AssetRead, EntryOnChain, Observation},
+};
 
 /// How far an entry is from a readiness rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,11 +55,20 @@ fn unused_entry_class(entry: &Asset, facts: WalletFacts<'_>) -> EntryClass {
 	if ring_expiry.is_some_and(|expiry| expiry <= now) {
 		return EntryClass::Expired;
 	}
-	let observation = view.entry_observation(entry).map(|entry| &entry.observation);
-	match presence(entry, observation, view) {
+	match entry_presence(entry, view) {
 		Presence::OnChain => EntryClass::Available,
 		Presence::Expected => EntryClass::Minting,
 		Presence::Gone => EntryClass::Expired,
+	}
+}
+
+fn entry_presence(entry: &Asset, view: &Snapshot) -> Presence {
+	let Some(entry_observation) = view.entry_observation(entry) else { return Presence::Expected };
+	let Observation { value, first_seen, .. } = entry_observation.observation;
+	if value.shows_asset() {
+		Presence::OnChain
+	} else {
+		presence_of_absent(entry, first_seen.is_some(), view)
 	}
 }
 

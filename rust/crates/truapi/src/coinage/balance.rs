@@ -8,7 +8,7 @@
 
 use super::{
 	Asset, Exponent, PurseId, Snapshot,
-	classification::{ClassifiedAsset, Selectability, WalletFacts, classify_purse},
+	classification::{ClassifiedAsset, Selectability, WalletFacts, classify_purse, find_own_coin},
 	ledger::AssetRecord,
 	policy::RingOccupancy,
 };
@@ -87,7 +87,7 @@ fn build_holding(asset: &ClassifiedAsset, facts: WalletFacts<'_>) -> Holding {
 	let is_ready = asset.selectability() == Selectability::Now;
 	let AssetRecord { asset, exponent } = asset.record();
 	let view = facts.view;
-	let age = view.coin_on_chain(asset).map(|coin| coin.age);
+	let age = find_own_coin(asset, view).map(|coin| coin.age);
 	let quality_ring = find_source_entry(view, asset).and_then(|entry| view.entry_in_ring(&entry));
 	let occupancy = quality_ring.map(|ring| ring.occupancy(facts.params.ring_size()));
 	Holding {

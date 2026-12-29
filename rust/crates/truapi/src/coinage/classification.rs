@@ -8,10 +8,12 @@
 mod coins;
 mod entries;
 mod recycling;
+mod shown_coin;
 mod usage;
 
 pub use coins::export_status;
 pub use entries::{find_ready_time, is_left_to_rescue};
+pub use shown_coin::{ShownCoin, find_own_coin, find_shown_coin};
 pub use usage::is_settled;
 
 use std::collections::HashSet;
@@ -47,14 +49,14 @@ pub enum CoinClass {
 	/// It is an input of a transaction, of this operation, that has not failed.
 	InUse(OpKey),
 	/// The best block does not show it, and the transaction that creates it has not
-	/// failed.
+	/// failed. A coin that somebody else has put at its account does not count.
 	Minting,
 	/// The best block shows it, and nothing consumes it. The transaction that creates
 	/// it may not be final yet.
 	Available,
 	/// The best block does not show it, and no transaction of this layer can still
 	/// bring it. Another device spent it, or it was imported or found and is not on
-	/// chain.
+	/// chain, or its payer exchanged it for a coin of another instance.
 	Gone,
 }
 

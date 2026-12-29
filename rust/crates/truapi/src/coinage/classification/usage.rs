@@ -1,12 +1,7 @@
 //! What this layer's transactions did with an asset, and whether the chain
 //! holds it. Coins and entries share both.
 
-use crate::coinage::{
-	Asset, Snapshot,
-	ledger::{AssetRead, Observation},
-	operation::OpKey,
-	registration::RecordFacts,
-};
+use crate::coinage::{Asset, Snapshot, operation::OpKey, registration::RecordFacts};
 
 /// What this layer's transactions did with an asset.
 pub enum Usage {
@@ -57,27 +52,16 @@ pub enum Presence {
 	Gone,
 }
 
-/// The presence of `asset`, whose stored observation is `observation`.
+/// The presence of `asset`, which the best block does not show. `was_shown` says whether an
+/// earlier one did.
 ///
-/// An absent asset can still arrive while its creating transaction is not
-/// final. After that, a block that does not show it yet may only be too old,
-/// so it counts as gone only once some block has shown it. Without a creating
-/// transaction nothing can bring it.
-///
-/// A coin of another instance at the account of a transaction that succeeded is what the
-/// transaction moved there. The payer had exchanged the coin before the claim landed.
-/// So the coin that the ledger expects will never come.
-pub fn presence<Read: AssetRead>(
-	asset: &Asset,
-	observation: Option<&Observation<Read>>,
-	view: &Snapshot,
-) -> Presence {
-	let Some(observation) = observation else { return Presence::Expected };
-	if observation.value.shows_asset() {
-		return Presence::OnChain;
+/// The asset can still arrive while its creating transaction is not final. After that, a
+/// block that does not show it yet may only be too old, so it counts as gone only once some
+/// block has shown it. Without a creating transaction nothing can bring it.
+pub fn presence_of_absent(asset: &Asset, was_shown: bool, view: &Snapshot) -> Presence {
+	match view.registrations().creator(asset) {
+		None => Presence::Gone,
+		Some(creator) if creator.has_finally_succeeded() && was_shown => Presence::Gone,
+		Some(_) => Presence::Expected,
 	}
-	let Some(creator) = view.registrations().creator(asset) else { return Presence::Gone };
-	let has_left = creator.has_finally_succeeded() && observation.first_seen.is_some();
-	let was_exchanged = creator.has_succeeded() && observation.value.shows_unusable_asset();
-	if has_left || was_exchanged { Presence::Gone } else { Presence::Expected }
 }

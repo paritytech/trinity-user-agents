@@ -481,7 +481,8 @@ InUse(op)   an input of a transaction that has not failed
 Available   the best block shows it; nothing consumes it
 Gone        the best block does not show it, a best block has shown it, and its creating transaction
             succeeded finally; or no transaction of this layer creates it
-Minting     created by a transaction that has not failed; the best block does not show it
+Minting     created by a transaction that has not failed; the best block does not show it, or shows
+            a coin of another value or instance there and the transaction has not succeeded
 ```
 
 The order decides the overlaps. For example, a coin still minting may already be an input of a reclaim, and then it classifies as `InUse`.
@@ -494,7 +495,7 @@ A coin is selectable (`Now`) when it is `Available`, any chain lock on it has el
 
 **A coin a peer sent is not one of this layer's assets.** It has no index here (C1 invariant 6), it is only an input of its import, and it counts in no bucket. The import's outputs count like any other output. They count at the exponent observed on chain once they land, never at the value the sender declared. So an import reads its coins at the best block before it registers its claims, and E1 plans each output at its coin's observed exponent. An output whose coin is not on chain yet is the one asset whose denomination is not known when it is allocated. It is stored without an exponent, so it counts in no balance and nothing selects it. C2 sets the exponent from the read that shows the coin, right before it builds the claim, and leaves one that is set. A transfer keeps the exponent.
 
-**The value of an own coin is what the chain shows at its account.** The payer of an import can take the coin away before the claim lands, and put another one at the same account. The claim then succeeds and moves the other one, because a transfer names no value. So once the transaction that creates an own coin has succeeded, on the best chain or finally, F1 replaces the coin's exponent by the one that a best block shows (B2 `change_exponent`). Before that nothing is replaced, because somebody else can have put a coin at the account, and C2's oracle takes a coin of the expected value there as proof that the transaction landed. When the account shows a coin of another instance after the success, the expected coin will never come: it is *gone* and counts in no bucket. An import ends only once the exponent of each moved coin equals the observed one, or a coin of another instance is there (B4).
+**The value of an own coin is what the chain shows at its account.** The payer of an import can take the coin away before the claim lands, and put another one at the same account. The claim then succeeds and moves the other one, because a transfer names no value. So once the transaction that creates an own coin has succeeded, on the best chain or finally, F1 replaces the coin's exponent by the one that a best block shows (B2 `change_exponent`). Before that nothing is replaced, because somebody else can have put a coin at the account, and C2's oracle takes a coin of the expected value there as proof that the transaction landed. Until the success, a coin of another value or of another instance at the account does not count as ours: our coin is still *minting*, with the expected value, and cannot be spent. When the account shows a coin of another instance after the success, the expected coin will never come: it is *gone* and counts in no bucket. An import ends only once the exponent of each moved coin equals the observed one, or a coin of another instance is there (B4).
 
 **An exported coin is still observed.** Once its secret has been handed out, it is never selectable again (C1 invariant 4). But the layer keeps observing its account until the coin has either been claimed or come back. The sender needs to know whether the payee claimed it, and only an unclaimed coin is worth reclaiming. Its export status is one of:
 
@@ -1268,7 +1269,7 @@ enum StartRequest {
 enum SpendDestination { Purse(PurseId), Export }   // not External: such a spend takes only entries, which its caller chooses
 
 async fn start_new_operation(op: Op, operation: NewOperation, request: StartRequest, tracker: UnloadQuotaTracker, now: Time, params: ChainParams) -> Result<StartOutcome, Error>;
-async fn start_next_step(step: PlannedStep, retry: Retry, request: StartRequest, tracker: UnloadQuotaTracker, now: Time, params: ChainParams) -> Result<StartedOperation, Error>;
+async fn start_next_step(planned_on: OperationProgress, retry: Retry, request: StartRequest, tracker: UnloadQuotaTracker, now: Time, params: ChainParams) -> Result<StartedOperation, Error>;
 fn needs_confirmation(facts: WalletFacts, request: StartRequest) -> bool;   // B1's WalletFacts
 ```
 

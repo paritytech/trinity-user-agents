@@ -3,7 +3,8 @@
 
 use super::{
 	Arriving, AssetClass, AssetState, CoinClass, ExportStatus, Selectability, WalletFacts,
-	usage::{Presence, Usage, presence, usage},
+	shown_coin::{ShownCoin, find_own_coin, find_shown_coin},
+	usage::{Presence, Usage, presence_of_absent, usage},
 };
 use crate::{
 	coinage::{Asset, Snapshot, registration::RecordFacts},
@@ -33,10 +34,21 @@ fn coin_class(coin: &Asset, view: &Snapshot) -> CoinClass {
 		Usage::Void => CoinClass::Void,
 		Usage::Consumed => CoinClass::Spent,
 		Usage::InUse(operation) => CoinClass::InUse(operation),
-		Usage::Unused => match presence(coin, view.coin_observation(coin), view) {
+		Usage::Unused => match coin_presence(coin, view) {
 			Presence::OnChain => CoinClass::Available,
 			Presence::Expected => CoinClass::Minting,
 			Presence::Gone => CoinClass::Gone,
+		},
+	}
+}
+
+fn coin_presence(coin: &Asset, view: &Snapshot) -> Presence {
+	let Some(observation) = view.coin_observation(coin) else { return Presence::Expected };
+	match find_shown_coin(coin, &observation.value, view) {
+		ShownCoin::Ours(_) => Presence::OnChain,
+		ShownCoin::Worthless => Presence::Gone,
+		ShownCoin::Nothing | ShownCoin::Foreign => {
+			presence_of_absent(coin, observation.first_seen.is_some(), view)
 		},
 	}
 }
@@ -48,7 +60,7 @@ fn arriving_coin(coin: &Asset, facts: WalletFacts<'_>) -> Option<Arriving> {
 	if view.coin_observation(coin).is_none() {
 		return Some(Arriving::NeverObserved);
 	}
-	let Some(coin) = view.coin_on_chain(coin) else { return Some(Arriving::Minting) };
+	let Some(coin) = find_own_coin(coin, view) else { return Some(Arriving::Minting) };
 	if coin.locked_until.is_some_and(|until| until > now) {
 		return Some(Arriving::Locked);
 	}

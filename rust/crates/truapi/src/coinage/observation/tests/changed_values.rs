@@ -1,7 +1,10 @@
 //! A coin whose value on chain is not the one that the ledger expects.
 
 use super::*;
-use crate::coinage::classification::{AssetClass, CoinClass, WalletFacts, classify_purse};
+use crate::coinage::classification::{
+	Arriving, AssetClass, ClassifiedAsset, CoinClass, Selectability, WalletFacts, classify_purse,
+	find_own_coin,
+};
 
 /// The exponent of the coin that a payer shows. The claim is registered with it.
 const SHOWN: i8 = 2;
@@ -44,10 +47,18 @@ impl Claim {
 	}
 
 	fn class(&self) -> AssetClass {
+		self.classified().class().clone()
+	}
+
+	fn selectability(&self) -> Selectability {
+		self.classified().selectability()
+	}
+
+	/// The claimed coin, which is the only one of the wallet.
+	fn classified(&self) -> ClassifiedAsset {
 		let (view, params) = (self.bench.wallet.view(), chain_params());
 		let facts = WalletFacts { view: &view, quota: None, now: NOW, params: &params };
-		let coins = classify_purse(facts, PurseId::MAIN);
-		coins[0].class().clone()
+		classify_purse(facts, PurseId::MAIN).remove(0)
 	}
 
 	/// Runs a round, and returns how many rows it wrote.
@@ -112,7 +123,8 @@ fn a_value_is_corrected_also_when_the_claim_succeeds_after_the_read() {
 }
 
 /// Somebody who learns our account can put a coin there. If its value were taken over, the
-/// oracle would hold it for the coin of the claim, and the claim for landed.
+/// oracle would hold it for the coin of the claim, and the claim for landed. If it counted as
+/// ours, one cent would show as the whole payment, and could be spent as that.
 #[test]
 fn a_coin_at_our_account_changes_no_value_before_the_claim_has_succeeded() {
 	let claim = Claim::registered();
@@ -122,6 +134,8 @@ fn a_coin_at_our_account_changes_no_value_before_the_claim_has_succeeded() {
 		claim.set_status(status);
 		claim.bench.observe();
 		assert_eq!(claim.value(), SHOWN, "{status}");
+		assert_eq!(claim.class(), AssetClass::Coin(CoinClass::Minting), "{status}");
+		assert_eq!(claim.selectability(), Selectability::Arriving(Arriving::Minting), "{status}");
 	}
 }
 
@@ -142,6 +156,25 @@ fn a_coin_that_is_exchanged_for_one_of_another_instance_counts_nowhere() {
 		claim.bench.observe();
 		assert_eq!(claim.class(), AssetClass::Coin(CoinClass::Gone), "{status}");
 	}
+}
+
+/// A split is broadcast before it lands, so a stranger can see its new accounts and put one
+/// cent at one of them. The chain then refuses the split, and nothing of it has happened.
+#[test]
+fn a_strangers_cent_at_an_output_of_a_split_changes_no_value() {
+	let bench = Bench::new();
+	let (coin, output) = (bench.wallet.add_coin(3), bench.fresh_coin());
+	let split = bench.register(1, &[coin], &[output]);
+	set_status(&bench.wallet.db, split, "PENDING", None);
+	bench.put_coin(own_keys().coin_account(&coin).unwrap(), 3);
+	bench.put_coin(own_keys().coin_account(&output).unwrap(), 0);
+
+	bench.observe();
+
+	let view = bench.wallet.view();
+	assert_eq!(view.asset(&output).unwrap().exponent, Exponent::new(2).unwrap());
+	assert_eq!(view.asset(&coin).unwrap().exponent, Exponent::new(3).unwrap());
+	assert_eq!(find_own_coin(&output, &view), None);
 }
 
 /// Nearly every claim brings the expected coin. A write at each block would wake everyone
