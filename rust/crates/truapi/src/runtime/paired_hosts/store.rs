@@ -1,8 +1,9 @@
-//! The paired hosts in the core database, one row for each wallet and peer.
+//! The paired hosts in the core database, one row for each wallet and
+//! statement account.
 
 use rusqlite::{Connection, OptionalExtension, Row, named_params};
 
-use super::PairedHost;
+use super::paired_host::PairedHost;
 use crate::platform::{PairedSsoPeer, PairingProposalMetadata};
 
 const LIST: &str = r"
@@ -12,27 +13,23 @@ const LIST: &str = r"
 	WHERE wallet = :wallet
 	ORDER BY paired_at, statement_account_id";
 
-const PAIRED_AT: &str = r"
-	SELECT paired_at
+const GET: &str = r"
+	SELECT statement_account_id, encryption_public_key, host_name, host_version,
+		platform_type, platform_version, stack, paired_at
 	FROM paired_host
 	WHERE wallet = :wallet AND statement_account_id = :statement_account_id";
 
 const SAVE: &str = r"
-	INSERT INTO paired_host (wallet, statement_account_id, encryption_public_key, host_name,
-		host_version, platform_type, platform_version, stack, paired_at)
+	INSERT OR REPLACE INTO paired_host (wallet, statement_account_id, encryption_public_key,
+		host_name, host_version, platform_type, platform_version, stack, paired_at)
 	VALUES (:wallet, :statement_account_id, :encryption_public_key, :host_name,
-		:host_version, :platform_type, :platform_version, :stack, :paired_at)
-	ON CONFLICT (wallet, statement_account_id) DO UPDATE SET
-		encryption_public_key = excluded.encryption_public_key,
-		host_name = excluded.host_name,
-		host_version = excluded.host_version,
-		platform_type = excluded.platform_type,
-		platform_version = excluded.platform_version,
-		stack = excluded.stack";
+		:host_version, :platform_type, :platform_version, :stack, :paired_at)";
 
 const REMOVE: &str = r"
 	DELETE FROM paired_host
-	WHERE wallet = :wallet AND statement_account_id = :statement_account_id";
+	WHERE wallet = :wallet
+		AND statement_account_id = :statement_account_id
+		AND encryption_public_key = :encryption_public_key";
 
 /// The hosts paired with `wallet`, oldest first.
 pub fn list(conn: &Connection, wallet: &[u8; 32]) -> rusqlite::Result<Vec<PairedHost>> {
@@ -41,23 +38,21 @@ pub fn list(conn: &Connection, wallet: &[u8; 32]) -> rusqlite::Result<Vec<Paired
 		.collect()
 }
 
-/// When the host with `statement_account_id` paired with `wallet`, or `None`
-/// when it is not paired.
-pub fn paired_at(
+/// The host `wallet` has paired on `statement_account_id`.
+pub fn get(
 	conn: &Connection,
 	wallet: &[u8; 32],
 	statement_account_id: &[u8; 32],
-) -> rusqlite::Result<Option<u64>> {
-	conn.prepare_cached(PAIRED_AT)?
+) -> rusqlite::Result<Option<PairedHost>> {
+	conn.prepare_cached(GET)?
 		.query_row(
 			named_params! { ":wallet": wallet, ":statement_account_id": statement_account_id },
-			|row| row.get("paired_at"),
+			paired_host,
 		)
 		.optional()
 }
 
-/// Stores `host` for `wallet`. A host that is already paired keeps the time
-/// it first paired at and takes the rest of `host`.
+/// Stores `host` for `wallet`, in place of the host on its statement account.
 pub fn save(conn: &Connection, wallet: &[u8; 32], host: &PairedHost) -> rusqlite::Result<()> {
 	conn.prepare_cached(SAVE)?.execute(named_params! {
 		":wallet": wallet,
@@ -73,16 +68,18 @@ pub fn save(conn: &Connection, wallet: &[u8; 32], host: &PairedHost) -> rusqlite
 	Ok(())
 }
 
-/// Removes the host with `statement_account_id` from `wallet`, and returns
-/// whether it was paired.
+/// Removes `peer` from the hosts of `wallet`, and returns whether it was
+/// paired.
 pub fn remove(
 	conn: &Connection,
 	wallet: &[u8; 32],
-	statement_account_id: &[u8; 32],
+	peer: &PairedSsoPeer,
 ) -> rusqlite::Result<bool> {
-	let removed = conn.prepare_cached(REMOVE)?.execute(
-		named_params! { ":wallet": wallet, ":statement_account_id": statement_account_id },
-	)?;
+	let removed = conn.prepare_cached(REMOVE)?.execute(named_params! {
+		":wallet": wallet,
+		":statement_account_id": peer.statement_account_id,
+		":encryption_public_key": peer.encryption_public_key,
+	})?;
 	Ok(removed > 0)
 }
 

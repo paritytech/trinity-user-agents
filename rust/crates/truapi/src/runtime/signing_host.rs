@@ -59,7 +59,7 @@ pub struct SigningHost {
 	auth_state: AuthStateMachine,
 	/// Product account policy and the grants kept for this wallet activation.
 	accounts: Arc<HostAccounts<WalletAccountHolder>>,
-	sso_responder: Arc<SsoResponderService>,
+	sso_responder: SsoResponderService,
 	#[cfg(not(target_arch = "wasm32"))]
 	paired_hosts: PairedHosts,
 	/// Storage the username lookup watches for gateway registrations.
@@ -120,17 +120,11 @@ impl SigningHost {
 			#[cfg(feature = "test-host")]
 			wallet.resource_controls().clone(),
 		));
-		let sso_responder =
-			Arc::new(SsoResponderService::new(services.clone(), wallet.clone(), consent));
 		Arc::new(Self {
 			#[cfg(not(target_arch = "wasm32"))]
-			paired_hosts: PairedHosts::new(
-				services.clone(),
-				wallet.clone(),
-				sso_responder.clone(),
-			),
-			services,
-			sso_responder,
+			paired_hosts: PairedHosts::new(services.clone(), wallet.clone()),
+			services: services.clone(),
+			sso_responder: SsoResponderService::new(services, wallet.clone(), consent),
 			auth_state: AuthStateMachine::new(platform),
 			accounts,
 			wallet,

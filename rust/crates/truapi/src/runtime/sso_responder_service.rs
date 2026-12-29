@@ -32,7 +32,6 @@ use futures::{
 };
 use parity_scale_codec::Encode;
 use tracing::{debug, instrument, warn};
-use truapi::versioned::{FromLatest, IntoLatest, Versioned};
 
 use crate::{
 	host_internal::{
@@ -185,6 +184,8 @@ pub const MAX_PAIRING_METADATA_CHARS: usize = 512;
 impl PairingCode {
 	/// Decode a pairing deeplink of any version this host reads.
 	pub fn from_deeplink(deeplink: &str) -> Result<Self, PairingDeeplinkDecodeError> {
+		use truapi::versioned::{IntoLatest, Versioned};
+
 		let envelope = decode_pairing_deeplink(deeplink)?;
 		let version = envelope.version();
 		let v3::Proposal { device, metadata: v3::Metadata(entries) } = envelope.into_latest();
@@ -312,8 +313,10 @@ impl SsoResponderService {
 			.ok_or_else(|| "signing host has no active local session".to_string())
 	}
 
-	/// Answer the handshake of `code` under `wallet_session`, without entering
-	/// its long-lived serve loop. Fails when the wallet changed meanwhile.
+	/// Answer the handshake of `code` under `wallet_session`.
+	///
+	/// It does not enter the session's long-lived serve loop. Fails when the
+	/// wallet changed meanwhile.
 	pub async fn establish_pairing(
 		&self,
 		wallet_session: &AuthoritySession,
@@ -450,6 +453,8 @@ pub fn prepare_handshake_answer(
 	version: u8,
 	response: &v2::EncryptedResponse,
 ) -> Result<Vec<u8>, String> {
+	use truapi::versioned::FromLatest;
+
 	let sealed = encrypt_v2_handshake_response(peer.encryption_public_key, response)?;
 	let handshake = VersionedHandshakeResponse::from_latest(sealed, version);
 	let topic = bootstrap_topic(peer.statement_account_id, peer.encryption_public_key);

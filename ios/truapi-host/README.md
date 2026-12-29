@@ -398,8 +398,8 @@ runtime bridge gives an approved peer its slot. It is called for every
 approved pairing, also of a host that is already paired, so allocating twice
 has to leave the peer one slot; throw `PairedHostSlotError.NoFreeSlot` when
 none is free. `releasePairedHostSlot(peer:)` takes the slot back once the peer
-is unpaired or disconnects. The answer is signed with this host's own SSO
-statement identity, so `.walletSso` has to be allocated before `pairHost`
+is unpaired or disconnects. The answer is signed by the wallet's own SSO
+statement account, which needs a statement slot of its own before `pairHost`
 runs. The defaults refuse to allocate and release nothing, for a host that
 pairs with no other host.
 

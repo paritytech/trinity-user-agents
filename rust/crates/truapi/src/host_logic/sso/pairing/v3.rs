@@ -38,7 +38,7 @@ pub struct MetadataEntry {
 ///
 /// Every variant is a unit variant: a key carries no data, and the string
 /// beside it holds the value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum MetadataKey {
 	/// Human-readable host name shown on the pairing prompt.
 	#[codec(index = 0)]

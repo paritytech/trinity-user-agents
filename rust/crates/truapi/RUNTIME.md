@@ -716,8 +716,8 @@ a withdrawn request posts no response. See the
 
 A signing host's paired hosts live in the core.
 [`PairedHosts`](src/runtime/paired_hosts.rs) pairs, serves and unpairs them
-and keeps one row for each wallet and peer in the `paired_host` table of the
-core database, so it is native only. `HostRuntime::<SigningHost>` exposes it
+and keeps one row for each wallet and statement account in the `paired_host`
+table of the core database, so it is native only. `HostRuntime::<SigningHost>` exposes it
 as `pair_host`, `unpair_host`, `paired_hosts`, `observe_paired_hosts` and
 `serve_paired_hosts`, and `NativeTrUApiHostRuntime` carries the same five
 calls to a native host.
@@ -728,14 +728,17 @@ started, asks the host for the peer's statement slot, stores the paired host
 and answers the handshake in the version the code is written in. A failure
 after the first notice is reported to the pairing host, which otherwise waits
 on its code screen without a deadline. A host that pairs again is answered
-again and keeps its record.
+again and keeps its record. A paired host is its two keys, and a statement
+account has one: a host that pairs on it under another encryption key takes
+the place of the one stored, which is reported as removed.
 
 The core does not allocate statement slots. The embedder installs a
 [`PairedHostSlots`](src/runtime/paired_hosts.rs) once through
 `HostRuntime::<SigningHost>::set_paired_host_slots`, and a native host answers
 `HostCallbacks::allocate_paired_host_slot` and `release_paired_host_slot`.
-The answer is signed by this host's own SSO statement identity, so the
-`WalletSso` renewal target has to be allocated before `pair_host` runs.
+The answer is signed by the wallet's own SSO statement account, which needs a
+statement slot of its own before `pair_host` runs: the `WalletSso` renewal
+target, for a host that keeps the core's renewal ledger.
 
 `serve_paired_hosts` serves every paired host of the active wallet for as long
 as its future is awaited: a host that pairs is served from then on, an

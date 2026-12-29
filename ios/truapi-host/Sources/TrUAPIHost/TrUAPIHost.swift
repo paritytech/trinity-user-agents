@@ -1621,8 +1621,8 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     /// The core asks the user through
     /// ``HostBridge/confirmUserAction(review:)`` with `.pairHost`, then asks
     /// ``HostBridge/allocatePairedHostSlot(peer:)`` for the peer's statement
-    /// slot. Answering needs this host's own statement-store allowance, so
-    /// register the `.walletSso` renewal target first.
+    /// slot. The answer is signed by the wallet's own SSO statement account,
+    /// which needs a statement slot of its own before this runs.
     ///
     /// `PairHostError.NoFreeSlot` is what the host shows its device limit
     /// for. The pairing host has been told of every failure that follows the

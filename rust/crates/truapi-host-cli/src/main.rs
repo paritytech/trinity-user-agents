@@ -2002,7 +2002,7 @@ fn serve_paired_hosts(session: &mut SigningHostSession) -> &mut tokio::task::Joi
 			tokio::pin!(stopped);
 			loop {
 				tokio::select! {
-					error = &mut stopped => {
+					Err(error) = &mut stopped => {
 						terminal_ui::output_event(SystemEvent::SigningHostError {
 							reason: format!("stopped serving the paired hosts: {error}"),
 						});

@@ -2,12 +2,12 @@
 
 use rusqlite_migration::M;
 
-/// Creates `paired_host`, which holds one row for each host paired with a
-/// wallet. `wallet` is the wallet's root public key, so the hosts of another
-/// wallet are neither listed nor served. The two peer keys are what the
-/// session is established and resumed on, the text columns are what the host
-/// called itself when it paired, and `paired_at` is in seconds since the Unix
-/// epoch.
+/// Creates `paired_host`, one row for each host paired with a wallet.
+///
+/// `wallet` is the wallet's root public key, so the hosts of another wallet
+/// are neither listed nor served. The two peer keys are what the session is
+/// established and resumed on, the text columns are what the host called
+/// itself when it paired, and `paired_at` is in seconds since the Unix epoch.
 pub fn create_paired_hosts() -> M<'static> {
 	M::up(
 		r#"

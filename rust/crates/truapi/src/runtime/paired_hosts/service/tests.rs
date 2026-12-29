@@ -1,4 +1,4 @@
-use futures::future::Either;
+use futures::future::{BoxFuture, Either};
 use parity_scale_codec::Encode;
 use truapi::versioned::IntoLatest;
 
@@ -13,8 +13,8 @@ use crate::{
 		},
 		statement_store::{SUBMIT_STATEMENT_METHOD, decode_verified_statement_data},
 	},
-	platform::{HostInfo, Platform, PlatformInfo, SigningHostConfig},
-	runtime::{LocalActivation, signing_host::SigningHost},
+	platform::{HostInfo, PairingProposalMetadata, Platform, PlatformInfo, SigningHostConfig},
+	runtime::{HostRole, LocalActivation, signing_host::SigningHost},
 	store::open_memory_core_db,
 	test_support::{StubPlatform, recorded_rpc_method_count},
 };
@@ -105,7 +105,10 @@ impl Fixture {
 			during_allocation: Mutex::new(None),
 			sent_rpc: platform.sent_rpc.clone(),
 		});
-		assert!(signing_host.paired_hosts().install_slots(slots.clone()));
+		assert!(
+			signing_host.paired_hosts().install_slots(slots.clone()),
+			"the slots install once"
+		);
 		Self {
 			platform,
 			signing_host,
@@ -124,6 +127,10 @@ impl Fixture {
 		self.signing_host.paired_hosts()
 	}
 
+	fn responder(&self) -> &SsoResponderService {
+		self.signing_host.sso_responder()
+	}
+
 	fn peer(&self) -> PairedSsoPeer {
 		PairedSsoPeer {
 			statement_account_id: self.pairing_host.statement_store_public_key,
@@ -133,10 +140,15 @@ impl Fixture {
 
 	/// The pairing code the pairing host shows, in handshake V3.
 	fn deeplink(&self) -> String {
+		Self::deeplink_of(self.peer())
+	}
+
+	/// The pairing code a host with the keys of `peer` shows, in handshake V3.
+	fn deeplink_of(peer: PairedSsoPeer) -> String {
 		let code = VersionedHandshakeProposal::V3(v3::Proposal {
 			device: v2::Device {
-				statement_account_id: self.pairing_host.statement_store_public_key,
-				encryption_public_key: self.pairing_host.encryption_public_key,
+				statement_account_id: peer.statement_account_id,
+				encryption_public_key: peer.encryption_public_key,
 			},
 			metadata: v3::Metadata(vec![v3::MetadataEntry {
 				key: v3::MetadataKey::HostName,
@@ -154,7 +166,11 @@ impl Fixture {
 	}
 
 	fn pair(&self) -> Result<PairHostOutcome, PairHostError> {
-		futures::executor::block_on(self.hosts().pair(&self.deeplink()))
+		futures::executor::block_on(self.hosts().pair(self.responder(), &self.deeplink()))
+	}
+
+	fn unpair(&self, peer: PairedSsoPeer) -> Result<Unpaired, UnpairHostError> {
+		futures::executor::block_on(self.hosts().unpair(self.responder(), peer))
 	}
 
 	fn paired(&self) -> Vec<PairedSsoPeer> {
@@ -233,6 +249,9 @@ fn submitted(statuses: &[&str]) -> Vec<(&'static str, String)> {
 		.collect()
 }
 
+/// Why an answer the statement store ignored did not reach the pairing host.
+const ANSWER_NOT_ACCEPTED: &str = r#"statement_submit not accepted: {"status":"ignored"}"#;
+
 fn other_peer() -> PairedSsoPeer {
 	PairedSsoPeer { statement_account_id: [0x51; 32], encryption_public_key: [0x62; 32] }
 }
@@ -290,29 +309,86 @@ fn a_declined_host_hears_nothing() {
 /// paired.
 #[test]
 fn pairing_again_answers_again_and_keeps_the_first_record() {
-	let fixture = Fixture::accepting(&["new", "new", "new", "new"]);
+	let fixture = Fixture::accepting(&["new", "new"]);
+	let host = futures::executor::block_on(fixture.store_host(ENTROPY, fixture.peer(), 10));
 	let mut changes = fixture.hosts().observe();
-	let Ok(PairHostOutcome::Paired { host }) = fixture.pair() else {
-		panic!("the host pairs")
-	};
 
 	let again = fixture.pair();
 
 	assert_eq!(
 		(
 			again,
+			fixture.handshake_answers(),
 			futures::executor::block_on(fixture.hosts().list()).unwrap(),
 			fixture.slot_calls(),
-			[changes.next().now_or_never(), changes.next().now_or_never()],
+			changes.next().now_or_never(),
 		),
 		(
 			Ok(PairHostOutcome::AlreadyPaired { host: host.clone() }),
+			vec![HandshakeAnswer::Pending, HandshakeAnswer::Paired],
+			vec![host],
+			vec![SlotCall::Allocate { peer: fixture.peer(), statements_submitted: 1 }],
+			None,
+		)
+	);
+}
+
+/// A host that shows a code with a new encryption key cannot read what is
+/// sealed to the old one, so the session of its old keys is dead. It is a new
+/// host that takes the place of the one on its statement account: the old one
+/// leaves the list without a second slot being held, and only the new keys
+/// are served.
+#[test]
+fn a_host_that_pairs_under_a_new_key_takes_the_place_of_the_old_one() {
+	let fixture = Fixture::accepting(&["new", "new", "new", "new"]);
+	let rekeyed = PairedSsoPeer {
+		encryption_public_key: generate_pairing_device_identity().unwrap().encryption_public_key,
+		..fixture.peer()
+	};
+	let mut changes = fixture.hosts().observe();
+	let (events, mut serving) = mpsc::unbounded();
+
+	let (first, outcome, served) = while_serving(&fixture, reporting_server(events, None), async {
+		let first = fixture.hosts().pair(fixture.responder(), &fixture.deeplink()).await;
+		let started = serving.next().await;
+		let outcome =
+			fixture.hosts().pair(fixture.responder(), &Fixture::deeplink_of(rekeyed)).await;
+		(first, outcome, [started, serving.next().await, serving.next().await])
+	});
+
+	let (Ok(PairHostOutcome::Paired { host: first }), Ok(PairHostOutcome::Paired { host })) =
+		(first, outcome)
+	else {
+		panic!("both codes pair a new host")
+	};
+	assert_eq!(
+		(
+			host.peer,
+			futures::executor::block_on(fixture.hosts().list()).unwrap(),
+			fixture.slot_calls(),
+			served,
+			core::iter::from_fn(|| changes.next().now_or_never().flatten()).collect::<Vec<_>>(),
+		),
+		(
+			rekeyed,
 			vec![host.clone()],
 			vec![
 				SlotCall::Allocate { peer: fixture.peer(), statements_submitted: 1 },
-				SlotCall::Allocate { peer: fixture.peer(), statements_submitted: 3 },
+				SlotCall::Allocate { peer: rekeyed, statements_submitted: 3 },
 			],
-			[Some(Some(PairedHostChange::Added(host.clone()))), None],
+			[
+				Some(Serving::Started(fixture.peer())),
+				Some(Serving::Stopped(fixture.peer())),
+				Some(Serving::Started(rekeyed)),
+			],
+			vec![
+				PairedHostChange::Added(first),
+				PairedHostChange::Removed {
+					peer: fixture.peer(),
+					removal: PairedHostRemoval::UnpairedHere,
+				},
+				PairedHostChange::Added(host),
+			],
 		)
 	);
 }
@@ -348,16 +424,21 @@ fn a_host_whose_answer_never_landed_leaves_nothing_behind() {
 
 	let outcome = fixture.pair();
 
-	std::assert_matches!(outcome, Err(PairHostError::Unanswered { .. }));
 	assert_eq!(
 		(
-			fixture.handshake_answers().last(),
+			outcome,
+			fixture.handshake_answers(),
 			fixture.paired(),
 			fixture.slot_calls(),
 			changes.next().now_or_never(),
 		),
 		(
-			Some(&HandshakeAnswer::Failed(PAIRING_FAILED_NOTICE.to_string())),
+			Err(PairHostError::Unanswered { reason: ANSWER_NOT_ACCEPTED.to_string() }),
+			vec![
+				HandshakeAnswer::Pending,
+				HandshakeAnswer::Paired,
+				HandshakeAnswer::Failed(PAIRING_FAILED_NOTICE.to_string()),
+			],
 			Vec::new(),
 			vec![
 				SlotCall::Allocate { peer: fixture.peer(), statements_submitted: 1 },
@@ -378,10 +459,10 @@ fn a_lost_answer_keeps_a_host_that_was_already_paired() {
 
 	let again = fixture.pair();
 
-	std::assert_matches!(again, Err(PairHostError::Unanswered { .. }));
 	assert_eq!(
-		(fixture.paired(), fixture.slot_calls()),
+		(again, fixture.paired(), fixture.slot_calls()),
 		(
+			Err(PairHostError::Unanswered { reason: ANSWER_NOT_ACCEPTED.to_string() }),
 			vec![fixture.peer()],
 			vec![
 				SlotCall::Allocate { peer: fixture.peer(), statements_submitted: 1 },
@@ -417,6 +498,50 @@ fn a_host_is_stored_for_the_wallet_its_slot_was_found_under() {
 	assert_eq!((under_the_other_wallet, fixture.paired()), (vec![fixture.peer()], Vec::new()));
 }
 
+/// Signs the wallet out while the next slot is allocated, so the pairing
+/// finds no wallet to be stored for.
+fn sign_out_during_allocation(fixture: &Fixture) {
+	let signing_host = fixture.signing_host.clone();
+	*fixture.slots.during_allocation.lock().unwrap() =
+		Some(async move { signing_host.host_session().disconnect().await }.boxed());
+}
+
+/// A slot that no listed host holds cannot be freed by the user, so a pairing
+/// that cannot be stored gives its slot back.
+#[test]
+fn a_pairing_that_cannot_be_stored_gives_its_slot_back() {
+	let fixture = Fixture::accepting(&["new", "new"]);
+	sign_out_during_allocation(&fixture);
+
+	assert_eq!(
+		(fixture.pair(), fixture.slot_calls()),
+		(
+			Err(PairHostError::NoActiveWallet),
+			vec![
+				SlotCall::Allocate { peer: fixture.peer(), statements_submitted: 1 },
+				SlotCall::Release(fixture.peer()),
+			],
+		)
+	);
+}
+
+/// A host that is already paired posts its requests under its slot, so a
+/// second pairing that cannot be stored must leave that slot alone.
+#[test]
+fn a_pairing_that_cannot_be_stored_leaves_a_paired_host_its_slot() {
+	let fixture = Fixture::accepting(&["new", "new"]);
+	futures::executor::block_on(fixture.store_host(ENTROPY, fixture.peer(), 10));
+	sign_out_during_allocation(&fixture);
+
+	assert_eq!(
+		(fixture.pair(), fixture.slot_calls()),
+		(
+			Err(PairHostError::NoActiveWallet),
+			vec![SlotCall::Allocate { peer: fixture.peer(), statements_submitted: 1 }],
+		)
+	);
+}
+
 /// Unpairing is complete only when the host is told, no longer listed and its
 /// slot is free for the next device.
 #[test]
@@ -425,7 +550,7 @@ fn an_unpaired_host_is_told_and_its_slot_freed() {
 	fixture.pair().expect("the host pairs");
 	let mut changes = fixture.hosts().observe();
 
-	let unpaired = futures::executor::block_on(fixture.hosts().unpair(fixture.peer()));
+	let unpaired = fixture.unpair(fixture.peer());
 
 	assert_eq!(
 		(
@@ -455,7 +580,7 @@ fn a_host_that_cannot_be_told_is_still_unpaired() {
 	let fixture = Fixture::accepting(&["new", "new", "ignored"]);
 	fixture.pair().expect("the host pairs");
 
-	let unpaired = futures::executor::block_on(fixture.hosts().unpair(fixture.peer()));
+	let unpaired = fixture.unpair(fixture.peer());
 
 	assert_eq!(
 		(unpaired, fixture.paired(), fixture.slot_calls().last()),
@@ -471,11 +596,29 @@ fn a_host_that_is_not_paired_is_not_told_anything() {
 
 	assert_eq!(
 		(
-			futures::executor::block_on(fixture.hosts().unpair(other_peer())),
+			fixture.unpair(other_peer()),
 			recorded_rpc_method_count(&fixture.platform.sent_rpc, SUBMIT_STATEMENT_METHOD),
 			fixture.slot_calls(),
 		),
 		(Err(UnpairHostError::NotPaired), 0, Vec::new())
+	);
+}
+
+/// A host is its two keys. A notice sealed to a key the paired host never
+/// showed is one it cannot read, so it would be removed without being told.
+#[test]
+fn a_host_is_unpaired_only_by_both_of_its_keys() {
+	let fixture = Fixture::accepting(&["new", "new"]);
+	fixture.pair().expect("the host pairs");
+	let under_another_key = PairedSsoPeer { encryption_public_key: [0x62; 32], ..fixture.peer() };
+
+	assert_eq!(
+		(
+			fixture.unpair(under_another_key),
+			recorded_rpc_method_count(&fixture.platform.sent_rpc, SUBMIT_STATEMENT_METHOD),
+			fixture.paired(),
+		),
+		(Err(UnpairHostError::NotPaired), 2, vec![fixture.peer()])
 	);
 }
 
@@ -486,7 +629,7 @@ fn a_wallet_sees_only_its_own_hosts() {
 	futures::executor::block_on(fixture.store_host(OTHER_ENTROPY, other_peer(), 10));
 
 	assert_eq!(
-		(fixture.paired(), futures::executor::block_on(fixture.hosts().unpair(other_peer()))),
+		(fixture.paired(), fixture.unpair(other_peer())),
 		(Vec::new(), Err(UnpairHostError::NotPaired))
 	);
 }
@@ -513,15 +656,15 @@ impl Drop for ReportsStop {
 /// when it stops, and ends with `exit`, or never when there is none.
 fn reporting_server(
 	events: mpsc::UnboundedSender<Serving>,
-	exit: Option<bool>,
-) -> impl Fn(PairedSsoPeer) -> BoxFuture<'static, bool> {
+	exit: Option<ServingEnd>,
+) -> impl Fn(PairedSsoPeer) -> BoxFuture<'static, ServingEnd> {
 	move |peer| {
 		let events = events.clone();
 		async move {
 			let _ = events.unbounded_send(Serving::Started(peer));
 			let _reports_stop = ReportsStop { events, peer };
 			match exit {
-				Some(disconnected) => disconnected,
+				Some(end) => end,
 				None => futures::future::pending().await,
 			}
 		}
@@ -529,17 +672,22 @@ fn reporting_server(
 	}
 }
 
+/// How long a script may wait for the servers it follows. A server that never
+/// starts or stops then fails its test instead of hanging it.
+const SCRIPT_LIMIT: Duration = Duration::from_secs(10);
+
 /// Runs `script` while `fixture` serves its paired hosts through `serve_host`.
 fn while_serving<Output>(
 	fixture: &Fixture,
-	serve_host: impl Fn(PairedSsoPeer) -> BoxFuture<'static, bool>,
+	serve_host: impl Fn(PairedSsoPeer) -> BoxFuture<'static, ServingEnd>,
 	script: impl Future<Output = Output>,
 ) -> Output {
 	futures::executor::block_on(async {
 		let serving = core::pin::pin!(fixture.hosts().serve_with(serve_host));
-		match futures::future::select(serving, core::pin::pin!(script)).await {
-			Either::Left((stopped, _)) => panic!("serving stopped: {stopped}"),
-			Either::Right((output, _)) => output,
+		let script = core::pin::pin!(within(SCRIPT_LIMIT, script));
+		match futures::future::select(serving, script).await {
+			Either::Left((Err(stopped), _)) => panic!("serving stopped: {stopped}"),
+			Either::Right((output, _)) => output.expect("the script ends within its limit"),
 		}
 	})
 }
@@ -553,9 +701,17 @@ fn a_host_is_served_from_its_pairing_until_it_is_unpaired() {
 	let (events, mut serving) = mpsc::unbounded();
 
 	let served = while_serving(&fixture, reporting_server(events, None), async {
-		fixture.hosts().pair(&fixture.deeplink()).await.expect("the host pairs");
+		fixture
+			.hosts()
+			.pair(fixture.responder(), &fixture.deeplink())
+			.await
+			.expect("the host pairs");
 		let started = serving.next().await;
-		fixture.hosts().unpair(fixture.peer()).await.expect("the host unpairs");
+		fixture
+			.hosts()
+			.unpair(fixture.responder(), fixture.peer())
+			.await
+			.expect("the host unpairs");
 		[started, serving.next().await]
 	});
 
@@ -576,7 +732,7 @@ fn a_host_that_disconnects_is_forgotten() {
 	let (events, _serving) = mpsc::unbounded();
 
 	let removed =
-		while_serving(&fixture, reporting_server(events, Some(true)), changes.next());
+		while_serving(&fixture, reporting_server(events, Some(ServingEnd::PeerDisconnected)), changes.next());
 
 	assert_eq!(
 		(removed, fixture.paired(), fixture.slot_calls()),
@@ -601,7 +757,8 @@ fn a_host_that_cannot_be_served_stays_paired_and_is_not_retried() {
 	futures::executor::block_on(fixture.store_host(ENTROPY, unservable, 10));
 	let (events, serving) = mpsc::unbounded();
 
-	let served = while_serving(&fixture, reporting_server(events, Some(false)), async {
+	let cannot_serve = reporting_server(events, Some(ServingEnd::CannotServe));
+	let served = while_serving(&fixture, cannot_serve, async {
 		let mut serving = serving;
 		let first = [serving.next().await, serving.next().await];
 		// The next host starts after every host that was due, so a retry of
@@ -621,6 +778,22 @@ fn a_host_that_cannot_be_served_stays_paired_and_is_not_retried() {
 			vec![unservable, other_peer()],
 		)
 	);
+}
+
+/// A session whose keys cannot be agreed on fails the same way on every
+/// attempt, so serving it ends instead of trying again forever. It must not
+/// end like a host that disconnected, which would forget the pairing.
+#[test]
+fn a_session_that_cannot_be_derived_ends_serving_without_a_disconnect() {
+	let fixture = Fixture::accepting(&[]);
+	let no_shared_secret = PairedSsoPeer { encryption_public_key: [0; 32], ..other_peer() };
+
+	let ended = futures::executor::block_on(within(
+		Duration::from_secs(5),
+		fixture.hosts().serve_host(fixture.responder(), no_shared_secret),
+	));
+
+	assert_eq!(ended, Some(ServingEnd::CannotServe));
 }
 
 /// A session is served with the keys of the wallet that was active when it
@@ -667,8 +840,8 @@ fn the_paired_hosts_are_served_by_one_caller() {
 
 	let second = while_serving(&fixture, reporting_server(events, None), async {
 		serving.next().await;
-		fixture.hosts().serve().await
+		fixture.hosts().serve(fixture.responder()).await
 	});
 
-	assert_eq!(second, ServePairedHostsError::AlreadyServing);
+	assert_eq!(second, Err(ServePairedHostsError::AlreadyServing));
 }

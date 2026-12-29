@@ -982,6 +982,48 @@ fn submit_answers(status: &str, count: usize) -> Vec<(&'static str, String)> {
 	vec![(SUBMIT_STATEMENT_METHOD, format!(r#"{{"status":"{status}"}}"#)); count]
 }
 
+/// A paired host signs its user out on one `Disconnected` message sent under
+/// its own session, which is all it learns of an unpairing.
+#[test]
+fn a_disconnect_notice_is_one_disconnected_message_under_the_peers_session() {
+	let platform = Arc::new(StubPlatform {
+		rpc_method_responses: submit_answers("new", 1),
+		..StubPlatform::default()
+	});
+	let (_, signing_host) = signing_fixture(platform.clone());
+
+	futures::executor::block_on(signing_host.sso_responder().disconnect_paired_host(paired_peer()))
+		.expect("the notice is submitted");
+
+	let published = published_statement_data(&platform);
+	let [SsoStatementData::Request { request_id, data }] = published.as_slice() else {
+		panic!("expected one request, got {published:?}")
+	};
+	let notice = RemoteMessage {
+		message_id: request_id.clone(),
+		data: RemoteMessageData::V1(v1::RemoteMessage::Disconnected),
+	};
+	assert_eq!(data, &[notice.encode()]);
+}
+
+/// Unpairing reports a host as not told from this error, so a notice the
+/// statement store refuses must not look sent.
+#[test]
+fn a_refused_disconnect_notice_is_an_error() {
+	let refusal = r#"{"reason":"badProof","status":"rejected"}"#;
+	let platform = Arc::new(StubPlatform {
+		rpc_method_responses: vec![(SUBMIT_STATEMENT_METHOD, refusal.to_string())],
+		..StubPlatform::default()
+	});
+	let (_, signing_host) = signing_fixture(platform);
+
+	let notice = futures::executor::block_on(
+		signing_host.sso_responder().disconnect_paired_host(paired_peer()),
+	);
+
+	assert_eq!(notice, Err(format!("statement_submit not accepted: {refusal}")));
+}
+
 /// One refused connection must not end the session.
 #[test]
 fn a_failed_connect_does_not_end_the_session() {

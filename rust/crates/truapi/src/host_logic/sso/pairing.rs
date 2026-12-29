@@ -131,7 +131,7 @@ impl IntoLatest for VersionedHandshakeProposal {
 			Self::V2(v2::Proposal { device, metadata }) => (device, metadata),
 			Self::V3(latest) => return latest,
 		};
-		let entries = entries
+		let entries: Vec<v3::MetadataEntry> = entries
 			.into_iter()
 			.filter_map(|v2::MetadataEntry(key, value)| {
 				let key = match key {
@@ -206,8 +206,8 @@ pub fn decode_pairing_deeplink(
 	let encoded = hex::decode(hex_payload.trim())?;
 	if let Some(&index) = encoded.first() {
 		let version = u16::from(index) + 1;
-		if !(OLDEST_PROPOSAL_VERSION..=VersionedHandshakeProposal::LATEST.into()).contains(&version)
-		{
+		let latest = u16::from(VersionedHandshakeProposal::LATEST);
+		if !(OLDEST_PROPOSAL_VERSION..=latest).contains(&version) {
 			return Err(PairingDeeplinkDecodeError::UnsupportedVersion { version });
 		}
 	}

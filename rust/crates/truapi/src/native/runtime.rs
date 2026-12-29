@@ -776,8 +776,8 @@ impl NativeTrUApiHostRuntime {
 	/// [`HostCallbacks::confirm_user_action`] with
 	/// [`UserConfirmationReview::PairHost`](crate::platform::UserConfirmationReview::PairHost),
 	/// then asks [`HostCallbacks::allocate_paired_host_slot`] for the peer's
-	/// statement slot. Answering needs this host's own statement-store
-	/// allowance, so register the `WalletSso` renewal target first.
+	/// statement slot. The answer is signed by the wallet's own SSO statement
+	/// account, which needs a statement slot of its own before this runs.
 	///
 	/// [`PairHostError::NoFreeSlot`] is what the host shows its device limit
 	/// for. The pairing host has been told of every failure that follows the
@@ -821,7 +821,7 @@ impl NativeTrUApiHostRuntime {
 	/// on, an unpaired one is not, and one that disconnects is forgotten and
 	/// its slot released.
 	pub async fn serve_paired_hosts(&self) -> Result<(), ServePairedHostsError> {
-		Err(self.runtime.serve_paired_hosts().await)
+		self.runtime.serve_paired_hosts().await.map(|never| match never {})
 	}
 
 	/// Core-owned logout for the process-wide authentication session.

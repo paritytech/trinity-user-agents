@@ -68,9 +68,10 @@ fn seed_two_paired_hosts(base_path: &Path) {
 	for (byte, host_name) in [(1_u8, "First"), (2, "Second")] {
 		database
 			.execute(
-				"INSERT INTO paired_host \
-				 (wallet, statement_account_id, encryption_public_key, host_name, paired_at) \
-				 VALUES (?1, ?2, ?3, ?4, ?5)",
+				r"
+				INSERT INTO paired_host
+					(wallet, statement_account_id, encryption_public_key, host_name, paired_at)
+				VALUES (?1, ?2, ?3, ?4, ?5)",
 				rusqlite::params![wallet, [byte; 32], [byte + 10; 32], host_name, byte],
 			)
 			.expect("seed a paired host");

@@ -1608,8 +1608,8 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      * The core asks the user through [HostBridge.confirmUserAction] with
      * [UserConfirmationReview.PairHost], then asks
      * [HostBridge.allocatePairedHostSlot] for the peer's statement slot.
-     * Answering needs this host's own statement-store allowance, so register
-     * the `WalletSso` renewal target first.
+     * The answer is signed by the wallet's own SSO statement account, which
+     * needs a statement slot of its own before this runs.
      *
      * [PairHostException.NoFreeSlot] is what the host shows its device limit
      * for. The pairing host has been told of every failure that follows the

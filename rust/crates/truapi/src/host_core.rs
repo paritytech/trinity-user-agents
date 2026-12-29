@@ -67,6 +67,8 @@ use crate::{
 	},
 };
 #[cfg(not(target_arch = "wasm32"))]
+use core::convert::Infallible;
+#[cfg(not(target_arch = "wasm32"))]
 use futures::stream::BoxStream;
 
 /// Outgoing frame sink owned by a host adapter.
@@ -1094,8 +1096,10 @@ impl HostRuntime<SigningHost> {
 			.map_err(|err| v01::GenericError { reason: err.to_string() })
 	}
 
-	/// Install the host's statement slots for paired hosts. Set-once; returns
-	/// whether this call installed them. Call it before pairing a host.
+	/// Install the host's statement slots for paired hosts.
+	///
+	/// Set-once; returns whether this call installed them. Call it before
+	/// pairing a host.
 	#[cfg(not(target_arch = "wasm32"))]
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.set_paired_host_slots"))]
 	pub fn set_paired_host_slots(&self, slots: Arc<dyn PairedHostSlots>) -> bool {
@@ -1515,14 +1519,14 @@ impl HostRuntime<SigningHost> {
 	#[cfg(not(target_arch = "wasm32"))]
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.pair_host"))]
 	pub async fn pair_host(&self, deeplink: &str) -> Result<PairHostOutcome, PairHostError> {
-		self.role.paired_hosts().pair(deeplink).await
+		self.role.paired_hosts().pair(self.role.sso_responder(), deeplink).await
 	}
 
 	/// End a pairing: tell the paired host, stop serving it and forget it.
 	#[cfg(not(target_arch = "wasm32"))]
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.unpair_host"))]
 	pub async fn unpair_host(&self, peer: PairedSsoPeer) -> Result<Unpaired, UnpairHostError> {
-		self.role.paired_hosts().unpair(peer).await
+		self.role.paired_hosts().unpair(self.role.sso_responder(), peer).await
 	}
 
 	/// The hosts paired with the active wallet, oldest first.
@@ -1531,17 +1535,18 @@ impl HostRuntime<SigningHost> {
 		self.role.paired_hosts().list().await
 	}
 
-	/// Every pairing added or removed from now on, until the stream is dropped.
+	/// Every pairing added or removed from now on.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn observe_paired_hosts(&self) -> BoxStream<'static, PairedHostChange> {
 		self.role.paired_hosts().observe()
 	}
 
-	/// Serve the paired hosts of the active wallet until dropped, returning
-	/// only when they cannot be served. Dropping the future stops it.
+	/// Serve the paired hosts of the active wallet until dropped.
+	///
+	/// Returns only when they cannot be served. Dropping the future stops it.
 	#[cfg(not(target_arch = "wasm32"))]
-	pub async fn serve_paired_hosts(&self) -> ServePairedHostsError {
-		self.role.paired_hosts().serve().await
+	pub async fn serve_paired_hosts(&self) -> Result<Infallible, ServePairedHostsError> {
+		self.role.paired_hosts().serve(self.role.sso_responder()).await
 	}
 
 	/// Bind an external SSO transport to the wallet matching both of its keys.
