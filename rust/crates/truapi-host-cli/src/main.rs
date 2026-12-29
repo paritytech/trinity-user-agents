@@ -70,13 +70,12 @@ use clap::{
 };
 use futures::StreamExt;
 use subxt::utils::H256;
-use tokio::sync::mpsc;
 use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
 use truapi::{
 	CoreRemoteConfig, CoreRemoteConfigRawValue, CoreRemoteConfigTable, DebugSink, HostRuntime,
 	PairHostError, PairHostOutcome, PairedHost, PairedHostChange, PairedHostRemoval,
-	PairedHostSlotError, PairingHost, PairingHostConfig, SigningHost, SigningHostConfig, Spawner,
-	StatementRenewalTarget, Unpaired, WsDebugSink,
+	PairedHostSlotError, PairingCode, PairingHost, PairingHostConfig, SigningHost,
+	SigningHostConfig, Spawner, StatementRenewalTarget, Unpaired, WsDebugSink,
 	chain::{EvmContractCaller, ExtrinsicService},
 	host_logic::{
 		dotns_gateway::{
@@ -101,7 +100,7 @@ use crate::{
 		ALLOW_RESERVED_VALUES_ENV, AllowReservedValues, Network, NetworkSource, STACK_ENV, Stack,
 		StackArg,
 	},
-	paired_host_slots::{CliPairedHostSlots, SlotAllocation},
+	paired_host_slots::{CliPairedHostSlots, PairingSlotRequests},
 	platform::{ApprovalPolicy, CliPlatform, CliStoragePaths},
 	sessions::{
 		CurrentSession, DEFAULT_SESSION_NAME, PreparedClear, SessionCatalog, SessionClearTarget,
@@ -1557,8 +1556,8 @@ struct SigningHostSession {
 	runtime_factory: Arc<frame_server::SwitchableSigningRuntime>,
 	/// The task serving the runtime's paired hosts, once it has started.
 	serving: Option<tokio::task::JoinHandle<()>>,
-	/// The paired hosts the runtime wants a statement slot for.
-	slot_allocations: mpsc::UnboundedReceiver<SlotAllocation>,
+	/// Where the runtime asks for the statement slot of a host it pairs.
+	slot_requests: PairingSlotRequests,
 	signer: Option<SignerAccount>,
 	cached_user_id: Option<String>,
 	last_script: Option<PathBuf>,
@@ -1727,7 +1726,7 @@ async fn start_signing_host(
 	}
 	let chat = args.execution_kind.chat_host();
 	let pocket = args.execution_kind.pocket_host();
-	let SigningRuntime { runtime, platform, slot_allocations } = build_signing_runtime(
+	let SigningRuntime { runtime, platform, slot_requests } = build_signing_runtime(
 		&network,
 		&storage_profile,
 		approval,
@@ -1795,7 +1794,7 @@ async fn start_signing_host(
 		platform,
 		runtime_factory,
 		serving: None,
-		slot_allocations,
+		slot_requests,
 		signer,
 		cached_user_id,
 		last_script,
@@ -1816,8 +1815,8 @@ async fn start_signing_host(
 struct SigningRuntime {
 	runtime: Arc<HostRuntime<SigningHost>>,
 	platform: Arc<CliPlatform>,
-	/// The paired hosts the runtime wants a statement slot for.
-	slot_allocations: mpsc::UnboundedReceiver<SlotAllocation>,
+	/// Where the runtime asks for the statement slot of a host it pairs.
+	slot_requests: PairingSlotRequests,
 }
 
 fn build_signing_runtime(
@@ -1873,14 +1872,14 @@ fn build_signing_runtime(
 	runtime.set_core_db(core_db);
 	runtime.set_installation_provider(installation);
 	runtime.set_encrypted_storage(cleartext_storage);
-	let (slot_requests, slot_allocations) = mpsc::unbounded_channel();
+	let slot_requests = PairingSlotRequests::default();
 	runtime.set_paired_host_slots(Arc::new(CliPairedHostSlots::new(
 		Arc::downgrade(&runtime),
-		slot_requests,
+		slot_requests.clone(),
 	)));
 	futures::executor::block_on(runtime.start_core_services());
 	runtime.start_statement_allowance_renewal();
-	Ok(SigningRuntime { runtime, platform, slot_allocations })
+	Ok(SigningRuntime { runtime, platform, slot_requests })
 }
 
 fn core_db_cleanup_request(storage_path: &Path) -> String {
@@ -2453,7 +2452,14 @@ fn slot_error(error: &anyhow::Error) -> PairedHostSlotError {
 /// Pair through the core, allocating the host's statement slot here when the
 /// core asks for it: allocation can move the session to another signer, which
 /// only the session's own task does.
+///
+/// The core finishes an approved pairing without its caller. A caller that
+/// stops waiting drops the allocations with it, so the core is refused the
+/// slot and tells the pairing host that pairing failed.
 async fn pair_host(session: &mut SigningHostSession, deeplink: &str) -> Result<PairHostOutcome> {
+	let code = PairingCode::from_deeplink(deeplink)
+		.map_err(|error| SessionOperationError::Pairing(error.into()))?;
+	let mut slot_allocations = session.slot_requests.await_pairing(code.peer);
 	let runtime = session.runtime.clone();
 	let pairing = runtime.pair_host(deeplink);
 	tokio::pin!(pairing);
@@ -2466,7 +2472,7 @@ async fn pair_host(session: &mut SigningHostSession, deeplink: &str) -> Result<P
 					None => SessionOperationError::Pairing(error).into(),
 				});
 			},
-			Some(allocation) = session.slot_allocations.recv() => {
+			Some(allocation) = slot_allocations.recv() => {
 				let allocated = allocate_device_slot(session, allocation.peer).await;
 				let _ = allocation.answer.send(allocated.as_ref().copied().map_err(slot_error));
 				allocation_failure = allocated.err();
@@ -2990,7 +2996,7 @@ async fn activate_session(session: &mut SigningHostSession, name: String) -> Res
 		(provisional_profile, None)
 	};
 	let last_script = session.catalog.last_script(&profile)?;
-	let SigningRuntime { runtime, platform, slot_allocations } = build_signing_runtime(
+	let SigningRuntime { runtime, platform, slot_requests } = build_signing_runtime(
 		&session.network,
 		&profile,
 		session.platform.approval_policy(),
@@ -3018,7 +3024,7 @@ async fn activate_session(session: &mut SigningHostSession, name: String) -> Res
 	session.runtime_factory.replace(runtime.clone());
 	session.runtime = runtime;
 	session.platform = platform;
-	session.slot_allocations = slot_allocations;
+	session.slot_requests = slot_requests;
 	session.cached_user_id = signer.lite_username.clone();
 	session.signer = Some(signer);
 	session.last_script = last_script;
@@ -3075,7 +3081,7 @@ async fn import_mnemonic_session(
 
 	let profile = session.catalog.ensure_profile(&session_name)?;
 	let last_script = session.catalog.last_script(&profile)?;
-	let SigningRuntime { runtime, platform, slot_allocations } = build_signing_runtime(
+	let SigningRuntime { runtime, platform, slot_requests } = build_signing_runtime(
 		&session.network,
 		&profile,
 		session.platform.approval_policy(),
@@ -3109,7 +3115,7 @@ async fn import_mnemonic_session(
 	session.runtime_factory.replace(runtime.clone());
 	session.runtime = runtime;
 	session.platform = platform;
-	session.slot_allocations = slot_allocations;
+	session.slot_requests = slot_requests;
 	session.cached_user_id = username.clone();
 	session.signer = Some(signer);
 	session.last_script = last_script;

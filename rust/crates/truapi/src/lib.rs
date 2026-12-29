@@ -563,8 +563,8 @@ cfg_select! {
 			PublicProfileError, PublicProfileResolutionOptions,
 		};
 		pub use runtime::{
-			FundingFeed, MAX_PAIRING_METADATA_CHARS, PairingHost, RendererObserver, SigningHost,
-			StatementRenewalTarget, WorkerHold,
+			FundingFeed, MAX_PAIRING_METADATA_CHARS, PairingCode, PairingHost, RendererObserver,
+			SigningHost, StatementRenewalTarget, WorkerHold,
 			login_failure::reports_exhausted_period,
 			membership, personhood,
 			product_manifest::{encode_cached_root_manifest, worker_manifest_cache_key},

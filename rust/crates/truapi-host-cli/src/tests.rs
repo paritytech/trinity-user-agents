@@ -346,10 +346,9 @@ async fn a_released_slot_is_no_longer_renewed() -> Result<()> {
 		])
 		.await
 		.expect("the targets are tracked");
-	let (requests, _allocations) = mpsc::unbounded_channel();
 
 	truapi::PairedHostSlots::release(
-		&CliPairedHostSlots::new(Arc::downgrade(&session.runtime), requests),
+		&CliPairedHostSlots::new(Arc::downgrade(&session.runtime), PairingSlotRequests::default()),
 		peer,
 	)
 	.await;

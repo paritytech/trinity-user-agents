@@ -106,7 +106,7 @@ pub use paired_hosts::{
 	PairedHostSlotError, PairedHostSlots, ServePairedHostsError, UnpairHostError,
 	Unpaired,
 };
-pub use sso_responder_service::MAX_PAIRING_METADATA_CHARS;
+pub use sso_responder_service::{MAX_PAIRING_METADATA_CHARS, PairingCode};
 use versioning::version;
 #[cfg(all(target_arch = "wasm32", feature = "test-host"))]
 pub use vrf::ring_vrf_member;
