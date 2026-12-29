@@ -24,7 +24,7 @@ use crate::{
 		TransactionDependency,
 	},
 	installation::{InstallationId, InstallationProvider},
-	store::{Db, DbError},
+	store::DbError,
 };
 
 /// The write of one installation into the list that one contract keeps. The
@@ -59,8 +59,6 @@ fn registry_domain() -> DomainId {
 
 /// What the domain of the writes runs on.
 pub struct RegistryDomainDeps {
-	/// The core database, which holds the ledger.
-	pub db: Db,
 	/// Asset Hub's genesis.
 	pub genesis: H256,
 	/// Builds the contract calls of the writes.
@@ -79,9 +77,9 @@ pub fn with_installation_registry(
 	registry: DurableRegistry,
 	deps: RegistryDomainDeps,
 ) -> DurableRegistry {
-	let RegistryDomainDeps { db, genesis, call_builder, registered, host } = deps;
+	let RegistryDomainDeps { genesis, call_builder, registered, host } = deps;
 	let oracle = Arc::new(ContractListOracle::new(registered));
-	let policy = Arc::new(RegistryWritePolicy::new(db, call_builder, host));
+	let policy = Arc::new(RegistryWritePolicy::new(call_builder, host));
 	registry.with_domain(registry_domain(), genesis, oracle, policy)
 }
 
@@ -100,20 +98,19 @@ pub enum StoreWriteError {
 /// Stores `write` in the ledger of `engine`, which must serve
 /// [`with_installation_registry`].
 ///
-/// `claim` is the PGAS claim that pays for the write, and none when the payer can afford
-/// it already. The engine starts to build the write once the claim has taken effect or
-/// failed.
+/// `claim` is the PGAS claim that pays for the write. The engine starts to build the write
+/// once the claim has taken effect or failed.
 pub async fn store_write(
 	engine: &Arc<DurableTxEngine>,
 	write: RegistryWrite,
-	claim: Option<DurableTxId>,
+	claim: DurableTxId,
 ) -> Result<(), RegistrationError<StoreWriteError>> {
 	let group = Some(write.group());
 	let request = DurableRequest::deferred_in(registry_domain(), group, move |tx| {
 		if has_open_or_successful_write(tx, &write)? {
 			return Err(StoreWriteError::AlreadyStored);
 		}
-		let depends_on = claim.into_iter().map(TransactionDependency::new).collect();
+		let depends_on = vec![TransactionDependency::new(claim)];
 		Ok(vec![DeferredSubmission { params: PolicyParams(write.encode()), depends_on }])
 	});
 	engine.execute_with(request, |_, _| Ok(())).await?;
