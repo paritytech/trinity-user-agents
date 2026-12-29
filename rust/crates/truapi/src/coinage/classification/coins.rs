@@ -3,7 +3,7 @@
 
 use super::{
 	Arriving, AssetClass, AssetState, CoinClass, ExportStatus, Selectability, WalletFacts,
-	shown_coin::{ShownCoin, classify_shown_coin, find_own_coin},
+	shown_coin::{ShownCoin, classify_shown_coin, find_expected_coin},
 	usage::{Presence, Usage, presence_of_absent, usage},
 };
 use crate::{
@@ -61,7 +61,7 @@ fn arriving_coin(coin: &Asset, facts: WalletFacts<'_>) -> Option<Arriving> {
 	if view.coin_observation(coin).is_none() {
 		return Some(Arriving::NeverObserved);
 	}
-	let Some(coin) = find_own_coin(coin, view) else { return Some(Arriving::Minting) };
+	let Some(coin) = find_expected_coin(coin, view) else { return Some(Arriving::Minting) };
 	if coin.locked_until.is_some_and(|until| until > now) {
 		return Some(Arriving::Locked);
 	}

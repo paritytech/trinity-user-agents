@@ -50,18 +50,21 @@ pub struct Offload {
 	pub held_back_confirmed: bool,
 }
 
-/// How many cents the unloads of the offload `key` have paid out for good. An unload whose
-/// stored parameters do not decode is not among them, and the planner ends such an offload.
-pub fn paid_out_value(view: &Snapshot, key: &OpKey) -> u64 {
+/// How many cents the unloads of the offload `key` have paid out for good. None when the stored
+/// parameters of one of its transactions that have ended do not decode, because nobody knows
+/// what that one has paid out.
+pub fn paid_out_value(view: &Snapshot, key: &OpKey) -> Option<u64> {
 	let records = view.registrations().operation_records(key);
-	let payouts = records.filter(|facts| facts.has_finally_succeeded() && is_payout(facts));
-	payouts.map(|facts| value_of_payout(facts, view)).sum()
+	let ended = records.filter(|facts| !facts.is_open());
+	ended.map(|facts| value_paid_out_by(facts, view)).sum()
 }
 
-/// Whether the transaction of `facts` pays entries out to an external account.
-fn is_payout(facts: &RecordFacts) -> bool {
-	let params = facts.params();
-	params.is_some_and(|params| matches!(params.call(), Call::UnloadToExternal(_)))
+/// What the ended transaction `facts` has paid out to an external account. None when its
+/// parameters do not decode.
+fn value_paid_out_by(facts: &RecordFacts, view: &Snapshot) -> Option<u64> {
+	let is_payout = matches!(facts.params()?.call(), Call::UnloadToExternal(_));
+	let has_paid_out = is_payout && facts.has_finally_succeeded();
+	Some(if has_paid_out { value_of_payout(facts, view) } else { 0 })
 }
 
 /// What the unload `facts` pays out: the value of its entries, less the change that it loads

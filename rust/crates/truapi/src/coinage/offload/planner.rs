@@ -54,13 +54,12 @@ impl OffloadPlanner<'_> {
 		if records().any(is_open_unload) {
 			return OffloadStep::AwaitResult;
 		}
-		if records().any(|facts| facts.params().is_none()) {
-			// Nobody knows what such a transaction has paid out. Another payout could pay the
-			// same amount a second time.
+		let Some(paid_out) = paid_out_value(view, self.key) else {
+			// Another payout could pay the same amount a second time.
 			tracing::error!(key = ?self.key, "a transaction of an offload does not decode");
 			return OffloadStep::Failed;
-		}
-		let remaining = self.offload.amount.saturating_sub(paid_out_value(view, self.key));
+		};
+		let remaining = self.offload.amount.saturating_sub(paid_out);
 		if remaining == 0 {
 			return OffloadStep::Done;
 		}

@@ -173,6 +173,11 @@ impl Snapshot {
 			.filter(move |operation| operation.kind == kind && operation.end.is_none())
 	}
 
+	/// The operation `key`, when it is of `kind` and its end is not stored yet.
+	pub fn open_operation(&self, kind: OpKind, key: &OpKey) -> Option<&OperationRecord> {
+		self.open_operations(kind).find(|operation| operation.key == *key)
+	}
+
 	/// The assets of every record, with the durability layer's state of each.
 	pub fn registrations(&self) -> &Registrations {
 		&self.registrations

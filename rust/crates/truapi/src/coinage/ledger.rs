@@ -33,7 +33,9 @@ pub use disclosure_marks::{
 	record_final_claims, uncommitted_assets,
 };
 pub use installations::{KnownInstallation, add_installations, mark_first_scan_done};
-pub use observations::{EntryObservation, FirstSeen, Observation, Observed, record_observations};
+pub use observations::{
+	EntryObservation, FirstSeen, Observation, Observed, RecordedReads, record_observations,
+};
 pub use peer_secrets::{
 	delete_peer_secrets, read_peer_secret, store_peer_secrets, stored_peer_claims,
 };

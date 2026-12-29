@@ -18,8 +18,8 @@ use crate::{
 		assembly::AssetKeys,
 		asset_reader::AssetReader,
 		ledger::{
-			self, AssetRecord, BlockReads, CoinRead, EntryRead, ReadFailed, change_exponent,
-			record_final_claims, record_observations,
+			self, AssetRecord, BlockReads, CoinRead, EntryRead, ReadFailed, RecordedReads,
+			change_exponent, record_final_claims, record_observations,
 		},
 	},
 };
@@ -159,8 +159,8 @@ impl<'a> ObservationRound<'a> {
 		let write = self.deps.store.write(move |tx| {
 			// An import can have seen a higher finalized block meanwhile. The node of this round
 			// is behind then, and its reads prove nothing.
-			let is_node_behind = !record_observations(tx, &block_reads, now, ring_page_size)?;
-			if is_node_behind {
+			let recorded = record_observations(tx, &block_reads, now, ring_page_size)?;
+			if recorded == RecordedReads::AsFailed {
 				return Ok(());
 			}
 			for (coin, exponent) in &changed_values {

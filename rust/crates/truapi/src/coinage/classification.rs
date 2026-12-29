@@ -13,7 +13,7 @@ mod usage;
 
 pub use coins::export_status;
 pub use entries::{find_ready_time, is_left_to_rescue};
-pub use shown_coin::{ShownCoin, classify_shown_coin, find_own_coin};
+pub use shown_coin::{ShownCoin, classify_shown_coin, find_expected_coin};
 pub use usage::is_settled;
 
 use std::collections::HashSet;
@@ -202,8 +202,9 @@ pub fn classify_purse(facts: WalletFacts<'_>, purse: PurseId) -> Vec<ClassifiedA
 	assets
 }
 
-/// The coins of `purse` that the recycling sweep takes now, in the order it takes
-/// them. A coin inside a chain lock or at the age cutoff can be among them.
+/// The coins of `purse` that the policy wants recycled now, in the order the recycling sweep
+/// takes them. The sweep takes them only while the unload quota is known. A coin inside a chain
+/// lock or at the age cutoff can be among them.
 pub fn coins_due_for_recycling(facts: WalletFacts<'_>, purse: PurseId) -> Vec<Asset> {
 	find_due_coins(&classify_without_recycling(facts, purse), facts)
 }

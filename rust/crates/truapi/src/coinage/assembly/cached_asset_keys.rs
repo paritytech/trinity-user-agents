@@ -1,4 +1,4 @@
-//! [`CachedAssetKeys`]: the keys of the layer's assets for whoever reads them at each block.
+//! [`CachedAssetKeys`]: the keys of the wallet's assets, each public key derived only once.
 
 use core::hash::Hash;
 use std::{collections::HashMap, sync::Arc};

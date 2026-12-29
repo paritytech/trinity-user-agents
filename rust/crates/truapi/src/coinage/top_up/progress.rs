@@ -52,10 +52,7 @@ pub async fn advance(
 	now: u64,
 ) -> Result<(), DbError> {
 	let view = context.store.read(ledger::snapshot).await?;
-	let mut open_top_ups = view.open_operations(OpKind::TopUp);
-	let Some(operation) = open_top_ups.find(|operation| operation.key == *key) else {
-		return Ok(());
-	};
+	let Some(operation) = view.open_operation(OpKind::TopUp, key) else { return Ok(()) };
 	run_next_step(&StepRunner { context, view: &view, now }, chain, operation).await
 }
 
@@ -79,44 +76,45 @@ async fn run_next_step(
 		tracing::warn!(key = ?operation.key, "a top-up has no deadline, or its arguments do not decode");
 		return Ok(());
 	};
-	let is_past_deadline = runner.now > deadline;
-	match plan_next_step(runner, chain, operation, &top_up, is_past_deadline).await {
-		Some(TopUpStep::Load(amount)) => {
+	match plan_next_step(runner, chain, operation, &top_up, deadline).await {
+		TopUpStep::Load(amount) => {
 			let into = runner.view.resolve_purse(top_up.into);
 			let input = PlanInput::TopUp { from: top_up.from, amount, into };
 			runner.start_transactions(operation, input, deadline).await
 		},
-		Some(TopUpStep::WaitForFunds(until)) => {
+		TopUpStep::WaitForFunds(until) => {
 			runner.store_wait(operation, StepWait::Until(until)).await
 		},
-		Some(TopUpStep::End(end)) => runner.store_end(operation, end).await,
-		None => Ok(()),
+		TopUpStep::End(end) => runner.store_end(operation, end).await,
+		TopUpStep::AwaitResult | TopUpStep::AccountUnreadable => Ok(()),
 	}
 }
 
-/// The next step of `top_up`. None while a load is open, and while the account that pays cannot
-/// be read.
+/// The next step of `top_up`, which starts nothing after `deadline`.
 async fn plan_next_step(
 	runner: &StepRunner<'_>,
 	chain: &dyn CoinageChain,
 	operation: &OperationRecord,
 	top_up: &TopUp,
-	is_past_deadline: bool,
-) -> Option<TopUpStep> {
+	deadline: u64,
+) -> TopUpStep {
 	let (now, params) = (runner.now, runner.context.params);
 	let loads = TopUpLoads::from_records(runner.view, &operation.key);
 	if loads.is_one_open {
-		return None;
+		return TopUpStep::AwaitResult;
 	}
-	if let Some(end) = find_end(top_up, loads, operation, is_past_deadline) {
-		return Some(TopUpStep::End(end));
+	if let Some(end) = find_end(top_up, loads, operation, now > deadline) {
+		return TopUpStep::End(end);
 	}
-	let log = |error: &StorageWatchError| {
-		tracing::debug!(%error, "the account that pays for a top-up could not be read");
+	let available = match read_funds(chain, &top_up.from, params).await {
+		Ok(available) => available,
+		Err(error) => {
+			tracing::debug!(%error, "the account that pays for a top-up could not be read");
+			return TopUpStep::AccountUnreadable;
+		},
 	};
-	let available = read_funds(chain, &top_up.from, params).await.inspect_err(log).ok()?;
 	let funding = Funding { missing: top_up.amount.saturating_sub(loads.registered), available };
-	Some(plan_load(funding, operation.waits_until(), now, params))
+	plan_load(funding, operation.waits_until(), now, params)
 }
 
 /// How the top-up ended, once no load of it is open. None while another step can follow.

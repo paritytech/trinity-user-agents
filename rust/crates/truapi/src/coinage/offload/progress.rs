@@ -15,14 +15,11 @@ use crate::{
 };
 
 /// Runs the next step of the offload `key`, unless it has ended. Its caller runs the first
-/// step right after [`begin`](super::begin), so that the payment does not wait for the next
+/// step right after [`begin`](super::begin), so that the offload does not wait for the next
 /// block.
 pub async fn advance(context: &StartContext<'_>, key: &OpKey, now: u64) -> Result<(), DbError> {
 	let view = context.store.read(ledger::snapshot).await?;
-	let mut open_offloads = view.open_operations(OpKind::Offload);
-	let Some(operation) = open_offloads.find(|operation| operation.key == *key) else {
-		return Ok(());
-	};
+	let Some(operation) = view.open_operation(OpKind::Offload, key) else { return Ok(()) };
 	run_next_step(&StepRunner { context, view: &view, now }, operation).await
 }
 
@@ -52,16 +49,33 @@ pub async fn run_next_step(
 	let StartContext { quota_tracker, params, .. } = runner.context;
 	let known_quota = quota_tracker.known_quota(runner.now, params);
 	let step = plan_next_step(runner, &operation.key, &offload, known_quota.as_ref());
-	let Some(outdated) = known_quota.filter(|_| step == OffloadStep::AwaitToken) else {
-		return carry_out(runner, operation, &offload, step).await;
-	};
-	let new_quota = quota_tracker.read_again(&outdated).await;
-	// The read can take seconds. An unload that was built meanwhile would count twice on the old
-	// ledger: as one that still needs a token, and as a used token of the new number.
-	let view = runner.context.store.read(ledger::snapshot).await?;
+	match (step, known_quota) {
+		(OffloadStep::AwaitToken, Some(outdated)) => {
+			run_with_new_quota(runner, &operation.key, &offload, &outdated).await
+		},
+		(step, _) => carry_out(runner, operation, &offload, step).await,
+	}
+}
+
+/// Reads the free tokens again, because `outdated` shows too few, and runs the next step with
+/// the new number.
+///
+/// The read can take seconds, so the step is planned on the ledger from after it. An unload that
+/// was built meanwhile would count twice on the old one: as one that still needs a token, and as
+/// a used token of the new number.
+async fn run_with_new_quota(
+	runner: &StepRunner<'_>,
+	key: &OpKey,
+	offload: &Offload,
+	outdated: &UnloadQuota,
+) -> Result<(), DbError> {
+	let StartContext { quota_tracker, store, .. } = runner.context;
+	let new_quota = quota_tracker.read_again(outdated).await;
+	let view = store.read(ledger::snapshot).await?;
+	let Some(operation) = view.open_operation(OpKind::Offload, key) else { return Ok(()) };
 	let runner = StepRunner { view: &view, ..*runner };
-	let step = plan_next_step(&runner, &operation.key, &offload, Some(&new_quota));
-	carry_out(&runner, operation, &offload, step).await
+	let step = plan_next_step(&runner, key, offload, Some(&new_quota));
+	carry_out(&runner, operation, offload, step).await
 }
 
 /// Whether `operation` waits for a time after `now`. The offload is not planned before that,

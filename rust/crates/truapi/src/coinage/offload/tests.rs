@@ -29,7 +29,7 @@ use crate::{
 
 mod steps;
 
-/// The account that the payments here go to.
+/// The account that the offloads here pay.
 const PAYEE: AccountId32 = AccountId32([7; 32]);
 
 fn offload(amount: u64) -> Offload {
@@ -101,7 +101,7 @@ fn value_still_arriving_is_waited_for() {
 }
 
 /// The change of an earlier payment is still being minted. It covers the payment in a
-/// few seconds, so the payment must not fail for want of money.
+/// few seconds, so the offload must not fail for want of money.
 #[test]
 fn a_coin_still_being_minted_is_waited_for() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
@@ -123,10 +123,10 @@ fn an_offloaded_amount_is_done() {
 	assert_eq!(step_of(&wallet, 0), OffloadStep::Done);
 }
 
-/// The payment loads its coins into entries anyway, and a coin of any age can be
+/// The offload loads its coins into entries anyway, and a coin of any age can be
 /// loaded. Both apps use such coins, so refusing would strand money that is there.
 #[test]
-fn an_external_payment_uses_coins_that_are_due_for_recycling_or_too_old_to_spend() {
+fn an_offload_uses_coins_that_are_due_for_recycling_or_too_old_to_spend() {
 	let values = PrivacyPolicy::fastest().values().clone();
 	let recycle_at = RecycleAge::Age(5);
 	let policy =
@@ -139,7 +139,7 @@ fn an_external_payment_uses_coins_that_are_due_for_recycling_or_too_old_to_spend
 }
 
 /// Both apps unload the ready entries alone when they are enough, then all entries,
-/// and recycle no coin while entries cover the payment.
+/// and recycle no coin while entries cover the offload.
 #[test]
 fn entries_gaining_privacy_pay_after_the_ready_ones_and_before_any_coin() {
 	let wallet = TestWallet::new(waiting_policy(HeldBackSpend::Always));
@@ -156,7 +156,7 @@ fn entries_gaining_privacy_pay_after_the_ready_ones_and_before_any_coin() {
 }
 
 /// The wait ends at the moment the balance shows the entry as ready. An earlier plan
-/// would find nothing, and a later one would delay the payment.
+/// would find nothing, and a later one would delay the offload.
 #[test]
 fn an_entry_that_becomes_ready_is_waited_for_until_then() {
 	let wallet = TestWallet::new(waiting_policy(HeldBackSpend::Never));
@@ -181,9 +181,9 @@ fn an_entry_that_becomes_ready_is_waited_for_until_then() {
 }
 
 /// Any block can show the arriving entry, and the time of the other one says nothing about
-/// it. A payment that slept until that time could wait for a day without need.
+/// it. An offload that slept until that time could wait for a day without need.
 #[test]
-fn a_payment_that_also_needs_an_arriving_entry_waits_only_for_the_next_block() {
+fn an_offload_that_also_needs_an_arriving_entry_waits_only_for_the_next_block() {
 	let wallet = TestWallet::new(waiting_policy(HeldBackSpend::Never));
 	entry_seen_at(&wallet, 3, 0, NOW - 100);
 	allocate_asset(&wallet.db, AssetKind::Entry, 3);
@@ -192,7 +192,7 @@ fn a_payment_that_also_needs_an_arriving_entry_waits_only_for_the_next_block() {
 
 /// The runtime may keep no count of the unloaded members, and then no rule tells when the
 /// entry is ready. Its value is there all the same. Counted as missing, it would end the
-/// payment or make it recycle a coin that it does not need.
+/// offload or make it recycle a coin that it does not need.
 #[test]
 fn an_entry_whose_ring_has_no_known_unloaded_count_is_waited_for() {
 	let wallet = TestWallet::new(waiting_policy(HeldBackSpend::Never));
@@ -204,9 +204,9 @@ fn an_entry_whose_ring_has_no_known_unloaded_count_is_waited_for() {
 	assert_eq!(step_of(&wallet, 10), OffloadStep::Wait(StepWait::NextRun));
 }
 
-/// Without a token the payment waits for the next day, although its entries are ready.
+/// Without a token the offload waits for the next day, although its entries are ready.
 #[test]
-fn a_payment_without_a_free_token_waits_for_one() {
+fn an_offload_without_a_free_token_waits_for_one() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	wallet.add_entry(4, 0);
 	assert_eq!(step_with_tokens(&wallet, 10, NOW, 0), OffloadStep::AwaitToken);
@@ -238,7 +238,7 @@ fn begin_with_tracker(
 /// Every other payment is refused at once when tokens are missing. This one would recycle
 /// its coins first and then wait, for ever when it needs more tokens than a day has.
 #[test]
-fn a_payment_that_needs_more_unloads_than_free_tokens_is_not_recorded() {
+fn an_offload_that_needs_more_unloads_than_free_tokens_is_not_recorded() {
 	let in_two_rings = TestWallet::new(PrivacyPolicy::fastest());
 	in_two_rings.add_entry(3, 0);
 	in_two_rings.add_entry(3, 1);
@@ -256,9 +256,9 @@ fn a_payment_that_needs_more_unloads_than_free_tokens_is_not_recorded() {
 }
 
 /// Without a connection nobody knows the number. A thousand tokens may be free, so the
-/// payment begins like every other one, and no read holds it up.
+/// offload begins like every payment, and no read holds it up.
 #[test]
-fn a_payment_is_recorded_while_nobody_knows_how_many_tokens_are_free() {
+fn an_offload_is_recorded_while_nobody_knows_how_many_tokens_are_free() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	wallet.add_entry(4, 0);
 
@@ -269,7 +269,7 @@ fn a_payment_is_recorded_while_nobody_knows_how_many_tokens_are_free() {
 
 /// The user has become a member of People since the tokens were read.
 #[test]
-fn a_payment_is_recorded_when_a_second_read_shows_enough_tokens() {
+fn an_offload_is_recorded_when_a_second_read_shows_enough_tokens() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	wallet.add_entry(4, 0);
 	let tracker = tracker_knowing(Some(quota_at(NOW, 0)), [Ok(quota_at(NOW, 1))]);
@@ -278,7 +278,7 @@ fn a_payment_is_recorded_when_a_second_read_shows_enough_tokens() {
 }
 
 #[test]
-fn a_payment_from_one_ring_needs_one_token() {
+fn an_offload_from_one_ring_needs_one_token() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	wallet.add_entry(3, 0);
 	wallet.add_entry(3, 0);

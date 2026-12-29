@@ -3,7 +3,10 @@
 use super::{AssetReads, ObservationRound};
 use crate::{
 	coinage::{
-		Asset, Snapshot, assembly::AssetKeys, ledger::Disclosure, registration::RecordFacts,
+		Asset, Snapshot,
+		assembly::AssetKeys,
+		ledger::{Disclosure, ReadFailed},
+		registration::RecordFacts,
 	},
 	durable::DurableTxStatus,
 };
@@ -20,9 +23,9 @@ impl ObservationRound<'_> {
 			return claimed;
 		}
 		let finalized_reads = self.read_coins_at(self.heads.finalized.hash, &claimed, keys).await;
-		claimed.retain(|coin| {
-			let read = finalized_reads.get(coin);
-			read.is_some_and(|read| read.is_ok_and(|read| read.coin_on_chain().is_none()))
+		claimed.retain(|coin| match finalized_reads.get(coin) {
+			Some(Ok(read)) => read.coin_on_chain().is_none(),
+			Some(Err(ReadFailed)) | None => false,
 		});
 		claimed
 	}

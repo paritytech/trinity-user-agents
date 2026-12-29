@@ -1,4 +1,5 @@
-//! [`OperationProgress`]: how far an operation has got that goes on over several blocks.
+//! [`OperationProgress`]: tells whether an operation has changed since its next step was
+//! planned.
 
 use rusqlite::Connection;
 
