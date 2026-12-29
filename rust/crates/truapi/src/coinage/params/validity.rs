@@ -33,7 +33,7 @@ impl ChainParams {
 
 	/// [`Self::validity_window`] of a transaction that is built at `now` and must not land
 	/// after `deadline`, both in Unix seconds. It is halved until it ends before that. An
-	/// era cannot be shorter than [`SHORTEST_WINDOW`], so the last blocks before the
+	/// era cannot be shorter than 4 blocks, so the last blocks before the
 	/// deadline are an exception.
 	pub fn validity_window_before(&self, deadline: u64, heads: &Heads, now: u64) -> u32 {
 		let block_time = self.config.block_time.as_secs();
