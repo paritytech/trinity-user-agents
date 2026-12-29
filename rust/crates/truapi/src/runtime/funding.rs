@@ -89,7 +89,7 @@ use crate::{
 	markers,
 	platform::{
 		ExecutableKind, FundingPlatform, FundingPresentOutcome, FundingPresentation,
-		ProductContext, ProductId,
+		ProductContext, ProductId, ProductStorageScope,
 	},
 	runtime::payment_id::host_payment_id,
 	time::{Backoff, retry, within},
@@ -2668,9 +2668,15 @@ impl RuntimeServices {
 	/// [`getcash_jobs::TOP_UPS_KEY`] and [`getcash_jobs::WITHDRAWALS_KEY`]; a
 	/// record of a job the core holds, as a session or in history, is left
 	/// out. Nothing is taken when either value is not a map of jobs.
+	///
+	/// A record of a job getcash still stores carries what that job ran on,
+	/// read from the job and from the request getcash keeps for it in
+	/// `scope` of its product storage. A request that cannot be read leaves
+	/// the record without it.
 	pub async fn adopt_getcash_history(
 		&self,
 		provider_id: &ProductId,
+		scope: ProductStorageScope,
 		top_up_jobs: Option<&[u8]>,
 		withdrawal_jobs: Option<&[u8]>,
 		top_ups: Vec<getcash_jobs::SettledTopUp>,
@@ -2678,8 +2684,19 @@ impl RuntimeServices {
 	) -> Result<(), GenericError> {
 		let registry = self.funding();
 		let held = |intent: &str| registry.get(intent).is_some() || registry.summary(intent).is_some();
-		let funding = getcash_jobs::history(top_up_jobs, withdrawal_jobs, top_ups, payments, held)
+		let rows = getcash_jobs::history(top_up_jobs, withdrawal_jobs, top_ups, payments, held)
 			.map_err(|error| GenericError { reason: error.to_string() })?;
+		let mut funding = Vec::with_capacity(rows.len());
+		for row in rows {
+			let mut request = None;
+			for key in row.request_keys() {
+				request = self.read_product_storage(provider_id, scope, &key).await.ok().flatten();
+				if request.is_some() {
+					break;
+				}
+			}
+			funding.push(row.funding(request.as_deref()));
+		}
 		self.adopt_funding_sessions(provider_id, funding).await?;
 		Ok(())
 	}

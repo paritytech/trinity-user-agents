@@ -2767,13 +2767,30 @@ fn what_the_host_recorded_for_getcash_becomes_its_history() {
 			"createdAt": CREATED,
 			"keyPublicKeyHex": format!("0x{}", "11".repeat(32)),
 			"state": { "fundsSeenAt": CREATED + 60_000 },
+		},
+		"wd:meld-bank:2": {
+			"v": 1,
+			"sessionId": "wd:meld-bank:2",
+			"amount": "4000000",
+			"phase": "done",
+			"done": true,
+			"createdAt": CREATED,
+			"keyPublicKeyHex": format!("0x{}", "22".repeat(32)),
 		}
+	})
+	.to_string()
+	.into_bytes();
+	let sale = serde_json::json!({
+		"sale": { "fiat": "EUR", "quotedPayout": "3.40", "fundingRequestId": "mfr-2" },
 	})
 	.to_string()
 	.into_bytes();
 	futures::executor::block_on(runtime.adopt_getcash_funding(
 		&getcash,
-		vec![ProductValue { key: WITHDRAWALS_KEY.to_string(), value: withdrawals }],
+		vec![
+			ProductValue { key: WITHDRAWALS_KEY.to_string(), value: withdrawals },
+			ProductValue { key: "getsome:request:wd:meld-bank:2".to_string(), value: sale },
+		],
 	))
 	.expect("adopted");
 	let top_ups = || {
@@ -2819,6 +2836,20 @@ fn what_the_host_recorded_for_getcash_becomes_its_history() {
 		.map(|summary| (summary.intent, summary.provider_id == Some(getcash.clone()), summary.stage))
 		.collect();
 	history.sort_by(|a, b| a.0.cmp(&b.0));
+	// The paid payment went to the key of a bank sale getcash still stores,
+	// so its row says what that sale ran on and quoted.
+	let ran_on = runtime
+		.funding_history()
+		.into_iter()
+		.find(|summary| summary.intent == "payment:paid")
+		.and_then(|summary| Some((summary.choice?, summary.reference)))
+		.map(|(choice, reference)| {
+			(choice.rail, choice.asset, choice.quote.receive_amount, reference)
+		});
+	assert_eq!(
+		ran_on,
+		Some((crate::latest::FundingRail::Bank, "EUR".to_string(), 340, Some("mfr-2".to_string())))
+	);
 	runtime.role.session_state().clear_session();
 	let signed_out =
 		futures::executor::block_on(runtime.adopt_getcash_history(&getcash, top_ups(), payments()));

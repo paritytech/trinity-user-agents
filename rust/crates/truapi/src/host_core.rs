@@ -1157,6 +1157,7 @@ impl HostRuntime<SigningHost> {
 		self.services
 			.adopt_getcash_history(
 				provider_id,
+				scope,
 				top_up_jobs.as_deref(),
 				withdrawal_jobs.as_deref(),
 				top_ups,

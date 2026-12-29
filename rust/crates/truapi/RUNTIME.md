@@ -1110,8 +1110,21 @@ for raw bytes signed inside the `<Bytes>` watermark.
   held withdrawal's key home, and the payment sent to a held withdrawal's
   key. The core tells them from the jobs the provider's product storage
   holds for the wallet signed in, so a host calls it after
-  `adopt_getcash_funding`. It fails with nothing taken when no wallet is
-  signed in or a job store is not a map of jobs, and it can be repeated.
+  `adopt_getcash_funding`. A record of a job that storage still holds and the
+  core does not is matched to it the same way, and carries what the job ran
+  on as the row's `choice`, the quote a session is chosen on: the rail is
+  card or bank when the job's session id is named after one (`meld-card:`,
+  `meld-bank:`, after `wd:` for a withdrawal) and crypto otherwise. A top-up
+  takes its asset, the amount the user was asked to pay and the fees from the
+  request getcash keeps under `getsome:request:<session id>`, or for a crypto
+  deposit without one, the stable deposit the job was sized for. A crypto
+  withdrawal takes its destination's asset and network with what the
+  destination received; a card or bank withdrawal the fiat its request's
+  sale quoted. The request's funding request id is the row's reference. A
+  record whose asset or amount nothing states has no `choice`. `AdoptedFunding`
+  carries both as `choice` and `reference`. It fails with nothing taken when
+  no wallet is signed in or a job store is not a map of jobs, and it can be
+  repeated.
   `funding_progress(intent)` gives the session's progress: the milestones it draws, each with when it was reached: in, `Started`, `Received` (the
   provider saw the payment) and `Added`; out, `Started`, `Received` (released
   to the provider) and `Sent` (paid out). A milestone the provider skipped

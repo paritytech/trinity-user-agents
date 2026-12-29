@@ -1245,6 +1245,8 @@ fn adopted(intent: &str, opened_at_ms: u64) -> AdoptedFunding {
 		amount: 100,
 		opened_at_ms,
 		progress: AdoptedProgress::NotStarted,
+		choice: None,
+		reference: None,
 	}
 }
 

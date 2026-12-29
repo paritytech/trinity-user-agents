@@ -189,6 +189,11 @@ pub struct AdoptedFunding {
 	pub opened_at_ms: u64,
 	/// How far it had come.
 	pub progress: AdoptedProgress,
+	/// The rail and asset it ran on with what the user paid or received in
+	/// that asset, as a quote, when the provider recorded them.
+	pub choice: Option<FundingChoice>,
+	/// The provider's reference for it, when it recorded one.
+	pub reference: Option<String>,
 }
 
 /// How far funding had come when the core takes it over. The core holds only
@@ -990,13 +995,21 @@ impl FundingSession {
 	/// session the user was already told about. `None` when the progress does
 	/// not fit the direction.
 	pub fn adopted(funding: AdoptedFunding, provider_id: &ProductId, now_ms: u64) -> Option<Self> {
-		let AdoptedFunding { intent, direction, amount, opened_at_ms, progress } = funding;
+		let AdoptedFunding { intent, direction, amount, opened_at_ms, progress, choice, reference } =
+			funding;
 		let opened_at_ms = opened_at_ms.min(now_ms);
 		let mut session = Self {
 			provider_id: Some(provider_id.clone()),
 			assigned_at_ms: Some(now_ms),
+			choice,
 			..Self::new(intent, None, direction, Some(amount), opened_at_ms)
 		};
+		if reference.is_some() {
+			session.updates.push(FundingUpdateRecord {
+				update: FundingUpdate::Details { transaction_id: None, reference },
+				at_ms: opened_at_ms,
+			});
+		}
 		let within = |at_ms: u64| at_ms.clamp(opened_at_ms, now_ms);
 		let received = |finalized, at_ms| FundingUpdateRecord {
 			update: FundingUpdate::In(FundingInboundUpdate::PaymentReceived {
