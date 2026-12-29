@@ -3,8 +3,13 @@
 use core::{convert::Infallible, future::Future, ops::ControlFlow, time::Duration};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use futures::{StreamExt, channel::mpsc, select, stream::BoxStream};
-use tracing::{debug, warn};
+use futures::{
+	StreamExt,
+	channel::{mpsc, oneshot},
+	select,
+	stream::BoxStream,
+};
+use tracing::{Instrument, debug, instrument::WithSubscriber, warn};
 
 use super::{
 	paired_host::{PairedHost, PairedHostChange, PairedHostRemoval},
@@ -223,6 +228,9 @@ pub struct PairedHosts {
 	wallet: Arc<WalletAccountHolder>,
 	slots: OnceLock<Arc<dyn PairedHostSlots>>,
 	subscribers: Mutex<Vec<mpsc::UnboundedSender<PairedHostChange>>>,
+	/// Held by the approved pairing that runs, so one that fails cannot take
+	/// back what another has just answered.
+	pairing: futures::lock::Mutex<()>,
 	/// Held by the caller that serves.
 	serving: futures::lock::Mutex<()>,
 }
@@ -235,6 +243,7 @@ impl PairedHosts {
 			wallet,
 			slots: OnceLock::new(),
 			subscribers: Mutex::new(Vec::new()),
+			pairing: futures::lock::Mutex::new(()),
 			serving: futures::lock::Mutex::new(()),
 		}
 	}
@@ -253,9 +262,13 @@ impl PairedHosts {
 	/// pairing started before its statement slot is allocated, and that it
 	/// failed when it fails after that. A host that pairs on the statement
 	/// account of another takes its place.
+	///
+	/// A pairing the user approved runs to its end even when the caller stops
+	/// waiting for it, so no host is left with a slot or a record and no
+	/// answer. Only the runtime shutting down ends it early.
 	pub async fn pair(
-		&self,
-		responder: &SsoResponderService,
+		self: &Arc<Self>,
+		responder: &Arc<SsoResponderService>,
 		deeplink: &str,
 	) -> Result<PairHostOutcome, PairHostError> {
 		let code = PairingCode::from_deeplink(deeplink)?;
@@ -265,7 +278,7 @@ impl PairedHosts {
 			.ok_or(PairHostError::NoActiveWallet)?
 			.public_key;
 		let db = self.services.core_db()?;
-		let slots = self.slots.get().ok_or_else(|| PairHostError::SlotAllocation {
+		let slots = self.slots.get().cloned().ok_or_else(|| PairHostError::SlotAllocation {
 			reason: "the host allocates no statement slots".to_string(),
 		})?;
 		let review = UserConfirmationReview::PairHost(PairHostReview {
@@ -282,12 +295,41 @@ impl PairedHosts {
 			return Ok(PairHostOutcome::Declined);
 		}
 
+		let (hosts, responder) = (self.clone(), responder.clone());
+		let (outcome, pairing) = oneshot::channel();
+		self.services.spawner.spawn(
+			async move {
+				let paired =
+					hosts.pair_approved(&responder, &db, slots.as_ref(), wallet, &code).await;
+				if let Err(Err(error)) = outcome.send(paired) {
+					warn!(%error, "a pairing its caller stopped waiting for failed");
+				}
+			}
+			.in_current_span()
+			.with_current_subscriber(),
+		);
+		pairing.await.unwrap_or_else(|_| {
+			Err(PairHostError::Unanswered { reason: "pairing stopped before its end".to_string() })
+		})
+	}
+
+	/// Pair with the host of `code`, which the user approved under the
+	/// wallet `approved_under`, and tell it how that went.
+	async fn pair_approved(
+		&self,
+		responder: &SsoResponderService,
+		db: &Db,
+		slots: &dyn PairedHostSlots,
+		approved_under: [u8; 32],
+		code: &PairingCode,
+	) -> Result<PairHostOutcome, PairHostError> {
+		let _pairing = self.pairing.lock().await;
 		let announced = responder
-			.notify_pairing_allowance_allocation(&code)
+			.notify_pairing_allowance_allocation(code)
 			.await
 			.inspect_err(|reason| warn!(%reason, "pairing host was not told that pairing started"))
 			.ok();
-		let outcome = self.allocate_and_answer(responder, &db, slots.as_ref(), wallet, &code).await;
+		let outcome = self.allocate_and_answer(responder, db, slots, approved_under, code).await;
 		if let (Err(error), Some(announced)) = (&outcome, &announced) &&
 			let Err(reason) =
 				responder.notify_pairing_failed(announced, error.notice().to_string()).await

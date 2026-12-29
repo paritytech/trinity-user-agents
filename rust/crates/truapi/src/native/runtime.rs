@@ -829,7 +829,9 @@ impl NativeTrUApiHostRuntime {
 	///
 	/// [`PairHostError::NoFreeSlot`] is what the host shows its device limit
 	/// for. The pairing host has been told of every failure that follows the
-	/// user's approval.
+	/// user's approval. Cancelling this call before the user approves pairs
+	/// nothing. After that the pairing still runs to its end, and
+	/// [`Self::observe_paired_hosts`] reports the host if it pairs.
 	pub async fn pair_host(&self, deeplink: String) -> Result<PairHostOutcome, PairHostError> {
 		self.runtime.pair_host(&deeplink).await
 	}

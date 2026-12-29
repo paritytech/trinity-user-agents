@@ -134,11 +134,11 @@ impl Fixture {
 		Self::new(StubPlatform { rpc_method_responses: submitted(submissions), ..Default::default() }, None)
 	}
 
-	fn hosts(&self) -> &PairedHosts {
+	fn hosts(&self) -> &Arc<PairedHosts> {
 		self.signing_host.paired_hosts()
 	}
 
-	fn responder(&self) -> &SsoResponderService {
+	fn responder(&self) -> &Arc<SsoResponderService> {
 		self.signing_host.sso_responder()
 	}
 
@@ -305,6 +305,79 @@ fn an_approved_host_gets_its_slot_before_its_answer() {
 			vec![host.clone()],
 			Some(Some(PairedHostChange::Added(host.clone()))),
 		)
+	);
+}
+
+/// The screen that started a pairing can close while the core pairs. The user
+/// has approved by then, so the host still pairs, and whoever follows the
+/// paired hosts hears of it.
+#[test]
+fn an_approved_pairing_finishes_without_its_caller() {
+	let fixture = Fixture::accepting(&["new", "new"]);
+	let (allocation_started, allocation_starts) = oneshot::channel();
+	let (finish_allocation, allocation_held) = oneshot::channel::<()>();
+	*fixture.slots.during_allocation.lock().unwrap() = Some(
+		async move {
+			let _ = allocation_started.send(());
+			let _ = allocation_held.await;
+		}
+		.boxed(),
+	);
+	let mut changes = fixture.hosts().observe();
+
+	let added = futures::executor::block_on(async {
+		let deeplink = fixture.deeplink();
+		let pairing = Box::pin(fixture.hosts().pair(fixture.responder(), &deeplink));
+		match futures::future::select(pairing, allocation_starts).await {
+			Either::Left((outcome, _)) => panic!("pairing ended before its slot: {outcome:?}"),
+			Either::Right((_, pairing)) => drop(pairing),
+		}
+		let _ = finish_allocation.send(());
+		within(SCRIPT_LIMIT, changes.next()).await
+	});
+
+	let added = added.flatten().map(|change| match change {
+		PairedHostChange::Added(host) => host.peer,
+		PairedHostChange::Removed { .. } => panic!("expected a host added, got {change:?}"),
+	});
+	assert_eq!(
+		(added, fixture.paired(), fixture.handshake_answers()),
+		(
+			Some(fixture.peer()),
+			vec![fixture.peer()],
+			vec![HandshakeAnswer::Pending, HandshakeAnswer::Paired],
+		)
+	);
+}
+
+/// A pairing that fails takes back the record and the slot it gave. Two
+/// approved pairings of one host that ran at once could undo each other that
+/// way, so each holds the next off until it ends.
+#[test]
+fn an_approved_pairing_holds_the_next_off_until_it_ends() {
+	// Neither "new" nor "known", so the answer is rejected and taken back.
+	let fixture = Fixture::accepting(&["new", "ignored", "new"]);
+	let reporting_the_next_held_off = |report: oneshot::Sender<bool>| {
+		let hosts = fixture.hosts().clone();
+		let reporting = async move {
+			let _ = report.send(hosts.pairing.try_lock().is_none());
+		};
+		Some(reporting.boxed())
+	};
+	let (allocating, mut held_off_while_allocating) = oneshot::channel();
+	let (taking_back, mut held_off_while_taking_back) = oneshot::channel();
+	*fixture.slots.during_allocation.lock().unwrap() = reporting_the_next_held_off(allocating);
+	*fixture.slots.during_release.lock().unwrap() = reporting_the_next_held_off(taking_back);
+
+	let unanswered = fixture.pair().is_err();
+
+	assert_eq!(
+		(
+			unanswered,
+			held_off_while_allocating.try_recv(),
+			held_off_while_taking_back.try_recv()
+		),
+		(true, Ok(Some(true)), Ok(Some(true)))
 	);
 }
 

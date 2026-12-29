@@ -12,7 +12,9 @@ pub trait PairedHostSlots: Send + Sync {
 	/// Give `peer` a statement slot.
 	///
 	/// Called for every pairing the user approves, also of a host that is
-	/// already paired, so allocating twice leaves `peer` one slot.
+	/// already paired, so allocating twice leaves `peer` one slot. The core
+	/// waits for the answer without a limit, and the pairings that follow
+	/// wait with it.
 	async fn allocate(&self, peer: PairedSsoPeer) -> Result<(), PairedHostSlotError>;
 
 	/// Take back the slot of `peer`, which is no longer paired.

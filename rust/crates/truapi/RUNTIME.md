@@ -728,7 +728,9 @@ native host, and serves for it between `start_serving_paired_hosts` and
 started, asks the host for the peer's statement slot, stores the paired host
 and answers the handshake in the version the code is written in. A failure
 after the first notice is reported to the pairing host, which otherwise waits
-on its code screen without a deadline. A host that pairs again is answered
+on its code screen without a deadline. What follows the user's approval runs
+on the core's spawner, one pairing at a time, so it reaches its end when the
+caller stops waiting. A host that pairs again is answered
 again and keeps its record. A paired host is its two keys, and a statement
 account has one: a host that pairs on it under another encryption key takes
 the place of the one stored, which is reported as removed.

@@ -59,9 +59,9 @@ pub struct SigningHost {
 	auth_state: AuthStateMachine,
 	/// Product account policy and the grants kept for this wallet activation.
 	accounts: Arc<HostAccounts<WalletAccountHolder>>,
-	sso_responder: SsoResponderService,
+	sso_responder: Arc<SsoResponderService>,
 	#[cfg(not(target_arch = "wasm32"))]
-	paired_hosts: PairedHosts,
+	paired_hosts: Arc<PairedHosts>,
 	/// Storage the username lookup watches for gateway registrations.
 	chain_storage: Arc<dyn WatchedStorage>,
 	/// The username lookup of the local session last activated. Activating
@@ -122,9 +122,9 @@ impl SigningHost {
 		));
 		Arc::new(Self {
 			#[cfg(not(target_arch = "wasm32"))]
-			paired_hosts: PairedHosts::new(services.clone(), wallet.clone()),
+			paired_hosts: Arc::new(PairedHosts::new(services.clone(), wallet.clone())),
 			services: services.clone(),
-			sso_responder: SsoResponderService::new(services, wallet.clone(), consent),
+			sso_responder: Arc::new(SsoResponderService::new(services, wallet.clone(), consent)),
 			auth_state: AuthStateMachine::new(platform),
 			accounts,
 			wallet,
@@ -178,13 +178,13 @@ impl SigningHost {
 	}
 
 	/// Incoming SSO for this host's wallet, answered by its runtime.
-	pub fn sso_responder(&self) -> &SsoResponderService {
+	pub fn sso_responder(&self) -> &Arc<SsoResponderService> {
 		&self.sso_responder
 	}
 
 	/// The hosts paired with this host's wallet.
 	#[cfg(not(target_arch = "wasm32"))]
-	pub fn paired_hosts(&self) -> &PairedHosts {
+	pub fn paired_hosts(&self) -> &Arc<PairedHosts> {
 		&self.paired_hosts
 	}
 
