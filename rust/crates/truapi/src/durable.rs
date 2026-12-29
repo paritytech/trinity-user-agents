@@ -27,9 +27,7 @@ pub use testing::{
 	extrinsic, live_engine, set_status,
 };
 
-pub use dao::{
-	LIVE_STATUSES, STATUS_COLUMNS, entry, group, group_exists, status, undecided_entries,
-};
+pub use dao::{LIVE_STATUSES, STATUS_COLUMNS, entry, group, group_exists, undecided_entries};
 pub use engine::{
 	DeferredSubmission, DurableDeps, DurableRequest, DurableSubmission, DurableTxEngine,
 	DurableWorkObserver, EmptyRequest, MAX_REBUILD_COOLDOWN, RecoveryError, RegistrationError,

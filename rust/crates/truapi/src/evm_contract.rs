@@ -18,10 +18,8 @@ use crate::{
 	platform::{ChainProvider, ExtrinsicVersionHost},
 };
 
-mod fee;
 mod revive_call;
 
-use fee::estimate_fee;
 use revive_call::{ReviveApiCallArgs, ReviveCallArgs};
 
 const REVIVE_PALLET: &str = "Revive";
@@ -57,14 +55,6 @@ pub enum EvmContractError {
 		/// Rendered revert reason.
 		detail: String,
 	},
-	/// The `TransactionPaymentApi_query_info` request, which estimates the fee,
-	/// failed.
-	#[error("TransactionPaymentApi_query_info: {0}")]
-	FeeEstimate(#[source] Box<subxt::Error>),
-	/// The `TransactionPaymentApi_query_info` output is not a
-	/// `RuntimeDispatchInfo`.
-	#[error("TransactionPaymentApi_query_info output is not a RuntimeDispatchInfo")]
-	MalformedFee(parity_scale_codec::Error),
 	/// The signed extrinsic could not be built, so nothing was submitted.
 	#[error(transparent)]
 	Build(#[from] ExtrinsicBuildError),
@@ -212,25 +202,15 @@ impl PreparedEvmTransaction<'_> {
 		Self { call: self.call.with_limit_margin(percent), ..self }
 	}
 
-	/// What the signer has to hold for the call to go through: its storage
-	/// deposit limit and its fee.
-	pub async fn required_balance(&self) -> Result<u128, EvmContractError> {
-		let extrinsic = self.sign().await?;
-		let connection = self.caller.chain.legacy_connection(&self.caller.genesis.0).await?;
-		let mut rpc = connection.raw_rpc_client;
-		let fee = estimate_fee(&mut rpc, &extrinsic.extrinsic).await?;
-		Ok(self.call.storage_deposit_limit.saturating_add(fee))
-	}
-
 	/// Signs the prepared call with a fresh nonce and mortal era. Nothing is
 	/// submitted, so the caller submits and follows the extrinsic itself.
-	pub async fn sign(&self) -> Result<MortalExtrinsic, EvmContractError> {
+	pub async fn sign(self) -> Result<MortalExtrinsic, EvmContractError> {
 		let Self { caller, signer, call } = self;
 		let extrinsic = caller
 			.extrinsics
 			.build_mortal_extrinsic(caller.genesis)
-			.with_call_args(REVIVE_PALLET, "call", call.clone())
-			.with_origin(*signer)
+			.with_call_args(REVIVE_PALLET, "call", call)
+			.with_origin(signer)
 			.build()
 			.await?;
 		Ok(extrinsic)
@@ -245,8 +225,9 @@ impl PreparedEvmTransaction<'_> {
 	/// [`EvmContractError::NotFinalized`] or
 	/// [`EvmContractError::OutcomeUnreadable`].
 	pub async fn execute_until_finalized(self) -> Result<(), EvmContractError> {
+		let caller = self.caller;
 		let extrinsic = self.sign().await?;
-		submit_until_finalized(&self.caller.chain, self.caller.genesis, extrinsic).await
+		submit_until_finalized(&caller.chain, caller.genesis, extrinsic).await
 	}
 }
 
@@ -345,7 +326,7 @@ async fn finalized_outcome(
 }
 
 /// `sp_weights::Weight`.
-#[derive(Clone, Encode, Decode, EncodeAsType)]
+#[derive(Encode, Decode, EncodeAsType)]
 #[cfg_attr(test, derive(Default))]
 #[encode_as_type(crate_path = "subxt::ext::scale_encode")]
 pub struct Weight {

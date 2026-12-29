@@ -38,7 +38,7 @@ impl<'a> ReviveApiCallArgs<'a> {
 }
 
 /// Arguments of the `Revive.call` extrinsic.
-#[derive(Clone, EncodeAsType)]
+#[derive(EncodeAsType)]
 #[encode_as_type(crate_path = "subxt::ext::scale_encode")]
 pub struct ReviveCallArgs {
 	/// The contract.
