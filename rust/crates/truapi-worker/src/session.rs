@@ -2,6 +2,7 @@
 
 use core::{
 	cell::{Cell, RefCell},
+	convert::Infallible,
 	sync::atomic::{AtomicBool, Ordering},
 	time::Duration,
 };
@@ -58,7 +59,7 @@ pub fn run<H: WorkerHost>(
 		too_many_timers: Cell::new(false),
 		stopping,
 	});
-	let reason = session.clone().serve(script, limits.heap_bytes, commands);
+	let Err(reason) = session.clone().serve(script, limits.heap_bytes, commands);
 	session.host.stopped(reason);
 }
 
@@ -80,42 +81,31 @@ impl<H: WorkerHost> Session<H> {
 		script: &WorkerScript,
 		heap_bytes: usize,
 		commands: &mpsc::Receiver<Command>,
-	) -> WorkerStop {
+	) -> Result<Infallible, WorkerStop> {
 		let limits = GuestLimits { heap_bytes, stack_bytes: SCRIPT_STACK_BYTES };
 		self.begin_turn();
 		let started = Guest::start(self.clone(), &limits, &script.entry);
-		if let Err(reason) = self.end_turn() {
-			return reason;
-		}
-		let guest = match started {
-			Ok(guest) => guest,
-			Err(error) => return WorkerStop::StartFailed(error),
-		};
+		self.end_turn()?;
+		let guest = started.map_err(WorkerStop::StartFailed)?;
 
 		loop {
-			if let Err(reason) = self.fire_due_timers(&guest) {
-				return reason;
-			}
+			self.fire_due_timers(&guest)?;
 			let command = match self.next_timer() {
 				Some(due) => {
 					match commands.recv_timeout(due.saturating_duration_since(Instant::now())) {
 						Ok(command) => Some(command),
 						Err(mpsc::RecvTimeoutError::Timeout) => None,
-						Err(mpsc::RecvTimeoutError::Disconnected) => return WorkerStop::Stopped,
+						Err(mpsc::RecvTimeoutError::Disconnected) => {
+							return Err(WorkerStop::Stopped);
+						},
 					}
 				},
-				None => match commands.recv() {
-					Ok(command) => Some(command),
-					Err(mpsc::RecvError) => return WorkerStop::Stopped,
-				},
+				None => Some(commands.recv().map_err(|mpsc::RecvError| WorkerStop::Stopped)?),
 			};
-			let served = match command {
-				Some(Command::Stop) => return WorkerStop::Stopped,
-				Some(Command::Frame(frame)) => self.turn(|| guest.deliver_frame(frame)),
-				None => Ok(()),
-			};
-			if let Err(reason) = served {
-				return reason;
+			match command {
+				Some(Command::Stop) => return Err(WorkerStop::Stopped),
+				Some(Command::Frame(frame)) => self.turn(|| guest.deliver_frame(frame))?,
+				None => {},
 			}
 		}
 	}
