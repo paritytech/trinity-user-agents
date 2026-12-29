@@ -8,6 +8,7 @@ use crate::platform::{CoreStorage, CoreStorageKey};
 /// Synchronous access to the host's core storage, available before runtime startup.
 ///
 /// Keys are SCALE-encoded [`CoreStorageKey`](crate::platform::CoreStorageKey) values.
+/// An imported stack's name and a colon come before each of its keys.
 /// Calls run on the caller's thread. Implementations must not re-enter a
 /// store holding its write lock.
 #[uniffi::export(foreign)]

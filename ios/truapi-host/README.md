@@ -131,6 +131,10 @@ before the import, and deletes it when the person declines a stack they never
 confirmed. [RUNTIME.md](../../rust/crates/truapi/RUNTIME.md#imported-stacks) has
 the import rules.
 
+The app uses the same `storage`, `coreStorage` and encrypted storage on every
+stack, because
+[the core keeps their keys apart](../../rust/crates/truapi/RUNTIME.md#storage-per-stack).
+
 `HostRuntimeConfig.installationStatus` is required. It says whether this phone is the user's active installation. Only the
 active phone can use NFT purses. Pass the status the app last saved, or `.unknown` if it saved none. Report each change with
 `notifyInstallationStatusChanged(status:)`:

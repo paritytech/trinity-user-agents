@@ -162,10 +162,11 @@ impl BundledStack {
 
 	/// The name a host keeps this stack's data under, `None` when bundled.
 	///
-	/// An imported stack's core storage, product storage, encrypted store and
-	/// core database all go under it, for instance in a directory of that name.
-	/// A build that no longer accepts imports still gives it, so the host can
-	/// find that data.
+	/// The host keeps an imported stack's core database and the data of its own
+	/// features under it, for instance in a directory of that name. The core
+	/// puts it before the keys it gives the host's storage callbacks. A build
+	/// that no longer accepts imports still gives it, so the host can find that
+	/// data.
 	///
 	/// Fails with `Invalid` when the build config is refused or the imported
 	/// link is not a stack link.
@@ -214,6 +215,15 @@ impl BundledStack {
 }
 
 impl BundledStack {
+	/// What the core puts before every key it gives the host's core, product
+	/// and encrypted storage while it runs this stack.
+	///
+	/// Empty for the bundled stack, so a host that starts to accept imports
+	/// keeps the data it has. Fails like [`Self::storage_name`].
+	pub fn storage_key_prefix(&self) -> Result<String, NativeRuntimeConfigError> {
+		Ok(self.storage_name()?.as_deref().map(stack::stack_key_prefix).unwrap_or_default())
+	}
+
 	/// Starts this stack from `core_db`, and blocks while it reads it.
 	///
 	/// The bundled stack starts from the newer copy there, or else from the

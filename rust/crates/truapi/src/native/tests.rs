@@ -257,6 +257,9 @@ pub struct EventCallbacks {
 		Option<futures::channel::oneshot::Receiver<Result<PermissionDecision, HostRejection>>>,
 	>,
 	pub core_storage: Arc<dyn HostCoreStorage>,
+	/// Product storage, by the key the core gave.
+	pub product_values: Mutex<BTreeMap<String, Vec<u8>>>,
+	pub encrypted_storage: Arc<dyn HostCoreStorage>,
 	/// Disclosure consent is distinct from boolean action confirmation.
 	pub permission_confirmation_result: PermissionDecision,
 	/// Counts prompts across the execution's separate connections.
@@ -327,6 +330,8 @@ impl EventCallbacks {
 			remote_permission_result: Ok(PermissionDecision::Deny),
 			remote_permission_reply: Mutex::new(None),
 			core_storage: Arc::new(TestCoreStorage::default()),
+			product_values: Mutex::default(),
+			encrypted_storage: Arc::new(TestCoreStorage::default()),
 			permission_confirmation_result: PermissionDecision::Deny,
 			remote_permission_calls: std::sync::atomic::AtomicUsize::new(0),
 			device_permission_calls: std::sync::atomic::AtomicUsize::new(0),
@@ -368,22 +373,19 @@ impl HostCallbacks for EventCallbacks {
 	async fn current_installation(&self) -> Result<Vec<u8>, HostRejection> {
 		Ok(vec![7; 32])
 	}
-	async fn encrypted_storage_read(
-		&self,
-		_key: Vec<u8>,
-	) -> Result<Option<Vec<u8>>, HostRejection> {
-		Ok(None)
+	async fn encrypted_storage_read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
+		self.encrypted_storage.read(key)
 	}
 	async fn encrypted_storage_write(
 		&self,
-		_key: Vec<u8>,
-		_value: Vec<u8>,
+		key: Vec<u8>,
+		value: Vec<u8>,
 	) -> Result<(), HostRejection> {
-		Ok(())
+		self.encrypted_storage.write(key, value)
 	}
 
-	async fn encrypted_storage_delete(&self, _key: Vec<u8>) -> Result<(), HostRejection> {
-		Ok(())
+	async fn encrypted_storage_delete(&self, key: Vec<u8>) -> Result<(), HostRejection> {
+		self.encrypted_storage.clear(key)
 	}
 	async fn navigate_to(&self, _url: String) -> Result<(), v01::HostNavigateToError> {
 		Ok(())
@@ -528,33 +530,34 @@ impl HostCallbacks for EventCallbacks {
 
 	async fn local_storage_read(
 		&self,
-		_key: String,
+		key: String,
 	) -> Result<Option<Vec<u8>>, v01::HostLocalStorageReadError> {
-		Ok(None)
+		Ok(self.product_values.lock().unwrap().get(&key).cloned())
 	}
 	async fn local_storage_write(
 		&self,
-		_key: String,
-		_value: Vec<u8>,
+		key: String,
+		value: Vec<u8>,
 	) -> Result<(), v01::HostLocalStorageReadError> {
+		self.product_values.lock().unwrap().insert(key, value);
 		Ok(())
 	}
-	async fn local_storage_clear(
-		&self,
-		_key: String,
-	) -> Result<(), v01::HostLocalStorageReadError> {
+	async fn local_storage_clear(&self, key: String) -> Result<(), v01::HostLocalStorageReadError> {
+		self.product_values.lock().unwrap().remove(&key);
 		Ok(())
 	}
 	async fn local_storage_keys(
 		&self,
-		_prefix: String,
+		prefix: String,
 	) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
-		Ok(Vec::new())
+		let values = self.product_values.lock().unwrap();
+		Ok(values.keys().filter(|key| key.starts_with(&prefix)).cloned().collect())
 	}
 	async fn clear_product_storage(
 		&self,
-		_product_id: ProductId,
+		prefix: String,
 	) -> Result<(), v01::HostLocalStorageReadError> {
+		self.product_values.lock().unwrap().retain(|key, _| !key.starts_with(&prefix));
 		Ok(())
 	}
 }
@@ -746,6 +749,7 @@ pub fn event_platform() -> (Arc<EventCallbacks>, Arc<NativeEventBus>, CallbackPl
 	let platform = CallbackPlatform {
 		callbacks: callbacks.clone(),
 		core_storage: callbacks.core_storage(),
+		key_prefix: String::new(),
 		events: events.clone(),
 		storage_events: events.clone(),
 		installation_status: active_installation(),
@@ -777,16 +781,22 @@ fn a_product_write_reaches_a_storage_subscription_on_the_same_key() {
 
 // A running product follows its keys; once its storage is cleared it must stop
 // seeing the values the host just deleted, while a product whose id extends
-// the cleared one keeps its own.
+// the cleared one keeps its own. The cleared product's unscoped values go too,
+// or its next start would move them into a scope and bring them back.
 #[test]
-fn clearing_a_product_reaches_its_storage_subscriptions_only() {
-	let (_callbacks, _events, platform) = event_platform();
+fn clearing_a_product_reaches_its_values_and_storage_subscriptions_only() {
+	let (callbacks, _events, platform) = event_platform();
 	let cleared = ProductId::for_test("myapp.dot");
 	let other = ProductId::for_test("myapp.dotapp.dot");
 	let progress =
 		|product_id| ProductStorageKey::new(product_id, ProductStorageScope::Anonymous, "progress");
-	let mut own = platform.subscribe_storage(progress(cleared.clone()).encode());
-	let mut others = platform.subscribe_storage(progress(other).encode());
+	let own_key = progress(cleared.clone()).encode();
+	let others_key = progress(other).encode();
+	let unscoped_key = format!("{}progress", ProductStorageKey::unscoped_owner_prefix(&cleared));
+	*callbacks.product_values.lock().unwrap() =
+		[&own_key, &others_key, &unscoped_key].map(|key| (key.clone(), vec![1])).into();
+	let mut own = platform.subscribe_storage(own_key);
+	let mut others = platform.subscribe_storage(others_key.clone());
 	for subscription in [&mut own, &mut others] {
 		futures::executor::block_on(futures::StreamExt::next(subscription));
 	}
@@ -799,6 +809,25 @@ fn clearing_a_product_reaches_its_storage_subscriptions_only() {
 		Some(Some(Ok(v01::HostLocalStorageChangeItem { value: None })))
 	);
 	assert_eq!(futures::FutureExt::now_or_never(futures::StreamExt::next(&mut others)), None);
+	assert_eq!(*callbacks.product_values.lock().unwrap(), [(others_key, vec![1])].into());
+}
+
+/// A host names a changed key as it stores it, and on an imported stack that
+/// starts with the stack's name. A push that missed the product would leave it
+/// showing the old value.
+#[test]
+fn a_change_the_host_names_by_its_stored_key_reaches_an_imported_stacks_product() {
+	let (_callbacks, events, platform) = event_platform();
+	let platform = CallbackPlatform { key_prefix: "stack-imported:".to_owned(), ..platform };
+	let mut subscription = platform.subscribe_storage("progress".to_owned());
+	futures::executor::block_on(futures::StreamExt::next(&mut subscription));
+
+	events.notify_storage_changed("stack-imported:progress", Some(vec![7]));
+
+	assert_eq!(
+		futures::FutureExt::now_or_never(futures::StreamExt::next(&mut subscription)),
+		Some(Some(Ok(v01::HostLocalStorageChangeItem { value: Some(vec![7]) })))
+	);
 }
 
 pub fn native_host_runtime_config() -> HostRuntimeConfig {
@@ -3371,7 +3400,7 @@ fn start_ws_bridge_twice_returns_already_running() {
 		}
 		async fn clear_product_storage(
 			&self,
-			_product_id: ProductId,
+			_prefix: String,
 		) -> Result<(), v01::HostLocalStorageReadError> {
 			Ok(())
 		}
@@ -3550,7 +3579,7 @@ fn pending_permission_decision_does_not_stall_bridge() {
 		}
 		async fn clear_product_storage(
 			&self,
-			_product_id: ProductId,
+			_prefix: String,
 		) -> Result<(), v01::HostLocalStorageReadError> {
 			Ok(())
 		}
@@ -4138,6 +4167,7 @@ fn native_permission_confirmation_preserves_consent_lifetime() {
 			});
 			let platform = CallbackPlatform {
 				core_storage: callbacks.core_storage(),
+				key_prefix: String::new(),
 				callbacks,
 				events: Arc::default(),
 				storage_events: Arc::default(),
@@ -5465,7 +5495,7 @@ fn bundled_test_stack() -> BundledStack {
 /// [`bundled_test_stack`] running the stack at `imported` when given, in a
 /// build whose config sets `imports` to `accepts_imports`. The config keeps
 /// People under `nightly-people` and the payment asset under 65 there.
-fn importing_stack(accepts_imports: bool, imported: Option<String>) -> BundledStack {
+pub fn importing_stack(accepts_imports: bool, imported: Option<String>) -> BundledStack {
 	let bundled = bundled_test_stack();
 	let mut config: serde_json::Value =
 		serde_json::from_slice(&bundled.config).expect("the test config is JSON");
@@ -5477,13 +5507,13 @@ fn importing_stack(accepts_imports: bool, imported: Option<String>) -> BundledSt
 }
 
 /// The unsigned link [`ImportHost`] answers for, at the test stack's URL.
-fn unsigned_link() -> String {
+pub fn unsigned_link() -> String {
 	crate::test_support::test_stack_link(None)
 }
 
 /// The descriptor of a stack on `tld` that an app can launch on, whose chains
 /// are served on this machine.
-fn importable_descriptor(tld: &str) -> serde_json::Value {
+pub fn importable_descriptor(tld: &str) -> serde_json::Value {
 	imported_chains::served(unserved_descriptor(tld))
 }
 
@@ -5495,7 +5525,7 @@ fn unserved_descriptor(tld: &str) -> serde_json::Value {
 
 /// Imports `stack` into `directory`, its stack server serving `served`, an
 /// unsigned descriptor.
-fn import(
+pub fn import(
 	stack: BundledStack,
 	directory: &Path,
 	served: serde_json::Value,

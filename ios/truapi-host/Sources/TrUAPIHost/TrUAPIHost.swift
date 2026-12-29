@@ -213,20 +213,16 @@ public protocol HostBridge: AnyObject, Sendable {
     /// Runtime-wide, like `durableWorkChanged`. Defaults to a rejection.
     func encryptedStorageDelete(key: Data) async throws
 
-    /// Remove every value `productId` keeps in product storage. Idempotent.
-    /// Runtime-wide, like `durableWorkChanged`: the core calls it from
-    /// `TrUAPIHostRuntime.clearProductState`, when the product may have no
-    /// execution and so no bridge of its own. Every key the product owns for
-    /// a wallet or the signed-out state starts with
-    /// `truapi:product-storage:v2:<UTF-8 byte length of the id>:<id>:`, so a
-    /// shared store removes keys with that prefix and a store kept per
-    /// product drops that product's store. The core removes the product's
-    /// unscoped `truapi:product-storage:v1:` keys through this bridge's
-    /// `storage`, so a host whose runtime-wide `storage` holds no product
-    /// values removes those keys here as well.
+    /// Remove every value in product storage whose key starts with `prefix`.
+    /// Idempotent. Runtime-wide, like `durableWorkChanged`: the core calls it
+    /// from `TrUAPIHostRuntime.clearProductState`, when the product may have no
+    /// execution and so no bridge of its own. `prefix` names one product, which
+    /// ``productStorageKeyOwner(key:)`` gives. A store kept per product also
+    /// holds that product's values on other stacks, so remove only the keys
+    /// that start with `prefix`.
     /// Defaults to a rejection, so clearing the product's state fails on a
     /// host that has not implemented it.
-    func clearProductStorage(productId: ProductId) throws
+    func clearProductStorage(prefix: String) throws
 
     /// Scoped key-value storage for the Rust core.
     var storage: HostStorageBackend { get }
@@ -657,7 +653,7 @@ public extension HostBridge {
     func workerCrashing(productId: ProductId, crashes: UInt32) {}
     func devicePaired(device: PairedSsoPeer) {}
     func durableWorkChanged(pending: Bool) {}
-    func clearProductStorage(productId _: ProductId) throws {
+    func clearProductStorage(prefix _: String) throws {
         throw HostLocalStorageReadError.Unknown(reason: "this host does not clear product storage")
     }
     func currentInstallation() async throws -> Data {
@@ -1166,9 +1162,9 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         }
     }
 
-    func clearProductStorage(productId: ProductId) throws {
+    func clearProductStorage(prefix: String) throws {
         try withStorageError {
-            try bridge.clearProductStorage(productId: productId)
+            try bridge.clearProductStorage(prefix: prefix)
         }
     }
 
@@ -1591,7 +1587,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
 
     /// Forget one product: revoke its grants and Allow once answers, then
     /// remove its values from product storage through
-    /// ``HostBridge/clearProductStorage(productId:)`` on the bridge this
+    /// ``HostBridge/clearProductStorage(prefix:)`` on the bridge this
     /// runtime was built with. The wallet session and other products are kept.
     /// Stop the product's executions first: a value a running execution
     /// writes after the clear is kept.
@@ -2010,7 +2006,8 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
     }
 
     /// Push a host storage change to active TrUAPI storage subscriptions,
-    /// across every execution of the product; `nil` means cleared.
+    /// across every execution of the product; `nil` means cleared. `key` is the
+    /// one the core gave ``HostStorageBackend`` for the value.
     ///
     /// Only for changes the host makes itself. A write a product made through
     /// TrUAPI already reaches its subscribers, so reporting one here delivers

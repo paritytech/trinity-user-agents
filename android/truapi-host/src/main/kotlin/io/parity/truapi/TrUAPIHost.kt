@@ -449,22 +449,18 @@ interface HostBridge {
         throw HostRejection.Rejected("this host keeps no encrypted storage")
 
     /**
-     * Remove every value [productId] keeps in product storage. Idempotent.
-     * Runtime-wide, like [durableWorkChanged]: the core calls it from
-     * [TrUAPIHostRuntime.clearProductState], when the product may have no
-     * execution and so no bridge of its own. Every key the product owns for
-     * a wallet or the signed-out state starts with
-     * `truapi:product-storage:v2:<UTF-8 byte length of the id>:<id>:`,
-     * so a shared store removes keys with that prefix and a store kept per
-     * product drops that product's store. The core removes the product's
-     * unscoped `truapi:product-storage:v1:` keys through this bridge's
-     * [storage], so a host whose runtime-wide [storage] holds no product
-     * values removes those keys here as well.
+     * Remove every value in product storage whose key starts with [prefix].
+     * Idempotent. Runtime-wide, like [durableWorkChanged]: the core calls it
+     * from [TrUAPIHostRuntime.clearProductState], when the product may have no
+     * execution and so no bridge of its own. [prefix] names one product, which
+     * `productStorageKeyOwner` gives. A store kept per product also holds that
+     * product's values on other stacks, so remove only the keys that start with
+     * [prefix].
      * Defaults to a rejection, so clearing the product's state fails on a
      * host that has not implemented it.
      */
     @Throws(HostLocalStorageReadException::class)
-    suspend fun clearProductStorage(productId: ProductId): Unit =
+    suspend fun clearProductStorage(prefix: String): Unit =
         throw HostLocalStorageReadException.Unknown("this host does not clear product storage")
 
     /** Product-scoped key-value storage for the Rust core. */
@@ -831,8 +827,8 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
     override suspend fun localStorageKeys(prefix: String): List<String> =
         withStorageException { bridge.storage.keys(prefix) }
 
-    override suspend fun clearProductStorage(productId: ProductId) =
-        withStorageException { bridge.clearProductStorage(productId) }
+    override suspend fun clearProductStorage(prefix: String) =
+        withStorageException { bridge.clearProductStorage(prefix) }
 
 
 }
@@ -2107,7 +2103,8 @@ class TrUAPIProductExecution internal constructor(
 
     /**
      * Push a host storage change to active TrUAPI storage subscriptions, across
-     * every execution of the product; a null [value] means cleared.
+     * every execution of the product; a null [value] means cleared. [key] is
+     * the one the core gave [HostStorage] for the value.
      *
      * Only for changes the host makes itself. A write a product made through
      * TrUAPI already reaches its subscribers, so reporting one here delivers it
