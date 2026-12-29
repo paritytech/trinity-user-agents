@@ -864,21 +864,24 @@ no prompt and tracks no accounts for a pairing, so the host does both.
    made it safe to render, but nothing signs it, so a peer can claim any name.
 3. Allocate `WalletSso`, the identity this host signs its answer with: track it
    with `track_statement_renewal_targets`, then run `renew_statement_allowances`.
-   Then call `notify_pairing_allowance_allocation`, so the peer leaves its QR
-   screen while it waits.
+   That call succeeds even when a target gets no slot, so check that its report
+   gives the target as `Registered` or `AlreadyAllocated`. Then call
+   `notify_pairing_allowance_allocation`, so the peer leaves its QR screen while
+   it waits.
 4. Track and allocate the proposal's `peer.statement_account_id` the same way, so
    the peer can write to the session.
 5. Call `establish_pairing`. It does not wait for the allocation, so finish step
    4 first.
 6. Persist the peer, then call `resume_pairing` with it to serve the session.
-   Only `ResponderExit::PeerDisconnected` allows dropping the stored peer.
+   Drop the stored peer and untrack its account only after
+   `ResponderExit::PeerDisconnected`. After any other end of the call the peer is
+   still paired.
 
-`PairingError::UndecodableDeeplink` and `PairingError::StackRefused` come before
-anything is sent or tracked, so they leave nothing to undo. After any other
-failure in steps 3 to 5, call `notify_pairing_failed` if step 3 returned a
-handle, and untrack the peer's account if step 4 tracked it, unless the device
-was already paired. The handle keeps a signing secret, so release it once the
-pairing succeeds or fails.
+If step 1 refuses the deeplink, nothing has been sent or tracked, so there is
+nothing to undo. If a later step fails before the peer is persisted, call
+`notify_pairing_failed` if step 3 returned a handle, and untrack the peer's
+account if step 4 tracked it, unless the device was already paired. The handle
+keeps a signing secret, so release it once the pairing succeeds or fails.
 
 To end a pairing, call `disconnect_paired_host`, which only sends the notice.
 Then cancel that peer's `resume_pairing` task, untrack its account and drop the

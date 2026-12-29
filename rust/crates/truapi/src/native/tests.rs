@@ -29,7 +29,7 @@ use crate::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
-	test_support::{AssetMetadata, asset_metadata_key, paired_peer},
+	test_support::{AssetMetadata, asset_metadata_key, deeplink_naming, paired_peer},
 };
 
 use super::{
@@ -992,11 +992,6 @@ fn the_deeplink_entry_points_reject_what_they_cannot_decode() {
 			);
 		}
 	}
-}
-
-/// A deeplink whose handshake names each of `stack_ids` as its stack.
-fn deeplink_naming(stack_ids: &[String]) -> String {
-	crate::test_support::deeplink_naming(paired_peer(), stack_ids)
 }
 
 /// Answering a pairing host on another stack pairs two hosts that read

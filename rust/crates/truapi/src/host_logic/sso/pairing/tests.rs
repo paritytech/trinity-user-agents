@@ -146,7 +146,11 @@ fn deeplink_of_a_stack_without_a_link_names_no_stack() {
 		decode_pairing_deeplink(&pairing_deeplink_on(test_support::dot_test_stack())).unwrap();
 	let is_custom = |entry: &v2::MetadataEntry| matches!(entry.0, v2::MetadataKey::Custom(_));
 
-	assert!(!proposal.metadata.iter().any(is_custom), "{:?}", proposal.metadata);
+	assert!(
+		!proposal.metadata.iter().any(is_custom),
+		"another host has no link to compare this stack with: {:?}",
+		proposal.metadata
+	);
 }
 
 fn refusal_from(running: &Stack) -> Result<(), PairingStackRefusal> {

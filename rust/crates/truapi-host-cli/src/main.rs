@@ -2516,10 +2516,10 @@ async fn announce_allowance_allocation(
 
 /// Tell a pairing host that already dropped its QR why pairing stopped.
 ///
-/// It waits on the handshake topic without a deadline, so staying silent here
-/// leaves it waiting forever. Reported under `announced`, because allocating
-/// the device slot can rotate this host's signer onto an account that never
-/// obtained an allowance and so cannot reach the host at all.
+/// Without this it waits on the handshake topic until it times out. Reported
+/// under `announced`, because allocating the device slot can rotate this host's
+/// signer onto an account that never obtained an allowance and so cannot reach
+/// the host at all.
 async fn report_pairing_failure(
 	session: &SigningHostSession,
 	announced: &AnnouncedPairing,

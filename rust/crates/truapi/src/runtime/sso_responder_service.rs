@@ -153,7 +153,9 @@ pub enum PairingError {
 	},
 	/// The handshake names a stack this host cannot pair on.
 	///
-	/// Nothing was announced or tracked, so there is nothing to undo.
+	/// Nothing reached the peer. [`PairingProposal::answerable_on`] refuses it
+	/// too, so a host that calls that first has tracked nothing and has nothing
+	/// to undo.
 	#[error(transparent)]
 	StackRefused {
 		/// Why, and which link the person opens on the pairing host when it
@@ -475,8 +477,8 @@ impl SsoResponderService {
 	/// Answering at all needs this host's own statement-store allowance, which is
 	/// the `WalletSso` renewal target, so callers register that before calling.
 	/// Callers own the matching [`Self::notify_pairing_failed`]: the host has
-	/// dropped its QR and waits without a deadline, so an allocation that then
-	/// fails leaves it waiting forever unless it is told.
+	/// dropped its QR, so an allocation that then fails leaves it waiting until
+	/// it times out unless it is told.
 	pub async fn notify_pairing_allowance_allocation(
 		&self,
 		deeplink: &str,

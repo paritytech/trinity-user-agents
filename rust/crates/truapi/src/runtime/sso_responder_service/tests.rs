@@ -307,7 +307,7 @@ fn signed_stack_fixture() -> (Arc<SigningHost>, Arc<StubPlatform>, Arc<Recording
 /// a notice or an answer, and reports no paired device.
 #[test]
 fn a_pairing_host_on_another_stack_is_refused_before_anything_is_submitted() {
-	let other = crate::test_support::deeplink_naming(paired_peer(), &["0x00".to_owned()]);
+	let other = crate::test_support::deeplink_naming(&["0x00".to_owned()]);
 	let (signing_host, platform, observer) = signed_stack_fixture();
 	let responder = signing_host.sso_responder();
 
@@ -339,7 +339,7 @@ fn a_pairing_host_on_the_same_stack_is_answered() {
 	futures::executor::block_on(
 		signing_host
 			.sso_responder()
-			.establish_pairing(&crate::test_support::deeplink_naming(peer, &[own.stack_id()])),
+			.establish_pairing(&crate::test_support::deeplink_naming(&[own.stack_id()])),
 	)
 	.expect("both hosts run the same stack");
 
@@ -360,7 +360,7 @@ fn pairing_without_an_observer_still_answers_the_handshake() {
 	.expect("the handshake is answered without an observer");
 }
 
-/// The pairing host waits on the failure notice with no deadline, so a
+/// Without the failure notice the pairing host waits until it times out, so a
 /// wallet change between the two notices must not silence it.
 #[test]
 fn a_pairing_failure_is_sent_after_the_wallet_changes() {

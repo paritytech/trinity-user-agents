@@ -790,9 +790,9 @@ impl NativeTrUApiHostRuntime {
 	/// that before calling it.
 	///
 	/// If the pairing then fails, pass the returned handle to
-	/// [`Self::notify_pairing_failed`]: the peer has dropped its QR and waits
-	/// without a deadline of its own. [`PairingError::UndecodableDeeplink`] and
-	/// [`PairingError::StackRefused`] come before anything reaches the peer.
+	/// [`Self::notify_pairing_failed`]: the peer has dropped its QR and
+	/// otherwise waits until it times out. [`PairingError::UndecodableDeeplink`]
+	/// and [`PairingError::StackRefused`] come before anything reaches the peer.
 	pub async fn notify_pairing_allowance_allocation(
 		&self,
 		deeplink: String,

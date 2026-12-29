@@ -1358,10 +1358,10 @@ pub fn stack_entries(stack_ids: &[String]) -> Vec<pairing::v2::MetadataEntry> {
 	stack_ids.iter().map(entry).collect()
 }
 
-/// A deeplink for `peer` whose handshake names each of `stack_ids` as its
-/// stack.
-pub fn deeplink_naming(peer: PairedSsoPeer, stack_ids: &[String]) -> String {
-	proposal_deeplink(peer, stack_entries(stack_ids))
+/// A deeplink for [`paired_peer`] whose handshake names each of `stack_ids` as
+/// its stack.
+pub fn deeplink_naming(stack_ids: &[String]) -> String {
+	proposal_deeplink(paired_peer(), stack_entries(stack_ids))
 }
 
 /// Signed wallet handshake statement answering `deeplink` with pairing success.

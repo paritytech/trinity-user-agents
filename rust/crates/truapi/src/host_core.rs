@@ -42,7 +42,7 @@ use crate::{
 	frame::ProtocolMessage,
 	host_logic::root_entropy::RootEntropy,
 	runtime::{
-		AccountHolder, ActionChannel, AuthorityError, DEFAULT_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
+		AccountHolder, ActionChannel, AnnouncedPairing, AuthorityError, DEFAULT_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
 		DevicePairingObserver, FundingProviderLink, HostAccounts, HostRole, HostSession,
 		LocalActivation, PairedSsoPeer, PairingError, PairingHost, ProductConnection,
 		ProductRuntimeAdmin, ProductRuntimeHost, ResponderExit, ResumePairingError,
@@ -1512,7 +1512,7 @@ impl HostRuntime<SigningHost> {
 	pub async fn notify_pairing_allowance_allocation(
 		&self,
 		deeplink: &str,
-	) -> Result<crate::runtime::AnnouncedPairing, PairingError> {
+	) -> Result<AnnouncedPairing, PairingError> {
 		self.role.sso_responder().notify_pairing_allowance_allocation(deeplink).await
 	}
 
@@ -1521,13 +1521,13 @@ impl HostRuntime<SigningHost> {
 	///
 	/// Owed to any host that was sent
 	/// [`Self::notify_pairing_allowance_allocation`]: it has dropped its QR and
-	/// waits without a deadline. Takes that call's handle, so the notice is
-	/// signed by the account that already reached this host even if the signer
-	/// has rotated since.
+	/// otherwise waits until it times out. Takes that call's handle, so the
+	/// notice is signed by the account that already reached this host even if
+	/// the signer has rotated since.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.notify_pairing_failed"))]
 	pub async fn notify_pairing_failed(
 		&self,
-		announced: &crate::runtime::AnnouncedPairing,
+		announced: &AnnouncedPairing,
 		reason: String,
 	) -> Result<(), v01::GenericError> {
 		self.role
