@@ -5,14 +5,20 @@ import TrUAPIHost
 protocol GetcashFundingAdopting: Sendable {
     @discardableResult
     func adoptGetcashFunding(providerId: ProductId, values: [ProductValue]) async throws -> [String]
+    func adoptGetcashHistory(
+        providerId: ProductId,
+        topUps: [SettledTopUp],
+        payments: [SettledPayment]
+    ) async throws
 }
 
 extension TrUAPIHostRuntime: GetcashFundingAdopting {}
 
 /// Hands the core what getcash kept in UserDefaults, where product storage lived before the core held it:
-/// the core stores the values as getcash's and takes over the funding its jobs still owe.
+/// the core stores the values as getcash's and takes over the funding its jobs still owe. The top-ups and
+/// payments the app settled for getcash go with them, as its funding history.
 ///
-/// The values are removed only once the core took them, so a launch that fails leaves them for the next one.
+/// The values are removed only once the core took both, so a launch that fails leaves them for the next one.
 struct GetcashFundingAdoption {
     /// A stored key is `<fieldPrefix><productId>.<key>`, and the id has dots of its own: getcash's keys all
     /// start alike.
@@ -20,20 +26,24 @@ struct GetcashFundingAdoption {
     private static let keyMarker = ".getsome"
 
     private let defaults: UserDefaults
+    private let records: GetcashRecordsProviding
     private let logger: LoggerProtocol
 
-    init(defaults: UserDefaults = .standard, logger: LoggerProtocol) {
+    init(defaults: UserDefaults = .standard, records: GetcashRecordsProviding, logger: LoggerProtocol) {
         self.defaults = defaults
+        self.records = records
         self.logger = logger
     }
 
     func adoptStored(into core: GetcashFundingAdopting) async {
         for (product, stored) in storedByProduct() {
             do {
-                let adopted = try await core.adoptGetcashFunding(
-                    providerId: ProductId(product),
-                    values: stored.map(\.value)
-                )
+                let providerId = try ProductId(product)
+                let topUps = try await records.settledTopUps(productId: providerId)
+                let payments = try await records.settledPayments(productId: providerId)
+                // The history leaves out what belongs to a session, so the sessions come first.
+                let adopted = try await core.adoptGetcashFunding(providerId: providerId, values: stored.map(\.value))
+                try await core.adoptGetcashHistory(providerId: providerId, topUps: topUps, payments: payments)
                 logger.debug("[funding] the core took over \(adopted.count) getcash funding sessions")
                 stored.forEach { defaults.removeObject(forKey: $0.field) }
             } catch {

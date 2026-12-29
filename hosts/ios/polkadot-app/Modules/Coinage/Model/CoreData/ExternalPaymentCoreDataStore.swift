@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import Coinage
 import CoreData
 import Foundation
@@ -54,6 +55,22 @@ final class ExternalPaymentCoreDataStore: ExternalPaymentStoring, @unchecked Sen
             mapper: AnyCoreDataMapper(ExternalPaymentMapper()),
             filter: NSPredicate(format: "%K == %@", #keyPath(CDExternalPayment.identifier), id)
         )
+    }
+
+    func fetchTerminalPayments(productId: ProductId) async throws -> [ExternalPayment] {
+        let terminal = NSPredicate(
+            format: "%K == %@ AND %K >= %d",
+            #keyPath(CDExternalPayment.productId),
+            productId.rawValue,
+            #keyPath(CDExternalPayment.stage),
+            Int16(ExternalPayment.Stage.completed.rawValue)
+        )
+        let repository = storageFacade.createRepository(
+            filter: terminal,
+            sortDescriptors: [],
+            mapper: AnyCoreDataMapper(ExternalPaymentMapper())
+        )
+        return try await repository.fetchAllOperation(with: RepositoryFetchOptions()).asyncExecute()
     }
 
     func observeNonTerminalPayments() -> AnyAsyncSequence<[ExternalPayment]> {

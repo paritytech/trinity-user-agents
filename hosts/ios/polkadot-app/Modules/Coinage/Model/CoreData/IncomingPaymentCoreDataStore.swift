@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import AsyncExtensions
 import Coinage
 import CoreData
@@ -35,6 +36,18 @@ final class IncomingPaymentCoreDataStore: IncomingPaymentStoring, @unchecked Sen
 
     func fetchActivePayments() async throws -> [IncomingPayment] {
         try await activeRepository.fetchAllOperation(with: RepositoryFetchOptions()).asyncExecute()
+    }
+
+    func fetchSettledPayments(productId: ProductId) async throws -> [IncomingPayment] {
+        let settled = NSPredicate(
+            format: "%K == %@ AND %K != nil",
+            #keyPath(CDIncomingPayment.productId),
+            productId.rawValue,
+            #keyPath(CDIncomingPayment.outcomeTag)
+        )
+        return try await Self.makeRepository(storageFacade, filter: settled, mapper: IncomingPaymentMapper())
+            .fetchAllOperation(with: RepositoryFetchOptions())
+            .asyncExecute()
     }
 
     func settle(groupId: CoinageTxGroupId, outcome: IncomingPaymentTerminalOutcome) async throws {

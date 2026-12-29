@@ -322,7 +322,11 @@ extension ServiceCoordinator {
             do {
                 let runtime = try await truapiRuntimeProvider.setup()
                 fundingService.attach(runtime: runtime)
-                await GetcashFundingAdoption(logger: logger).adoptStored(into: runtime)
+                let settledRecords = GetcashSettledRecords(
+                    topUps: IncomingPaymentCoreDataStore(storageFacade: UserDataStorageFacade.shared),
+                    payments: ExternalPaymentCoreDataStore(storageFacade: UserDataStorageFacade.shared)
+                )
+                await GetcashFundingAdoption(records: settledRecords, logger: logger).adoptStored(into: runtime)
             } catch {
                 logger.error("[truapi] building the runtime at startup failed: \(error)")
             }

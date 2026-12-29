@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import AsyncExtensions
 import Foundation
 
@@ -17,6 +18,9 @@ public protocol IncomingPaymentStoring: Sendable {
 
     /// Every active (`outcome == nil`) payment — the busy-detection set and the resume set.
     func fetchActivePayments() async throws -> [IncomingPayment]
+
+    /// Every settled (`outcome != nil`) payment of `productId`.
+    func fetchSettledPayments(productId: ProductId) async throws -> [IncomingPayment]
 
     /// Writes the terminal verdict via a partial mapper (separate from `save` to avoid
     /// fetch-modify-save races — see CLAUDE.md). Idempotent; nothing may change after this.
