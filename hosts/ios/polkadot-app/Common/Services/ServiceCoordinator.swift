@@ -320,7 +320,9 @@ extension ServiceCoordinator {
         truapiRuntimeProvider.attach(paymentsSupport: paymentsSupport)
         Task { [logger] in
             do {
-                try await fundingService.attach(runtime: truapiRuntimeProvider.setup())
+                let runtime = try await truapiRuntimeProvider.setup()
+                fundingService.attach(runtime: runtime)
+                await GetcashFundingAdoption(logger: logger).adoptStored(into: runtime)
             } catch {
                 logger.error("[truapi] building the runtime at startup failed: \(error)")
             }

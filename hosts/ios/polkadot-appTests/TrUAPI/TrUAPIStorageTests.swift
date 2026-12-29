@@ -113,6 +113,31 @@ final class TrUAPIStorageTests {
         #expect(try storage.keys(prefix: prefix) == ["\(prefix)count"])
     }
 
+    /// The core stores what a provider kept outside it with no product
+    /// calling, and the product then reads it from its own store.
+    @Test func writeForNoProductLandsInTheNamedProductsStore() throws {
+        let hostLevel = OwnerStorageBackend(defaults: defaults)
+        let owner = TrUAPILocalStorage.createProductLocalStorage(
+            productId: try! ProductId("counter.paseo"),
+            defaults: defaults
+        )
+        let key = "truapi:product-storage:v2:13:counter.paseo:anonymous:count"
+
+        try hostLevel.write(key: key, value: Data([0x07]))
+
+        #expect(try owner.read(key: key) == Data([0x07]))
+        #expect(try hostLevel.read(key: key) == Data([0x07]))
+        try hostLevel.clear(key: key)
+        #expect(try hostLevel.read(key: key) == nil)
+    }
+
+    @Test func keyNamingNoProductIsRefusedForNoProduct() throws {
+        let hostLevel = OwnerStorageBackend(defaults: defaults)
+
+        #expect(throws: (any Error).self) { try hostLevel.write(key: "k", value: Data([0x01])) }
+        #expect(try hostLevel.read(key: "k") == nil)
+    }
+
     @Test func coreStorageRoundTrip() throws {
         let storage = TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults)
         let key = Data([0x00]).toHex() // CoreStorageKey.AuthSession
