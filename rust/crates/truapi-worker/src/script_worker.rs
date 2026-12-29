@@ -54,12 +54,19 @@ pub enum WorkerStop {
 	/// The script did not start.
 	#[display("the script did not start: {_0}")]
 	StartFailed(StartError),
+	/// The entry module threw after awaiting at its top level, once the worker had
+	/// started. Carries the script's error.
+	#[display("the entry module failed after the worker started: {_0}")]
+	EntryFailed(String),
 	/// One turn used more CPU time than [`WorkerLimits::turn_budget`].
 	#[display("a turn of the script ran past its time budget")]
 	BudgetExceeded,
 	/// More than [`WorkerLimits::queued_frames`] frames waited for the script.
 	#[display("the script fell too far behind the frames delivered to it")]
 	QueueFull,
+	/// The script set a timer while it had as many pending as a worker may have.
+	#[display("the script had more timers pending than a worker may have")]
+	TooManyTimers,
 	/// The engine faulted inside its sandbox.
 	#[display("the engine faulted in its sandbox: {_0}")]
 	Trapped(Trap),

@@ -62,7 +62,8 @@ flowchart LR
 
 The design has five parts:
 
-- A config is a JSON file with the stack's name, its link and its reserved-values policy.
+- A config is a JSON file with the stack's name, its link, its reserved-values policy and, optionally, the ids the
+  build's apps keep its chains under.
 - The refresh commits each descriptor copy, and an app build downloads nothing.
 - Each build system has one setting that holds the path to a config.
 - A host copies the config and its descriptor into the app and passes their bytes to the core, which reads the config.
@@ -80,6 +81,15 @@ The design has five parts:
     "allowed": false,
     "extraGenesisHashes": [],
     "extraTlds": []
+  },
+  "chainIds": {
+    "Relay": "nightly-relay",
+    "AssetHub": "nightly-ah",
+    "People": "nightly-people",
+    "Bulletin": "nightly-bulletin"
+  },
+  "paymentAssetIds": {
+    "People": 1
   }
 }
 ```
@@ -91,6 +101,14 @@ The design has five parts:
 - `reservedValues` has the fields of the core's `ReservedValuesPolicy`, and only `allowed` is required.
 - `extraGenesisHashes` and `extraTlds` name more genesis hashes and TLDs that the build's stack may not use. The core
   refuses them together with `allowed: true`.
+- `chainIds` is optional and maps a chain's role in the descriptor to the id the build's apps use for that chain in
+  their stored data. A native host gets the chain under that id whichever copy of the descriptor the
+  core runs. A chain whose role the map leaves out gets the stack's id and its role joined by `/`. The core refuses a
+  config that gives two roles the same id, since the apps would then keep two chains under one id.
+- `paymentAssetIds` is optional and maps a chain's role to the `assetId` the build's apps keep the stack's payment
+  asset under on that chain. The core gives a native host the asset only when the map lists the chain that runs
+  Coinage, and it reads no other role. `assetId` 0 is the chain's native token, so the core refuses a map that gives it
+  to the payment asset.
 - The core refuses a config with an unknown field or a `$v` other than 1. It reads `$v` first, so a config in a newer
   format gets a version error instead of an unknown-field error.
 
@@ -126,8 +144,8 @@ Parity's configs live in `stacks/` next to the descriptor copies. Each names a s
 with the link it has there. The Release config gives the reserved-values permission to the key PCF signs `polkadot`
 with.
 
-In `.github/CODEOWNERS`, the testnet copies, `paseo-next-v2.json` and `previewnet.json`, can be approved without
-`@paritytech/host-sdk-team` or `@paritytech/hosts-team`. Every other file in `stacks/` needs one of the two teams. That
+In `.github/CODEOWNERS`, the testnet copies, `paseo-next-v2.json` and `previewnet.json`, and their files in
+`chain-facts/` can be approved without `@paritytech/host-sdk-team` or `@paritytech/hosts-team`. Every other file in `stacks/` needs one of the two teams. That
 includes the configs and every copy the core pins a stack to, such as `polkadot.json`.
 
 The mainnet-fork build is Safetynet ([#2424](https://github.com/paritytech/trinity-user-agents/issues/2424)). Its stack,
@@ -146,12 +164,13 @@ The setting and its default config in each build system:
 Release has no default, so a release build with an empty setting fails. The release TestFlight builds and Android's
 release unit tests in CI set it to `stacks/release.build.json`.
 
-The config selects only the core's stack. Other parts of the mobile apps choose their chains per Xcode configuration or
-Gradle build type, in files such as `KnownChains.swift` and `KnownChains.kt`, so a build's config has to name the same
-stack as those files, as the defaults do. Nothing checks this. The requirement goes away once those files take their
-chains by role from the stack the core runs, which is a task in
-[#1903](https://github.com/paritytech/trinity-user-agents/issues/1903) and
-[#1904](https://github.com/paritytech/trinity-user-agents/issues/1904).
+On Android the config selects only the core's stack. Other parts of the app choose their chains per Gradle build type,
+in files such as `KnownChains.kt`, so a build's config has to name the same stack as those files, as the defaults do.
+Nothing checks this. The requirement goes away once those files take their chains by role from the stack the core runs,
+which is a task in [#1904](https://github.com/paritytech/trinity-user-agents/issues/1904).
+
+The iOS app takes its chains from the same stack as the core. `KnownChains.swift` still has the ids its assets are
+listed under for each Xcode configuration, and `TrUAPIBundledStackTests` checks them against the config's `chainIds`.
 
 PCF keeps its own `production.build.json` outside this repository, with `polkadot.json` next to it, and passes its path
 through the same setting. It refreshes `polkadot.json` in its own pipeline with `truapi-host stack bundle`. Whether that
@@ -165,7 +184,8 @@ and to `Stack.openBundled`. It reads the config with `BuildConfig` in `truapi`
 
 On iOS, the xcconfig files in `hosts/ios/Configs/` set `TRINITY_STACK_BUILD_CONFIG`, and a value passed on the
 `xcodebuild` command line overrides them. The "Bundle Trinity stacks" build phase copies the selected config as
-`stack.build.json` and its descriptor as `stack.json`, and `TrUAPIBundledStack` passes the bytes of both to the core. If
+`stack.build.json` and its descriptor as `stack.json`, and the stack's `chain-facts/` file, if it has one, as
+`stack.chain-facts.json`. `TrUAPIBundledStack` passes their bytes to the core. If
 the core refuses the config, the app stops at launch, because the wallet derives its keys under the TLD it reads from
 the bundled stack.
 
@@ -205,6 +225,11 @@ next to it and checks them together, without using the network:
   `expiresAt`.
 - The descriptor passes the config's policy, which the command checks with the core's own `Stack::bundled`.
 - A config with `allowed: true` is refused if its descriptor names no reserved genesis hash or TLD.
+- Each role in `chainIds` and `paymentAssetIds` names a chain of the descriptor. A `paymentAssetIds` that is set lists
+  the chain that runs Coinage, so the core has an asset to give the app.
+- The descriptor names every service a native app launches with: the DUB with a TURN service, an IPFS gateway, the
+  dotNS content resolver and the Coinage instance. The command asks the core for the services a fresh install would
+  launch with, and an app missing one of them stops at launch.
 
 The refresh refuses an expired descriptor, but a copy can expire after the last refresh. Every pipeline that ships a
 build to users runs `stack verify --config` on its config first, and fails on an expired copy or on a config the core
@@ -219,7 +244,15 @@ pull request. It also checks each config's stack and link against `known-stacks.
 After it bundles a stack, `scripts/update-stacks.sh` runs `stack verify --config` on each config in `stacks/` that names
 that stack, if the config passed the same check with the committed copy before the refresh. If the new copy fails one,
 the script puts back the previous copy and its `stacks/light-specs/` file, and reports the stack as not refreshed, as it
-does for a stack it cannot fetch. The pull request then carries the other stacks, and the run goes red. The first
+does for a stack it cannot fetch.
+
+For each config that passed, the script also runs `stack chain-facts --config`, which reads the stack's chains and
+writes each one's native token and address prefix, and the payment asset's details, to `stacks/chain-facts/<name>.json`.
+An app ships that file beside its descriptor copy and passes it to the core, which takes the address prefixes from it,
+and the rest until it has read the chains. When a chain cannot be read, the previous file stays and the stack counts as
+not refreshed.
+
+The pull request then carries the other stacks, and the run goes red. The first
 scheduled run after that pull request is merged or closed tries the stack again, so the stack comes in once its
 publisher fixes it.
 

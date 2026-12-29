@@ -4,6 +4,7 @@ import com.google.gson.Gson
 import io.paritytech.polkadotapp.feature_tokens_impl.data.mappers.toDomain
 import io.paritytech.polkadotapp.feature_tokens_impl.domain.paymentAsset.PaymentAssetConfig
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
+import uniffi.truapi.CoreRemoteConfig
 import javax.inject.Inject
 
 internal interface PaymentAssetConfigProvider {
@@ -17,18 +18,14 @@ internal class RemoteConfigPaymentAssetConfigProvider @Inject constructor(
     private val gson: Gson,
 ) : PaymentAssetConfigProvider {
     override suspend fun lastActivatedPaymentAssetConfig(): Result<PaymentAssetConfig?> {
-        return remoteConfigService.getString(CONFIG_KEY).mapCatching { it.toConfig() }
+        return remoteConfigService.getString(CoreRemoteConfig.PAYMENT_ASSET_CONFIG).mapCatching { it.toConfig() }
     }
 
     override suspend fun paymentAssetConfig(): Result<PaymentAssetConfig?> {
-        return remoteConfigService.getSyncedString(CONFIG_KEY).mapCatching { it.toConfig() }
+        return remoteConfigService.getSyncedString(CoreRemoteConfig.PAYMENT_ASSET_CONFIG).mapCatching { it.toConfig() }
     }
 
     // An unset key reads back as an empty string, which Gson parses to null.
     private fun String.toConfig(): PaymentAssetConfig? =
         gson.fromJson(this, PaymentAssetConfigRemote::class.java)?.toDomain()
-
-    private companion object {
-        const val CONFIG_KEY = "payment_asset_config"
-    }
 }

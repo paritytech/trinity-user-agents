@@ -40,6 +40,7 @@ void truapi_worker_sandbox_clear_timer(void* context, uint32_t id);
 double truapi_worker_sandbox_now_ms(void* context);
 void truapi_worker_sandbox_fill_random(void* context, uint8_t* bytes, size_t len);
 void truapi_worker_sandbox_log(void* context, uint32_t level, const uint8_t* message, size_t len);
+void truapi_worker_sandbox_entry_failed(void* context, const uint8_t* message, size_t len);
 uint32_t truapi_worker_sandbox_should_interrupt(void* context);
 void truapi_worker_sandbox_start_error(void* context, const uint8_t* message, size_t len);
 
@@ -82,6 +83,10 @@ void w2c_host_fill_random(struct w2c_host* host, uint32_t bytes, uint32_t len) {
 
 void w2c_host_log(struct w2c_host* host, uint32_t level, uint32_t message, uint32_t len) {
   truapi_worker_sandbox_log(host->context, level, range(host, message, len), len);
+}
+
+void w2c_host_entry_failed(struct w2c_host* host, uint32_t message, uint32_t len) {
+  truapi_worker_sandbox_entry_failed(host->context, range(host, message, len), len);
 }
 
 uint32_t w2c_host_should_interrupt(struct w2c_host* host) {

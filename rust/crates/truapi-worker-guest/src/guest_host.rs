@@ -44,6 +44,11 @@ pub trait GuestHost {
 	/// Take one line the worker logged.
 	fn log(&self, level: LogLevel, message: &str);
 
+	/// Hear that the entry module threw after awaiting at its top level.
+	///
+	/// The rest of the module never runs. `error` is the script's error.
+	fn entry_failed(&self, error: &str);
+
 	/// Whether the script must stop running now.
 	///
 	/// QuickJS asks while a script runs. Once this returns `true`, QuickJS ends the running

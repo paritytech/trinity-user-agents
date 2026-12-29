@@ -1,23 +1,13 @@
 import Foundation
-import Operation_iOS
-import ChainRegistry
 
 @testable import polkadot_app
 
 final class MockRemoteConfigManager: RemoteConfigManaging {
-    var chainsToReturn: [RemoteChainModel] = []
     var errorToThrow: Error?
-    var collectiblesEnabled = false
-    var txExtensionVersions: [ChainModel.Id: UInt8] = [:]
     var hangs = false
     private(set) var fetchCallCount = 0
     var remoteConfig = RemoteAppConfig(
-        identityBackendUrl: URL(string: "https://polkadot-app-stg.parity.io/"),
-        ipfsGatewayUrl: nil,
-        dotNsResolver: nil,
-        dotNsNameRegistry: nil,
-        coinageInstanceId: nil,
-        accountDataStoreContract: nil,
+        hasChains: true,
         paymentAsset: nil,
         appSharingUrl: nil,
         coinagePrivacyConfig: nil
@@ -35,20 +25,5 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
             throw error
         }
         return remoteConfig
-    }
-
-    func syncedCollectiblesEnabled() -> Bool {
-        collectiblesEnabled
-    }
-
-    func syncedTxExtensionVersions() -> [ChainModel.Id: UInt8] {
-        txExtensionVersions
-    }
-
-    func asyncWaitChainsForRemoteConfigValues() -> CompoundOperationWrapper<[RemoteChainModel]> {
-        if let error = errorToThrow {
-            return CompoundOperationWrapper.createWithError(error)
-        }
-        return CompoundOperationWrapper.createWithResult(chainsToReturn)
     }
 }

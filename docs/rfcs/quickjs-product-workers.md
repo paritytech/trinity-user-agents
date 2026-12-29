@@ -98,7 +98,9 @@ The compiled worker module declares a maximum memory (for example, 128 MiB), and
 worker's maximum as address space when it creates the instance and grows in place; physical memory is used only as the
 worker touches it. A turn is the work one inbound frame, one timer or one job queue drain causes. Each turn has a CPU
 time budget, measured on the worker's thread so a suspended app does not spend it. On a trap or a budget overrun the
-host frees the worker's instance and counts a crash; the app and its other workers keep running.
+host frees the worker's instance and counts a crash; the app and its other workers keep running. The host keeps a
+worker's pending timers outside the worker's memory. A worker that sets a timer while 10,000 are pending is ended and
+counted as a crash too.
 
 ## Measurements
 

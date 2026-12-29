@@ -13,26 +13,54 @@
 //! differs from the descriptor.
 
 mod build_config;
+#[cfg(not(target_arch = "wasm32"))]
+mod bundled_chain_facts;
+#[cfg(not(target_arch = "wasm32"))]
+mod chain_facts;
 mod fetcher;
+#[cfg(test)]
+mod fixtures;
 mod held;
+mod host_chain;
+#[cfg(not(target_arch = "wasm32"))]
+mod native_token;
+#[cfg(not(target_arch = "wasm32"))]
+mod native_token_reads;
+mod payment_asset;
+#[cfg(not(target_arch = "wasm32"))]
+mod payment_asset_reads;
 mod pinned;
 mod records;
 mod refresh;
+mod services;
 mod source;
 
 use parity_scale_codec::{Decode, Encode};
-use trinity_stack::{Chain, Descriptor, Pointer, open};
+use trinity_stack::{Chain, Descriptor, Pointer, WebGateway, open};
 use truapi::latest::{
 	ChainIdentifier, RemoteChainInfoError, RemoteChainInfoRequest, RemoteChainInfoResponse,
 };
 
 use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX};
 
-pub use build_config::{BuildConfig, BuildConfigError};
+pub use build_config::{AppIds, BuildConfig, BuildConfigError};
+#[cfg(not(target_arch = "wasm32"))]
+pub use bundled_chain_facts::{BundledChainFacts, ChainFactsReadError};
+#[cfg(not(target_arch = "wasm32"))]
+pub use chain_facts::{ChainFacts, HeldAsset, Token};
 pub use fetcher::StackFetcher;
+pub use host_chain::{HostChain, StaleChainCaches, stale_chain_caches};
+#[cfg(not(target_arch = "wasm32"))]
+pub use native_token_reads::NativeTokenReads;
+pub use payment_asset::PaymentAsset;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub use payment_asset_reads::AssetLocation;
+#[cfg(not(target_arch = "wasm32"))]
+pub use payment_asset_reads::{IssuedPaymentAsset, PaymentAssetReads};
 pub use pinned::Pinned;
 pub use records::{CoreStorageRecords, ReplaceCheck, StackRecords};
 pub use refresh::{StackChecks, StackHost, StackRefresh};
+pub use services::StackServices;
 pub use source::{
 	StackAnswerError, StackFetchAnswer, StackFetchRequest, StackFetchResponse, StackMismatch,
 	StackRefreshOutcome, StackStatus,
@@ -128,10 +156,11 @@ impl<D> From<UnservedProduct> for CallError<D> {
 /// chain a light client follows. Every stack also keeps its TLD, and nothing
 /// else is pinned. A newer copy can still change the RPC endpoints,
 /// `services` and `paraId`, so only reads through a light client are
-/// protected. It can also change `network`, `generation`, `validUntil` and
-/// `expiresAt`: a new `network` or `generation` makes the host restart, and a
-/// copy past `expiresAt` marks the stack expired. The core reads none of the
-/// other fields, such as `name`.
+/// protected, and a host restarts for a service in [`StackServices`]. It can
+/// also change `network`, `generation`, `validUntil` and `expiresAt`: a new
+/// `network` or `generation` makes the host restart, and a copy past
+/// `expiresAt` marks the stack expired. The core reads none of the other
+/// fields, such as `name`.
 ///
 /// The core refuses a policy that would reserve less than it says: `allowed`
 /// together with extra values, which the allowed stack may name anyway, and
@@ -216,7 +245,10 @@ impl ReservedValuesPolicy {
 /// the Asset Hub contracts the core reads, and the HOP nodes it lists.
 ///
 /// Two stacks are equal when all of these are. The stack a [`StackRefresh`]
-/// hands out also carries the checks of its chains, which equality ignores.
+/// hands out also carries the checks of its chains, and a stack read from a
+/// descriptor carries its `web-gateway`. Equality ignores both: hosts share
+/// product links on the gateway of the copy their build bundles, so a newer
+/// copy that only moves the gateway needs no restart.
 #[derive(derive_more::Debug, Clone, derive_more::PartialEq, derive_more::Eq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Object))]
 pub struct Stack {
@@ -226,6 +258,8 @@ pub struct Stack {
 	chains: StackChains,
 	account_data_store: Option<[u8; 20]>,
 	hop_nodes: Vec<String>,
+	#[partial_eq(skip)]
+	web_gateway: Option<WebGateway>,
 	#[debug(skip)]
 	#[partial_eq(skip)]
 	checks: Option<StackChecks>,
@@ -421,6 +455,14 @@ pub enum StackError {
 		/// it, or a few words for a part of its `chains`.
 		field: &'static str,
 	},
+	/// Neither the starting copy nor the bundled copy names a service or
+	/// contract the host needs.
+	#[display("stack descriptor names no {service}")]
+	MissingService {
+		/// What is missing, such as `ipfs-gateway service` or
+		/// `coinage instance`.
+		service: &'static str,
+	},
 }
 
 impl Stack {
@@ -490,6 +532,7 @@ impl Stack {
 		Ok(Self {
 			account_data_store: account_data_store_in(descriptor),
 			hop_nodes: hop_nodes_in(descriptor),
+			web_gateway: descriptor.web_gateway().map_err(StackError::Descriptor)?,
 			..stack
 		})
 	}
@@ -551,6 +594,7 @@ impl Stack {
 			chains,
 			account_data_store: None,
 			hop_nodes: Vec::new(),
+			web_gateway: None,
 			checks: None,
 		})
 	}
@@ -592,22 +636,22 @@ impl Stack {
 		&self.tld
 	}
 
-	/// The dotNS TLDs a product name can be written under on this stack:
-	/// Polkadot's reserved TLD, then its own when it is another one.
-	///
-	/// Navigation and share hosts recognise a name under either, and
-	/// [`Self::served_id`] gives the id the stack serves it under. The free
-	/// native functions that take a `network_suffix`, such as
-	/// `parse_product_link` and `product_id_matches_network`, judge against
-	/// the suffix the host passes instead.
-	pub fn accepted_tlds(&self) -> impl Iterator<Item = &str> {
-		let own = (self.tld != RESERVED_TLD).then_some(self.tld.as_str());
-		[RESERVED_TLD].into_iter().chain(own)
+	/// The `web-gateway` this stack's products open and are shared on, when
+	/// it was read from a descriptor that names one.
+	pub fn web_gateway(&self) -> Option<&WebGateway> {
+		self.web_gateway.as_ref()
 	}
 
-	/// Whether `tld` is one of [`Self::accepted_tlds`].
+	/// Whether a product name can be written under `tld` on this stack.
+	///
+	/// It can under Polkadot's reserved TLD and under the stack's own.
+	/// Navigation recognises a name under either, and [`Self::served_id`]
+	/// gives the id the stack serves it under. The free native functions that
+	/// take a `network_suffix`, such as `parse_product_link` and
+	/// `product_id_matches_network`, judge against the suffix the host passes
+	/// instead.
 	pub fn accepts_tld(&self, tld: &str) -> bool {
-		self.accepted_tlds().any(|accepted| accepted == tld)
+		tld == RESERVED_TLD || tld == self.tld
 	}
 
 	/// The id this stack serves the product `product_id` names under.

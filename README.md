@@ -112,8 +112,9 @@ Both native hosts use Rust's `ExecutableKind` for executable selection and
 its label mapping for manifest discriminators.
 Product ID methods and their rule tests live in [product_id.rs](rust/crates/truapi/src/product_id.rs).
 Product links require an explicitly supplied network suffix; both direct names
-and `.li` links must match it. Share-host recognition and enumeration use one
-Rust suffix policy. Rust defines the `polkadotapp` deeplink and
+and `.li` links must match it. A host with a stack builds and reads share links
+on the stack's `web-gateway` through `Stack.productShareUrl` and
+`Stack.parseProductLink`. Rust defines the `polkadotapp` deeplink and
 `polkadot` content schemes shared by both native hosts. Both native hosts stop
 content loading on resolution errors or missing executables. Products without
 a manifest explicitly serve their app from the base name.
@@ -197,8 +198,11 @@ hosts/imports.json         Source repository and imported revision per host
 e2e/host-playground/       host-playground suite run inside the native host apps; see its README
 e2e/native-ui/             Maestro flows through the native host apps' own screens; see its README
 stacks/                    Generated link and signed descriptor of each signed known Trinity stack, which
-                           host builds bundle, and in light-specs/ the light specs truapi-host ships for
-                           its built-ins; scripts/update-stacks.sh writes them from the crate's list.
+                           host builds bundle, in light-specs/ the light specs truapi-host ships for its
+                           built-ins, and in chain-facts/ each chain's address prefix, and the native
+                           tokens and payment asset the iOS app uses until the core has read them
+                           from the chains;
+                           scripts/update-stacks.sh writes them from the crate's list.
                            Also Parity's host build configs (*.build.json), each naming one of those stacks
 docs/                      Design docs, RFCs, feature proposals
 scripts/codegen.sh         Regenerate the TS client from the Rust source
@@ -417,12 +421,17 @@ runtime's pipeline, computes each extension's value from the bytes of the
 extensions after it, signs, and returns a mortal extrinsic born at the finalized
 head. Submitting it stays with the caller.
 
-The extrinsic version follows the host: `transactionExtensionVersions()` lists the
-chains the host builds as V5 general transactions and the extension pipeline each
-uses, and every other chain is V4. A host that never builds V5 can leave the
-callback at its default, an empty list, but then the core cannot build the
-allowance, PGAS or dotNS extrinsics, which are authorized by a proof and exist
-only as V5. Each authorizer is a typed transaction extension (`AsResourcesExtension`,
+The core reads the extrinsic version from the runtime's metadata at the birth
+block. It uses the newest V5 pipeline that can carry the build, and V4 for a signed
+build that no V5 pipeline can carry. `choose_extrinsic_version` in
+`rust/crates/truapi/src/chain/extrinsic/version.rs` states the rule. A native
+host that builds its own transactions names their kind, a `HostTransaction`,
+and gets their version from `HostTransaction::extrinsic_version`
+(`extrinsicVersion` in the bindings). The core keeps the
+extensions each kind carries and whether it is signed. It applies the same rule
+to the metadata the host stored and refuses V4 unless every transaction of that
+kind is signed. Each
+authorizer is a typed transaction extension (`AsResourcesExtension`,
 `AsPgasExtension`, `AsDotnsGatewayExtension`) whose value encodes against the
 runtime's type by name.
 
@@ -687,6 +696,52 @@ avatar metadata with `/profile [username]`. `/profile upload <image>` publishes 
 avatar as the identity's Humanity product, calling the core's TrUAPI resource
 allocation and preimage methods directly.
 
+### Remote Config values
+
+Rust declares the 25 keys in `CoreRemoteConfig`. Each holds a boolean,
+a whole number or text. The iOS and Android apps open one in-memory
+`CoreRemoteConfigStore` before the runtime starts. Debug builds restore
+device overrides, then both apps forward the activated Firebase values.
+A synchronous read uses only Rust's in-memory table. It returns the override,
+the Firebase value or the key's default, in that order.
+
+After the first successful sync, both apps listen for Firebase updates.
+The SDK fetches the changes. Each app activates them and sends Rust all
+the declared keys that Firebase holds. A missing or malformed value clears
+that key's Firebase value. An override stays in effect until you clear it.
+
+On iOS, the chain registry takes its chains from the stack, and their
+names, icons and assets from `chains_v2`, after the app applies its first
+valid configuration. It syncs again when `chains_v2` changes, including
+when you edit or clear an override, and when the core learns something new
+about the stack's chains. A factory
+reset waits for pending chain writes and rebuilds the list after the
+next valid fetch, even if the chain data is unchanged.
+
+Remote Config and the runtime use the same `HostCoreStorage` interface
+over UserDefaults on iOS and EncryptedPreferences on Android. Rust adapts
+it to the runtime's async `CoreStorage` trait. Remote Config reads the
+override map synchronously before the runtime starts. Builds without a
+debug menu skip that slot and reject edits.
+Both debug menus refresh when a known key's Firebase value or override
+changes. Opening the list does not fetch values.
+
+Use **Search keys** below the title to filter by part of a key name. Search ignores case and
+checks only names, so hidden values stay private. Clear the search to see
+device details again. Tap a number or text row to edit it. The editor for
+`issue_proxy_api_key` opens empty. **Save** stays disabled until you enter
+a character other than whitespace. If an override hides a Firebase value,
+you can still choose **Use Firebase value** without typing anything.
+Use **Back** on iOS or **Cancel** on Android to discard the draft, or **Save**
+to apply the override. The list keeps your filter. Clear the search to
+see **Clear all overrides** when any are set. Confirming removes the saved
+and in-memory overrides and keeps the activated Firebase values. An iOS
+factory reset also clears the overrides before fetching configuration again.
+
+The CLI enables materials locally for Pocket and
+`truapi-host materials resolve` without contacting Firebase. See
+[RUNTIME.md](rust/crates/truapi/RUNTIME.md#remote-config-values).
+
 ### Trinity stack descriptors
 
 A stack descriptor describes one deployment of chains and services, as
@@ -696,7 +751,10 @@ conformance vectors. The plan for it and the tools on top of it is in
 [docs/design/trinity-stack-library.md](docs/design/trinity-stack-library.md).
 
 The core takes all of its chain configuration from one stack, and fetches newer copies of its descriptor through the
-host while it runs. See [RUNTIME.md](rust/crates/truapi/RUNTIME.md#stack).
+host while it runs. It also gives a native host's own features the stack's chains, with their native tokens and address
+prefixes, and the payment asset. It reads each token's symbol and decimals from the chains, and takes the prefixes from
+a file the host ships beside its copy of the stack. See
+[RUNTIME.md](rust/crates/truapi/RUNTIME.md#stack) for both.
 
 ### Wire debugger
 

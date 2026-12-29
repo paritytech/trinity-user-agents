@@ -357,6 +357,22 @@ struct RootInteractorSetupTests {
             "Expected configuration failure when no config was applied"
         )
     }
+
+    /// The chains come from the stack's services, so a fresh install without them has no chains either. Waiting for the
+    /// chains would end at the deadline and blame them.
+    @Test("setup fails at the services stage without the stack's services", .timeLimit(.minutes(1)))
+    @MainActor
+    func setupFailsWithoutTheStacksServices() async throws {
+        let spy = RootSetupOutputSpy()
+        let interactor = makeInteractor(launchedServices: nil)
+        interactor.presenter = spy
+
+        interactor.setup()
+
+        let kind = await spy.nextFailureKind()
+
+        #expect(kind == .configuration(.services))
+    }
 }
 
 private extension RootInteractorSetupTests {
@@ -366,14 +382,10 @@ private extension RootInteractorSetupTests {
         chainRegistry: MockChainRegistry = MockChainRegistry(),
         pathMonitor: NetworkPathMonitoring = MockNetworkPathMonitor(),
         remoteConfigManager: MockRemoteConfigManager = MockRemoteConfigManager(),
+        launchedServices: LaunchedServices? = .stub,
         appliedConfigReader: @escaping () -> RemoteAppConfig? = {
             RemoteAppConfig(
-                identityBackendUrl: URL(string: "https://example.com"),
-                ipfsGatewayUrl: URL(string: "https://ipfs.example.com"),
-                dotNsResolver: "resolver.example.com",
-                dotNsNameRegistry: nil,
-                coinageInstanceId: 1,
-                accountDataStoreContract: nil,
+                hasChains: true,
                 paymentAsset: nil,
                 appSharingUrl: nil,
                 coinagePrivacyConfig: nil
@@ -384,9 +396,8 @@ private extension RootInteractorSetupTests {
         let initializer = AppSharedInitializer(
             dependencies: AppSharedInitializerDependencies(
                 migrator: migrator,
-                chainRegistryClosure: { chainRegistry },
-                remoteConfigManager: remoteConfigManager,
-                chainRegistryConfigurator: MockChainRegistryConfigurator()
+                startChainSync: {},
+                remoteConfigManager: remoteConfigManager
             ),
             logger: StubLogger()
         )
@@ -396,11 +407,14 @@ private extension RootInteractorSetupTests {
             initializer: initializer,
             logger: StubLogger(),
             resolver: MockDecisionResolver(),
+            launchReadiness: SequentialDecisionResolver.launchReadiness(
+                appliedConfigReader: appliedConfigReader,
+                launchedServicesReader: { launchedServices }
+            ),
             tokenManager: MockJWTTokenManager(),
             remoteConfigManager: remoteConfigManager,
             productPrewarmer: MockProductContentPrewarmer(),
             observer: RootSetupObserver(pathMonitor: pathMonitor),
-            appliedConfigReader: appliedConfigReader,
             clock: clock
         )
     }

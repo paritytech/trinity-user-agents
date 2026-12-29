@@ -17,6 +17,7 @@ unsafe extern "C" {
 	fn now_ms() -> f64;
 	fn fill_random(bytes: *mut u8, len: usize);
 	fn log(level: u32, message: *const u8, len: usize);
+	fn entry_failed(message: *const u8, len: usize);
 	fn should_interrupt() -> u32;
 	fn start_error(message: *const u8, len: usize);
 }
@@ -79,6 +80,11 @@ impl GuestHost for Imports {
 		};
 		// SAFETY: the pointer and length describe `message`, which outlives the call.
 		unsafe { log(level, message.as_ptr(), message.len()) }
+	}
+
+	fn entry_failed(&self, error: &str) {
+		// SAFETY: the pointer and length describe `error`, which outlives the call.
+		unsafe { entry_failed(error.as_ptr(), error.len()) }
 	}
 
 	fn should_interrupt(&self) -> bool {

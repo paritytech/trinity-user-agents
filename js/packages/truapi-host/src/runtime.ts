@@ -213,11 +213,11 @@ export interface StackStatus {
   expired: boolean;
   /**
    * The core stored a newer copy that changes the genesis hash of the relay,
-   * Asset Hub, People or Bulletin chain, the network, the generation or the
-   * `accountDataStore` contract. It runs that copy from its next start, so
-   * build the runtime again to follow it. A copy that changes a field the
-   * bundled descriptor pins, such as the TLD, never sets it: the core refuses
-   * that copy.
+   * Asset Hub, People or Bulletin chain, the network, the generation, or a
+   * service or contract a native host reads at launch. It runs that copy from
+   * its next start, so build the runtime again to follow it. A copy that
+   * changes a field the bundled descriptor pins, such as the TLD, never sets
+   * it: the core refuses that copy.
    */
   restartRequired: boolean;
   /**
@@ -246,10 +246,10 @@ export interface StackStatus {
    * suffix is listed only once this runtime has read it, so a suffix that is
    * not listed may not have been read yet. While a chain is listed, a host
    * with `fetchStackDescriptor` is asked for the descriptor every five minutes
-   * instead of every hour, until a newer copy sets `restartRequired` or the
-   * published copy changes a pinned field, which only a new build takes. A light
-   * client answers from its own chain spec, so it never lists a chain that
-   * restarted.
+   * instead of every hour, until a newer copy that names another genesis hash
+   * for it waits for the next start or the published copy changes a pinned
+   * field, which only a new build takes. A light client answers from its own
+   * chain spec, so it never lists a chain that restarted.
    */
   mismatches: StackMismatch[];
 }

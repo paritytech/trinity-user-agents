@@ -10,13 +10,21 @@ rust/crates/
                          (canonical), plus the runtime hosts implement (default `runtime`
                          feature); ships as WASM (browser/node); its `platform` module
                          holds the host syscall traits (storage, navigation, consent, ...),
+                         its `core_remote_config` module declares the Remote Config keys the
+                         core and the apps read (`CoreRemoteConfig`), each holding an on/off
+                         value, a whole number or text decided from its Firebase value and its
+                         debug-menu override, which native hosts read through the
+                         `CoreRemoteConfigStore` they open at launch,
                          its `privileged_product` module names the products every host trusts
                          (Humanity, Jollity, Collectibles) and what a host uses each for
                          (placed chat, pinned Pocket card, Collectibles slot),
                          its `stack` module resolves the Trinity stack the host runs, the
                          core's only chain configuration, from the descriptor its build
-                         bundles or from one it imports by link, and reads the host build
-                         configs (`*.build.json`) that name a bundled one, its `chain` module
+                         bundles or from one it imports by link, reads the host build
+                         configs (`*.build.json`) that name a bundled one, and gives a native
+                         host's own features the stack's chains under the ids the apps
+                         keep, with what the core read of them from the chains
+                         themselves, its `chain` module
                          builds the core's own extrinsics through
                          `ExtrinsicService`, decodes the calls products hand over
                          with `DecodedCall` for the `Content` confirmation review,
@@ -36,6 +44,10 @@ rust/crates/
                          and receive cheques over the statement store; recovery reads the
                          seed's installations through `installation_registry` and scans
                          keys with the generic `gap_scan`, which coinage can reuse; its
+                         `installation` module holds the installation's id and whether it is
+                         the user's active one, which NFT recovery and purse calls wait for,
+                         and its `device_transfer` module exports and applies the core data a
+                         host carries to the user's next phone; its
                          `pgas_claims` module claims PGAS as deferred durable transactions
                          for NFT transfers to depend on, at most one active claim per
                          destination, each built from the signed-in session;
@@ -160,7 +172,9 @@ hosts/imports.json         source repository and imported revision per host,
 hosts/dotli/               dotli submodule
 stacks/                    generated copies, which host builds bundle, of each signed known stack's
                            link and descriptor, and in `light-specs/` the light specs truapi-host
-                           ships for its built-ins; `scripts/update-stacks.sh` writes them from
+                           ships for its built-ins, and in `chain-facts/` each chain's address
+                           prefix, and the native tokens and payment asset the iOS app uses
+                           until the core has read them from the chains; `scripts/update-stacks.sh` writes them from
                            `rust/crates/trinity-stack/known-stacks.json`. Beside them, Parity's
                            host build configs (`*.build.json`), each naming one of those stacks,
                            in the format the core reads and `truapi-host stack verify --config` checks

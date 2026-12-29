@@ -8,6 +8,7 @@ import ExtrinsicService
 import KeyDerivation
 import Coinage
 import DurableTransactions
+import EventCenter
 import Products
 import SubstrateSdk
 import SubstrateOperation
@@ -248,8 +249,11 @@ extension ServiceCoordinator {
             confirmationRouterFacade: confirmationRouter,
             workerEngine: WebViewWorkerHost(builder: workerBuilder),
             fundingHandler: fundingService,
+            coreRemoteConfig: FirebaseApplicationService.shared.coreRemoteConfig,
             remoteConfig: FirebaseFacade.shared,
+            launchServices: TrUAPIBundledStack.openedServices?.services,
             stackNotices: stackNotices.statuses,
+            eventCenter: EventCenter.shared,
             logger: logger
         )
         let workerRuntimeProvider = ProductWorkerRuntimeProvider(host: truapiRuntimeProvider)

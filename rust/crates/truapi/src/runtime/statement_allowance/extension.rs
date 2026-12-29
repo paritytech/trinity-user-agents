@@ -22,9 +22,7 @@ use super::{
 	StatementAllowanceError,
 	view_cache::{MetadataViewCache, ViewFunctionDef},
 };
-
-/// Signed-extension identifier that carries the `AsResources` authorization.
-pub const AS_RESOURCES: &str = "AsResources";
+use crate::chain::AS_RESOURCES;
 
 /// Error while decoding runtime metadata or resolving allowance-specific
 /// metadata entries.

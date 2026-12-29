@@ -47,4 +47,5 @@ private struct InertHostProvider: ProductHostProviding {
     func host(label _: String) -> ProductHost? { nil }
     func page(url _: URL) -> ProductPage? { nil }
     func page(navigationDestination _: String) -> ProductPage? { nil }
+    func shareURL(for _: ProductHost) -> URL? { nil }
 }

@@ -2,6 +2,7 @@
 
 use core::{
 	cell::{Cell, RefCell},
+	convert::Infallible,
 	sync::atomic::Ordering,
 	time::Duration,
 };
@@ -23,7 +24,7 @@ use crate::{
 const SCRIPT_STACK_BYTES: usize = 1 << 20;
 
 /// Most timers a script may have pending. The table lives outside the script's heap
-/// limit, and no worker needs more.
+/// limit, and no worker needs more. One more ends the worker.
 const MAX_PENDING_TIMERS: usize = 10_000;
 
 /// Where a log line is cut. The host receives at most this many bytes of it, then `…`.
@@ -75,9 +76,11 @@ pub fn run<E: GuestEngine<Session<H>>, H: WorkerHost>(
 		budget: limits.turn_budget,
 		cpu_deadline: Cell::new(None),
 		over_budget: Cell::new(false),
+		entry_failure: RefCell::new(None),
+		too_many_timers: Cell::new(false),
 		signals,
 	});
-	let reason = session.clone().serve::<E>(script, limits.heap_bytes, commands);
+	let Err(reason) = session.clone().serve::<E>(script, limits.heap_bytes, commands);
 	session.host.stopped(reason);
 }
 
@@ -91,6 +94,8 @@ pub struct Session<H> {
 	/// The thread's CPU time at which the current turn is over its budget.
 	cpu_deadline: Cell<Option<Duration>>,
 	over_budget: Cell<bool>,
+	entry_failure: RefCell<Option<String>>,
+	too_many_timers: Cell<bool>,
 	signals: Arc<Signals>,
 }
 
@@ -100,43 +105,32 @@ impl<H: WorkerHost> Session<H> {
 		script: &WorkerScript,
 		heap_bytes: usize,
 		commands: &mpsc::Receiver<Command>,
-	) -> WorkerStop {
+	) -> Result<Infallible, WorkerStop> {
 		let limits = GuestLimits { heap_bytes, stack_bytes: SCRIPT_STACK_BYTES };
 		self.begin_turn();
 		let started = E::start(self.clone(), &limits, &script.entry);
-		if let Err(reason) = self.end_turn() {
-			return reason;
-		}
-		let guest = match started {
-			Ok(guest) => guest,
-			Err(reason) => return reason,
-		};
+		self.end_turn()?;
+		let guest = started?;
 		self.host.started();
 
 		loop {
-			if let Err(reason) = self.fire_due_timers(&guest) {
-				return reason;
-			}
+			self.fire_due_timers(&guest)?;
 			let command = match self.next_timer() {
 				Some(due) => {
 					match commands.recv_timeout(due.saturating_duration_since(Instant::now())) {
 						Ok(command) => Some(command),
 						Err(mpsc::RecvTimeoutError::Timeout) => None,
-						Err(mpsc::RecvTimeoutError::Disconnected) => return WorkerStop::Stopped,
+						Err(mpsc::RecvTimeoutError::Disconnected) => {
+							return Err(WorkerStop::Stopped);
+						},
 					}
 				},
-				None => match commands.recv() {
-					Ok(command) => Some(command),
-					Err(mpsc::RecvError) => return WorkerStop::Stopped,
-				},
+				None => Some(commands.recv().map_err(|mpsc::RecvError| WorkerStop::Stopped)?),
 			};
-			let served = match command {
-				Some(Command::Stop) => return WorkerStop::Stopped,
-				Some(Command::Frame(frame)) => self.turn(|| guest.deliver_frame(frame)),
-				None => Ok(()),
-			};
-			if let Err(reason) = served {
-				return reason;
+			match command {
+				Some(Command::Stop) => return Err(WorkerStop::Stopped),
+				Some(Command::Frame(frame)) => self.turn(|| guest.deliver_frame(frame))?,
+				None => {},
 			}
 		}
 	}
@@ -166,8 +160,12 @@ impl<H: WorkerHost> Session<H> {
 			Err(WorkerStop::Stopped)
 		} else if self.signals.queue_full.load(Ordering::Relaxed) {
 			Err(WorkerStop::QueueFull)
+		} else if self.too_many_timers.get() {
+			Err(WorkerStop::TooManyTimers)
 		} else if self.over_budget.get() {
 			Err(WorkerStop::BudgetExceeded)
+		} else if let Some(error) = self.entry_failure.take() {
+			Err(WorkerStop::EntryFailed(error))
 		} else {
 			Ok(())
 		}
@@ -216,10 +214,7 @@ impl<H: WorkerHost> GuestHost for Session<H> {
 			return;
 		};
 		if timers.len() >= MAX_PENDING_TIMERS && !timers.contains_key(&id) {
-			let refusal = format!(
-				"a timer was not set: {MAX_PENDING_TIMERS} are pending, the most a worker may have"
-			);
-			self.log(LogLevel::Error, &refusal);
+			self.too_many_timers.set(true);
 			return;
 		}
 		timers.insert(id, due);
@@ -241,9 +236,14 @@ impl<H: WorkerHost> GuestHost for Session<H> {
 		self.host.log(level, &printable_line(message));
 	}
 
+	fn entry_failed(&self, error: &str) {
+		self.entry_failure.replace(Some(error.to_string()));
+	}
+
 	fn should_interrupt(&self) -> bool {
 		if self.signals.stopping.load(Ordering::Relaxed) ||
-			self.signals.queue_full.load(Ordering::Relaxed)
+			self.signals.queue_full.load(Ordering::Relaxed) ||
+			self.too_many_timers.get()
 		{
 			return true;
 		}

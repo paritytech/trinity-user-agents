@@ -34,8 +34,10 @@ import io.paritytech.polkadotapp.design.components.surface.PolkadotSurface
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.designsystem.colors.LocalPolkadotColors
 import io.paritytech.polkadotapp.designsystem.colors.PolkadotColorsPalette
+import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.ChatLoadingMessages
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatFooterRenderer
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatHeaderRenderer
+import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.LocalChatLoadingMessages
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatConfig
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigin
@@ -217,6 +219,8 @@ private fun ChatFeedScreenInternal(
     val navigationBars = WindowInsets.navigationBars
     val ime = WindowInsets.ime
 
+    val loadingMessages = remember { ChatLoadingMessages() }
+
     // Messages can be replied to only when we have a regular send message input
     val canReplyToMessages = chatInputUiState is ChatInputUiState.SendMessage && !chatInputUiState.isChatRequest
 
@@ -240,61 +244,63 @@ private fun ChatFeedScreenInternal(
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            ) {
-                Box(modifier = Modifier.shrinkAboveDocklet(barInsets, navigationBars, ime) { barHiddenFraction.value }) {
-                    chatMessagesLoadingState.onLoaded {
-                        CompositionLocalProvider(LocalChatFooterHeight provides footerHeight) {
-                            ChatFeed(
-                                chatMessagesState = it,
-                                username = username,
-                                headerRenderer = headerRenderer,
-                                footerRenderer = footerRenderer,
-                                showTimestamps = config.showTimestamps,
-                                highlightEvents = highlightEvents,
-                                scrollToPosition = scrollToPosition,
-                                onMessageAction = onMessageAction,
-                                onUnreadMessageVisible = onUnreadMessageVisible,
-                                onMessageLongPress = onMessageLongPress,
-                                isInputEnabled = canReplyToMessages,
-                                customBubbleStyle = customAppearance?.bubbleStyle,
-                                revealingMessageId = revealingMessageId,
-                                onMessageRevealComplete = onMessageRevealComplete,
-                                slideInNewMessages = customAppearance != null,
-                                showNewMessagesSeparator = config.showNewMessagesSeparator,
-                                dateSeparatorStyle = customAppearance?.dateSeparatorStyle,
-                            )
-                        }
-                    }
-                }
-
+            CompositionLocalProvider(LocalChatLoadingMessages provides loadingMessages) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .chatMediaFeedFooter()
+                        .weight(1f)
                 ) {
-                    ChatInputRow(
-                        inputState = chatInputUiState,
-                        username = username,
-                        onClearReply = onClearReply,
-                        onClearEdit = onClearEdit,
-                        onMessageChange = onMessageChange,
-                        onSendMessageClick = onSendMessageClick,
-                        onPayClick = onPayClick,
-                        onAttachClick = onAttachClick,
-                        onAcceptChatRequest = onAcceptChatRequest,
-                        onDeclineChatRequest = onDeclineChatRequest,
-                        onCancelChatRequest = onCancelChatRequest,
-                        onUnblockUserClick = onUnblockUserClick,
-                        onAllowIdentitySigningClick = onAllowIdentitySigningClick,
-                        onDeclineIdentitySigningClick = onDeclineIdentitySigningClick,
-                        dockletHiddenFraction = { barHiddenFraction.value },
-                        onHeightChanged = { footerHeight = it },
-                    )
+                    Box(modifier = Modifier.shrinkAboveDocklet(barInsets, navigationBars, ime) { barHiddenFraction.value }) {
+                        chatMessagesLoadingState.onLoaded {
+                            CompositionLocalProvider(LocalChatFooterHeight provides footerHeight) {
+                                ChatFeed(
+                                    chatMessagesState = it,
+                                    username = username,
+                                    headerRenderer = headerRenderer,
+                                    footerRenderer = footerRenderer,
+                                    showTimestamps = config.showTimestamps,
+                                    highlightEvents = highlightEvents,
+                                    scrollToPosition = scrollToPosition,
+                                    onMessageAction = onMessageAction,
+                                    onUnreadMessageVisible = onUnreadMessageVisible,
+                                    onMessageLongPress = onMessageLongPress,
+                                    isInputEnabled = canReplyToMessages,
+                                    customBubbleStyle = customAppearance?.bubbleStyle,
+                                    revealingMessageId = revealingMessageId,
+                                    onMessageRevealComplete = onMessageRevealComplete,
+                                    slideInNewMessages = customAppearance != null,
+                                    showNewMessagesSeparator = config.showNewMessagesSeparator,
+                                    dateSeparatorStyle = customAppearance?.dateSeparatorStyle,
+                                )
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .chatMediaFeedFooter()
+                    ) {
+                        ChatInputRow(
+                            inputState = chatInputUiState,
+                            username = username,
+                            onClearReply = onClearReply,
+                            onClearEdit = onClearEdit,
+                            onMessageChange = onMessageChange,
+                            onSendMessageClick = onSendMessageClick,
+                            onPayClick = onPayClick,
+                            onAttachClick = onAttachClick,
+                            onAcceptChatRequest = onAcceptChatRequest,
+                            onDeclineChatRequest = onDeclineChatRequest,
+                            onCancelChatRequest = onCancelChatRequest,
+                            onUnblockUserClick = onUnblockUserClick,
+                            onAllowIdentitySigningClick = onAllowIdentitySigningClick,
+                            onDeclineIdentitySigningClick = onDeclineIdentitySigningClick,
+                            dockletHiddenFraction = { barHiddenFraction.value },
+                            onHeightChanged = { footerHeight = it },
+                        )
+                    }
                 }
             }
         }

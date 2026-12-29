@@ -124,8 +124,8 @@ private class FakeEncryptedPreferences : EncryptedPreferences {
         storage[field] = value
     }
 
-    override fun putEncryptedStringNow(field: String, value: String): Boolean {
-        storage[field] = value
+    override fun putEncryptedStringNow(field: String, value: String?): Boolean {
+        if (value == null) removeKey(field) else putEncryptedString(field, value)
         return true
     }
 

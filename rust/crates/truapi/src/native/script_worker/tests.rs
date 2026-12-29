@@ -16,7 +16,7 @@ use super::*;
 use crate::{
 	WorkerEngine, WorkerExecution, WorkerObserver, WorkerState,
 	native::{
-		ExecutionCallbacks, NativeProductExecution, NativeTrUApiHostRuntime,
+		CoreRemoteConfigStore, ExecutionCallbacks, NativeProductExecution, NativeTrUApiHostRuntime,
 		tests::{EventCallbacks, native_host_runtime_config},
 	},
 };
@@ -108,6 +108,7 @@ impl Workers {
 		let runtime = NativeTrUApiHostRuntime::with_runtime_config(
 			Arc::new(EventCallbacks::new()),
 			native_host_runtime_config(),
+			CoreRemoteConfigStore::open(None),
 			engine,
 		)
 		.unwrap();

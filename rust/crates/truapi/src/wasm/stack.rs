@@ -62,6 +62,7 @@ pub async fn stack_from_js(
 		config.pointer().clone(),
 		&descriptor,
 		config.reserved_values().clone(),
+		config.app_ids().clone(),
 		Box::new(CoreStorageRecords::new(storage)),
 		Arc::new(RealTimer),
 		Box::new(SystemClock),

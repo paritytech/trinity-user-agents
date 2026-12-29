@@ -276,6 +276,19 @@ extern "C" fn truapi_worker_sandbox_log(
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn truapi_worker_sandbox_entry_failed(
+	host: *const c_void,
+	message: *const u8,
+	len: usize,
+) {
+	// SAFETY: `shim.c` passes the context of the live sandbox that made this call.
+	let host = unsafe { context(host) };
+	// SAFETY: `shim.c` checked that the range lies inside the guest's memory.
+	let message = unsafe { guest_bytes(message, len) };
+	host.host.entry_failed(&String::from_utf8_lossy(message));
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn truapi_worker_sandbox_should_interrupt(host: *const c_void) -> u32 {
 	// SAFETY: `shim.c` passes the context of the live sandbox that made this call.
 	let host = unsafe { context(host) };
