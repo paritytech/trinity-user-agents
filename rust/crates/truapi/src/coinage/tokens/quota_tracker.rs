@@ -17,11 +17,6 @@ use crate::{
 /// the last quota, or accepts the operation while none is known.
 const START_TIME_LIMIT: Duration = Duration::from_secs(10);
 
-/// How long a round of builds waits for its tokens. An unload cannot be built without the
-/// answer, so a slow connection has to be able to give it. The other transactions of the
-/// round wait that long too.
-const BUILD_TIME_LIMIT: Duration = Duration::from_secs(30);
-
 /// Reads the user's unload quota from the chain.
 #[async_trait::async_trait]
 pub trait UnloadQuotaSource: Send + Sync {
@@ -51,7 +46,6 @@ pub trait UnloadQuotaSource: Send + Sync {
 pub struct UnloadQuotaTracker {
 	source: Arc<dyn UnloadQuotaSource>,
 	start_time_limit: Duration,
-	build_time_limit: Duration,
 	kept: Mutex<KeptQuota>,
 	/// Held while a question reads the chain.
 	reading: AsyncMutex<()>,
@@ -64,21 +58,27 @@ struct KeptQuota {
 	recorded_builds: u64,
 }
 
+impl KeptQuota {
+	/// The quota of `period` or a later one that a build has recorded since there were
+	/// `builds_before`.
+	///
+	/// A question that read the chain meanwhile takes this one, also when its own read failed.
+	/// It counts the tokens that the build picked as used, and the read may not show them yet.
+	fn quota_recorded_since(&self, builds_before: u64, period: u32) -> Option<UnloadQuota> {
+		let was_recorded = self.recorded_builds != builds_before;
+		self.quota.clone().filter(|quota| was_recorded && quota.period >= period)
+	}
+}
+
 impl UnloadQuotaTracker {
 	/// A tracker that has no quota yet and reads it from `source`.
 	pub fn new(source: Arc<dyn UnloadQuotaSource>) -> Self {
 		Self {
 			source,
 			start_time_limit: START_TIME_LIMIT,
-			build_time_limit: BUILD_TIME_LIMIT,
 			kept: Mutex::default(),
 			reading: AsyncMutex::new(()),
 		}
-	}
-
-	/// The same tracker, whose rounds of builds wait `limit` for their tokens.
-	pub fn with_build_time_limit(self, limit: Duration) -> Self {
-		Self { build_time_limit: limit, ..self }
 	}
 
 	/// The kept quota, if it is of the period that contains `now`, in Unix seconds. Never
@@ -119,9 +119,6 @@ impl UnloadQuotaTracker {
 
 	/// Reads the quota of `period` and returns what is kept then. None when the read failed.
 	/// The caller holds `reading`.
-	///
-	/// A build can record its quota during the read. That one stays, because it counts the
-	/// tokens that the build picked as used, and the read may not show them yet.
 	async fn read_and_keep(&self, period: u32) -> Option<UnloadQuota> {
 		let builds_before = self.kept.lock().recorded_builds;
 		let read = within(self.start_time_limit, self.source.read_quota(period, None)).await;
@@ -129,25 +126,19 @@ impl UnloadQuotaTracker {
 			tracing::warn!(period, "the read of the unload quota took too long");
 			Err(ReadFailed)
 		});
-		let quota = quota.ok()?;
 
 		let mut kept = self.kept.lock();
-		let has_newer_build = kept.recorded_builds != builds_before &&
-			kept.quota.as_ref().is_some_and(|recorded| recorded.period >= period);
-		if !has_newer_build {
-			kept.quota = Some(quota);
+		if let Some(recorded) = kept.quota_recorded_since(builds_before, period) {
+			return Some(recorded);
 		}
+		kept.quota = Some(quota.ok()?);
 		kept.quota.clone()
-	}
-
-	/// How long a round of builds may wait for everything that it reads about its tokens.
-	pub fn build_time_limit(&self) -> Duration {
-		self.build_time_limit
 	}
 
 	/// The quota that `block` shows, for a build that picks tokens from it. `block` is the one
 	/// that the build reads everything else at. The build passes the quota on with
-	/// [`record_build`](Self::record_build) once it has picked.
+	/// [`record_build`](Self::record_build) once it has picked. The read has no time limit
+	/// here, because the build has one for everything that it reads about its tokens.
 	pub async fn read_for_build(
 		&self,
 		block: HashAndNumber,

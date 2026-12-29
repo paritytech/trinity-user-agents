@@ -176,6 +176,23 @@ fn a_build_is_recorded_during_a_read_which_does_not_replace_it() {
 	assert_eq!(tracker.known_quota(NOW, &params), Some(quota_after_uses(5)));
 }
 
+/// A payment was about to be refused, and its own read got no answer. The build of another
+/// payment has shown meanwhile that tokens are free.
+#[test]
+fn a_failed_question_takes_what_a_build_recorded_meanwhile() {
+	let (answer, gate) = oneshot::channel::<UnloadQuota>();
+	let tracker = UnloadQuotaTracker::new(Arc::new(GatedChain(AsyncMutex::new(gate))));
+	let used_up = quota_after_uses(20);
+	tracker.record_build(used_up.clone(), &[]);
+	let mut question = pin!(tracker.read_again(&used_up));
+	assert_eq!(question.as_mut().now_or_never(), None, "the chain has not answered");
+
+	tracker.record_build(quota_after_uses(5), &[]);
+	drop(answer);
+
+	assert_eq!(block_on(question), quota_after_uses(5));
+}
+
 /// Someone who has used all tokens of a LitePerson becomes a member of People. The kept
 /// quota would refuse each payment from vouchers for the rest of the day.
 #[test]
