@@ -6,7 +6,7 @@
 use core::cell::RefCell;
 use std::rc::Rc;
 
-use truapi_worker_guest::{Guest, GuestLimits, StartError};
+use truapi_worker_guest::{Guest, GuestLimits, LogLevel, StartError};
 
 use crate::{abi, imports::Imports};
 
@@ -41,6 +41,13 @@ pub extern "C" fn guest_start(
 	entry: *mut u8,
 	len: usize,
 ) -> u32 {
+	use truapi_worker_guest::GuestHost;
+
+	// Standard error goes nowhere, so without this a panic reaches the host as a trap
+	// alone.
+	std::panic::set_hook(Box::new(|panic| {
+		Imports.log(LogLevel::Error, &format!("the worker engine {panic}"));
+	}));
 	let Ok(entry) = String::from_utf8(owned(entry, len)) else {
 		return abi::START_INVALID_ENTRY;
 	};

@@ -43,7 +43,7 @@ impl WorkerHost for RecordingHost {
 }
 
 pub struct Running {
-	worker: ScriptWorker,
+	pub worker: ScriptWorker,
 	starts: mpsc::Receiver<()>,
 	frames: mpsc::Receiver<Vec<u8>>,
 	logs: mpsc::Receiver<(LogLevel, String)>,
@@ -58,6 +58,10 @@ impl Running {
 
 	fn next_report(&self) -> String {
 		String::from_utf8(self.next_frame()).expect("a UTF-8 report")
+	}
+
+	pub fn next_log(&self) -> (LogLevel, String) {
+		self.logs.recv_timeout(WAIT).expect("a log line from the worker")
 	}
 
 	pub fn stop_reason(&self) -> WorkerStop {
@@ -434,8 +438,8 @@ fn a_log_line_reaches_the_host_without_control_characters_and_cut_to_size() {
 		limits(),
 	);
 
-	let escaped = running.logs.recv_timeout(WAIT).expect("the first line");
-	let oversized = running.logs.recv_timeout(WAIT).expect("the second line");
+	let escaped = running.next_log();
+	let oversized = running.next_log();
 
 	assert_eq!(escaped, (LogLevel::Info, "a\u{fffd}[2Jb\tc\u{fffd}".to_string()));
 	let logged = "é".repeat(40000);
