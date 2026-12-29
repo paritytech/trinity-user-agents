@@ -360,7 +360,7 @@ fn pairing_without_an_observer_still_answers_the_handshake() {
 	.expect("the handshake is answered without an observer");
 }
 
-/// Without the failure notice the pairing host waits until it times out, so a
+/// The pairing host waits on the failure notice with no deadline, so a
 /// wallet change between the two notices must not silence it.
 #[test]
 fn a_pairing_failure_is_sent_after_the_wallet_changes() {

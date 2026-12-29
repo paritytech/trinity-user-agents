@@ -1609,7 +1609,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     /// ``establishPairing(deeplink:)`` runs. That call does not wait for the
     /// allocation, so finish it first. The returned handle is owed a
     /// ``notifyPairingFailed(announced:reason:)`` if pairing then fails: the
-    /// peer has dropped its QR and otherwise waits until it times out. The
+    /// peer has dropped its QR and waits without a deadline of its own, and the
     /// handle holds the responder secret until it is released.
     public func notifyPairingAllowanceAllocation(
         deeplink: String

@@ -1585,7 +1585,7 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      * and tracked before [establishPairing] runs. That call does not wait for
      * the allocation, so finish it first. The returned handle is owed a
      * [notifyPairingFailed] if pairing then fails: the peer has dropped its QR
-     * and otherwise waits until it times out.
+     * and waits without a deadline of its own.
      *
      * The handle holds the responder statement secret the notice was signed
      * with, and nothing consumes it, so `destroy()` it once the pairing

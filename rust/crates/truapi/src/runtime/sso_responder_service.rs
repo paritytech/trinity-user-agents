@@ -477,8 +477,8 @@ impl SsoResponderService {
 	/// Answering at all needs this host's own statement-store allowance, which is
 	/// the `WalletSso` renewal target, so callers register that before calling.
 	/// Callers own the matching [`Self::notify_pairing_failed`]: the host has
-	/// dropped its QR, so an allocation that then fails leaves it waiting until
-	/// it times out unless it is told.
+	/// dropped its QR and waits without a deadline, so an allocation that then
+	/// fails leaves it waiting forever unless it is told.
 	pub async fn notify_pairing_allowance_allocation(
 		&self,
 		deeplink: &str,
