@@ -9,7 +9,8 @@ use rquickjs::{
 };
 
 use crate::{
-	GuestHost, LogLevel, environment,
+	GuestHost, LogLevel,
+	environment::{self, Entrypoints},
 	modules::{self, HostLoader, ModuleResolver},
 	rejections::{self, UnhandledRejections},
 };
@@ -50,7 +51,9 @@ impl fmt::Display for StartError {
 
 /// A started worker's JavaScript state and the host it calls.
 pub struct Guest<H> {
-	// Fields drop in declaration order, and the context must drop before its runtime.
+	// Fields drop in declaration order: QuickJS values before the context, and the
+	// context before its runtime.
+	entrypoints: Entrypoints,
 	context: Context,
 	_runtime: Runtime,
 	host: Rc<H>,
@@ -80,30 +83,35 @@ impl<H: GuestHost + 'static> Guest<H> {
 		rejections.track(&runtime);
 		let context = Context::full(&runtime).map_err(engine_error)?;
 
-		context.with(|ctx| {
+		let entrypoints = context.with(|ctx| {
 			let started = evaluate_entry(&ctx, &host, &rejections, &entry);
 			rejections.report(&ctx, &*host);
 			started
 		})?;
-		Ok(Self { context, _runtime: runtime, host, rejections })
+		Ok(Self { entrypoints, context, _runtime: runtime, host, rejections })
 	}
 
 	/// Hand one frame from the core to the script, then run the promise jobs it queued.
+	///
+	/// A frame is dropped, and a warning logged, while the script has no subscriber on the
+	/// transport.
 	pub fn deliver_frame(&self, frame: Vec<u8>) {
 		self.call(|ctx| {
 			// The copy lives in QuickJS's heap, so the memory limit counts frames a script keeps.
 			let bytes: TypedArray<u8> = TypedArray::new_copy(ctx.clone(), frame)?;
-			let deliver: Function = ctx.globals().get("__truapi_deliver")?;
-			deliver.call((bytes,))
+			if !self.entrypoints.deliver(ctx, bytes)? {
+				self.host.log(
+					LogLevel::Warn,
+					"a frame was dropped: the script has no subscriber on the transport",
+				);
+			}
+			Ok(())
 		});
 	}
 
 	/// Run the callback of timer `id`, then the promise jobs it queued.
 	pub fn fire_timer(&self, id: u32) {
-		self.call(|ctx| {
-			let fire: Function = ctx.globals().get("__truapi_fire_timer")?;
-			fire.call((id,))
-		});
+		self.call(|ctx| self.entrypoints.fire_timer(ctx, id));
 	}
 
 	fn call(&self, work: impl FnOnce(&Ctx<'_>) -> rquickjs::Result<()>) {
@@ -122,8 +130,8 @@ fn evaluate_entry<H: GuestHost + 'static>(
 	host: &Rc<H>,
 	rejections: &UnhandledRejections,
 	entry: &str,
-) -> Result<(), StartError> {
-	environment::install(ctx, host)
+) -> Result<Entrypoints, StartError> {
+	let entrypoints = environment::install(ctx, host)
 		.catch(ctx)
 		.map_err(|error| StartError::Engine(error.to_string()))?;
 	let imported = Module::import(ctx, format!("/{entry}"))
@@ -134,7 +142,8 @@ fn evaluate_entry<H: GuestHost + 'static>(
 	entry_outcome(ctx, &imported)?;
 	report_later_failure(ctx, host, &imported)
 		.catch(ctx)
-		.map_err(|error| StartError::Engine(error.to_string()))
+		.map_err(|error| StartError::Engine(error.to_string()))?;
+	Ok(entrypoints)
 }
 
 /// Have `imported` tell `host` if it rejects in a later turn.

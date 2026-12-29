@@ -67,6 +67,9 @@ pub enum WorkerStop {
 	/// More than [`WorkerLimits::queued_frames`] frames waited for the script.
 	#[display("the script fell too far behind the frames delivered to it")]
 	QueueFull,
+	/// The script set a timer while it had as many pending as a worker may have.
+	#[display("the script had more timers pending than a worker may have")]
+	TooManyTimers,
 }
 
 /// What the owner's handle tells the worker's thread outside the command queue.

@@ -197,6 +197,39 @@ fn the_transport_has_the_shape_the_client_looks_for() {
 	);
 }
 
+/// The core sends frames from the moment the worker starts, and an entry that subscribes
+/// after awaiting at its top level misses the ones that come before. The request in a
+/// missed frame is never answered, so the host has to be told it was dropped.
+#[test]
+fn a_frame_the_script_has_no_subscriber_for_is_dropped_with_a_warning() {
+	let (host, guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			await new Promise((waited) => setTimeout(waited, 10));
+			globalThis.__HOST_API_TRANSPORT__.subscribe((frame) => report(`frame ${frame[0]}`));
+			"#,
+		),
+	]);
+
+	guest.deliver_frame(vec![1]);
+	host.advance(&guest, 10.0);
+	guest.deliver_frame(vec![2]);
+
+	assert_eq!(
+		(host.take_reports(), host.logs.take()),
+		(
+			vec!["frame 2".to_string()],
+			vec![(
+				LogLevel::Warn,
+				"a frame was dropped: the script has no subscriber on the transport".to_string()
+			)]
+		)
+	);
+}
+
 /// A client rebuilds its connection by subscribing again, and stops listening by
 /// unsubscribing. A frame must reach only the listener that is current.
 #[test]
@@ -449,6 +482,38 @@ fn a_microtask_runs_after_its_turn_and_before_the_next_frame() {
 	assert_eq!(host.take_reports(), ["handler 0", "microtask 0", "handler 1", "microtask 1"]);
 }
 
+/// An error thrown in a microtask has no caller left to catch it. A browser reports it,
+/// and a worker whose host never hears of it fails without a trace.
+#[test]
+fn an_error_thrown_in_a_microtask_is_logged_and_the_worker_keeps_running() {
+	let (host, guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			globalThis.__HOST_API_TRANSPORT__.subscribe((frame) => {
+				if (frame[0] === 0) queueMicrotask(() => { throw new Error("lost in a microtask"); });
+				else report("handled");
+			});
+			"#,
+		),
+	]);
+
+	guest.deliver_frame(vec![0]);
+	guest.deliver_frame(vec![1]);
+
+	assert_eq!(host.take_reports(), ["handled"]);
+	let logs = host.logs.take();
+	assert!(
+		matches!(
+			logs.as_slice(),
+			[(LogLevel::Error, line)] if line.contains("lost in a microtask")
+		),
+		"the error must be the one error line, got {logs:?}"
+	);
+}
+
 /// A script that queues something it cannot call has made a mistake, and the call that
 /// made it must throw. Otherwise the error appears later, as a failed promise job.
 #[test]
@@ -654,8 +719,6 @@ fn the_environment_adds_these_globals_to_quickjs_and_no_other() {
 			"WebSocket",
 			"XMLHttpRequest",
 			"__HOST_API_TRANSPORT__",
-			"__truapi_deliver",
-			"__truapi_fire_timer",
 			"clearInterval",
 			"clearTimeout",
 			"console",

@@ -290,9 +290,23 @@ fn a_timer_too_far_away_to_represent_harms_nothing() {
 }
 
 /// Pending timers are kept outside the script's heap limit, so a script must not be able
-/// to set them without limit. The worker reports each one it refuses and keeps working.
+/// to set them without limit. A timer past the limit could only be dropped, and a script
+/// waiting on a dropped timer waits forever, so the worker ends there and its owner learns
+/// why.
 #[test]
-fn timers_past_the_most_a_worker_may_have_are_refused_and_reported() {
+fn a_timer_past_the_most_a_worker_may_have_ends_the_worker() {
+	let running = run(
+		&[("worker.js", "for (let i = 0; i < 10001; i++) setTimeout(() => {}, 1e9);")],
+		limits(),
+	);
+
+	assert_eq!(running.stop_reason(), WorkerStop::TooManyTimers);
+}
+
+/// The limit is on timers pending at once. A worker that clears its timers, or repeats
+/// one on an interval, never runs out of them.
+#[test]
+fn timers_a_script_cleared_or_repeats_do_not_count_against_the_most_it_may_have() {
 	let running = run(
 		&[
 			("report.js", REPORT),
@@ -301,28 +315,26 @@ fn timers_past_the_most_a_worker_may_have_are_refused_and_reported() {
 				r#"
 				import { report } from "./report.js";
 				const never = () => {};
-				const pending = [];
-				for (let i = 0; i < 50000; i++) pending.push(setTimeout(never, 1e9));
-				setTimeout(() => report("a refused timer fired"), 1);
-				pending.forEach(clearTimeout);
-				setTimeout(() => report("timers work again"), 30);
+				for (let round = 0; round < 3; round++) {
+					const pending = [];
+					for (let i = 0; i < 9999; i++) pending.push(setTimeout(never, 1e9));
+					pending.forEach(clearTimeout);
+				}
+				for (let i = 0; i < 9999; i++) setTimeout(never, 1e9);
+				let ticks = 0;
+				const repeating = setInterval(() => {
+					if (++ticks === 3) {
+						clearInterval(repeating);
+						report("the interval ticked at the limit");
+					}
+				}, 1);
 				"#,
 			),
 		],
 		limits(),
 	);
 
-	assert_eq!(running.next_report(), "timers work again");
-	let logs: Vec<(LogLevel, String)> = running.logs.try_iter().collect();
-	let unexpected: Vec<&(LogLevel, String)> = logs
-		.iter()
-		.filter(|(level, line)| *level != LogLevel::Error || !line.contains("timer"))
-		.collect();
-	assert!(
-		!logs.is_empty() && unexpected.is_empty(),
-		"every refusal must be reported as an error about timers, got {} lines, unexpected: {unexpected:?}",
-		logs.len()
-	);
+	assert_eq!(running.next_report(), "the interval ticked at the limit");
 }
 
 /// A handler that never returns must not keep the worker's thread. The turn budget ends
