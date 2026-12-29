@@ -1,69 +1,28 @@
-//! The steps of an operation that goes on over several blocks, such as an external payment
-//! or a top-up.
+//! [`StepRunner`]: carries out the steps of an operation that goes on over several blocks, such
+//! as an offload or a top-up.
 //!
 //! A run plans the next step on one read of the ledger, and carries it out in a later store
 //! transaction. Two runs can overlap in between, for example the first step, which the
 //! caller runs, and the one of a new block. The registration refuses a second transaction
-//! that takes the same input. But a load has no input, and two unloads of one payment can
+//! that takes the same input. But a load has no input, and two unloads of one offload can
 //! take different entries. So the store transaction itself checks with
 //! [`OperationProgress::is_current`] that nothing happened to the operation since the step was
 //! planned, and one step is never carried out twice.
 
-use rusqlite::Connection;
-
 use super::{
 	Snapshot,
-	operation::{self, OpKey, OperationEnd, OperationRecord, Retry, StepWait},
+	operation::{self, OperationEnd, OperationRecord, Retry, StepWait},
+	operation_progress::OperationProgress,
 	planning::PlanInput,
-	registration::count_operation_records,
 	start::{StartContext, StartError, StartRequest, start_next_step},
 };
-use crate::store::{Db, DbError};
-
-/// How far an operation has got. Its next step is planned on that, and is carried out only
-/// while it is still so.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OperationProgress {
-	operation: OpKey,
-	/// How many transactions the operation has registered. None of them is ever deleted.
-	registered: usize,
-	cancel_requested: bool,
-	end: Option<OperationEnd>,
-}
-
-impl OperationProgress {
-	/// How far `operation` has got in `view`.
-	pub fn in_view(operation: &OperationRecord, view: &Snapshot) -> Self {
-		let records = view.registrations().operation_records(&operation.key);
-		Self::new(operation, records.count())
-	}
-
-	fn new(operation: &OperationRecord, registered: usize) -> Self {
-		let OperationRecord { key, cancel_requested, end, .. } = operation;
-		Self { operation: key.clone(), registered, cancel_requested: *cancel_requested, end: *end }
-	}
-
-	/// The key of the operation.
-	pub fn operation(&self) -> &OpKey {
-		&self.operation
-	}
-
-	/// Whether nothing has happened to the operation since: no transaction was registered, no
-	/// cancellation requested and no end stored.
-	pub fn is_current(&self, conn: &Connection) -> Result<bool, DbError> {
-		let Some(operation) = operation::read(conn, &self.operation)? else { return Ok(false) };
-		let registered = count_operation_records(conn, &self.operation)?;
-		Ok(Self::new(&operation, registered) == *self)
-	}
-}
+use crate::store::DbError;
 
 /// Carries out the steps of operations that were planned on one state of the ledger. A step
 /// that is not current any more changes nothing, and the next run plans again.
 pub struct StepRunner<'a> {
 	/// What starting transactions runs on.
 	pub context: &'a StartContext<'a>,
-	/// The shared store.
-	pub store: &'a Db,
 	/// The state of the ledger that the steps are planned on.
 	pub view: &'a Snapshot,
 	/// The current time, in Unix seconds.
@@ -109,9 +68,9 @@ impl StepRunner<'_> {
 			return Ok(());
 		}
 		let planned_on = OperationProgress::in_view(operation, self.view);
-		let write = self.store.write(move |tx| {
+		let write = self.context.store.write(move |tx| {
 			if planned_on.is_current(tx)? {
-				operation::record_step_wait(tx, &planned_on.operation, wait)?;
+				operation::record_step_wait(tx, planned_on.operation(), wait)?;
 			}
 			Ok(())
 		});
@@ -125,10 +84,10 @@ impl StepRunner<'_> {
 		end: OperationEnd,
 	) -> Result<(), DbError> {
 		let planned_on = OperationProgress::in_view(operation, self.view);
-		let write = self.store.write(move |tx| {
+		let write = self.context.store.write(move |tx| {
 			let is_current = planned_on.is_current(tx)?;
 			if is_current {
-				operation::record_end(tx, &planned_on.operation, end)?;
+				operation::record_end(tx, planned_on.operation(), end)?;
 			}
 			Ok(is_current)
 		});

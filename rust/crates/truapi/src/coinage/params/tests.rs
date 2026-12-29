@@ -33,7 +33,7 @@ fn the_people_runtime_gives_the_published_limits() {
 	assert_eq!(params.ring_size(), 767);
 	assert_eq!(params.token_period(), Duration::from_secs(86_400));
 	assert_eq!(params.lock_period(), Duration::from_secs(60));
-	assert_eq!(params.instance(), &instance_record());
+	assert_eq!(params.asset_unit().get(), instance_record().asset_unit);
 }
 
 #[test]
@@ -71,6 +71,19 @@ fn a_missing_instance_fails_validation() {
 		chain_config(),
 	));
 	assert_eq!(check, "no instance 0");
+}
+
+/// Every amount of the external asset is divided by it.
+#[test]
+fn an_instance_whose_asset_unit_is_zero_fails_validation() {
+	let check = refusal(validate(
+		&people_metadata(),
+		Some(&InstanceRecord { asset_unit: 0 }),
+		Some(16),
+		PEOPLE_EXTENSION_VERSION,
+		chain_config(),
+	));
+	assert_eq!(check, "the asset unit of the instance is zero");
 }
 
 #[test]

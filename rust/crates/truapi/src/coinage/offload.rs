@@ -1,7 +1,7 @@
-//! Offloads: payments to an account of the external asset.
+//! Offloads: payments to an account of the external asset, which is the asset behind the coins.
 //!
 //! Only recycler entries can be unloaded into the external asset, coins cannot. So an
-//! offload runs in phases, one after the other:
+//! offload runs in steps, one after the other:
 //!
 //! 1. When the entries of the purse that it may use cover the amount, they are paid out.
 //! 2. Otherwise it recycles coins into entries, the largest first, and waits until these can be
@@ -9,8 +9,8 @@
 //! 3. When every unload has succeeded finally, it is done. If one failed, or if nothing in the
 //!    purse covers the rest, it ends short of its amount.
 //!
-//! [`OffloadPlanner`] decides the next phase from what is stored, so an offload goes on where
-//! it stands after a restart. [`begin`] records it, the caller runs the first phase
+//! [`OffloadPlanner`] decides the next step from what is stored, so an offload goes on where
+//! it stands after a restart. [`begin`] records it, the caller runs the first step
 //! with [`advance`], and [`resume_due`] runs the later ones at each block. An offload that
 //! waits for a known time is not planned before that.
 
@@ -20,7 +20,7 @@ mod planner;
 mod progress;
 
 pub use begin::begin;
-pub use planner::{OffloadPlanner, Phase};
+pub use planner::{OffloadPlanner, OffloadStep};
 pub use progress::{advance, resume_due};
 
 use parity_scale_codec::{Decode, Encode};
@@ -50,7 +50,8 @@ pub struct Offload {
 	pub held_back_confirmed: bool,
 }
 
-/// How many cents the unloads of the offload `key` have paid out for good.
+/// How many cents the unloads of the offload `key` have paid out for good. An unload whose
+/// stored parameters do not decode is not among them, and the planner ends such an offload.
 pub fn paid_out_value(view: &Snapshot, key: &OpKey) -> u64 {
 	let records = view.registrations().operation_records(key);
 	let payouts = records.filter(|facts| facts.has_finally_succeeded() && is_payout(facts));

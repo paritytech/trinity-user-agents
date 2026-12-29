@@ -2,7 +2,6 @@
 //! in the `AccountDataStore` contract, so that a reinstall finds the keys derived
 //! under it.
 
-use core::{ops::ControlFlow, time::Duration};
 use std::sync::Arc;
 
 use futures::{
@@ -16,7 +15,7 @@ use super::{
 };
 use crate::{
 	BackgroundTask, Spawner,
-	durable::{DurableTxEngine, DurableTxId, RegistrationError},
+	durable::{DurableTxEngine, RegistrationError},
 	host_logic::session::SessionState,
 	installation_registry::{
 		RegistryCallBuilder, RegistryWrite, StoreWriteError, has_open_or_successful_write,
@@ -25,13 +24,7 @@ use crate::{
 	pgas_claims::{PgasClaimError, PgasClaimRetryLimit, PgasClaims},
 	store::{Db, DbError},
 	stream_extensions::StreamExtensions,
-	time::{Backoff, Timer, retry_on},
 };
-
-/// The pauses between failed tries to store the registration, for example while there is
-/// no connection to read the balance of the paying account. They stay short, because no
-/// coin transaction is built before the registration.
-const RETRY_PAUSES: Backoff = Backoff::new(Duration::from_secs(5), Duration::from_mins(1));
 
 /// Whether the installation id is registered in the contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,22 +47,20 @@ pub struct RegistrationDeps {
 	pub engine: Arc<DurableTxEngine>,
 	/// Claims PGAS for the account that pays for the write.
 	pub claims: PgasClaims,
-	/// Says which account pays, and whether it can afford the write.
+	/// Says which account pays for the write.
 	pub call_builder: Arc<dyn RegistryCallBuilder>,
 	/// Says whether this installation is the active one.
 	pub host: Arc<dyn InstallationProvider>,
 	/// The signed-in session, whose seed the paying account comes from.
 	pub session_state: Arc<SessionState>,
-	/// Waits between failed tries.
-	pub timer: Arc<dyn Timer>,
 	/// Where the background job runs.
 	pub spawner: Spawner,
 }
 
 /// The id of this installation, and its registration in the contract.
 ///
-/// A background job stores the contract write once per app start, unless one is
-/// stored. The submission policy of the write does all retries. Dropping the
+/// A background job stores the contract write at an app start, unless one is open or has
+/// succeeded. The submission policy of the write does all retries. Dropping the
 /// registrar cancels the job, and a stored write goes on without it.
 pub struct InstallationIdRegistrar {
 	installation: StoredInstallation,
@@ -141,15 +132,15 @@ struct RegistrationJob {
 	deps: RegistrationDeps,
 }
 
-/// Why a try to store the write failed.
+/// Why the write was not stored.
 #[derive(Debug, thiserror::Error)]
-enum RegistrationAttemptError {
+enum RegistrationJobError {
 	/// The ledger could not be read.
 	#[error(transparent)]
 	Ledger(#[from] DbError),
-	/// The paying account, or whether it can afford the write, is not known.
-	#[error("the funds of the paying account are unknown: {0}")]
-	Funds(#[from] anyhow::Error),
+	/// The paying account is not known.
+	#[error("the paying account is unknown: {0}")]
+	Payer(#[from] anyhow::Error),
 	/// The claim was not registered.
 	#[error(transparent)]
 	Claim(#[from] RegistrationError<PgasClaimError>),
@@ -163,18 +154,9 @@ impl RegistrationJob {
 		if !self.wait_until_active_and_signed_in().await {
 			return;
 		}
-		let mut pauses = RETRY_PAUSES;
-		let try_to_store = || async {
-			match self.store_write_once().await {
-				Ok(()) => ControlFlow::Break(()),
-				Err(error) => ControlFlow::Continue(error),
-			}
-		};
-		retry_on(&*self.deps.timer, try_to_store, |error| {
-			tracing::warn!(%error, "the installation registration is not stored yet");
-			pauses.next_pause()
-		})
-		.await;
+		if let Err(error) = self.store_write_unless_stored().await {
+			tracing::warn!(%error, "the installation registration is not stored, the next app start tries again");
+		}
 	}
 
 	/// Waits until a user is signed in and this installation is the active one.
@@ -193,27 +175,24 @@ impl RegistrationJob {
 		false
 	}
 
-	/// Stores the write, and a claim that pays for it when the account cannot. Does
-	/// nothing when the write is stored already.
-	async fn store_write_once(&self) -> Result<(), RegistrationAttemptError> {
-		let write = self.write;
-		if self.store.read(move |conn| has_open_or_successful_write(conn, &write)).await? {
+	/// Stores the write and the PGAS claim that pays for it. Does nothing when a write is
+	/// open or has succeeded.
+	///
+	/// It claims also when the account already holds PGAS, for example after a reinstall.
+	/// Neither step needs a connection.
+	async fn store_write_unless_stored(&self) -> Result<(), RegistrationJobError> {
+		let RegistrationJob { store, write, deps } = self;
+		let write = *write;
+		if store.read(move |conn| has_open_or_successful_write(conn, &write)).await? {
 			return Ok(());
 		}
-		let RegistryWrite { installation, contract } = write;
-		let funds = self.deps.call_builder.read_funds(contract, installation).await?;
-		let claim = if funds.covers_write { None } else { Some(self.claim_pgas().await?) };
-		match store_write(&self.deps.engine, write, claim).await {
+		let payer = deps.call_builder.payer()?;
+		let claim =
+			deps.claims.claim_or_find_active(payer, PgasClaimRetryLimit::Indefinite).await?;
+		match store_write(&deps.engine, write, claim).await {
 			Ok(()) | Err(RegistrationError::Hook(StoreWriteError::AlreadyStored)) => Ok(()),
 			Err(error) => Err(error.into()),
 		}
-	}
-
-	/// The claim that pays for the write. It is tried until it succeeds.
-	async fn claim_pgas(&self) -> Result<DurableTxId, RegistrationAttemptError> {
-		let payer = self.deps.call_builder.payer()?;
-		let claims = &self.deps.claims;
-		Ok(claims.claim_or_find_active(payer, PgasClaimRetryLimit::Indefinite).await?)
 	}
 }
 

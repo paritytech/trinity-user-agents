@@ -2,23 +2,22 @@
 //! default; run with
 //! `cargo test -p truapi --all-features --lib registrar::tests::live -- --ignored --nocapture`.
 //!
-//! The whole registration needs a person in a People ring, whose PGAS pays for
-//! it: `TRUAPI_LIVE_PERSON_MNEMONIC` names one, and that test skips without it.
+//! It needs a person in a People ring, whose PGAS pays for the write.
+//! `TRUAPI_LIVE_PERSON_MNEMONIC` names one, and the test skips without it.
 //! Each run spends one of the person's PGAS slots for the day.
 
 use core::time::Duration;
 use std::collections::HashSet;
 
-use subxt::utils::H256;
 use trinity_stack::Descriptor;
 
 use super::*;
 use crate::{
 	chain::{
 		ChainHeads, EvmContractCaller, ExtrinsicService, FixedExtensionVersions,
-		bundled_paseo_next_v2, live_chains, tokio_spawner,
+		bundled_paseo_next_v2, tokio_spawner,
 	},
-	chain_runtime::{ChainAccess, ChainRuntime},
+	chain_runtime::ChainAccess,
 	durable::{DurableRegistry, live_engine},
 	host_internal::extrinsic::Sr25519Signer,
 	host_logic::{dotns_gateway::account_to_h160, root_entropy::RootEntropy},
@@ -28,12 +27,8 @@ use crate::{
 	},
 	nft::ASSET_HUB_PIPELINE,
 	pgas_claims::{LivePerson, with_pgas_claims},
-	runtime::{
-		AuthorityError,
-		statement_allowance::{fetch_metadata, rpc::RpcClient},
-	},
+	runtime::AuthorityError,
 	store::open_temporary_core_db,
-	time::RealTimer,
 };
 
 /// A fresh data store account, whose records are the bare installation ids.
@@ -86,33 +81,7 @@ fn live_call_builder(
 	let extrinsics = ExtrinsicService::over_chain(runtime.clone(), Arc::new(versions));
 	let caller = EvmContractCaller::new(runtime, extrinsics, asset_hub.genesis);
 	let keys: Arc<dyn DataStoreKeys> = keys.clone();
-	ContractRegistryCallBuilder::new(caller, asset_hub.clone(), Arc::downgrade(&keys))
-}
-
-fn live_asset_hub(stack: &Descriptor) -> ChainAccess {
-	let asset_hub = stack.chain("AssetHub").expect("the stack has an Asset Hub");
-	let runtime: ChainRuntime = live_chains([asset_hub]);
-	ChainAccess::new(runtime, H256(asset_hub.genesis()))
-}
-
-/// The core claims PGAS for an account that cannot pay. It must read that from a
-/// fresh account, and from the error that the simulation of a poor one gives.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs the live Paseo Next Asset Hub"]
-async fn a_fresh_account_cannot_pay_for_its_registration() {
-	let stack = bundled_paseo_next_v2();
-	let (asset_hub, keys) = (live_asset_hub(&stack), FreshAccount::generate());
-	let call_builder = live_call_builder(&asset_hub, &keys);
-
-	let funds = call_builder.read_funds(contract(&stack), ID).await.unwrap();
-	let refused = call_builder.build_write(contract(&stack), ID).await.unwrap_err();
-
-	assert!(!funds.covers_write);
-	let connection = asset_hub.legacy_connection().await.unwrap();
-	let metadata = fetch_metadata(&RpcClient::new(connection.raw_rpc_client)).await.unwrap();
-	let [pallet, error] = metadata.error_indices("Revive", "StorageDepositNotEnoughFunds").unwrap();
-	let module_error = hex::encode([3, pallet, error, 0, 0, 0]);
-	assert!(refused.to_string().contains(&module_error), "{refused:?}");
+	ContractRegistryCallBuilder::new(caller, Arc::downgrade(&keys))
 }
 
 /// A new wallet whose PGAS `person` claims, and what its registrar runs on.
@@ -136,7 +105,6 @@ fn new_wallet(stack: &Descriptor, person: &Arc<LivePerson>, db: Db) -> NewWallet
 	let (registered, host) = (Arc::new(registered), Arc::new(TestInstallation::active(id)));
 	let claims = with_pgas_claims(DurableRegistry::new(), person.genesis, person.clone());
 	let domain = RegistryDomainDeps {
-		db: db.clone(),
 		genesis: person.genesis,
 		call_builder: call_builder.clone(),
 		registered: registered.clone(),
@@ -151,7 +119,6 @@ fn new_wallet(stack: &Descriptor, person: &Arc<LivePerson>, db: Db) -> NewWallet
 		call_builder,
 		host,
 		session_state: signed_in_session(),
-		timer: Arc::new(RealTimer),
 		spawner: tokio_spawner(),
 	};
 	NewWallet { id, db, deps, registered, _keys: keys }

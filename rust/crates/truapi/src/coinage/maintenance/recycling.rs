@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use crate::coinage::{
 	Asset, PurseId,
 	classification::{
-		Arriving, AssetClass, ClassifiedAsset, CoinClass, Selectability, WalletFacts,
-		classify_purse, coins_due_for_recycling,
+		Arriving, ClassifiedAsset, Selectability, WalletFacts, classify_purse,
+		coins_due_for_recycling,
 	},
 };
 
@@ -23,9 +23,10 @@ pub struct DueRecycling {
 
 /// The recyclings to start now, the oldest coin first.
 ///
-/// They take the coins that the policy recycles, and every available coin at the age
-/// cutoff. Nobody can spend such a coin any more, so it is recycled also when the policy's
-/// share of unavailable value is used up or few tokens are left.
+/// They take every available coin at the age cutoff, because nobody can spend such a coin any
+/// more. The coins that the policy recycles are taken only while the number of free tokens is
+/// known and high enough. An entry cannot be spent without a token, and a user in no personhood
+/// ring gets none.
 pub fn find_due_recyclings(facts: WalletFacts<'_>) -> Vec<DueRecycling> {
 	let purses = facts.view.purses().map(|purse| purse.id);
 	let mut recyclings: Vec<DueRecycling> =
@@ -38,7 +39,9 @@ fn find_due_recyclings_of_purse(purse: PurseId, facts: WalletFacts<'_>) -> Vec<D
 	let assets = classify_purse(facts, purse);
 	let at_age_cutoff = assets.iter().filter(|asset| is_at_age_cutoff(asset));
 	let mut coins: HashSet<Asset> = at_age_cutoff.map(|asset| asset.record().asset).collect();
-	coins.extend(coins_due_for_recycling(facts, purse));
+	if facts.quota.is_some() {
+		coins.extend(coins_due_for_recycling(facts, purse));
+	}
 	// Both kinds are chosen by their age, so the chain has shown it for each of them.
 	let recycling =
 		|coin: Asset| Some(DueRecycling { purse, coin, age: facts.view.coin_on_chain(&coin)?.age });
@@ -46,6 +49,5 @@ fn find_due_recyclings_of_purse(purse: PurseId, facts: WalletFacts<'_>) -> Vec<D
 }
 
 fn is_at_age_cutoff(asset: &ClassifiedAsset) -> bool {
-	*asset.class() == AssetClass::Coin(CoinClass::Available) &&
-		asset.selectability() == Selectability::Arriving(Arriving::AgeCutoff)
+	asset.selectability() == Selectability::Arriving(Arriving::AgeCutoff)
 }

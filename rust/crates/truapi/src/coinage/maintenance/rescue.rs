@@ -4,10 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::coinage::{
 	Asset, PurseId,
-	classification::{
-		Arriving, AssetClass, ClassifiedAsset, EntryClass, Selectability, WalletFacts,
-		classify_purse,
-	},
+	classification::{Arriving, ClassifiedAsset, Selectability, WalletFacts, classify_purse},
 	ledger::{AssetRecord, total_value},
 	operation::OpKind,
 	tokens::token_period_number,
@@ -54,8 +51,7 @@ pub fn awaits_next_rescue(facts: WalletFacts<'_>) -> bool {
 /// The entries of `purse` that nothing holds and whose ring ends soon.
 fn find_entries_near_expiry(purse: PurseId, facts: WalletFacts<'_>) -> Vec<AssetRecord> {
 	let is_near_expiry = |asset: &ClassifiedAsset| {
-		*asset.class() == AssetClass::Entry(EntryClass::Available) &&
-			asset.selectability() == Selectability::Arriving(Arriving::RescueMargin)
+		asset.selectability() == Selectability::Arriving(Arriving::RescueMargin)
 	};
 	let assets = classify_purse(facts, purse);
 	assets

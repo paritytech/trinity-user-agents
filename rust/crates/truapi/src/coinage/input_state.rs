@@ -59,7 +59,7 @@ pub fn entry_input_states(
 	ring_page_size: u32,
 	now: u64,
 ) -> Vec<(Asset, InputState)> {
-	let unload_ring = entries.iter().find_map(|entry| ring_index(reads.get(entry)?));
+	let unload_ring = entries.iter().find_map(|entry| unloadable_ring_index(reads.get(entry)?));
 	let state = |entry| entry_input_state(reads.get(entry), unload_ring, ring_page_size, now);
 	entries.iter().map(|entry| (*entry, state(entry))).collect()
 }
@@ -90,7 +90,7 @@ fn entry_input_state(
 }
 
 /// The index of the ring that `entry` can be unloaded from, if it is in one.
-fn ring_index(entry: &EntryRead) -> Option<u32> {
+fn unloadable_ring_index(entry: &EntryRead) -> Option<u32> {
 	match entry {
 		EntryRead::Included(entry) => Some(entry.ring),
 		EntryRead::Absent |

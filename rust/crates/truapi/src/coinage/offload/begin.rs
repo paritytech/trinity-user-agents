@@ -18,18 +18,20 @@ use crate::{
 
 /// Records the offload `key`, or finds it when `key` already names the same one.
 ///
+/// It does not check whether the user has to confirm the offload. The caller asks
+/// [`needs_confirmation`](super::needs_confirmation) before.
+///
 /// Refuses a new one that needs more unloads than unload tokens are free. It would recycle
 /// its coins first and then wait for tokens, for ever if it needs more than one period has.
 /// While nobody knows how many tokens are free, it is accepted, like every other payment.
 /// A known number that is too small is read once more before the refusal.
 pub async fn begin(
 	context: &StartContext<'_>,
-	store: &Db,
 	key: &OpKey,
 	offload: Offload,
 	now: u64,
 ) -> Result<Begun, StartError> {
-	let StartContext { quota_tracker, params, .. } = context;
+	let StartContext { store, quota_tracker, params, .. } = context;
 	let known_quota = quota_tracker.known_quota(now, params);
 	let begun = begin_with_quota(store, key, offload, known_quota.clone(), now, params).await;
 	match (known_quota, begun) {

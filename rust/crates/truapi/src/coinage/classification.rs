@@ -13,7 +13,7 @@ mod usage;
 
 pub use coins::export_status;
 pub use entries::{find_ready_time, is_left_to_rescue};
-pub use shown_coin::{ShownCoin, find_own_coin, find_shown_coin};
+pub use shown_coin::{ShownCoin, classify_shown_coin, find_own_coin};
 pub use usage::is_settled;
 
 use std::collections::HashSet;
@@ -49,7 +49,8 @@ pub enum CoinClass {
 	/// It is an input of a transaction, of this operation, that has not failed.
 	InUse(OpKey),
 	/// The best block does not show it, and the transaction that creates it has not
-	/// failed. A coin that somebody else has put at its account does not count.
+	/// failed. A coin that somebody else has put at its account does not count. Nor does our
+	/// own coin with another value than the ledger has, until the ledger is corrected.
 	Minting,
 	/// The best block shows it, and nothing consumes it. The transaction that creates
 	/// it may not be final yet.

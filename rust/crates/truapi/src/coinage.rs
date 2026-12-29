@@ -17,6 +17,7 @@ pub mod namespace;
 pub mod observation;
 pub mod offload;
 pub mod operation;
+pub mod operation_progress;
 pub mod params;
 pub mod planning;
 pub mod plugins;

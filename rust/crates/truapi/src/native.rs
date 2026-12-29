@@ -16,6 +16,7 @@
 //! [`NativeTrUApiHostRuntime::set_contacts_callbacks`]. A host that installs
 //! none leaves `contacts.pick` answering `Unsupported`.
 
+mod account_id;
 mod callbacks;
 mod config;
 mod core_remote_config_store;

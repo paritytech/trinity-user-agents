@@ -28,12 +28,15 @@ use super::{
 	ChainParams, PurseId,
 	classification::WalletFacts,
 	operation::{OpKey, OpKind, Retry},
+	operation_progress::OperationProgress,
 	planning::{Destination, PlanInput},
 	selection::SpendKind,
-	step_runner::OperationProgress,
 	tokens::UnloadQuotaTracker,
 };
-use crate::durable::{DurableTxEngine, DurableTxId};
+use crate::{
+	durable::{DurableTxEngine, DurableTxId},
+	store::Db,
+};
 
 /// What to start.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +93,8 @@ pub struct StartedOperation {
 
 /// What starting an operation runs on.
 pub struct StartContext<'a> {
+	/// The shared store.
+	pub store: &'a Db,
 	/// The durability layer the transactions are registered with.
 	pub engine: &'a Arc<DurableTxEngine>,
 	/// Knows how many unload tokens are free.

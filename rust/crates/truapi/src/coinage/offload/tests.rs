@@ -12,21 +12,22 @@ use crate::{
 		ledger::{AssetKind, EntryOnChain, EntryRead, ReadFailed},
 		operation::{self, Begun, OperationEnd, Retry, StepWait},
 		record_params::RecordParams,
+		registration::{Admission, RecordAssets},
 		start::{StartContext, StartError},
 		step_runner::StepRunner,
 		testing::{
 			ENTROPY, NOW, PERSON_RING, TestWallet, allocate_asset, chain_params, entry_in_ring,
-			hold_coin, hold_entry, observe_entry, present_coin, quota_at, register_with_status,
-			set_status, spend, tracker_knowing, unbuilt_engine,
+			hold_coin, hold_entry, observe_entry, present_coin, quota_at, register_records,
+			register_with_status, set_status, spend, tracker_knowing, unbuilt_engine,
 		},
 		tokens::{
 			MemberTokens, UnloadQuota, UnloadQuotaSource, UnloadQuotaTracker, next_period_start,
 		},
 	},
-	durable::DurableTxEngine,
+	durable::{DurableTxEngine, PolicyParams},
 };
 
-mod phases;
+mod steps;
 
 /// The account that the payments here go to.
 const PAYEE: AccountId32 = AccountId32([7; 32]);
@@ -45,15 +46,15 @@ fn key() -> OpKey {
 	OpKey { scope: b"p".to_vec(), id: [1; 32] }
 }
 
-/// The next phase of a payment of `amount` while 20 unload tokens are free.
-fn phase_of(wallet: &TestWallet, amount: u64) -> Phase {
-	phase_with_tokens(wallet, amount, NOW, 20)
+/// The next step of an offload of `amount` while 20 unload tokens are free.
+fn step_of(wallet: &TestWallet, amount: u64) -> OffloadStep {
+	step_with_tokens(wallet, amount, NOW, 20)
 }
 
-fn phase_with_tokens(wallet: &TestWallet, amount: u64, now: u64, tokens: u32) -> Phase {
+fn step_with_tokens(wallet: &TestWallet, amount: u64, now: u64, tokens: u32) -> OffloadStep {
 	let (view, quota, params) = (wallet.view(), quota_at(now, tokens), chain_params());
 	let facts = WalletFacts { view: &view, quota: Some(&quota), now, params: &params };
-	OffloadPlanner { facts, key: &key(), offload: &offload(amount) }.next_phase()
+	OffloadPlanner { facts, key: &key(), offload: &offload(amount) }.next_step()
 }
 
 /// A policy under which an entry of [`entry_seen_at`] is ready after ten minutes.
@@ -76,7 +77,7 @@ fn entry_seen_at(wallet: &TestWallet, exponent: u8, ring: u32, seen_at: u64) -> 
 fn usable_entries_that_cover_the_amount_are_paid_out() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	let entry = wallet.add_entry(4, 0);
-	let Phase::PayOut(selection) = phase_of(&wallet, 10) else { panic!("a payout") };
+	let OffloadStep::PayOut(selection) = step_of(&wallet, 10) else { panic!("a payout") };
 	assert_eq!(selection.inputs(), [entry]);
 }
 
@@ -85,14 +86,18 @@ fn usable_coins_are_recycled_to_cover_the_deficit() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	let large = wallet.add_coin(4);
 	wallet.add_coin(1);
-	assert_eq!(phase_of(&wallet, 9), Phase::Recycle(vec![large]), "the largest coin covers it");
+	assert_eq!(
+		step_of(&wallet, 9),
+		OffloadStep::Recycle(vec![large]),
+		"the largest coin covers it"
+	);
 }
 
 #[test]
 fn value_still_arriving_is_waited_for() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	allocate_asset(&wallet.db, AssetKind::Entry, 4);
-	assert_eq!(phase_of(&wallet, 10), Phase::Wait(StepWait::NextRun));
+	assert_eq!(step_of(&wallet, 10), OffloadStep::Wait(StepWait::NextRun));
 }
 
 /// The change of an earlier payment is still being minted. It covers the payment in a
@@ -102,23 +107,23 @@ fn a_coin_still_being_minted_is_waited_for() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	wallet.add_coin(1);
 	allocate_asset(&wallet.db, AssetKind::Coin, 3);
-	assert_eq!(phase_of(&wallet, 10), Phase::Wait(StepWait::NextRun));
+	assert_eq!(step_of(&wallet, 10), OffloadStep::Wait(StepWait::NextRun));
 }
 
 #[test]
 fn an_offload_nothing_covers_fails() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	wallet.add_coin(1);
-	assert_eq!(phase_of(&wallet, 10), Phase::Failed);
+	assert_eq!(step_of(&wallet, 10), OffloadStep::Failed);
 }
 
 #[test]
 fn an_offloaded_amount_is_done() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	assert_eq!(phase_of(&wallet, 0), Phase::Done);
+	assert_eq!(step_of(&wallet, 0), OffloadStep::Done);
 }
 
-/// The payment loads its coins into vouchers anyway, and a coin of any age can be
+/// The payment loads its coins into entries anyway, and a coin of any age can be
 /// loaded. Both apps use such coins, so refusing would strand money that is there.
 #[test]
 fn an_external_payment_uses_coins_that_are_due_for_recycling_or_too_old_to_spend() {
@@ -130,11 +135,11 @@ fn an_external_payment_uses_coins_that_are_due_for_recycling_or_too_old_to_spend
 	let due = hold_coin(&wallet.db, 3, present_coin(3, 6, None), NOW);
 	let too_old = hold_coin(&wallet.db, 2, present_coin(2, 14, None), NOW);
 
-	assert_eq!(phase_of(&wallet, 12), Phase::Recycle(vec![due, too_old]));
+	assert_eq!(step_of(&wallet, 12), OffloadStep::Recycle(vec![due, too_old]));
 }
 
-/// Both apps unload the ready vouchers alone when they are enough, then all vouchers,
-/// and recycle no coin while vouchers cover the payment.
+/// Both apps unload the ready entries alone when they are enough, then all entries,
+/// and recycle no coin while entries cover the payment.
 #[test]
 fn entries_gaining_privacy_pay_after_the_ready_ones_and_before_any_coin() {
 	let wallet = TestWallet::new(waiting_policy(HeldBackSpend::Always));
@@ -142,8 +147,8 @@ fn entries_gaining_privacy_pay_after_the_ready_ones_and_before_any_coin() {
 	let ready = entry_seen_at(&wallet, 2, 0, NOW - 10_000);
 	wallet.add_coin(5);
 
-	let selected = |amount| match phase_of(&wallet, amount) {
-		Phase::PayOut(selection) => selection.inputs().to_vec(),
+	let selected = |amount| match step_of(&wallet, amount) {
+		OffloadStep::PayOut(selection) => selection.inputs().to_vec(),
 		other => panic!("the entries cover {amount}: {other:?}"),
 	};
 	assert_eq!(selected(4), [ready]);
@@ -157,7 +162,7 @@ fn an_entry_that_becomes_ready_is_waited_for_until_then() {
 	let wallet = TestWallet::new(waiting_policy(HeldBackSpend::Never));
 	let entry = entry_seen_at(&wallet, 4, 0, NOW - 100);
 	let params = chain_params();
-	let Phase::Wait(StepWait::Until(ready_at)) = phase_of(&wallet, 10) else {
+	let OffloadStep::Wait(StepWait::Until(ready_at)) = step_of(&wallet, 10) else {
 		panic!("the entry becomes ready")
 	};
 
@@ -171,8 +176,8 @@ fn an_entry_that_becomes_ready_is_waited_for_until_then() {
 	assert!(ready_at > NOW);
 	assert_ne!(selectability(ready_at - 1), Selectability::Now);
 	assert_eq!(selectability(ready_at), Selectability::Now);
-	let phase = phase_with_tokens(&wallet, 10, ready_at, 20);
-	assert!(matches!(phase, Phase::PayOut(_)), "{phase:?}");
+	let step = step_with_tokens(&wallet, 10, ready_at, 20);
+	assert!(matches!(step, OffloadStep::PayOut(_)), "{step:?}");
 }
 
 /// Any block can show the arriving entry, and the time of the other one says nothing about
@@ -182,21 +187,21 @@ fn a_payment_that_also_needs_an_arriving_entry_waits_only_for_the_next_block() {
 	let wallet = TestWallet::new(waiting_policy(HeldBackSpend::Never));
 	entry_seen_at(&wallet, 3, 0, NOW - 100);
 	allocate_asset(&wallet.db, AssetKind::Entry, 3);
-	assert_eq!(phase_of(&wallet, 10), Phase::Wait(StepWait::NextRun));
+	assert_eq!(step_of(&wallet, 10), OffloadStep::Wait(StepWait::NextRun));
 }
 
 /// The runtime may keep no count of the unloaded members, and then no rule tells when the
-/// voucher is ready. Its value is there all the same. Counted as missing, it would end the
+/// entry is ready. Its value is there all the same. Counted as missing, it would end the
 /// payment or make it recycle a coin that it does not need.
 #[test]
 fn an_entry_whose_ring_has_no_known_unloaded_count_is_waited_for() {
 	let wallet = TestWallet::new(waiting_policy(HeldBackSpend::Never));
 	wallet.add_entry(4, 0);
-	assert_eq!(phase_of(&wallet, 10), Phase::Wait(StepWait::NextRun));
+	assert_eq!(step_of(&wallet, 10), OffloadStep::Wait(StepWait::NextRun));
 
 	wallet.add_coin(4);
 
-	assert_eq!(phase_of(&wallet, 10), Phase::Wait(StepWait::NextRun));
+	assert_eq!(step_of(&wallet, 10), OffloadStep::Wait(StepWait::NextRun));
 }
 
 /// Without a token the payment waits for the next day, although its entries are ready.
@@ -204,7 +209,7 @@ fn an_entry_whose_ring_has_no_known_unloaded_count_is_waited_for() {
 fn a_payment_without_a_free_token_waits_for_one() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	wallet.add_entry(4, 0);
-	assert_eq!(phase_with_tokens(&wallet, 10, NOW, 0), Phase::AwaitToken);
+	assert_eq!(step_with_tokens(&wallet, 10, NOW, 0), OffloadStep::AwaitToken);
 }
 
 /// Begins the offload of `amount` from a wallet that has `tokens` free tokens, also when they
@@ -221,12 +226,13 @@ fn begin_with_tracker(
 ) -> Result<Begun, StartError> {
 	let (engine, params) = (unbuilt_engine(wallet.db.clone()), chain_params());
 	let context = StartContext {
+		store: &wallet.db,
 		engine: &engine,
 		quota_tracker: &quota_tracker,
 		params: &params,
 		entropy: &ENTROPY,
 	};
-	block_on(begin(&context, &wallet.db, &key(), offload(amount), NOW))
+	block_on(begin(&context, &key(), offload(amount), NOW))
 }
 
 /// Every other payment is refused at once when tokens are missing. This one would recycle

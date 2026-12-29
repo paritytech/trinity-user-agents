@@ -1,5 +1,7 @@
 //! When the clock alone makes something due.
 
+use core::time::Duration;
+
 use super::rescue::awaits_next_rescue;
 use crate::coinage::{
 	ChainParams, Snapshot,
@@ -8,17 +10,15 @@ use crate::coinage::{
 	tokens::next_period_start,
 };
 
-/// The earliest time from now on at which something becomes due, in Unix seconds: a ring
-/// comes near its end, the stored wait of an operation ends, or a rescue can be tried again.
-/// `facts` are the state after everything that is due now has started.
-pub fn find_next_due_time(facts: WalletFacts<'_>) -> Option<u64> {
+/// How long it takes until something becomes due by time alone: a ring comes near its end, the
+/// stored wait of an operation ends, or a rescue can be tried again. `facts` are the state
+/// after everything that is due now has started.
+pub fn find_next_due_time(facts: WalletFacts<'_>) -> Option<Duration> {
 	let WalletFacts { view, now, params, .. } = facts;
 	let next_rescue = awaits_next_rescue(facts).then(|| next_period_start(now, params));
-	rescue_times(view, params)
-		.chain(ends_of_waits(view))
-		.chain(next_rescue)
-		.filter(|at| *at > now)
-		.min()
+	let times = rescue_times(view, params).chain(ends_of_waits(view)).chain(next_rescue);
+	let next = times.filter(|at| *at > now).min()?;
+	Some(Duration::from_secs(next - now))
 }
 
 /// When the ring of each entry that the layer still holds comes so near its end that the
