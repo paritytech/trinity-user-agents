@@ -127,8 +127,8 @@ pub trait HostCallbacks: Send + Sync {
 	/// Host-wide storage shared by the runtime and product executions.
 	///
 	/// Every stack the host runs uses the same backend: the core puts an
-	/// imported stack's name before its keys here, as it does in encrypted and
-	/// product storage.
+	/// imported stack's name before its keys, as [`HostCoreStorage`] describes.
+	/// It does the same in encrypted and product storage.
 	///
 	/// Called once when creating a runtime or product execution. Return the
 	/// backend without doing I/O.
