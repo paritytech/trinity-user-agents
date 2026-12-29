@@ -92,17 +92,17 @@ pub enum OutputValue {
 	Delivered(Exponent),
 	/// Change for the paying purse, of this denomination.
 	Change(Exponent),
-	/// The value of the peer's coin that an import claims, so it has the denomination of
-	/// that coin. None while no block has shown the coin.
-	PeerCoin(Option<Exponent>),
+	/// The value of a coin that we claim from a peer. It has the denomination of the peer's
+	/// coin. None while no block has shown that coin.
+	ClaimedFromPeer(Option<Exponent>),
 }
 
 impl OutputValue {
-	/// The denomination. None only for a peer's coin that no block has shown.
+	/// The denomination. None only for a coin claimed from a peer that no block has shown.
 	pub fn exponent(&self) -> Option<Exponent> {
 		match self {
 			Self::Delivered(exponent) | Self::Change(exponent) => Some(*exponent),
-			Self::PeerCoin(exponent) => *exponent,
+			Self::ClaimedFromPeer(exponent) => *exponent,
 		}
 	}
 
@@ -110,7 +110,7 @@ impl OutputValue {
 	pub fn delivered_exponent(&self) -> Option<Exponent> {
 		match self {
 			Self::Delivered(exponent) => Some(*exponent),
-			Self::Change(_) | Self::PeerCoin(_) => None,
+			Self::Change(_) | Self::ClaimedFromPeer(_) => None,
 		}
 	}
 }
@@ -145,7 +145,7 @@ impl PlannedTransaction {
 	fn claim(coin: &PeerCoin, into: PurseId, view: &Snapshot) -> Self {
 		let coin = Asset::PeerCoin(coin.account());
 		let exponent = view.coin_on_chain(&coin).map(|on_chain| on_chain.exponent);
-		let value = OutputValue::PeerCoin(exponent);
+		let value = OutputValue::ClaimedFromPeer(exponent);
 		let output = PlannedOutput { kind: AssetKind::Coin, purse: into, value };
 		Self { call: Call::Transfer, inputs: vec![coin], outputs: vec![output] }
 	}

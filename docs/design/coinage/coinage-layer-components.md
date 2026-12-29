@@ -1140,7 +1140,7 @@ struct PlannedOutput { kind: AssetKind, purse: PurseId, value: OutputValue }
 enum OutputValue {
     Delivered(Exponent),            // a part of the value the operation delivers
     Change(Exponent),               // change for the paying purse
-    PeerCoin(Option<Exponent>),     // an import's output, with the exponent of the coin it claims; none while no block has shown that coin (B1)
+    ClaimedFromPeer(Option<Exponent>),   // an import's output, with the exponent of the coin it claims; none while no block has shown that coin (B1)
 }
 
 struct PlannedTransaction {
