@@ -338,20 +338,6 @@ fn the_builds_of_a_batch_run_side_by_side() {
 	assert!(answers.iter().all(is_built), "each build waited for the other to start");
 }
 
-/// A spawner that runs one build after the other, and calls `before_build` before
-/// each.
-fn spawner_calling(before_build: impl Fn() + Send + Sync + 'static) -> Spawner {
-	let before_build = Arc::new(before_build);
-	Spawner::with_test_scheduler(move |task| {
-		let before_build = before_build.clone();
-		let build = std::thread::spawn(move || {
-			before_build();
-			block_on(task);
-		});
-		build.join().expect("the build does not panic");
-	})
-}
-
 /// One unload can need 64 proofs. A transaction that is built after them would have
 /// lost that time if its window had started with the batch.
 #[test]
@@ -454,7 +440,7 @@ fn a_record_whose_parameters_do_not_decode_ends() {
 	let (claim, _) = bench.claim(1);
 	let plan = SubmissionPlan { params: PolicyParams(vec![0xff]) };
 	let unreadable = DeferredDurableTx { plan, ..bench.waiting(claim) };
-	let policy = CoinageSubmissionPolicy::new(Arc::new(bench.deps()));
+	let policy = CoinageSubmissionPolicy::new(Arc::new(bench.deps()), TOKEN_READ_LIMIT);
 	let answers = block_on(policy.prepare(&[unreadable])).unwrap();
 
 	assert!(is_given_up(&answers[&claim]));

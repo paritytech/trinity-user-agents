@@ -47,14 +47,12 @@ pub enum WaitLimit {
 }
 
 impl WaitLimit {
-	/// Whether the transaction waits no longer at `now` for a missing input. Whoever asks
-	/// has ended a [`MintFailed`](Self::MintFailed) transaction before, which has nothing to
-	/// wait for.
+	/// Whether the transaction waits no longer at `now` for a missing input.
 	pub fn has_passed(self, now: u64) -> bool {
 		match self {
 			Self::Deadline(deadline) => now > deadline,
-			Self::FirstLook => true,
-			Self::MintOpen | Self::MintFailed => false,
+			Self::FirstLook | Self::MintFailed => true,
+			Self::MintOpen => false,
 		}
 	}
 }
@@ -116,7 +114,8 @@ pub fn retry_for_attempt(
 	}
 }
 
-/// When the minutes of a reclaim start.
+/// When the minutes of a reclaim start. The wait limit of a reclaim is made from it, and also
+/// what is stored with an attempt.
 enum ReclaimStart {
 	/// At this time, in Unix seconds.
 	At(u64),

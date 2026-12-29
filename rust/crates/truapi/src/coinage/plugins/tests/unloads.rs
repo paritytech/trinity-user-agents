@@ -1,6 +1,8 @@
 //! When a waiting unload is built, which token pays for it, and when it ends.
 
-use core::time::Duration;
+use core::{sync::atomic::AtomicBool, time::Duration};
+
+use subxt::utils::AccountId32;
 
 use super::*;
 use crate::{
@@ -47,7 +49,7 @@ fn a_failed_unload_is_built_until_its_deadline() {
 	let Preparation::Ready { params: Some(params), .. } = bench.answer(unload) else {
 		panic!("the unload is built")
 	};
-	let policy = CoinageSubmissionPolicy::new(Arc::new(bench.deps()));
+	let policy = CoinageSubmissionPolicy::new(Arc::new(bench.deps()), TOKEN_READ_LIMIT);
 	let is_retried = || {
 		let failure = VerdictFailureKind::DispatchFailed;
 		policy.can_retry(&completion::sent(unload), &params, failure)
@@ -320,21 +322,54 @@ fn an_unload_that_is_built_the_next_day_picks_a_token_of_that_day() {
 }
 
 /// The answers of a round come together. Without a limit a node that does not answer about
-/// the tokens would hold up every received coin.
+/// the tokens, or about the ring that their proofs need, would hold up every received coin.
 #[test]
 fn a_claim_is_built_although_the_node_does_not_answer_about_the_tokens() {
+	let answers_with_silent_node = |silence: fn(&FakeChain) -> &AtomicBool| {
+		let bench = Bench::new();
+		let (unload, _) = bench.unload(1);
+		let (claim, coin) = bench.claim(2);
+		bench.observe_coin(Asset::PeerCoin(coin.account()), present_coin(2, 0, None));
+		silence(&bench.chain).store(true, Ordering::SeqCst);
+		let limit = Duration::from_millis(100);
+		let policy = CoinageSubmissionPolicy::new(Arc::new(bench.deps()), limit);
+		bench.answers_of(&policy, &[unload, claim])
+	};
+
+	for silence in [(|chain| &chain.silent_free_tokens) as fn(&FakeChain) -> &AtomicBool, |chain| {
+		&chain.silent_ring_keys
+	}] {
+		let answers = answers_with_silent_node(silence);
+		assert_eq!(answers[0], asks_again());
+		assert!(is_built(&answers[1]));
+	}
+}
+
+/// A round decides everything at one block. A new block, or another node that is behind, must
+/// not give it the tokens of another one.
+#[test]
+fn a_round_reads_its_tokens_at_the_block_that_it_decides_at() {
 	let bench = Bench::new();
 	let (unload, _) = bench.unload(1);
-	let (claim, coin) = bench.claim(2);
-	bench.observe_coin(Asset::PeerCoin(coin.account()), present_coin(2, 0, None));
-	bench.chain.silent_free_tokens.store(true, Ordering::SeqCst);
-	let mut deps = bench.deps();
-	let source = bench.quota_source(bench.person.clone());
-	let tracker = UnloadQuotaTracker::new(Arc::new(source)).with_build_time_limit(Duration::ZERO);
-	deps.quota_tracker = Arc::new(tracker);
+	*bench.chain.best.lock() = Some(12);
+	bench.chain.grows_with_each_look.store(true, Ordering::SeqCst);
 
-	let answers = bench.answers_with_deps(deps, &[unload, claim]);
+	assert!(is_built(&bench.answer(unload)));
 
-	assert_eq!(answers[0], asks_again());
-	assert!(is_built(&answers[1]));
+	assert_eq!(*bench.chain.free_token_reads.lock(), [12]);
+}
+
+/// Such an unload can never be built. If it waited, it would hold its entry for ever and
+/// count as one that needs a token.
+#[test]
+fn an_unload_whose_change_is_worth_more_than_its_entry_ends() {
+	let bench = Bench::new();
+	let entry = bench.wallet.add_entry(ENTRY_EXPONENT, RING);
+	bench.set_inclusion(entry, in_ring(RING, 1));
+	let change = allocate_asset(&bench.wallet.db, AssetKind::Entry, ENTRY_EXPONENT + 1);
+	let assets = RecordAssets { inputs: vec![entry], outputs: vec![change] };
+	let pay_out = until_deadline(Call::UnloadToExternal(AccountId32([7; 32])));
+	let unload = bench.register(1, assets, pay_out);
+
+	assert!(is_given_up(&bench.answer(unload)));
 }

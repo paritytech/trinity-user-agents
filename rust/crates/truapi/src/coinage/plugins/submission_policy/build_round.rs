@@ -11,6 +11,7 @@ mod planned;
 mod token_assignment;
 mod unload;
 
+use core::time::Duration;
 use std::{collections::HashMap, sync::Arc};
 
 use self::decision::{EndReason, end_transaction, is_cancelled};
@@ -55,13 +56,18 @@ pub struct BuildRound {
 	/// come in time. A node that shows an old block, or a clock that is ahead, cannot end
 	/// a transaction too early.
 	proven_time: u64,
+	/// How long the round waits for everything that it reads about its unload tokens.
+	token_read_limit: Duration,
 }
 
 impl BuildRound {
 	/// Reads the state now. None while nothing may be built: before the layer has
 	/// started, while the runtime check fails or the seed is unavailable, before the
 	/// installation is registered, and on a node that is behind.
-	pub async fn open(deps: &Arc<CoinageDeps>) -> Result<Option<Self>, PolicyError> {
+	pub async fn open(
+		deps: &Arc<CoinageDeps>,
+		token_read_limit: Duration,
+	) -> Result<Option<Self>, PolicyError> {
 		let layer = deps.layer_state.current();
 		let Some(layer) = layer.filter(|layer| !layer.check_failed) else { return Ok(None) };
 		let Some(keys) = load_keys(deps).await? else { return Ok(None) };
@@ -79,7 +85,16 @@ impl BuildRound {
 		let now = (deps.clock)();
 		let block_time = deps.people.coinage.time_at(heads.best.hash).await;
 		let proven_time = now.min(block_time.map_err(policy_error)?);
-		Ok(Some(Self { deps: deps.clone(), view, heads, layer, keys, now, proven_time }))
+		Ok(Some(Self {
+			deps: deps.clone(),
+			view,
+			heads,
+			layer,
+			keys,
+			now,
+			proven_time,
+			token_read_limit,
+		}))
 	}
 
 	/// The answer for each transaction of `batch`.

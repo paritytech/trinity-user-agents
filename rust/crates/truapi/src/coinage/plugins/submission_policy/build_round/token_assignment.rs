@@ -24,10 +24,10 @@ pub struct AssignedTokens {
 	pub unpaid: Vec<(DurableTxId, Preparation)>,
 }
 
-/// Free tokens for the unloads of a round, and the person who can prove to hold them.
-struct PickedTokens {
+/// A free token, and the person who can prove to hold it.
+struct HeldToken {
 	holder: TokenHolder,
-	tokens: Vec<TokenId>,
+	token: TokenId,
 }
 
 impl BuildRound {
@@ -41,8 +41,7 @@ impl BuildRound {
 		if unloads.is_empty() {
 			return AssignedTokens::default();
 		}
-		let limit = self.deps.quota_tracker.build_time_limit();
-		match within(limit, self.pick_tokens(unloads.len())).await {
+		match within(self.token_read_limit, self.pick_tokens(unloads.len())).await {
 			Some(Ok(picked)) => self.pay_unloads(unloads, picked),
 			Some(Err(ReadFailed)) => leave_waiting(&unloads),
 			None => {
@@ -52,21 +51,22 @@ impl BuildRound {
 		}
 	}
 
-	/// At most `count` free tokens. None when there is no free token, for example because no
-	/// personhood ring holds the user. The ring is only read when there is one.
-	async fn pick_tokens(&self, count: usize) -> Result<Option<PickedTokens>, ReadFailed> {
+	/// At most `count` free tokens, which are none when no personhood ring holds the user.
+	async fn pick_tokens(&self, count: usize) -> Result<Vec<HeldToken>, ReadFailed> {
 		let tracker = &self.deps.quota_tracker;
 		let quota = tracker.read_for_build(self.heads.best, self.now, self.params()).await?;
 		let tokens: Vec<TokenId> = quota.free_tokens(&self.view).take(count).collect();
-		let picked = match quota.ring().filter(|_| !tokens.is_empty()) {
-			Some(ring) => {
+		let held_tokens = match quota.ring() {
+			Some(ring) if !tokens.is_empty() => {
 				let holder = self.read_token_holder(ring).await?;
-				Some(PickedTokens { holder, tokens: tokens.clone() })
+				let held = |token: &TokenId| HeldToken { holder: holder.clone(), token: *token };
+				tokens.iter().map(held).collect()
 			},
-			None => None,
+			// Only the proof of a token needs the ring, so it is not read without one.
+			Some(_) | None => Vec::new(),
 		};
 		tracker.record_build(quota, &tokens);
-		Ok(picked)
+		Ok(held_tokens)
 	}
 
 	/// The user in `ring`, whose keys the proofs of the tokens are made over.
@@ -81,20 +81,14 @@ impl BuildRound {
 	}
 
 	/// Pays each of `unloads` with the next of the `picked` tokens, as long as there are any.
-	fn pay_unloads(
-		&self,
-		unloads: Vec<PlannedUnload>,
-		picked: Option<PickedTokens>,
-	) -> AssignedTokens {
-		let Some(PickedTokens { holder, tokens }) = picked else {
-			let unpaid = unloads.iter().map(|unload| self.answer_without_token(unload)).collect();
-			return AssignedTokens { paid: Vec::new(), unpaid };
-		};
+	fn pay_unloads(&self, unloads: Vec<PlannedUnload>, picked: Vec<HeldToken>) -> AssignedTokens {
 		let mut assigned = AssignedTokens::default();
-		let mut tokens = tokens.into_iter();
+		let mut tokens = picked.into_iter();
 		for unload in unloads {
 			match tokens.next() {
-				Some(token) => assigned.paid.push(unload.pay_with_token(holder.clone(), token)),
+				Some(HeldToken { holder, token }) => {
+					assigned.paid.push(unload.pay_with_token(holder, token));
+				},
 				None => assigned.unpaid.push(self.answer_without_token(&unload)),
 			}
 		}
