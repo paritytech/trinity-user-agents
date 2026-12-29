@@ -1,38 +1,43 @@
 use core::time::Duration;
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use futures::executor::block_on;
+use parking_lot::Mutex;
 
 use super::*;
 use crate::{
+	chain::HashAndNumber,
 	coinage::{
-		Exponent, PolicyValues, PrivacyPolicy, ReadyRule, RecycleAge,
-		ledger::{
-			self, AssetKind, CoinOnChain, CoinRead, EntryOnChain, EntryRead, ReadOutcome, Subject,
-			record_observations,
-		},
+		ChainParams, PolicyValues, PrivacyPolicy, ReadyRule, RecycleAge,
+		ledger::{AssetKind, EntryOnChain, EntryRead, ReadFailed},
 		operation::{self, Begun, OperationEnd, Retry, StepWait},
+		planned_step::StepRunner,
 		record_params::RecordParams,
-		registration::{Admission, RecordAssets},
 		start::{StartContext, StartError},
 		testing::{
-			ENTROPY, NOW, TestWallet, chain_params, entry_in_ring, observe_allowance,
-			reads_at_block_one, register_rows, set_status, unbuilt_engine,
+			ENTROPY, NOW, PERSON_RING, TestWallet, allocate_asset, chain_params, entry_in_ring,
+			hold_coin, hold_entry, observe_entry, present_coin, quota_at, register_with_status,
+			set_status, spend, tracker_knowing, unbuilt_engine,
 		},
-		tokens::next_period_start,
+		tokens::{
+			MemberTokens, UnloadQuota, UnloadQuotaSource, UnloadQuotaTracker, next_period_start,
+		},
 	},
 	durable::DurableTxEngine,
 };
 
 mod phases;
 
+/// The account that the payments here go to.
+const PAYEE: AccountId32 = AccountId32([7; 32]);
+
 fn offload(amount: u64) -> Offload {
 	Offload {
 		from: PurseId::MAIN,
 		amount,
-		to: [7; 32],
+		to: PAYEE,
 		initiator: Initiator::User,
-		confirmed: false,
+		held_back_confirmed: false,
 	}
 }
 
@@ -40,12 +45,19 @@ fn key() -> OpKey {
 	OpKey { scope: b"p".to_vec(), id: [1; 32] }
 }
 
+/// The next phase of a payment of `amount` while 20 unload tokens are free.
 fn phase_of(wallet: &TestWallet, amount: u64) -> Phase {
-	plan(&wallet.view(), &key(), &offload(amount), NOW, &chain_params())
+	phase_with_tokens(wallet, amount, NOW, 20)
+}
+
+fn phase_with_tokens(wallet: &TestWallet, amount: u64, now: u64, tokens: u32) -> Phase {
+	let (view, quota, params) = (wallet.view(), quota_at(now, tokens), chain_params());
+	let facts = WalletFacts { view: &view, quota: Some(&quota), now, params: &params };
+	OffloadPlanner { facts, key: &key(), offload: &offload(amount) }.next_phase()
 }
 
 /// A policy under which an entry of [`entry_seen_at`] is ready after ten minutes.
-fn dwell_policy(held_back_for_user: HeldBackSpend) -> PrivacyPolicy {
+fn waiting_policy(held_back_for_user: HeldBackSpend) -> PrivacyPolicy {
 	let time = Duration::from_mins(100);
 	let ready_when = vec![ReadyRule::SharedTime { time, members: 1 }];
 	let values = PrivacyPolicy::fastest().values().clone();
@@ -56,42 +68,30 @@ fn dwell_policy(held_back_for_user: HeldBackSpend) -> PrivacyPolicy {
 /// An entry of the main purse in `ring` with ten members, none of them unloaded. Its
 /// key was first seen in the ring at `seen_at`.
 fn entry_seen_at(wallet: &TestWallet, exponent: u8, ring: u32, seen_at: u64) -> Asset {
-	let exponents = [Exponent::new(exponent).unwrap()];
 	let on_chain = EntryOnChain { unloaded: Some(0), ..entry_in_ring(ring) };
-	let read = ReadOutcome::Entry(EntryRead::Included(on_chain));
-	let hold = move |tx: &rusqlite::Transaction<'_>| {
-		let entry = ledger::allocate(tx, PurseId::MAIN, AssetKind::Entry, &exponents)?[0];
-		let reads = reads_at_block_one(vec![(Subject::Asset(entry), read)]);
-		record_observations(tx, &reads, seen_at, 255)?;
-		Ok(entry)
-	};
-	block_on(wallet.db.write(hold)).unwrap()
+	hold_entry(&wallet.db, exponent, EntryRead::Included(on_chain), seen_at)
 }
 
 #[test]
-fn usable_entries_that_cover_the_amount_are_offboarded() {
+fn usable_entries_that_cover_the_amount_are_paid_out() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let entry = wallet.entry(4, 0);
-	let Phase::Offboard(selection) = phase_of(&wallet, 10) else { panic!("an offboard") };
-	assert_eq!(selection.inputs, [entry]);
+	let entry = wallet.add_entry(4, 0);
+	let Phase::PayOut(selection) = phase_of(&wallet, 10) else { panic!("a payout") };
+	assert_eq!(selection.inputs(), [entry]);
 }
 
 #[test]
 fn usable_coins_are_recycled_to_cover_the_deficit() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let large = wallet.coin(4);
-	wallet.coin(1);
+	let large = wallet.add_coin(4);
+	wallet.add_coin(1);
 	assert_eq!(phase_of(&wallet, 9), Phase::Recycle(vec![large]), "the largest coin covers it");
 }
 
 #[test]
 fn value_still_arriving_is_waited_for() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let outputs = [Exponent::new(4).unwrap()];
-	let allocate = move |tx: &rusqlite::Transaction<'_>| {
-		ledger::allocate(tx, PurseId::MAIN, AssetKind::Entry, &outputs)
-	};
-	block_on(wallet.db.write(allocate)).unwrap();
+	allocate_asset(&wallet.db, AssetKind::Entry, 4);
 	assert_eq!(phase_of(&wallet, 10), Phase::Wait(StepWait::NextRun));
 }
 
@@ -100,15 +100,15 @@ fn value_still_arriving_is_waited_for() {
 #[test]
 fn a_coin_still_being_minted_is_waited_for() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	wallet.coin(1);
-	wallet.hold(PurseId::MAIN, AssetKind::Coin, 3, ReadOutcome::Failed);
+	wallet.add_coin(1);
+	allocate_asset(&wallet.db, AssetKind::Coin, 3);
 	assert_eq!(phase_of(&wallet, 10), Phase::Wait(StepWait::NextRun));
 }
 
 #[test]
 fn an_offload_nothing_covers_fails() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	wallet.coin(1);
+	wallet.add_coin(1);
 	assert_eq!(phase_of(&wallet, 10), Phase::Failed);
 }
 
@@ -127,12 +127,8 @@ fn an_external_payment_uses_coins_that_are_due_for_recycling_or_too_old_to_spend
 	let policy =
 		PrivacyPolicy::new(PolicyValues { recycle_at, max_unavailable_share: 100, ..values });
 	let wallet = TestWallet::new(policy.unwrap());
-	let old_coin = |exponent: u8, age| {
-		let exponent = Exponent::new(exponent).unwrap();
-		ReadOutcome::Coin(CoinRead::Present(CoinOnChain { exponent, age, locked_until: None }))
-	};
-	let due = wallet.hold(PurseId::MAIN, AssetKind::Coin, 3, old_coin(3, 6));
-	let too_old = wallet.hold(PurseId::MAIN, AssetKind::Coin, 2, old_coin(2, 14));
+	let due = hold_coin(&wallet.db, 3, present_coin(3, 6, None), NOW);
+	let too_old = hold_coin(&wallet.db, 2, present_coin(2, 14, None), NOW);
 
 	assert_eq!(phase_of(&wallet, 12), Phase::Recycle(vec![due, too_old]));
 }
@@ -141,37 +137,42 @@ fn an_external_payment_uses_coins_that_are_due_for_recycling_or_too_old_to_spend
 /// and recycle no coin while vouchers cover the payment.
 #[test]
 fn entries_gaining_privacy_pay_after_the_ready_ones_and_before_any_coin() {
-	let wallet = TestWallet::new(dwell_policy(HeldBackSpend::Always));
-	let dwelling = entry_seen_at(&wallet, 4, 1, NOW - 100);
+	let wallet = TestWallet::new(waiting_policy(HeldBackSpend::Always));
+	let waiting = entry_seen_at(&wallet, 4, 1, NOW - 100);
 	let ready = entry_seen_at(&wallet, 2, 0, NOW - 10_000);
-	wallet.coin(5);
+	wallet.add_coin(5);
 
 	let selected = |amount| match phase_of(&wallet, amount) {
-		Phase::Offboard(selection) => selection.inputs,
+		Phase::PayOut(selection) => selection.inputs().to_vec(),
 		other => panic!("the entries cover {amount}: {other:?}"),
 	};
 	assert_eq!(selected(4), [ready]);
-	assert_eq!(selected(10), [ready, dwelling]);
+	assert_eq!(selected(10), [ready, waiting]);
 }
 
 /// The wait ends at the moment the balance shows the entry as ready. An earlier plan
 /// would find nothing, and a later one would delay the payment.
 #[test]
-fn a_ripening_entry_is_waited_for_until_it_is_ready() {
-	let wallet = TestWallet::new(dwell_policy(HeldBackSpend::Never));
+fn an_entry_that_becomes_ready_is_waited_for_until_then() {
+	let wallet = TestWallet::new(waiting_policy(HeldBackSpend::Never));
 	let entry = entry_seen_at(&wallet, 4, 0, NOW - 100);
 	let params = chain_params();
 	let Phase::Wait(StepWait::Until(ready_at)) = phase_of(&wallet, 10) else {
-		panic!("the entry ripens")
+		panic!("the entry becomes ready")
 	};
 
 	let view = wallet.view();
-	let selectability = |now| classify(&entry, &view, now, &params).selectability;
+	let selectability = |now| {
+		let facts = WalletFacts { view: &view, quota: None, now, params: &params };
+		let assets = classify_purse(facts, PurseId::MAIN);
+		assert_eq!(assets[0].record().asset, entry);
+		assets[0].selectability()
+	};
 	assert!(ready_at > NOW);
 	assert_ne!(selectability(ready_at - 1), Selectability::Now);
 	assert_eq!(selectability(ready_at), Selectability::Now);
-	let phase = plan(&view, &key(), &offload(10), ready_at, &params);
-	assert!(matches!(phase, Phase::Offboard(_)), "{phase:?}");
+	let phase = phase_with_tokens(&wallet, 10, ready_at, 20);
+	assert!(matches!(phase, Phase::PayOut(_)), "{phase:?}");
 }
 
 /// The runtime may keep no count of the unloaded members, and then no rule tells when the
@@ -179,32 +180,43 @@ fn a_ripening_entry_is_waited_for_until_it_is_ready() {
 /// payment or make it recycle a coin that it does not need.
 #[test]
 fn an_entry_whose_ring_has_no_known_unloaded_count_is_waited_for() {
-	let wallet = TestWallet::new(dwell_policy(HeldBackSpend::Never));
-	wallet.entry(4, 0);
+	let wallet = TestWallet::new(waiting_policy(HeldBackSpend::Never));
+	wallet.add_entry(4, 0);
 	assert_eq!(phase_of(&wallet, 10), Phase::Wait(StepWait::NextRun));
 
-	wallet.coin(4);
+	wallet.add_coin(4);
 
 	assert_eq!(phase_of(&wallet, 10), Phase::Wait(StepWait::NextRun));
 }
 
-/// A recycling reserves no token for the unload that follows it. The payment goes on
-/// the next day, because its coins are recycled already.
+/// Without a token the payment waits for the next day, although its entries are ready.
 #[test]
-fn an_external_payment_waits_for_the_tokens_of_the_next_day() {
+fn a_payment_without_a_free_token_waits_for_one() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	wallet.entry(4, 0);
-	block_on(wallet.db.write(|tx| observe_allowance(tx, 0))).unwrap();
-	let next_period = next_period_start(NOW, &chain_params());
-	assert_eq!(next_period, 1_036_800);
-
-	assert_eq!(phase_of(&wallet, 10), Phase::Wait(StepWait::Until(next_period)));
+	wallet.add_entry(4, 0);
+	assert_eq!(phase_with_tokens(&wallet, 10, NOW, 0), Phase::AwaitToken);
 }
 
-/// Begins the offload of `amount` from a wallet that has `tokens` free tokens.
+/// Begins the offload of `amount` from a wallet that has `tokens` free tokens, also when they
+/// are read again.
 fn begin_with_tokens(wallet: &TestWallet, amount: u64, tokens: u32) -> Result<Begun, StartError> {
-	block_on(wallet.db.write(move |tx| observe_allowance(tx, tokens))).unwrap();
-	block_on(begin(&wallet.db, &key(), offload(amount), NOW, &chain_params()))
+	let quota = quota_at(NOW, tokens);
+	begin_with_tracker(wallet, amount, tracker_knowing(Some(quota.clone()), [Ok(quota)]))
+}
+
+fn begin_with_tracker(
+	wallet: &TestWallet,
+	amount: u64,
+	quota_tracker: UnloadQuotaTracker,
+) -> Result<Begun, StartError> {
+	let (engine, params) = (unbuilt_engine(wallet.db.clone()), chain_params());
+	let context = StartContext {
+		engine: &engine,
+		quota_tracker: &quota_tracker,
+		params: &params,
+		entropy: &ENTROPY,
+	};
+	block_on(begin(&context, &wallet.db, &key(), offload(amount), NOW))
 }
 
 /// Every other payment is refused at once when tokens are missing. This one would recycle
@@ -212,11 +224,11 @@ fn begin_with_tokens(wallet: &TestWallet, amount: u64, tokens: u32) -> Result<Be
 #[test]
 fn a_payment_that_needs_more_unloads_than_free_tokens_is_not_recorded() {
 	let in_two_rings = TestWallet::new(PrivacyPolicy::fastest());
-	in_two_rings.entry(3, 0);
-	in_two_rings.entry(3, 1);
+	in_two_rings.add_entry(3, 0);
+	in_two_rings.add_entry(3, 1);
 	let of_two_coins = TestWallet::new(PrivacyPolicy::fastest());
-	of_two_coins.coin(3);
-	of_two_coins.coin(1);
+	of_two_coins.add_coin(3);
+	of_two_coins.add_coin(1);
 
 	for (wallet, amount) in [(in_two_rings, 16), (of_two_coins, 10)] {
 		let refused = begin_with_tokens(&wallet, amount, 1);
@@ -227,11 +239,33 @@ fn a_payment_that_needs_more_unloads_than_free_tokens_is_not_recorded() {
 	}
 }
 
+/// Without a connection nobody knows the number. A thousand tokens may be free, so the
+/// payment begins like every other one, and no read holds it up.
+#[test]
+fn a_payment_is_recorded_while_nobody_knows_how_many_tokens_are_free() {
+	let wallet = TestWallet::new(PrivacyPolicy::fastest());
+	wallet.add_entry(4, 0);
+
+	let begun = begin_with_tracker(&wallet, 10, tracker_knowing(None, []));
+
+	assert_eq!(begun.unwrap(), Begun::New);
+}
+
+/// The user has become a member of People since the tokens were read.
+#[test]
+fn a_payment_is_recorded_when_a_second_read_shows_enough_tokens() {
+	let wallet = TestWallet::new(PrivacyPolicy::fastest());
+	wallet.add_entry(4, 0);
+	let tracker = tracker_knowing(Some(quota_at(NOW, 0)), [Ok(quota_at(NOW, 1))]);
+
+	assert_eq!(begin_with_tracker(&wallet, 10, tracker).unwrap(), Begun::New);
+}
+
 #[test]
 fn a_payment_from_one_ring_needs_one_token() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	wallet.entry(3, 0);
-	wallet.entry(3, 0);
+	wallet.add_entry(3, 0);
+	wallet.add_entry(3, 0);
 
 	assert_eq!(begin_with_tokens(&wallet, 16, 1).unwrap(), Begun::New);
 }
@@ -239,21 +273,24 @@ fn a_payment_from_one_ring_needs_one_token() {
 #[test]
 fn only_entries_that_are_ready_spare_the_confirmation() {
 	let params = chain_params();
-	let wallet = TestWallet::new(dwell_policy(HeldBackSpend::AfterConfirmation));
-	wallet.coin(3);
+	let wallet = TestWallet::new(waiting_policy(HeldBackSpend::AfterConfirmation));
+	wallet.add_coin(3);
 	entry_seen_at(&wallet, 3, 1, NOW - 100);
-	let asks = |wallet: &TestWallet, offload: Offload| {
-		needs_confirmation(&wallet.view(), &offload, NOW, &params)
+	let asks_with_tokens = |wallet: &TestWallet, offload: Offload, tokens| {
+		let (view, quota) = (wallet.view(), quota_at(NOW, tokens));
+		let facts = WalletFacts { view: &view, quota: Some(&quota), now: NOW, params: &params };
+		needs_confirmation(facts, &offload)
 	};
+	let asks = |wallet: &TestWallet, offload| asks_with_tokens(wallet, offload, 20);
 	assert!(asks(&wallet, offload(8)));
-	assert!(!asks(&wallet, Offload { confirmed: true, ..offload(8) }));
+	assert!(!asks(&wallet, Offload { held_back_confirmed: true, ..offload(8) }));
 
-	let always = TestWallet::new(dwell_policy(HeldBackSpend::Always));
-	always.coin(3);
+	let always = TestWallet::new(waiting_policy(HeldBackSpend::Always));
+	always.add_coin(3);
 	assert!(!asks(&always, offload(8)), "only AfterConfirmation asks");
 	let ready = TestWallet::new(PrivacyPolicy::fastest());
-	ready.entry(3, 0);
-	block_on(ready.db.write(|tx| observe_allowance(tx, 0))).unwrap();
-	assert!(!asks(&ready, offload(8)), "a missing token is no question for the user");
+	ready.add_entry(3, 0);
+	let asks_without_token = asks_with_tokens(&ready, offload(8), 0);
+	assert!(!asks_without_token, "a missing token is no question for the user");
 	assert!(asks(&ready, offload(9)));
 }

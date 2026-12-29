@@ -9,7 +9,7 @@ pub use plugin_doubles::{
 
 use core::iter;
 use std::{
-	collections::{HashMap, VecDeque},
+	collections::{BTreeSet, HashMap, VecDeque},
 	sync::{Arc, Mutex},
 };
 
@@ -33,7 +33,10 @@ use super::{
 	operation::OpKey,
 	params::{InstanceRecord, validate},
 	registration::{Admission, RecordAssets, RegisterError, coinage_domain, register},
-	tokens::{MemberTokens, PersonhoodRing, UnloadQuota, UnloadQuotaSource},
+	tokens::{
+		MemberTokens, PersonhoodRing, UnloadQuota, UnloadQuotaSource, UnloadQuotaTracker,
+		token_period_number,
+	},
 };
 pub use crate::durable::set_status;
 use crate::{
@@ -307,6 +310,25 @@ pub fn quota_with_used(
 /// The quota in period 3 of a user that no personhood ring holds.
 pub fn quota_without_membership() -> UnloadQuota {
 	UnloadQuota::without_membership(3)
+}
+
+/// The quota at `now` of a member of People who has `free` tokens and has used none.
+pub fn quota_at(now: u64, free: u32) -> UnloadQuota {
+	let period = token_period_number(now, &chain_params());
+	UnloadQuota::of_member(period, MemberTokens::new(PERSON_RING, free, BTreeSet::new()))
+}
+
+/// A tracker that knows `quota`, and then reads `answers`. A read that is not scripted
+/// panics.
+pub fn tracker_knowing(
+	quota: Option<UnloadQuota>,
+	answers: impl IntoIterator<Item = Result<UnloadQuota, ReadFailed>>,
+) -> UnloadQuotaTracker {
+	let tracker = UnloadQuotaTracker::new(ScriptedQuotaSource::new(answers));
+	if let Some(quota) = quota {
+		tracker.record_build(quota, &[]);
+	}
+	tracker
 }
 
 /// An [`UnloadQuotaSource`] that gives the scripted answers in their order, and notes

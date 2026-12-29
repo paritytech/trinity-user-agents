@@ -1,58 +1,91 @@
 //! An offload over several phases, whose transactions a test gives their results.
 
-use super::{
-	progress::{advance, run_next_phase},
-	*,
-};
+use super::{progress::run_next_phase, *};
 
 /// An offload that has begun, and the wallet it takes its value from.
 struct Payment {
 	wallet: TestWallet,
 	engine: Arc<DurableTxEngine>,
+	/// How many tokens are free on chain in every period.
+	tokens_on_chain: Arc<TokensOnChain>,
+	quota_tracker: UnloadQuotaTracker,
+}
+
+/// A chain on which this many tokens are free, whatever the period.
+struct TokensOnChain(Mutex<u32>);
+
+#[async_trait::async_trait]
+impl UnloadQuotaSource for TokensOnChain {
+	async fn read_quota(
+		&self,
+		period: u32,
+		_: Option<HashAndNumber>,
+	) -> Result<UnloadQuota, ReadFailed> {
+		let tokens = MemberTokens::new(PERSON_RING, *self.0.lock(), BTreeSet::new());
+		Ok(UnloadQuota::of_member(period, tokens))
+	}
 }
 
 impl Payment {
-	/// Begins the offload of `amount` from `wallet` and runs its first plan.
+	/// Begins the offload of `amount` from `wallet` and runs its first phase.
 	fn begin(wallet: TestWallet, amount: u64) -> Self {
 		let payment = Self::begin_only(wallet, amount);
 		payment.resume();
 		payment
 	}
 
-	/// Begins the offload of `amount` from `wallet`.
+	/// Begins the offload of `amount` from `wallet`. 20 tokens are free.
 	fn begin_only(wallet: TestWallet, amount: u64) -> Self {
-		let begun =
-			block_on(begin(&wallet.db, &key(), offload(amount), NOW, &chain_params())).unwrap();
-		assert_eq!(begun, Begun::New);
 		let engine = unbuilt_engine(wallet.db.clone());
-		Self { wallet, engine }
+		let tokens_on_chain = Arc::new(TokensOnChain(Mutex::new(20)));
+		let quota_tracker = UnloadQuotaTracker::new(tokens_on_chain.clone());
+		quota_tracker.record_build(quota_at(NOW, 20), &[]);
+		let payment = Self { wallet, engine, tokens_on_chain, quota_tracker };
+		let params = chain_params();
+		let (context, store) = (payment.context(&params), &payment.wallet.db);
+		let begun = block_on(begin(&context, store, &key(), offload(amount), NOW)).unwrap();
+		assert_eq!(begun, Begun::New);
+		payment
 	}
 
-	/// Runs F2's step for offloads once. Returns the offloads it advanced.
-	fn resume(&self) -> Vec<OpKey> {
-		let params = chain_params();
-		let context = StartContext { engine: &self.engine, params: &params, entropy: &ENTROPY };
-		block_on(resume_due(&context, &self.wallet.db, NOW)).unwrap()
+	fn context<'a>(&'a self, params: &'a ChainParams) -> StartContext<'a> {
+		let Self { engine, quota_tracker, .. } = self;
+		StartContext { engine, quota_tracker, params, entropy: &ENTROPY }
 	}
 
-	/// Plans the next phase of the offload of `amount` on `view` and carries it out.
-	fn run_on(&self, view: &Snapshot, amount: u64) -> Phase {
+	/// Runs the next phase of every open offload, as each block does.
+	fn resume(&self) {
+		self.resume_at(NOW);
+	}
+
+	fn resume_at(&self, now: u64) {
+		let (params, view) = (chain_params(), self.wallet.view());
+		let context = self.context(&params);
+		let runner = StepRunner { context: &context, store: &self.wallet.db, view: &view, now };
+		block_on(resume_due(&runner)).unwrap();
+	}
+
+	/// Plans the next phase of the offload on `view` and carries it out.
+	fn run_on(&self, view: &Snapshot) -> Phase {
 		let params = chain_params();
-		let context = StartContext { engine: &self.engine, params: &params, entropy: &ENTROPY };
-		let (store, key, offload) = (&self.wallet.db, key(), offload(amount));
-		block_on(run_next_phase(&context, store, view, &key, &offload, NOW)).unwrap()
+		let context = self.context(&params);
+		let runner = StepRunner { context: &context, store: &self.wallet.db, view, now: NOW };
+		let operation = view.operation(&key()).unwrap();
+		block_on(run_next_phase(&runner, operation)).unwrap().expect("it is an offload")
 	}
 
 	fn step_wait(&self) -> Option<StepWait> {
 		self.wallet.view().operation(&key()).unwrap().step_wait
 	}
 
+	/// Sets how many tokens are free, which the wallet knows at once.
 	fn set_tokens(&self, tokens: u32) {
-		block_on(self.wallet.db.write(move |tx| observe_allowance(tx, tokens))).unwrap();
+		*self.tokens_on_chain.0.lock() = tokens;
+		self.quota_tracker.record_build(quota_at(NOW, tokens), &[]);
 	}
 
 	fn calls(&self) -> Vec<Call> {
-		self.records().into_iter().map(|facts| facts.params().unwrap().call).collect()
+		self.records().into_iter().map(|facts| facts.params().unwrap().call()).collect()
 	}
 
 	fn records(&self) -> Vec<RecordFacts> {
@@ -71,11 +104,12 @@ impl Payment {
 
 	/// Shows `entry` as `on_chain` in the best block.
 	fn show(&self, entry: Asset, on_chain: EntryOnChain) {
-		let read = ReadOutcome::Entry(EntryRead::Included(on_chain));
-		let reads = reads_at_block_one(vec![(Subject::Asset(entry), read)]);
-		let observe =
-			move |tx: &rusqlite::Transaction<'_>| record_observations(tx, &reads, NOW, 255);
-		block_on(self.wallet.db.write(observe)).unwrap();
+		observe_entry(&self.wallet.db, entry, EntryRead::Included(on_chain), NOW);
+	}
+
+	fn request_cancel(&self) {
+		let cancel = |tx: &rusqlite::Transaction<'_>| operation::request_cancel(tx, &key());
+		block_on(self.wallet.db.write_interactive(cancel)).unwrap();
 	}
 
 	fn end(&self) -> Option<OperationEnd> {
@@ -83,12 +117,12 @@ impl Payment {
 	}
 }
 
-const PAY_OUT: Call = Call::UnloadToExternal([7; 32]);
+const PAY_OUT: Call = Call::UnloadToExternal(PAYEE);
 
 #[test]
 fn each_phase_waits_one_token_period_at_most() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	wallet.entry(4, 0);
+	wallet.add_entry(4, 0);
 
 	let payment = Payment::begin(wallet, 10);
 
@@ -101,19 +135,19 @@ fn each_phase_waits_one_token_period_at_most() {
 #[test]
 fn an_external_payment_plans_no_second_unload_before_the_first_is_final() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	wallet.entry(4, 0);
-	wallet.entry(4, 1);
+	wallet.add_entry(4, 0);
+	wallet.add_entry(4, 1);
 	let payment = Payment::begin(wallet, 10);
 	assert_eq!(payment.calls(), [PAY_OUT]);
 
 	for status in ["PENDING", "PENDING_SUCCESS"] {
 		payment.set_status(0, status, None);
-		assert!(payment.resume().is_empty(), "{status}");
+		payment.resume();
 		assert_eq!(payment.calls(), [PAY_OUT], "{status}");
 	}
 
 	payment.set_status(0, "FINALIZED_SUCCESS", None);
-	assert_eq!(payment.resume(), [key()]);
+	payment.resume();
 	assert_eq!(payment.calls(), [PAY_OUT]);
 	assert_eq!(payment.end(), Some(OperationEnd::Done));
 }
@@ -124,17 +158,17 @@ fn an_external_payment_plans_no_second_unload_before_the_first_is_final() {
 #[test]
 fn a_payment_is_sent_once_when_two_runs_plan_it_on_different_vouchers() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let small = wallet.entry(3, 0);
+	let small = wallet.add_entry(3, 0);
 	let payment = Payment::begin_only(wallet, 8);
 	let before = payment.wallet.view();
-	let large = payment.wallet.entry(4, 1);
+	let large = payment.wallet.add_entry(4, 1);
 	payment.resume();
 	assert_eq!(payment.records()[0].assets.inputs, [large]);
 
-	let phase = payment.run_on(&before, 8);
+	let phase = payment.run_on(&before);
 
-	let Phase::Offboard(selection) = phase else { panic!("the old state has {small:?}") };
-	assert_eq!(selection.inputs, [small]);
+	let Phase::PayOut(selection) = phase else { panic!("the old state has {small:?}") };
+	assert_eq!(selection.inputs(), [small]);
 	assert_eq!(payment.calls(), [PAY_OUT]);
 }
 
@@ -144,54 +178,90 @@ fn a_payment_is_sent_once_when_two_runs_plan_it_on_different_vouchers() {
 fn an_older_run_neither_ends_a_payment_nor_makes_it_wait() {
 	let payment = Payment::begin_only(TestWallet::new(PrivacyPolicy::fastest()), 8);
 	let without_money = payment.wallet.view();
-	let entry = payment.wallet.hold(PurseId::MAIN, AssetKind::Entry, 3, ReadOutcome::Failed);
+	let entry = allocate_asset(&payment.wallet.db, AssetKind::Entry, 3);
 	let with_arriving_money = payment.wallet.view();
 	payment.show(entry, entry_in_ring(0));
 	payment.resume();
 	assert_eq!(payment.calls(), [PAY_OUT]);
 
-	assert_eq!(payment.run_on(&without_money, 8), Phase::Failed);
-	assert_eq!(payment.run_on(&with_arriving_money, 8), Phase::Wait(StepWait::NextRun));
+	assert_eq!(payment.run_on(&without_money), Phase::Failed);
+	assert_eq!(payment.run_on(&with_arriving_money), Phase::Wait(StepWait::NextRun));
 
 	assert_eq!(payment.end(), None);
 	assert_eq!(payment.step_wait(), None);
 }
 
-/// The ring had ten members when the wait was computed, which gave ten minutes. It fills
-/// up long before that, and the balance shows the voucher as ready.
+/// The ring had ten members when the wait was computed, which gave ten minutes. It fills up
+/// long before that, and the balance shows the voucher as ready. The payment is not planned
+/// before the stored time, so that not every block does the work.
 #[test]
-fn a_waiting_payment_goes_on_as_soon_as_its_ring_has_filled() {
-	let wallet = TestWallet::new(dwell_policy(HeldBackSpend::Never));
+fn a_waiting_payment_is_planned_at_its_stored_time_and_not_before() {
+	let wallet = TestWallet::new(waiting_policy(HeldBackSpend::Never));
 	let entry = entry_seen_at(&wallet, 4, 0, NOW - 100);
 	let payment = Payment::begin(wallet, 10);
 	assert_eq!(payment.step_wait(), Some(StepWait::Until(NOW + 500)));
-
 	let filled = EntryOnChain { members: 200, included: 200, ..entry_in_ring(0) };
 	payment.show(entry, EntryOnChain { unloaded: Some(0), ..filled });
-	payment.resume();
 
+	payment.resume_at(NOW + 499);
+	assert_eq!(payment.calls(), [] as [Call; 0]);
+
+	payment.resume_at(NOW + 500);
 	assert_eq!(payment.calls(), [PAY_OUT]);
 	assert_eq!(payment.step_wait(), None);
 }
 
-/// An unload that waits keeps the last token of the day. When it is cancelled a minute
-/// later, the token is free again.
+/// A recycling reserves no token for the unload that follows it. The payment goes on the
+/// next day, because its coins are recycled already. A token that is free again a minute
+/// later does not make it go on earlier.
 #[test]
-fn a_payment_that_waits_for_a_token_goes_on_as_soon_as_one_is_free() {
+fn an_external_payment_waits_for_the_tokens_of_the_next_day() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	wallet.coin(4);
+	wallet.add_coin(4);
 	let payment = Payment::begin(wallet, 10);
 	payment.set_status(0, "FINALIZED_SUCCESS", None);
 	payment.show_output(0);
 	payment.set_tokens(0);
 	payment.resume();
 	let next_period = next_period_start(NOW, &chain_params());
+	assert_eq!(next_period, 1_036_800);
 	assert_eq!(payment.step_wait(), Some(StepWait::Until(next_period)));
 
 	payment.set_tokens(1);
 	payment.resume();
+	assert_eq!(payment.calls(), [Call::Recycle]);
 
+	payment.resume_at(next_period);
 	assert_eq!(payment.calls(), [Call::Recycle, PAY_OUT]);
+}
+
+/// The wait for the next day is long, and the number in memory can be hours old. The user may
+/// have become a member of People since then.
+#[test]
+fn a_payment_reads_the_tokens_again_before_it_waits_for_the_next_day() {
+	let wallet = TestWallet::new(PrivacyPolicy::fastest());
+	wallet.add_entry(4, 0);
+	let payment = Payment::begin_only(wallet, 10);
+	payment.set_tokens(0);
+	*payment.tokens_on_chain.0.lock() = 5;
+
+	payment.resume();
+
+	assert_eq!(payment.calls(), [PAY_OUT]);
+}
+
+/// Nobody has to wait for a payment that they do not want any more.
+#[test]
+fn a_cancelled_payment_ends_before_its_stored_time() {
+	let wallet = TestWallet::new(waiting_policy(HeldBackSpend::Never));
+	entry_seen_at(&wallet, 4, 0, NOW - 100);
+	let payment = Payment::begin(wallet, 10);
+	assert_eq!(payment.step_wait(), Some(StepWait::Until(NOW + 500)));
+
+	payment.request_cancel();
+	payment.resume();
+
+	assert_eq!(payment.end(), Some(OperationEnd::Cancelled));
 }
 
 /// The layer tells the caller how the payment ended. A failed one must not read as paid.
@@ -202,19 +272,19 @@ fn a_payment_that_has_failed_answers_that_it_failed() {
 	assert_eq!(payment.end(), Some(OperationEnd::Failed));
 
 	let params = chain_params();
-	let context = StartContext { engine: &payment.engine, params: &params, entropy: &ENTROPY };
-	let phase = block_on(advance(&context, &payment.wallet.db, &key(), &offload(10), NOW)).unwrap();
+	let context = payment.context(&params);
+	let phase = block_on(advance(&context, &payment.wallet.db, &key(), NOW)).unwrap();
 
-	assert_eq!(phase, Phase::Failed);
+	assert_eq!(phase, Some(Phase::Failed));
 }
 
 #[test]
 fn an_external_payment_goes_on_after_recycling_in_a_best_block() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	wallet.coin(4);
+	wallet.add_coin(4);
 	let payment = Payment::begin(wallet, 10);
-	assert!(payment.resume().is_empty(), "no block shows the entry yet");
-	assert_eq!(payment.calls(), [Call::Recycle]);
+	payment.resume();
+	assert_eq!(payment.calls(), [Call::Recycle], "no block shows the entry yet");
 
 	payment.set_status(0, "PENDING_SUCCESS", None);
 	payment.show_output(0);
@@ -229,8 +299,8 @@ fn an_external_payment_goes_on_after_recycling_in_a_best_block() {
 fn a_payment_with_a_failed_unload_ends_as_partly_paid() {
 	for failure in ["DISPATCH_FAILED", "EXPIRED", "ABANDONED"] {
 		let wallet = TestWallet::new(PrivacyPolicy::fastest());
-		wallet.entry(3, 0);
-		wallet.entry(3, 1);
+		wallet.add_entry(3, 0);
+		wallet.add_entry(3, 1);
 		let payment = Payment::begin(wallet, 16);
 		assert_eq!(payment.calls(), [PAY_OUT, PAY_OUT], "one unload per ring");
 		payment.set_status(0, "FINALIZED_SUCCESS", None);
@@ -240,8 +310,9 @@ fn a_payment_with_a_failed_unload_ends_as_partly_paid() {
 
 		assert_eq!(payment.calls().len(), 2, "{failure}");
 		assert_eq!(payment.end(), Some(OperationEnd::Failed), "{failure}");
-		assert_eq!(offboarded(&payment.wallet.view(), &key()), 8, "{failure}");
-		assert!(payment.resume().is_empty(), "nothing runs after the end");
+		assert_eq!(paid_out_value(&payment.wallet.view(), &key()), 8, "{failure}");
+		payment.resume();
+		assert_eq!(payment.calls().len(), 2, "nothing runs after the end");
 	}
 }
 
@@ -250,12 +321,9 @@ fn a_payment_with_a_failed_unload_ends_as_partly_paid() {
 #[test]
 fn entries_that_another_operation_took_are_waited_for() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	wallet.entry(3, 0);
-	let taken = wallet.entry(2, 1);
-	let engine = unbuilt_engine(wallet.db.clone());
-	let other = OpKey { scope: b"p".to_vec(), id: [2; 32] };
-	let spend = vec![RecordAssets { inputs: vec![taken], ..RecordAssets::default() }];
-	let record = register_rows(&engine, &other, Admission::Ordinary, spend).unwrap()[0];
+	wallet.add_entry(3, 0);
+	let taken = wallet.add_entry(2, 1);
+	let record = register_with_status(&wallet.db, 2, spend(taken), "PENDING", None);
 	assert_eq!(phase_of(&wallet, 12), Phase::Wait(StepWait::NextRun));
 
 	set_status(&wallet.db, record, "FINALIZED_SUCCESS", None);
@@ -263,16 +331,15 @@ fn entries_that_another_operation_took_are_waited_for() {
 	assert_eq!(phase_of(&wallet, 12), Phase::Failed);
 }
 
-/// C2 gives up what is not sent yet. What was sent can still land, so the end comes
+/// The submission policy ends what is not sent yet. What was sent can still land, so the end comes
 /// after its result.
 #[test]
 fn a_cancelled_payment_ends_once_nothing_of_it_is_open() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	wallet.coin(4);
+	wallet.add_coin(4);
 	let payment = Payment::begin(wallet, 10);
 	payment.set_status(0, "PENDING", None);
-	let cancel = |tx: &rusqlite::Transaction<'_>| operation::request_cancel(tx, &key());
-	block_on(payment.wallet.db.write(cancel)).unwrap().unwrap();
+	payment.request_cancel();
 	payment.resume();
 	assert_eq!(payment.end(), None);
 
@@ -283,14 +350,14 @@ fn a_cancelled_payment_ends_once_nothing_of_it_is_open() {
 }
 
 #[test]
-fn the_value_offboarded_is_the_inputs_less_their_reloaded_change() {
+fn the_value_paid_out_is_the_inputs_less_their_reloaded_change() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	wallet.entry(3, 0);
-	wallet.entry(2, 1);
+	wallet.add_entry(3, 0);
+	wallet.add_entry(2, 1);
 	let payment = Payment::begin(wallet, 10);
 	assert_eq!(payment.records().len(), 2);
 	for index in 0..2 {
 		payment.set_status(index, "FINALIZED_SUCCESS", None);
 	}
-	assert_eq!(offboarded(&payment.wallet.view(), &key()), 10, "8 and 4 less 2 of change");
+	assert_eq!(paid_out_value(&payment.wallet.view(), &key()), 10, "8 and 4 less 2 of change");
 }

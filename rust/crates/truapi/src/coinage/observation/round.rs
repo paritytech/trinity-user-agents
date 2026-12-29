@@ -1,7 +1,7 @@
 //! [`ObservationRound`]: the reads at one best block, and the write that stores them.
 
 mod final_claims;
-mod waiting_transactions;
+pub mod waiting_transactions;
 
 use std::collections::HashMap;
 

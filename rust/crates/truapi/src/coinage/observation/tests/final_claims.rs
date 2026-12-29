@@ -4,9 +4,9 @@ use super::*;
 
 impl Bench {
 	/// Hands out `coin` for good.
-	fn hand_out(&self, coin: Asset) {
+	pub fn hand_out(&self, coin: Asset) {
 		let mark = move |tx: &rusqlite::Transaction<'_>| {
-			mark_disclosed(tx, &[coin])?.expect("the coin is free");
+			mark_disclosed(tx, &[coin]).expect("the coin is free");
 			commit_marks(tx, &[coin])
 		};
 		block_on(self.wallet.db.write(mark)).unwrap();
@@ -17,7 +17,7 @@ impl Bench {
 	fn mint(&self, coin: Asset, block: Option<u32>) {
 		let mint = self.register(1, &[], &[coin]);
 		set_status(&self.wallet.db, mint, "FINALIZED_SUCCESS", None);
-		let place = move |tx: &rusqlite::Transaction<'_>| {
+		let set_block = move |tx: &rusqlite::Transaction<'_>| {
 			let hash = block.map(|_| [1u8; 32].to_vec());
 			tx.execute(
 				"UPDATE durable_tx SET success_number = ?1, success_hash = ?2 WHERE id = ?3",
@@ -25,11 +25,11 @@ impl Bench {
 			)?;
 			Ok(())
 		};
-		block_on(self.wallet.db.write(place)).unwrap();
+		block_on(self.wallet.db.write(set_block)).unwrap();
 	}
 
 	fn export_status(&self, coin: Asset) -> Option<ExportStatus> {
-		classify(&coin, &self.wallet.view(), NOW, &chain_params()).export
+		export_status(&coin, &self.wallet.view())
 	}
 
 	/// Runs a round while block `finalized` is finalized.
@@ -45,7 +45,7 @@ impl Bench {
 #[test]
 fn a_finalized_read_before_the_mint_marks_no_claim() {
 	let bench = Bench::new();
-	let coin = bench.wallet.coin(2);
+	let coin = bench.wallet.add_coin(2);
 	bench.mint(coin, Some(30));
 	bench.hand_out(coin);
 
@@ -64,12 +64,13 @@ fn a_finalized_read_before_the_mint_marks_no_claim() {
 fn a_claim_is_final_without_a_known_mint_block() {
 	for has_mint in [true, false] {
 		let bench = Bench::new();
-		let coin = bench.wallet.coin(2);
+		let coin = bench.wallet.add_coin(2);
 		if has_mint {
 			bench.mint(coin, None);
 		}
 		bench.hand_out(coin);
-		assert_eq!(bench.wallet.view().mark(&coin), Some(Mark::Committed));
+		let committed = Disclosure::Committed { claimed_at: None };
+		assert_eq!(bench.wallet.view().disclosure(&coin), Some(committed));
 
 		bench.observe_with_finalized(0);
 		assert_eq!(bench.wallet.view().claimed_at(&coin), None, "block 1 first showed the coin");
@@ -110,7 +111,7 @@ fn a_coin_claimed_before_any_round_saw_it_is_claimed_for_good() {
 #[test]
 fn a_coin_that_the_finalized_block_still_shows_is_not_claimed_for_good() {
 	let bench = Bench::new();
-	let coin = bench.wallet.coin(2);
+	let coin = bench.wallet.add_coin(2);
 	bench.mint(coin, Some(5));
 	bench.hand_out(coin);
 	let account = own_keys().coin_account(&coin).unwrap();
@@ -126,7 +127,7 @@ fn a_coin_that_the_finalized_block_still_shows_is_not_claimed_for_good() {
 #[test]
 fn a_coin_that_a_reclaim_takes_back_is_not_claimed_for_good() {
 	let bench = Bench::new();
-	let coin = bench.wallet.coin(2);
+	let coin = bench.wallet.add_coin(2);
 	bench.mint(coin, Some(5));
 	bench.hand_out(coin);
 	let reclaim = bench.register(2, &[coin], &[]);

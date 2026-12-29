@@ -1,4 +1,4 @@
-use std::{assert_matches, collections::BTreeSet};
+use std::assert_matches;
 
 use futures::executor::block_on;
 use subxt::utils::AccountId32;
@@ -17,11 +17,11 @@ use crate::{
 		record_params::{Call, RecordParams},
 		selection::Selection,
 		testing::{
-			NOW, PERSON_RING, ScriptedQuotaSource, TestWallet, chain_params, entry_in_ring,
-			hold_coin, hold_entry, mint, observe_coin, peer_coin, present_coin,
+			NOW, ScriptedQuotaSource, TestWallet, chain_params, entry_in_ring, hold_coin,
+			hold_entry, mint, observe_coin, peer_coin, present_coin, quota_at,
 			register_with_status, spend, unbuilt_engine,
 		},
-		tokens::{MemberTokens, UnloadQuota, token_period_number},
+		tokens::UnloadQuota,
 	},
 	durable::DurableTxStatus,
 };
@@ -32,11 +32,8 @@ fn key(id: u8) -> OpKey {
 	OpKey { scope: b"product".to_vec(), id: [id; 32] }
 }
 
-/// A quota of the period of [`NOW`] with `free` tokens, none of them used.
 fn quota_now(free: u32) -> UnloadQuota {
-	let period = token_period_number(NOW, &chain_params());
-	let tokens = MemberTokens::new(PERSON_RING, free, BTreeSet::new());
-	UnloadQuota::of_member(period, tokens)
+	quota_at(NOW, free)
 }
 
 /// A tracker that has already read the first of `answers`. A read that is not scripted
@@ -73,8 +70,9 @@ fn start_step(
 	request: StartRequest,
 ) -> Result<StartedOperation, StartError> {
 	let tracker = tracker_after_first_read([Ok(quota_now(20))]);
+	let step = PlannedStep::new(&wallet.view(), key);
 	with_context(wallet, tracker, async |context| {
-		start_next_step(context, key, Retry::Until(NOW + 60), request, NOW).await
+		start_next_step(context, &step, Retry::Until(NOW + 60), request, NOW).await
 	})
 }
 
@@ -347,9 +345,10 @@ fn an_export_whose_keys_cannot_be_derived_writes_nothing() {
 
 	let export = pay(4, SpendDestination::Export);
 	let tracker = tracker_after_first_read([Ok(quota_now(20))]);
+	let step = PlannedStep::new(&wallet.view(), &key(1));
 	let refused = with_context(&wallet, tracker, async |context| {
 		let no_phrase = StartContext { entropy: &[3; 15], ..*context };
-		start_next_step(&no_phrase, &key(1), Retry::Never, export, NOW).await
+		start_next_step(&no_phrase, &step, Retry::Never, export, NOW).await
 	});
 
 	assert!(matches!(refused, Err(StartError::InvalidEntropy(_))), "{refused:?}");

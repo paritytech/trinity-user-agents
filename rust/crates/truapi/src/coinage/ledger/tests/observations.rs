@@ -255,8 +255,8 @@ fn a_vouchers_timer_starts_again_in_another_ring() {
 	let db = ledger();
 	let entry = allocate_entry(&db);
 	let in_ring = |ring| crate::coinage::testing::entry_in_ring(ring);
-	let included_at = |at: u64, read: EntryRead| {
-		observe_entry(&db, block(at), at * 100, entry, read).included_at
+	let included_at = |at: u8, read: EntryRead| {
+		observe_entry(&db, block(at), u64::from(at) * 100, entry, read).included_at
 	};
 
 	assert_eq!(included_at(1, EntryRead::Included(in_ring(1))), Some(100));

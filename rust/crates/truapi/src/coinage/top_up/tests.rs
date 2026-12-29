@@ -6,18 +6,23 @@ use futures::{channel::oneshot, executor::block_on, poll};
 use super::*;
 use crate::{
 	coinage::{
-		PrivacyPolicy,
+		ChainParams, PrivacyPolicy, ledger,
 		operation::{self, Begun, OperationEnd, Retry, StepWait},
-		planning::LARGEST_LOAD,
+		planned_step::StepRunner,
+		planning::LARGEST_TOP_UP_CENTS,
 		record_params::{Call, RecordParams},
 		start::{StartContext, StartError},
-		testing::{ENTROPY, FakeChain, NOW, TestWallet, chain_params, set_status, unbuilt_engine},
+		testing::{
+			ENTROPY, FakeChain, NOW, TestWallet, chain_params, set_status, tracker_knowing,
+			unbuilt_engine,
+		},
+		tokens::UnloadQuotaTracker,
 	},
 	durable::DurableTxEngine,
 };
 
 /// The account that pays.
-const PAYER: [u8; 32] = [5; 32];
+const PAYER: AccountId32 = AccountId32([5; 32]);
 
 /// The external asset's units in one cent on the test chain.
 const CENT: u128 = 10_000;
@@ -38,6 +43,8 @@ struct Bench {
 	wallet: TestWallet,
 	chain: FakeChain,
 	engine: Arc<DurableTxEngine>,
+	/// A top-up needs no token, so nothing is known and nothing may be read.
+	quota_tracker: UnloadQuotaTracker,
 }
 
 impl Bench {
@@ -46,18 +53,31 @@ impl Bench {
 		let begun = block_on(begin(&wallet.db, &key(), &top_up(amount), DEADLINE)).unwrap();
 		assert_eq!(begun, Begun::New);
 		let engine = unbuilt_engine(wallet.db.clone());
-		Self { wallet, chain: FakeChain::default(), engine }
+		let quota_tracker = tracker_knowing(None, []);
+		Self { wallet, chain: FakeChain::default(), engine, quota_tracker }
 	}
 
 	/// Sets what the payer holds, in cents.
 	fn set_funds(&self, cents: u128) {
-		self.chain.best_state.funds.lock().insert(PAYER, cents * CENT);
+		self.chain.best_state.funds.lock().insert(PAYER.0, cents * CENT);
 	}
 
+	fn context<'a>(&'a self, params: &'a ChainParams) -> StartContext<'a> {
+		let Self { engine, quota_tracker, .. } = self;
+		StartContext { engine, quota_tracker, params, entropy: &ENTROPY }
+	}
+
+	/// Runs the next step of every open top-up, as each block does.
 	fn run_at(&self, now: u64) {
+		block_on(self.resume(now));
+	}
+
+	async fn resume(&self, now: u64) {
 		let params = chain_params();
-		let context = StartContext { engine: &self.engine, params: &params, entropy: &ENTROPY };
-		block_on(resume_due(&context, &self.wallet.db, &self.chain, now)).unwrap();
+		let (context, store) = (self.context(&params), &self.wallet.db);
+		let view = store.read(ledger::snapshot).await.unwrap();
+		let runner = StepRunner { context: &context, store, view: &view, now };
+		resume_due(&runner, &self.chain).await.unwrap();
 	}
 
 	/// The value of each registered load, in cents.
@@ -105,7 +125,7 @@ fn a_top_up_is_loaded_once_when_two_runs_plan_it_at_the_same_time() {
 	let bench = Bench::begin(13);
 	bench.set_funds(26);
 	let params = chain_params();
-	let context = StartContext { engine: &bench.engine, params: &params, entropy: &ENTROPY };
+	let context = bench.context(&params);
 	let (open_gate, gate) = oneshot::channel();
 	*bench.chain.next_funds_read_gate.lock() = Some(gate);
 
@@ -116,7 +136,7 @@ fn a_top_up_is_loaded_once_when_two_runs_plan_it_at_the_same_time() {
 			assert!(poll!(first.as_mut()).is_pending(), "the step reads the funds");
 			std::thread::yield_now();
 		}
-		resume_due(&context, &bench.wallet.db, &bench.chain, NOW).await.unwrap();
+		bench.resume(NOW).await;
 		open_gate.send(()).unwrap();
 		first.await.unwrap();
 	});
@@ -223,7 +243,7 @@ fn a_cancelled_top_up_ends_without_a_further_step() {
 	let bench = Bench::begin(8);
 	bench.set_funds(8);
 	let cancel = |tx: &rusqlite::Transaction<'_>| operation::request_cancel(tx, &key());
-	block_on(bench.wallet.db.write(cancel)).unwrap().unwrap();
+	block_on(bench.wallet.db.write_interactive(cancel)).unwrap();
 
 	bench.run_at(NOW);
 
@@ -249,7 +269,7 @@ fn a_repeated_top_up_joins_and_keeps_its_deadline() {
 fn a_top_up_above_the_largest_one_is_not_recorded() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 
-	let refused = block_on(begin(&wallet.db, &key(), &top_up(LARGEST_LOAD + 1), DEADLINE));
+	let refused = block_on(begin(&wallet.db, &key(), &top_up(LARGEST_TOP_UP_CENTS + 1), DEADLINE));
 
 	assert!(matches!(refused, Err(StartError::AmountTooLarge { .. })));
 	assert!(wallet.view().operation(&key()).is_none());
