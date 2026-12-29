@@ -194,7 +194,7 @@ impl From<DbError> for UnpairHostError {
 }
 
 /// Why the paired hosts are not being served.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[must_use]
 pub enum ServePairedHostsError {
 	/// Another call is serving them already.
@@ -420,8 +420,8 @@ impl PairedHosts {
 
 	/// Remove the record of `peer` and tell subscribers.
 	///
-	/// Returns the slots that hold its slot, for the caller to release it
-	/// from, when it was paired.
+	/// Returns the slots for the caller to release its slot from: none when
+	/// it was not paired, or when no slots are installed.
 	async fn forget(
 		&self,
 		db: &Db,
@@ -473,6 +473,12 @@ impl PairedHosts {
 	/// from then on, one that is unpaired is no longer served, and one that
 	/// disconnects is forgotten. Another wallet's hosts are served once that
 	/// wallet is active, and none while no wallet is.
+	///
+	/// The slot of a host that disconnects is released on the runtime's
+	/// spawner after its removal is published, so the release can still be
+	/// running when the change arrives. Dropped while it removes that host's
+	/// record, serving can leave the record removed with no change published
+	/// and the slot held.
 	pub async fn serve(
 		&self,
 		responder: &SsoResponderService,

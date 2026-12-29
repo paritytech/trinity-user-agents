@@ -114,7 +114,6 @@ import uniffi.truapi.PairedHost
 import uniffi.truapi.PairedHostChange
 import uniffi.truapi.PairedHostSlotException
 import uniffi.truapi.PairedSsoPeer
-import uniffi.truapi.ServePairedHostsException
 import uniffi.truapi.UnpairHostException
 import uniffi.truapi.Unpaired
 import uniffi.truapi.SsoAccountHolderService
@@ -1647,16 +1646,26 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
         }
 
     /**
-     * Serve the paired hosts of the active wallet, on the core's own statement
-     * store connection, for as long as the coroutine runs.
+     * Serve the paired hosts of the active wallet until
+     * [stopServingPairedHosts].
      *
-     * Never returns normally: it throws when the hosts cannot be served, and
-     * cancelling the coroutine stops it. A host that pairs is served from
-     * then on, an unpaired one is not, and one that disconnects is forgotten
-     * and its slot released.
+     * Does nothing while they are served already. The core serves on its own
+     * statement store connection: a host that pairs is served from then on,
+     * an unpaired one is not, and one that disconnects is forgotten and its
+     * slot released. Serving that fails is logged and started again after a
+     * pause. The failure does not reach the host.
      */
-    @Throws(ServePairedHostsException::class)
-    suspend fun servePairedHosts() = inner.servePairedHosts()
+    fun startServingPairedHosts() = inner.startServingPairedHosts()
+
+    /**
+     * Stop serving the paired hosts.
+     *
+     * Does nothing while they are not served. Returns before serving has
+     * ended, which it does at its next await. Serving stopped while it
+     * forgets a host that disconnected can leave that host removed with no
+     * change published and its slot held.
+     */
+    fun stopServingPairedHosts() = inner.stopServingPairedHosts()
 
     /**
      * Bind one paired host to the active wallet, for a host that owns the SSO

@@ -719,8 +719,9 @@ A signing host's paired hosts live in the core.
 and keeps one row for each wallet and statement account in the `paired_host`
 table of the core database, so it is native only. `HostRuntime::<SigningHost>` exposes it
 as `pair_host`, `unpair_host`, `paired_hosts`, `observe_paired_hosts` and
-`serve_paired_hosts`, and `NativeTrUApiHostRuntime` carries the same five
-calls to a native host.
+`serve_paired_hosts`. `NativeTrUApiHostRuntime` carries the first four to a
+native host, and serves for it between `start_serving_paired_hosts` and
+`stop_serving_paired_hosts`, starting again after a failure.
 
 `pair_host(deeplink)` reads the pairing code, asks the user through
 `UserConfirmationReview::PairHost`, tells the pairing host that pairing

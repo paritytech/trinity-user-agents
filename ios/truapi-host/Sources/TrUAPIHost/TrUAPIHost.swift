@@ -1654,16 +1654,26 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         }
     }
 
-    /// Serve the paired hosts of the active wallet, on the core's own
-    /// statement store connection.
+    /// Serve the paired hosts of the active wallet until
+    /// ``stopServingPairedHosts()``.
     ///
-    /// Never returns normally: it throws `ServePairedHostsError` when the
-    /// hosts cannot be served. A host that pairs is served from then on, an
-    /// unpaired one is not, and one that disconnects is forgotten and its
-    /// slot released. Cancelling the Swift task does not stop serving in the
-    /// core.
-    public func servePairedHosts() async throws {
-        try await inner.servePairedHosts()
+    /// Does nothing while they are served already. The core serves on its own
+    /// statement store connection: a host that pairs is served from then on,
+    /// an unpaired one is not, and one that disconnects is forgotten and its
+    /// slot released. Serving that fails is logged and started again after a
+    /// pause. The failure does not reach the host.
+    public func startServingPairedHosts() {
+        inner.startServingPairedHosts()
+    }
+
+    /// Stop serving the paired hosts.
+    ///
+    /// Does nothing while they are not served. Returns before serving has
+    /// ended, which it does at its next await. Serving stopped while it
+    /// forgets a host that disconnected can leave that host removed with no
+    /// change published and its slot held.
+    public func stopServingPairedHosts() {
+        inner.stopServingPairedHosts()
     }
 
     /// Reads the core data that `key` names, for the phone that replaces this

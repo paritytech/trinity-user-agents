@@ -1,5 +1,6 @@
 mod worker_execution;
 
+use core::{convert::Infallible, time::Duration};
 use std::sync::{
 	Arc, Mutex, OnceLock, Weak,
 	atomic::{AtomicBool, Ordering},
@@ -15,6 +16,7 @@ use crate::{
 };
 use futures::StreamExt;
 use parity_scale_codec::Encode;
+use tracing::warn;
 use truapi::{Bytes32, latest, v01, versioned::IntoLatest};
 
 use super::{
@@ -44,6 +46,7 @@ use crate::{
 		sso_remote::sso_message_id,
 		worker_manager::{self, WorkerExecutionOpener},
 	},
+	time::{Backoff, RealTimer, Timer},
 };
 
 use super::{
@@ -65,6 +68,48 @@ use super::{
 		ScannerCallbackPlatform, StackCallbackHost, TopUpCallbackPlatform,
 	},
 };
+
+/// The pauses before serving the paired hosts again after it failed.
+const SERVE_PAIRED_HOSTS_AGAIN_PAUSES: Backoff =
+	Backoff::new(Duration::from_secs(1), Duration::from_secs(30));
+
+/// Serving that ran this long before it failed is started again after the
+/// first pause.
+const RESET_PAUSES_AFTER: Duration = Duration::from_secs(30);
+
+/// The pause before asking again while another server has the paired hosts.
+const TAKE_OVER_PAUSE: Duration = Duration::from_millis(10);
+
+/// Awaits `serve` again each time it ends, for as long as this is awaited.
+///
+/// Serving that failed is logged and started again after a pause that grows
+/// with each failure. Serving refused because the paired hosts are served
+/// already asks again shortly: on a native runtime that server is the one a
+/// stop has just ended, which lets go at its next await.
+async fn keep_serving_paired_hosts<Serving>(
+	timer: &dyn Timer,
+	mut serve: impl FnMut() -> Serving,
+) -> Infallible
+where
+	Serving: Future<Output = Result<Infallible, ServePairedHostsError>>,
+{
+	let mut pauses = SERVE_PAIRED_HOSTS_AGAIN_PAUSES;
+	loop {
+		let started = timer.now();
+		let Err(error) = serve().await;
+		let pause = match &error {
+			ServePairedHostsError::AlreadyServing => TAKE_OVER_PAUSE,
+			ServePairedHostsError::Storage { .. } => {
+				warn!(%error, "the paired hosts are not served");
+				if timer.now().saturating_sub(started) > RESET_PAUSES_AFTER {
+					pauses.reset();
+				}
+				pauses.next_pause()
+			},
+		};
+		timer.sleep(pause).await;
+	}
+}
 
 /// Carries both kinds of core traffic to one host's callbacks.
 ///
@@ -106,6 +151,8 @@ pub struct NativeTrUApiHostRuntime {
 	balance: OnceLock<Arc<BalanceCallbackPlatform>>,
 	/// The Pocket collection, shared with every product execution.
 	pocket: PocketCards,
+	/// Serves the paired hosts while the host wants them served.
+	paired_hosts_serving: Mutex<Option<BackgroundTask>>,
 	/// The stack the runtime runs and the refresh of its descriptor.
 	stack_refresh: StackRefresh,
 	/// The read of the payment asset's facts and the chains' native tokens,
@@ -233,6 +280,7 @@ impl NativeTrUApiHostRuntime {
 			payments: OnceLock::new(),
 			balance: OnceLock::new(),
 			pocket,
+			paired_hosts_serving: Mutex::new(None),
 			stack_refresh,
 			chain_read: OnceLock::new(),
 			database_directory: runtime_config.database_directory,
@@ -813,15 +861,36 @@ impl NativeTrUApiHostRuntime {
 		})
 	}
 
-	/// Serve the paired hosts of the active wallet, on the core's own
-	/// statement store connection, for as long as the future is awaited.
+	/// Serve the paired hosts of the active wallet until
+	/// [`Self::stop_serving_paired_hosts`].
 	///
-	/// Never returns normally: it fails when the hosts cannot be served, and
-	/// dropping the future stops it. A host that pairs is served from then
-	/// on, an unpaired one is not, and one that disconnects is forgotten and
-	/// its slot released.
-	pub async fn serve_paired_hosts(&self) -> Result<(), ServePairedHostsError> {
-		self.runtime.serve_paired_hosts().await.map(|never| match never {})
+	/// Does nothing while they are served already. The core serves on its own
+	/// statement store connection: a host that pairs is served from then on,
+	/// an unpaired one is not, and one that disconnects is forgotten and its
+	/// slot released. Serving that fails is logged and started again after a
+	/// pause. The failure does not reach the host.
+	pub fn start_serving_paired_hosts(&self) {
+		let runtime = self.runtime.clone();
+		self.paired_hosts_serving
+			.lock()
+			.expect("paired hosts serving mutex poisoned")
+			.get_or_insert_with(|| {
+				self.spawner.create_task(async move {
+					match keep_serving_paired_hosts(&RealTimer, || runtime.serve_paired_hosts())
+						.await
+					{}
+				})
+			});
+	}
+
+	/// Stop serving the paired hosts.
+	///
+	/// Does nothing while they are not served. Returns before serving has
+	/// ended, which it does at its next await. Serving stopped while it
+	/// forgets a host that disconnected can leave that host removed with no
+	/// change published and its slot held.
+	pub fn stop_serving_paired_hosts(&self) {
+		self.paired_hosts_serving.lock().expect("paired hosts serving mutex poisoned").take();
 	}
 
 	/// Core-owned logout for the process-wide authentication session.

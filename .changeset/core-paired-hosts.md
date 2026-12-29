@@ -5,8 +5,8 @@
 
 The core pairs a signing host with other hosts, serves them and unpairs them. `pairHost(deeplink)` reads a pairing code,
 asks the user, asks the host for the peer's statement slot, keeps the paired host in the core database and answers the
-handshake. `servePairedHosts()` serves the active wallet's paired hosts, `unpairHost(peer)` removes one, and
-`pairedHosts()` with its change stream says which hosts are paired.
+handshake. `startServingPairedHosts()` serves the active wallet's paired hosts until `stopServingPairedHosts()`,
+`unpairHost(peer)` removes one, and `pairedHosts()` with its change stream says which hosts are paired.
 
 A host that shows the core's confirmation prompts has to handle the new `PairHost` variant of `UserConfirmationReview`,
 which carries the peer and the metadata of its pairing code. A native host that pairs implements

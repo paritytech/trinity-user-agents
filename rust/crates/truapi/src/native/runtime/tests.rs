@@ -113,6 +113,85 @@ fn the_native_runtime_installs_the_paired_host_slots() {
 	assert!(!host.runtime.set_paired_host_slots(Arc::new(Inert)));
 }
 
+/// A host turns serving off when it lets go of a runtime, and an app that
+/// builds another one then has two in one process. One left serving would
+/// answer the paired hosts' requests a second time.
+#[test]
+fn the_paired_hosts_are_served_from_the_start_to_the_stop() {
+	use futures::FutureExt;
+
+	let host = native_host_runtime(Arc::new(EventCallbacks::new()), native_host_runtime_config());
+	let served = || {
+		host.runtime.serve_paired_hosts().now_or_never() ==
+			Some(Err(crate::ServePairedHostsError::AlreadyServing))
+	};
+
+	host.start_serving_paired_hosts();
+	crate::test_support::wait_until(served, "the paired hosts are served once started");
+	host.stop_serving_paired_hosts();
+	crate::test_support::wait_until(|| !served(), "the paired hosts are not served once stopped");
+	host.start_serving_paired_hosts();
+	crate::test_support::wait_until(served, "the paired hosts are served once started again");
+}
+
+/// The pauses `keep_serving_paired_hosts` takes on a clock the test moves,
+/// when serving runs for each of `served_for` and then ends in `failure`.
+fn pauses_between_serving(
+	served_for: &[Duration],
+	failure: fn() -> crate::ServePairedHostsError,
+) -> Vec<Duration> {
+	use futures::FutureExt;
+
+	let timer = crate::time::ManualTimer::default();
+	let mut runs = served_for.iter();
+	let serving = keep_serving_paired_hosts(&timer, || {
+		let ran = timer.sleep(*runs.next().expect("serving starts once for each run"));
+		async move {
+			ran.await;
+			Err(failure())
+		}
+	});
+	futures::pin_mut!(serving);
+
+	let mut pauses = Vec::new();
+	for served_for in served_for {
+		assert!(serving.as_mut().now_or_never().is_none());
+		timer.advance(*served_for);
+		assert!(serving.as_mut().now_or_never().is_none());
+		pauses.extend(timer.remaining());
+		timer.advance(Duration::from_secs(60));
+	}
+	pauses
+}
+
+/// A host keeps no retry of its own, so serving that failed has to come back
+/// by itself. Its pauses grow while it keeps failing, and a failure after a
+/// long run starts from the first pause, not from what an old outage built up.
+#[test]
+fn serving_that_fails_is_started_again_after_a_pause() {
+	let storage = || crate::ServePairedHostsError::Storage { reason: "closed".to_string() };
+	let at_once = Duration::ZERO;
+	let long_run = RESET_PAUSES_AFTER + Duration::from_secs(1);
+
+	assert_eq!(
+		pauses_between_serving(&[at_once, at_once, long_run, at_once], storage),
+		[1, 2, 1, 2].map(Duration::from_secs)
+	);
+}
+
+/// A runtime stopped and started again finds the server it stopped still
+/// letting go. Waiting out a failure's pause for it would leave the paired
+/// hosts unserved for seconds each time the app comes back.
+#[test]
+fn serving_takes_over_from_a_server_that_is_letting_go_without_a_failure_pause() {
+	let already_serving = || crate::ServePairedHostsError::AlreadyServing;
+
+	assert_eq!(
+		pauses_between_serving(&[Duration::ZERO, Duration::ZERO], already_serving),
+		[TAKE_OVER_PAUSE, TAKE_OVER_PAUSE]
+	);
+}
+
 #[test]
 fn a_renderer_action_reaches_the_product_that_rendered_it() {
 	let (_host, _claim, execution) = claimed_worker(

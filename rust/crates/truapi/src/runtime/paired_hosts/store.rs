@@ -49,6 +49,9 @@ pub fn list(conn: &Connection, wallet: &[u8; 32]) -> rusqlite::Result<Vec<Paired
 }
 
 /// [`list`], now and again after every change to the hosts of `wallet`.
+///
+/// A list equal to the last one is not sent again. A read that fails is sent
+/// as its error, and the stream ends once the database is closed.
 pub fn observe_list(
 	db: &Db,
 	wallet: [u8; 32],

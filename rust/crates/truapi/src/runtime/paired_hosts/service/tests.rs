@@ -877,8 +877,7 @@ fn a_host_that_cannot_be_served_stays_paired_and_is_not_retried() {
 		let first = [serving.next().await, serving.next().await];
 		// The next host starts after every host that was due, so a retry of
 		// the first would be reported before it.
-		let added = fixture.store_host(ENTROPY, other_peer(), 20).await;
-		fixture.hosts().publish(PairedHostChange::Added(added));
+		fixture.store_host(ENTROPY, other_peer(), 20).await;
 		(first, serving.next().await)
 	});
 
