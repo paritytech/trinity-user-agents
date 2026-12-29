@@ -42,7 +42,6 @@ import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.HostCoreStorage
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
-import uniffi.truapi.HostLocalStorageReadException
 import uniffi.truapi.HostNavigateToException
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.InstallationStatus
@@ -219,10 +218,11 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     /**
      * Serves the signing runtime only: core storage, auth state, signing-side
      * chain access and the confirmations SSO raises. Product-scoped calls have
-     * no product here and fail closed, as they do on iOS.
+     * no product here and fail closed, as they do on iOS, except product
+     * storage, which follows the product each key names.
      */
     private inner class HostRuntimeBridge : HostBridge {
-        override val storage: HostStorage = HostLevelStorage
+        override val storage: HostStorage = OwnerHostStorage(encryptedPreferences)
 
         override val coreStorage: HostCoreStorage = EncryptedHostCoreStorage.forRuntime(encryptedPreferences)
 
@@ -312,16 +312,3 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
  * durable-transaction ledger restored onto another device would act on transactions that already settled.
  */
 internal fun truapiDatabaseDirectory(context: Context): File = context.noBackupFilesDir.resolve("truapi")
-
-private object HostLevelStorage : HostStorage {
-    override suspend fun read(key: String): ByteArray? = null
-
-    override suspend fun write(key: String, value: ByteArray) = throw noProductScope()
-
-    override suspend fun clear(key: String) = throw noProductScope()
-
-    override suspend fun keys(prefix: String): List<String> = emptyList()
-
-    private fun noProductScope() =
-        HostLocalStorageReadException.Unknown("no product scope at host level")
-}

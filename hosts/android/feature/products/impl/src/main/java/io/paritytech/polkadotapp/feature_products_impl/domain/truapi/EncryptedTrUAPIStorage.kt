@@ -42,6 +42,28 @@ class EncryptedHostStorage(
 }
 
 /**
+ * Product storage for the calls the core makes for no product, such as storing what a provider kept outside it.
+ *
+ * Every key goes to the product the core named as its owner. A key naming none is refused, and no keys are listed.
+ */
+class OwnerHostStorage(
+    private val preferences: EncryptedPreferences,
+) : HostStorage {
+    override suspend fun read(key: String): ByteArray? = productStorageKeyOwner(key)?.let { storageOf(it).read(key) }
+
+    override suspend fun write(key: String, value: ByteArray) = owned(key).write(key, value)
+
+    override suspend fun clear(key: String) = owned(key).clear(key)
+
+    override suspend fun keys(prefix: String): List<String> = emptyList()
+
+    private fun owned(key: String): HostStorage =
+        productStorageKeyOwner(key)?.let(::storageOf) ?: throw storageFailure("no product owns this key")
+
+    private fun storageOf(owner: ProductId) = EncryptedHostStorage(preferences, owner)
+}
+
+/**
  * Core-owned storage for auth sessions, pairing identity, permission
  * decisions and Remote Config overrides.
  *

@@ -141,6 +141,7 @@ import io.paritytech.polkadotapp.feature_products_impl.presentation.deeplink.Poc
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingIconImageLoaderRegistrar
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingSessionPresenter
 import io.paritytech.polkadotapp.feature_products_impl.presentation.initialization.FundingResumeInitializer
+import io.paritytech.polkadotapp.feature_products_impl.presentation.initialization.GetcashFundingAdoptionInitializer
 import io.paritytech.polkadotapp.feature_products_impl.presentation.initialization.PrivilegedProductArchivesRefresher
 import io.paritytech.polkadotapp.feature_products_impl.presentation.initialization.TopUpResumeInitializer
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
@@ -283,6 +284,10 @@ internal interface ProductsModule {
     @Binds
     @IntoSet
     fun bindFundingResumeInitializer(impl: FundingResumeInitializer): AppInitializer
+
+    @Binds
+    @IntoSet
+    fun bindGetcashFundingAdoptionInitializer(impl: GetcashFundingAdoptionInitializer): AppInitializer
 
     @Binds
     @IntoSet
