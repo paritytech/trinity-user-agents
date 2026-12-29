@@ -4,12 +4,13 @@
 
 Device sync maintains one peer lifecycle per supported linked device. Each peer runs independently, while WebRTC
 connection generations for the same peer are strictly sequential: the current generation is closed and awaited before
-its replacement starts. `ServiceCoordinator` configures the service automatically after sign-in setup and throttles it
-with the rest of the application services.
+its replacement starts. `ServiceCoordinator` configures the service automatically once the paired hosts are served
+and throttles it with the rest of the application services.
 
 ## Key Components
 
-- `DeviceSyncService` — reconciles linked devices with one peer engine per supported remote device
+- `DeviceSyncService` — reconciles linked devices with one peer engine per supported remote device, and forgets
+  the sync progress of devices that are no longer paired
 - `DeviceSyncPeerEngine` — exposes the async lifecycle for one remote device
 - `DeviceSyncPeerEngineContextFactory` — assembles the per-peer context dependencies
 - `DeviceSyncPeerEngineContext` — actor that owns the signaling session, current flow/exchange, retry policy, and disposal

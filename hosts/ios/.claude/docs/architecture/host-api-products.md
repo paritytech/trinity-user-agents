@@ -127,10 +127,11 @@ Rules:
    `setPresentationView`, and prompts deliver denial/rejection when no view is attached.
    The SPA runtime factory receives the view (`setPresentationView`) and anchors the
    routers on every `createRuntime` — interactors never see the view; chat runtimes
-   forward `attach(presentationView:)` to their facade; the SSO facade is owned by the
-   TrUAPI runtime provider, and `SSOTruAPICoordinator` binds its view when
-   `MainTabBarViewFactory` attaches one through `serviceCoordinator.signInHostCoordinator`
-   (prompts arriving before the tab bar exists deny).
+   forward `attach(presentationView:)` to their facade; the facade for confirmations the
+   core raises for paired hosts is owned by the TrUAPI runtime provider, and
+   `MainTabBarViewFactory` binds its view through `truapiRuntimeProvider.setPresentationView`
+   (prompts arriving before the tab bar exists deny). A `.pairHost` review goes to
+   `PendingHostPairing`, never to a router: the sheet that started the pairing answers it.
 7. **Scripts come from `RustRuntimeScriptsFactory`** (`TrUAPI/`), which loads the TrUAPI
    bundle directly. Bootstrap-before-container script ordering is load-bearing.
 8. **One `chain_connect` = one node socket.** `TrUAPIV2SpecConnectionPool` backs every core

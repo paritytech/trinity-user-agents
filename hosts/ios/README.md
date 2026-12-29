@@ -126,7 +126,7 @@ Non-release TrUAPI SPA runtimes publish an immutable `globalThis.__trinityHostTe
 the product container starts. It contains the WebView's `hostSessionId` plus the native app version, build, variant,
 platform, OS version and TrUAPI host version, which a product reads so its own diagnostics name the WebView they came from.
 
-With the Rust runtime enabled, the SSO coordinator binds its transport keys to one wallet activation and retains a separate account-holder service for each peer. Ordinary requests share one FIFO queue; cancellation reaches its peer's service immediately. Replies validate the same wallet activation before posting.
+The core pairs, serves and unpairs the hosts paired with the wallet. The app hands it the pairing link, shows its question on the sign-in sheet, allocates the paired host's statement slot when the core asks, and holds the core's serving stream while it is interactive.
 
 This repository ships a **GitHub Actions + Fastlane CI/CD setup** — PR build and
 tests, plus maintainer-gated TestFlight and Firebase App Distribution. Build-time
