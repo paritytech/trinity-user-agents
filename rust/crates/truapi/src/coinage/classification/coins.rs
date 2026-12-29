@@ -3,7 +3,7 @@
 
 use super::{
 	Arriving, AssetClass, AssetState, CoinClass, ExportStatus, Selectability, WalletFacts,
-	shown_coin::{ShownCoin, find_own_coin, find_shown_coin},
+	shown_coin::{ShownCoin, classify_shown_coin, find_own_coin},
 	usage::{Presence, Usage, presence_of_absent, usage},
 };
 use crate::{
@@ -44,8 +44,9 @@ fn coin_class(coin: &Asset, view: &Snapshot) -> CoinClass {
 
 fn coin_presence(coin: &Asset, view: &Snapshot) -> Presence {
 	let Some(observation) = view.coin_observation(coin) else { return Presence::Expected };
-	match find_shown_coin(coin, &observation.value, view) {
-		ShownCoin::Ours(_) => Presence::OnChain,
+	match classify_shown_coin(coin, &observation.value, view) {
+		ShownCoin::Expected(_) => Presence::OnChain,
+		ShownCoin::OtherValue(_) => Presence::Expected,
 		ShownCoin::Worthless => Presence::Gone,
 		ShownCoin::Nothing | ShownCoin::Foreign => {
 			presence_of_absent(coin, observation.first_seen.is_some(), view)

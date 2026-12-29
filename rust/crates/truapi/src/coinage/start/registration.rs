@@ -20,8 +20,8 @@ use super::{
 use crate::{
 	coinage::{
 		operation::{self, Begun, OpKey},
+		operation_progress::OperationProgress,
 		registration::coinage_domain,
-		step_runner::OperationProgress,
 		tokens::UnloadQuota,
 	},
 	durable::DurableRequest,

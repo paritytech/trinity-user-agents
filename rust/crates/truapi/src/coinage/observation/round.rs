@@ -2,7 +2,7 @@
 
 mod changed_values;
 mod final_claims;
-pub mod waiting_transactions;
+mod waiting_transactions;
 
 use std::collections::HashMap;
 
@@ -30,8 +30,6 @@ use crate::{
 /// than a final result that the ledger holds.
 pub struct ObservationRound<'a> {
 	deps: &'a ObserverDeps,
-	/// The number of this read among all reads, see `ReadOrder`.
-	read_number: u64,
 	view: Snapshot,
 	/// The finalized block, and the best block that the round reads at.
 	heads: Heads,
@@ -48,31 +46,51 @@ pub struct RequestedAssets {
 	pub entries: Vec<AssetRecord>,
 }
 
-/// What the best block shows. An asset that could not be read is missing.
-#[derive(Default)]
+/// What the best block shows for each requested asset, or that the read of it failed.
 pub struct AssetReads {
 	/// What the account of each coin holds.
-	pub coins: HashMap<Asset, CoinRead>,
+	pub coins: HashMap<Asset, Result<CoinRead, ReadFailed>>,
 	/// Where the key of each entry stands.
-	pub entries: HashMap<Asset, EntryRead>,
+	pub entries: HashMap<Asset, Result<EntryRead, ReadFailed>>,
+}
+
+impl AssetReads {
+	/// The reads of `assets` when none of them returned.
+	pub fn all_failed(assets: &RequestedAssets) -> Self {
+		let coins = assets.coins.iter().map(|coin| (*coin, Err(ReadFailed))).collect();
+		let entries = assets.entries.iter().map(|entry| (entry.asset, Err(ReadFailed))).collect();
+		Self { coins, entries }
+	}
+
+	/// What the account of `coin` holds. None when the read of it failed.
+	pub fn coin(&self, coin: &Asset) -> Option<&CoinRead> {
+		self.coins.get(coin)?.as_ref().ok()
+	}
+
+	/// The coins whose read returned, with what it showed.
+	pub fn shown_coins(&self) -> impl Iterator<Item = (&Asset, &CoinRead)> {
+		self.coins.iter().filter_map(|(coin, read)| Some((coin, read.as_ref().ok()?)))
+	}
+
+	/// The entries whose read returned, with what it showed.
+	pub fn shown_entries(&self) -> HashMap<Asset, EntryRead> {
+		self.entries
+			.iter()
+			.filter_map(|(entry, read)| Some((*entry, read.ok()?)))
+			.collect()
+	}
 }
 
 impl<'a> ObservationRound<'a> {
-	/// Reads the ledger and chooses the block of the read `read_number`.
+	/// Reads the ledger and chooses the block of the round.
 	pub async fn open(
 		deps: &'a ObserverDeps,
-		read_number: u64,
 		now: u64,
 		params: &'a ChainParams,
 	) -> Result<Self, ObserveError> {
 		let view = deps.store.read(ledger::snapshot).await?;
 		let heads = deps.people.coinage.heads().await?;
-		Ok(Self { deps, read_number, view, heads, now, params })
-	}
-
-	/// The number of this read among all reads.
-	pub fn read_number(&self) -> u64 {
-		self.read_number
+		Ok(Self { deps, view, heads, now, params })
 	}
 
 	/// The ledger as the round found it.
@@ -99,47 +117,52 @@ impl<'a> ObservationRound<'a> {
 			entry_reader.read_entries(&assets.entries),
 		)
 		.await;
-		let read = |(entry, found)| (entry, EntryRead::from_chain_data(found, self.params));
-		AssetReads { coins, entries: entries.into_iter().map(read).collect() }
+		let read = |entry: &AssetRecord| {
+			let found = entries.get(&entry.asset).copied().ok_or(ReadFailed);
+			(entry.asset, found.map(|found| EntryRead::from_chain_data(found, self.params)))
+		};
+		AssetReads { coins, entries: assets.entries.iter().map(read).collect() }
 	}
 
-	/// What the block `at` shows for `coins`. A coin that could not be read is missing.
+	/// What the block `at` shows for each of `coins`.
 	async fn read_coins_at(
 		&self,
 		at: H256,
 		coins: &[Asset],
 		keys: &AssetKeys,
-	) -> HashMap<Asset, CoinRead> {
+	) -> HashMap<Asset, Result<CoinRead, ReadFailed>> {
 		let found = AssetReader::new(&self.deps.people, at, keys).read_coins(coins).await;
-		let read = |(coin, found)| (coin, CoinRead::from_chain_data(found, self.params));
-		found.into_iter().map(read).collect()
+		let read = |coin: &Asset| {
+			let found = found.get(coin).copied().ok_or(ReadFailed);
+			(*coin, found.map(|found| CoinRead::from_chain_data(found, self.params)))
+		};
+		coins.iter().map(read).collect()
 	}
 
-	/// Stores what `reads` show for the `requested` assets, and that the claims of
-	/// `final_claims` are final. Changes the value of each own coin that the chain shows with
-	/// another one. All of that is one store transaction. An asset that is missing in `reads`
-	/// is stored as one whose read failed.
+	/// Stores what `reads` show, and that the claims of `final_claims` are final. Changes the
+	/// value of each own coin that the chain shows with another one. All of that is one store
+	/// transaction.
 	pub async fn store(
 		&self,
-		requested: &RequestedAssets,
 		reads: &AssetReads,
 		final_claims: Vec<Asset>,
 	) -> Result<(), ObserveError> {
-		let coin = |coin: &Asset| (*coin, reads.coins.get(coin).copied().ok_or(ReadFailed));
-		let entry = |entry: &AssetRecord| {
-			(entry.asset, reads.entries.get(&entry.asset).copied().ok_or(ReadFailed))
-		};
 		let block_reads = BlockReads {
 			at: self.heads.best,
 			finalized: self.heads.finalized.number,
 			run: self.deps.stack_run.clone(),
-			coins: requested.coins.iter().map(coin).collect(),
-			entries: requested.entries.iter().map(entry).collect(),
+			coins: reads.coins.clone(),
+			entries: reads.entries.clone(),
 		};
-		let changed_values = find_changed_values(&self.view, &reads.coins);
+		let changed_values = find_changed_values(&self.view, reads);
 		let (now, ring_page_size) = (self.now, self.params.config().ring_page_size);
 		let write = self.deps.store.write(move |tx| {
-			record_observations(tx, &block_reads, now, ring_page_size)?;
+			// An import can have seen a higher finalized block meanwhile. The node of this round
+			// is behind then, and its reads prove nothing.
+			let is_node_behind = !record_observations(tx, &block_reads, now, ring_page_size)?;
+			if is_node_behind {
+				return Ok(());
+			}
 			for (coin, exponent) in &changed_values {
 				change_exponent(tx, coin, *exponent)?;
 			}

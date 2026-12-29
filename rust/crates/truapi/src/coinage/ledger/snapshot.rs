@@ -19,7 +19,7 @@ use super::{
 use crate::{
 	coinage::{
 		PrivacyPolicy, PurseId,
-		operation::{self, OpKey, OperationRecord},
+		operation::{self, OpKey, OpKind, OperationRecord},
 		registration::{self, Registrations},
 	},
 	installation::{InstallationId, stored_installation_id},
@@ -165,6 +165,12 @@ impl Snapshot {
 	/// Every stored operation.
 	pub fn operations(&self) -> impl Iterator<Item = &OperationRecord> {
 		self.operations.values()
+	}
+
+	/// The operations of `kind` whose end is not stored yet.
+	pub fn open_operations(&self, kind: OpKind) -> impl Iterator<Item = &OperationRecord> {
+		self.operations()
+			.filter(move |operation| operation.kind == kind && operation.end.is_none())
 	}
 
 	/// The assets of every record, with the durability layer's state of each.

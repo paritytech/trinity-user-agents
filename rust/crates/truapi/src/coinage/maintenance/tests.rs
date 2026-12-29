@@ -5,7 +5,7 @@ use subxt::utils::AccountId32;
 use super::*;
 use crate::{
 	coinage::{
-		Exponent, Initiator, PeerCoin, PrivacyPolicy,
+		Asset, Exponent, Initiator, PeerCoin, PolicyValues, PrivacyPolicy, RecycleAge,
 		ledger::{
 			AssetKind, EntryOnChain, EntryRead, allocate, begin_delete, create_purse,
 			read_peer_secret, store_peer_secrets,
@@ -42,9 +42,14 @@ fn run_with_tokens(
 	quota_tracker: &UnloadQuotaTracker,
 ) -> MaintenanceReport {
 	let (engine, params) = (unbuilt_engine(wallet.db.clone()), chain_params());
-	let context =
-		StartContext { engine: &engine, quota_tracker, params: &params, entropy: &ENTROPY };
-	block_on(run_due(&context, &wallet.db, &FakeChain::default(), now)).unwrap()
+	let context = StartContext {
+		store: &wallet.db,
+		engine: &engine,
+		quota_tracker,
+		params: &params,
+		entropy: &ENTROPY,
+	};
+	block_on(run_due(&context, &FakeChain::default(), now)).unwrap()
 }
 
 /// An entry whose key the root of ring 2 includes. The ring ends at `expires_at`.
@@ -75,7 +80,7 @@ fn an_entry_within_the_rescue_margin_is_rescued_once() {
 	let first = run(&wallet);
 	assert_eq!(first.started.len(), 1);
 	assert!(first.started[0].is_own());
-	assert!(first.undecided_purses.is_empty());
+	assert!(first.purses_to_check_again.is_empty());
 	assert_eq!(started_operation(&wallet, &first).kind, OpKind::Rescue);
 	let view = wallet.view();
 	let rescue = view.registrations().operation_records(&first.started[0]).next().unwrap();
@@ -117,7 +122,7 @@ fn a_rescue_without_a_free_token_waits_for_the_next_token_period() {
 	let due = run_with_tokens(&wallet, NOW, &one_token);
 
 	assert_eq!(due.started.len(), 1, "one unload for each denomination, and one token");
-	assert_eq!(due.undecided_purses, []);
+	assert_eq!(due.purses_to_check_again, []);
 	let until_next_period = next_period_start(NOW, &chain_params()) - NOW;
 	assert_eq!(due.call_again_within, Some(Duration::from_secs(until_next_period)));
 }
@@ -133,7 +138,7 @@ fn a_rescue_before_the_first_read_of_the_tokens_makes_the_sweep_say_it_cannot_te
 	let due = run_with_tokens(&wallet, NOW, &tracker_knowing(None, []));
 
 	assert_eq!(due.started, []);
-	assert_eq!(due.undecided_purses, [PurseId::MAIN]);
+	assert_eq!(due.purses_to_check_again, [PurseId::MAIN]);
 	assert_eq!(due.call_again_within, Some(Duration::ZERO));
 }
 
@@ -198,7 +203,7 @@ fn an_unobserved_asset_makes_the_sweep_say_it_cannot_tell() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	allocate_asset(&wallet.db, AssetKind::Entry, 2);
 	let due = run(&wallet);
-	assert_eq!(due.undecided_purses, [PurseId::MAIN]);
+	assert_eq!(due.purses_to_check_again, [PurseId::MAIN]);
 	assert_eq!(due.call_again_within, Some(Duration::ZERO));
 }
 
@@ -331,4 +336,69 @@ fn a_payment_whose_coin_the_sweep_takes_in_the_same_run_goes_on_later() {
 	let payment = view.operation(&payment).unwrap();
 	assert_eq!(payment.end, None);
 	assert_eq!(payment.step_wait, Some(StepWait::NextRun));
+}
+
+/// Nobody knows yet whether the user has tokens, as right after each start of the app. A user
+/// in no personhood ring has none, and could not spend the entries that recycling makes. A coin
+/// at the age limit cannot be spent as a coin any more, so it loses nothing.
+#[test]
+fn only_coins_at_the_age_cutoff_are_recycled_while_the_free_tokens_are_not_known() {
+	let wallet = TestWallet::new(recycling_policy());
+	let due = hold_coin(&wallet.db, 3, present_coin(3, 5, None), NOW - 100);
+	let too_old = hold_coin(&wallet.db, 3, present_coin(3, 14, None), NOW - 100);
+	let recycled_coins = |report: &MaintenanceReport| -> Vec<Asset> {
+		let view = wallet.view();
+		let records = |key| view.registrations().operation_records(key);
+		report
+			.started
+			.iter()
+			.flat_map(records)
+			.flat_map(|facts| facts.assets.inputs.clone())
+			.collect()
+	};
+
+	let unknown = run_with_tokens(&wallet, NOW, &tracker_knowing(None, []));
+	assert_eq!(recycled_coins(&unknown), [too_old]);
+
+	let known = run(&wallet);
+	assert_eq!(recycled_coins(&known), [due]);
+}
+
+/// A policy that recycles every coin of age 5.
+fn recycling_policy() -> PrivacyPolicy {
+	let values = PrivacyPolicy::fastest().values().clone();
+	let recycle_at = RecycleAge::Age(5);
+	PrivacyPolicy::new(PolicyValues { recycle_at, max_unavailable_share: 100, ..values })
+		.expect("the values are legal")
+}
+
+/// The value of an entry is lost with its ring, so the last token goes to the ring that ends
+/// first.
+#[test]
+fn the_last_token_rescues_the_ring_that_ends_first() {
+	let wallet = TestWallet::new(PrivacyPolicy::fastest());
+	hold_expiring_entry(&wallet, 4, NOW + 5 * DAY);
+	let urgent = hold_expiring_entry(&wallet, 3, NOW + DAY);
+	let one_token = tracker_knowing(Some(quota_at(NOW, 1)), []);
+
+	let report = run_with_tokens(&wallet, NOW, &one_token);
+
+	let view = wallet.view();
+	let rescue = view.registrations().operation_records(&report.started[0]).next().unwrap();
+	assert_eq!(report.started.len(), 1);
+	assert_eq!(rescue.assets.inputs, [urgent]);
+}
+
+/// Only the caller of a top-up runs its first step. All later ones come from here.
+#[test]
+fn an_open_top_up_goes_on_with_each_run() {
+	let wallet = TestWallet::new(PrivacyPolicy::fastest());
+	let key = OpKey { scope: b"test".to_vec(), id: [1; 32] };
+	let top_up = top_up::TopUp { from: AccountId32([5; 32]), amount: 8, into: PurseId::MAIN };
+	block_on(top_up::begin(&wallet.db, &key, &top_up, NOW + DAY)).unwrap();
+
+	run(&wallet);
+
+	let operation = wallet.view().operation(&key).cloned().unwrap();
+	assert_eq!(operation.step_wait, Some(StepWait::Until(NOW + 30)), "its payer holds nothing yet");
 }

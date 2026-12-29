@@ -57,7 +57,7 @@ impl BuildRound {
 	) -> Option<PlannedBuild> {
 		let signer = self.layer.top_up_signers.get(&facts.operation)?.clone();
 		let outputs = self.find_outputs(facts)?;
-		let asset_unit = self.params().instance().asset_unit;
+		let asset_unit = self.params().asset_unit().get();
 		let cost = u128::from(total_value(&outputs)).saturating_mul(asset_unit);
 		let nonce = self.read_nonce_when_funded(payer, cost).await?;
 		Some(PlannedBuild {

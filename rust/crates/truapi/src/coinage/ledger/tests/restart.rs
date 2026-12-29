@@ -97,7 +97,7 @@ fn a_coin_keeps_what_the_chain_showed() {
 	];
 	let coins = values.iter().map(|(coin, read)| (*coin, Ok(*read))).collect();
 	let reads = observed_at_block_two(coins, HashMap::new());
-	app.write(move |tx| record_observations(tx, &reads, 100, PAGE_SIZE));
+	app.write(move |tx| record_observations(tx, &reads, 100, PAGE_SIZE).map(drop));
 
 	let restarted = view(&app.restart().db);
 
@@ -141,7 +141,7 @@ fn an_entry_keeps_what_the_chain_showed() {
 	];
 	let entries = values.iter().map(|(entry, read)| (*entry, Ok(*read))).collect();
 	let reads = observed_at_block_two(HashMap::new(), entries);
-	app.write(move |tx| record_observations(tx, &reads, 100, PAGE_SIZE));
+	app.write(move |tx| record_observations(tx, &reads, 100, PAGE_SIZE).map(drop));
 
 	let restarted = view(&app.restart().db);
 

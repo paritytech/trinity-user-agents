@@ -1,29 +1,20 @@
 //! When a payee's claim of a handed-out coin is final.
 
-use std::collections::HashMap;
-
-use super::ObservationRound;
+use super::{AssetReads, ObservationRound};
 use crate::{
 	coinage::{
-		Asset, Snapshot,
-		assembly::AssetKeys,
-		ledger::{CoinRead, Disclosure},
-		registration::RecordFacts,
+		Asset, Snapshot, assembly::AssetKeys, ledger::Disclosure, registration::RecordFacts,
 	},
 	durable::DurableTxStatus,
 };
 
 impl ObservationRound<'_> {
 	/// The handed-out coins that their payees have claimed for good, by the rule of both
-	/// apps. `best_reads` are the coins of the best block.
+	/// apps. `best_reads` are the reads of the best block.
 	///
 	/// A coin is claimed for good once a finalized block shows it gone that is not older than
 	/// the coin. An older block says nothing, because the coin did not exist yet.
-	pub async fn find_final_claims(
-		&self,
-		best_reads: &HashMap<Asset, CoinRead>,
-		keys: &AssetKeys,
-	) -> Vec<Asset> {
+	pub async fn find_final_claims(&self, best_reads: &AssetReads, keys: &AssetKeys) -> Vec<Asset> {
 		let mut claimed = self.find_claim_candidates(best_reads);
 		if claimed.is_empty() {
 			return claimed;
@@ -31,15 +22,15 @@ impl ObservationRound<'_> {
 		let finalized_reads = self.read_coins_at(self.heads.finalized.hash, &claimed, keys).await;
 		claimed.retain(|coin| {
 			let read = finalized_reads.get(coin);
-			read.is_some_and(|read| read.coin_on_chain().is_none())
+			read.is_some_and(|read| read.is_ok_and(|read| read.coin_on_chain().is_none()))
 		});
 		claimed
 	}
 
 	/// The handed-out coins that are gone in the best block and not newer than the finalized
 	/// one. They are claimed for good if the finalized block shows the same.
-	fn find_claim_candidates(&self, best_reads: &HashMap<Asset, CoinRead>) -> Vec<Asset> {
-		let gone = best_reads.iter().filter(|(_, read)| read.coin_on_chain().is_none());
+	fn find_claim_candidates(&self, best_reads: &AssetReads) -> Vec<Asset> {
+		let gone = best_reads.shown_coins().filter(|(_, read)| read.coin_on_chain().is_none());
 		gone.map(|(coin, _)| *coin)
 			.filter(|coin| awaits_final_claim(coin, &self.view))
 			.filter(|coin| {

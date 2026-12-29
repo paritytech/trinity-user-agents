@@ -64,7 +64,7 @@ impl Bench {
 
 	fn context<'a>(&'a self, params: &'a ChainParams) -> StartContext<'a> {
 		let Self { engine, quota_tracker, .. } = self;
-		StartContext { engine, quota_tracker, params, entropy: &ENTROPY }
+		StartContext { store: &self.wallet.db, engine, quota_tracker, params, entropy: &ENTROPY }
 	}
 
 	/// Runs the next step of every open top-up, as each block does.
@@ -74,9 +74,9 @@ impl Bench {
 
 	async fn resume(&self, now: u64) {
 		let params = chain_params();
-		let (context, store) = (self.context(&params), &self.wallet.db);
-		let view = store.read(ledger::snapshot).await.unwrap();
-		let runner = StepRunner { context: &context, store, view: &view, now };
+		let context = self.context(&params);
+		let view = self.wallet.db.read(ledger::snapshot).await.unwrap();
+		let runner = StepRunner { context: &context, view: &view, now };
 		resume_due(&runner, &self.chain).await.unwrap();
 	}
 
@@ -131,7 +131,7 @@ fn a_top_up_is_loaded_once_when_two_runs_plan_it_at_the_same_time() {
 
 	block_on(async {
 		let key = key();
-		let mut first = pin!(advance(&context, &bench.wallet.db, &bench.chain, &key, NOW));
+		let mut first = pin!(advance(&context, &bench.chain, &key, NOW));
 		while bench.chain.next_funds_read_gate.lock().is_some() {
 			assert!(poll!(first.as_mut()).is_pending(), "the step reads the funds");
 			std::thread::yield_now();

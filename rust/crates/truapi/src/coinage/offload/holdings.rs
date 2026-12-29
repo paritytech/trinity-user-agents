@@ -2,7 +2,7 @@
 
 use super::OffloadPlanner;
 use crate::coinage::{
-	Asset, HeldBackSpend,
+	Asset,
 	classification::{
 		Arriving, AssetClass, ClassifiedAsset, EntryClass, HeldBack, Selectability, classify_purse,
 		find_ready_time,
@@ -36,6 +36,20 @@ enum EntryUse {
 }
 
 impl Holdings {
+	/// What the purse of the offload that `planner` plans holds.
+	pub fn for_offload(planner: &OffloadPlanner<'_>) -> Self {
+		let mut holdings = Self::default();
+		for asset in classify_purse(planner.facts, planner.offload.from) {
+			let record = *asset.record();
+			if record.asset.is_entry() {
+				holdings.add_entry(record, planner.find_entry_use(&asset));
+			} else {
+				holdings.add_coin(record, asset.selectability());
+			}
+		}
+		holdings
+	}
+
 	/// Every entry that is there or will be, the usable ones first.
 	pub fn all_entries(&self) -> Vec<AssetRecord> {
 		let waiting = self.waiting_entries.iter().map(|(entry, _)| *entry).collect();
@@ -59,6 +73,9 @@ impl Holdings {
 	/// An offload takes a coin that is due for recycling or past the age limit too, as both
 	/// apps do, because it recycles the coin anyway. Every other payment leaves such a coin
 	/// alone.
+	///
+	/// A coin that another operation holds counts as nothing. Usually it is being recycled, and
+	/// the entry that it becomes counts as arriving already.
 	fn add_coin(&mut self, coin: AssetRecord, selectability: Selectability) {
 		match selectability {
 			Selectability::Now |
@@ -71,20 +88,6 @@ impl Holdings {
 }
 
 impl OffloadPlanner<'_> {
-	/// What the purse of the offload holds.
-	pub fn holdings(&self) -> Holdings {
-		let mut holdings = Holdings::default();
-		for asset in classify_purse(self.facts, self.offload.from) {
-			match asset.class() {
-				AssetClass::Entry(_) => {
-					holdings.add_entry(*asset.record(), self.find_entry_use(&asset));
-				},
-				AssetClass::Coin(_) => holdings.add_coin(*asset.record(), asset.selectability()),
-			}
-		}
-		holdings
-	}
-
 	fn find_entry_use(&self, entry: &ClassifiedAsset) -> EntryUse {
 		if self.is_held_by_another(entry) {
 			return EntryUse::Later;
@@ -106,7 +109,9 @@ impl OffloadPlanner<'_> {
 		}
 	}
 
-	/// Whether another operation holds `entry`. It may come back when that one fails.
+	/// Whether another operation holds `entry`. It counts as one that arrives later, because it
+	/// comes back when that operation fails. If it counted as nothing, the offload could end
+	/// although its money is there.
 	fn is_held_by_another(&self, entry: &ClassifiedAsset) -> bool {
 		let class = entry.class();
 		matches!(class, AssetClass::Entry(EntryClass::InUse(holder)) if holder != self.key)
@@ -120,14 +125,5 @@ impl OffloadPlanner<'_> {
 			.view
 			.entry_in_ring(entry)
 			.is_some_and(|entry| entry.unloaded.is_none())
-	}
-
-	/// Whether the offload may unload entries that are still gaining privacy.
-	pub fn takes_held_back(&self) -> bool {
-		match self.facts.view.policy().held_back_spend(self.offload.initiator) {
-			HeldBackSpend::Always => true,
-			HeldBackSpend::AfterConfirmation => self.offload.held_back_confirmed,
-			HeldBackSpend::Never => false,
-		}
 	}
 }

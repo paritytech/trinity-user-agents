@@ -148,6 +148,11 @@ impl UnloadQuota {
 		Self { period, member_tokens: None }
 	}
 
+	/// Whether no personhood ring holds the user.
+	pub fn is_without_membership(&self) -> bool {
+		self.member_tokens.is_none()
+	}
+
 	/// The ring in which the user proves to be the holder of the tokens. None when no
 	/// personhood ring holds the user.
 	pub fn ring(&self) -> Option<PersonhoodRing> {

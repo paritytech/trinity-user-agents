@@ -16,22 +16,21 @@ use crate::{
 		selection::Selection,
 		start::{NewOperation, StartContext, StartError, StartRequest, start_new_operation},
 	},
-	store::{Db, DbError},
+	store::DbError,
 };
 
 /// Starts the layer's own operations that are due in one state of the wallet, and remembers
 /// them.
 pub struct Sweeps<'a> {
 	context: &'a StartContext<'a>,
-	store: &'a Db,
 	facts: WalletFacts<'a>,
 	started: Vec<OpKey>,
 }
 
 impl<'a> Sweeps<'a> {
 	/// The sweeps over the wallet in the state `facts`.
-	pub fn new(context: &'a StartContext<'a>, store: &'a Db, facts: WalletFacts<'a>) -> Self {
-		Self { context, store, facts, started: Vec::new() }
+	pub fn new(context: &'a StartContext<'a>, facts: WalletFacts<'a>) -> Self {
+		Self { context, facts, started: Vec::new() }
 	}
 
 	/// The operations started so far.
@@ -46,15 +45,15 @@ impl<'a> Sweeps<'a> {
 	/// nobody knows how many tokens are free, no rescue starts, and all of them are such
 	/// purses.
 	pub async fn start_rescues(&mut self) -> Result<Vec<PurseId>, DbError> {
-		let rescues = find_due_rescues(self.facts);
-		let Some(quota) = self.facts.quota else {
-			return Ok(rescues.into_iter().map(|rescue| rescue.purse).collect());
-		};
-		let free_tokens = quota.count_tokens_for_new_operation(self.facts.view);
+		let WalletFacts { quota, view, .. } = self.facts;
+		let free_tokens = quota.map(|quota| quota.count_tokens_for_new_operation(view));
 		let mut not_started = Vec::new();
-		for rescue in rescues.into_iter().take(free_tokens) {
+		for rescue in
+			find_due_rescues(self.facts).into_iter().take(free_tokens.unwrap_or(usize::MAX))
+		{
 			let purse = rescue.purse;
-			if !self.start_rescue(rescue).await? {
+			let has_started = free_tokens.is_some() && self.start_rescue(rescue).await?;
+			if !has_started {
 				not_started.push(purse);
 			}
 		}
@@ -92,7 +91,7 @@ impl<'a> Sweeps<'a> {
 		retry: Retry,
 		input: PlanInput,
 	) -> Result<bool, DbError> {
-		let key = OpKey::own(self.store.write(ledger::next_operation_id).await?);
+		let key = OpKey::own(self.context.store.write(ledger::next_operation_id).await?);
 		let (kind, request) = (operation.kind, StartRequest::InputsChosen(input));
 		let now = self.facts.now;
 		match start_new_operation(self.context, &key, operation, retry, request, now).await {

@@ -54,8 +54,9 @@ impl AssetKeys {
 		Self::load_with_derived(seed, Arc::default()).await
 	}
 
-	/// The keys under the entropy of `seed`. Public keys that are in `derived` are not
-	/// derived again, and new ones are added to it. So `derived` belongs to one seed.
+	/// The same, but public keys that are in `derived` are not derived again, and new ones are
+	/// added to it. So `derived` belongs to one seed, see
+	/// [`CachedAssetKeys`](super::CachedAssetKeys).
 	pub async fn load_with_derived(
 		seed: &dyn Seed,
 		derived: Arc<DerivedKeys>,

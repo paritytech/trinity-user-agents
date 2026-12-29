@@ -22,7 +22,7 @@ impl NodeBench {
 		let runtime = Arc::new(people.runtime());
 		let observer = Observer::new(ObserverDeps {
 			store: wallet.db.clone(),
-			seed: Arc::new(FixedSeed),
+			keys: CachedAssetKeys::new(Arc::new(FixedSeed)),
 			people: PeopleChain {
 				coinage: Arc::new(CoinageStorage::new(runtime.clone(), runtime, GENESIS, 0)),
 				members: Arc::new(people.storage()),

@@ -10,7 +10,7 @@ use super::*;
 use crate::{
 	coinage::{
 		ledger::ReadFailed,
-		testing::{ScriptedQuotaSource, chain_params, quota_at},
+		testing::{ScriptedQuotaSource, chain_params, quota_at, quota_without_membership},
 		tokens::UnloadQuota,
 	},
 	time::ManualTimer,
@@ -117,4 +117,30 @@ fn nothing_is_read_before_the_layer_has_started() {
 	bench.run_until(NOW + 60, &mut job);
 
 	assert_eq!(bench.chain.reads(), [3]);
+}
+
+/// A new user joins a ring some minutes after the first start. If the first answer stood for
+/// the whole day, their coins would not be recycled before the next one.
+#[test]
+fn a_user_in_no_ring_is_looked_for_again_after_an_hour() {
+	let start = 3 * DAY;
+	let bench = Bench::new([Ok(quota_without_membership()), Ok(quota_at(start, 20))]);
+	bench.now.set(start);
+	let mut job = pin!(bench.keep_quota_known());
+	bench.run_until(start, &mut job);
+
+	for minute in 1..60 {
+		bench.run_until(start + minute * 60, &mut job);
+	}
+	assert_eq!(bench.chain.reads(), [3], "it does not ask every minute");
+	bench.run_until(start + 3_600, &mut job);
+
+	assert_eq!(
+		bench.tracker.known_quota(start + 3_600, &chain_params()),
+		Some(quota_at(start, 20))
+	);
+	for minute in 61..130 {
+		bench.run_until(start + minute * 60, &mut job);
+	}
+	assert_eq!(bench.chain.reads(), [3, 3], "a member is not looked for");
 }

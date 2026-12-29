@@ -15,7 +15,7 @@ mod token_holder;
 mod top_up_signer;
 
 pub use as_coinage_extension::UnloadOrigin;
-pub use derived_keys::DerivedKeys;
+pub use derived_keys::CachedAssetKeys;
 pub use keys::{AssetKeys, KeysUnavailable, Seed};
 pub use token_holder::TokenHolder;
 pub use top_up_signer::{KeypairTopUpSigner, TopUpSigner};
@@ -317,7 +317,7 @@ impl Assembler {
 		let paid_out = unloaded
 			.checked_sub(change)
 			.ok_or(AssemblyError::ChangeTooLarge { change, unloaded })?;
-		let amount = u128::from(paid_out) * self.params.instance().asset_unit;
+		let amount = u128::from(paid_out) * self.params.asset_unit().get();
 		let change_entries = self.change_entries(&tx.outputs)?;
 		let args = args.into_external_and_loaded(account.0, amount, change_entries);
 		Ok(builder.with_call_args(chain::PALLET, chain::UNLOAD_INTO_EXTERNAL_AND_LOADED, args))

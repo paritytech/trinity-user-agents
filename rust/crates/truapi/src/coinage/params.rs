@@ -9,7 +9,7 @@ mod limits;
 mod origins;
 mod validity;
 
-use core::time::Duration;
+use core::{num::NonZeroU128, time::Duration};
 
 use subxt::{Metadata, metadata::PalletMetadata, utils::H256};
 
@@ -101,7 +101,7 @@ pub struct ChainParams {
 	config: ChainConfig,
 	limits: PalletLimits,
 	age_cutoff: u16,
-	instance: InstanceRecord,
+	asset_unit: NonZeroU128,
 }
 
 impl ChainParams {
@@ -162,9 +162,9 @@ impl ChainParams {
 		self.limits.lock_period
 	}
 
-	/// The record of the instance the layer serves.
-	pub fn instance(&self) -> &InstanceRecord {
-		&self.instance
+	/// The amount of the external asset in one cent.
+	pub fn asset_unit(&self) -> NonZeroU128 {
+		self.asset_unit
 	}
 }
 
@@ -206,12 +206,13 @@ pub fn validate(
 	check_origins(runtime, extension_version)?;
 	let limits = PalletLimits::read(runtime)?;
 	let instance = instance
-		.cloned()
 		.ok_or_else(|| UnsupportedRuntime::new(format!("no instance {}", config.instance)))?;
+	let asset_unit = NonZeroU128::new(instance.asset_unit)
+		.ok_or_else(|| UnsupportedRuntime::new("the asset unit of the instance is zero"))?;
 	check_configuration(&config, limits.token_period)?;
 	let age_cutoff =
 		maximum_age.map_or(config.fallback_age_cutoff, |maximum| maximum.saturating_sub(2));
-	Ok(ChainParams { config, limits, age_cutoff, instance })
+	Ok(ChainParams { config, limits, age_cutoff, asset_unit })
 }
 
 fn find_pallet(runtime: &Metadata) -> Result<PalletMetadata<'_>, UnsupportedRuntime> {

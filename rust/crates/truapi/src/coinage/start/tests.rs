@@ -56,6 +56,7 @@ fn with_context<Output>(
 ) -> Output {
 	let engine = unbuilt_engine(wallet.db.clone());
 	let context = StartContext {
+		store: &wallet.db,
 		engine: &engine,
 		quota_tracker: &quota_tracker,
 		params: &chain_params(),
