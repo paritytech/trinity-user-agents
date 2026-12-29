@@ -1,6 +1,9 @@
 use super::{super::tests::CleanupStorage, *};
 use crate::{
-	host_logic::session_times::{SessionTimes, StoredSessionTimes},
+	host_logic::{
+		session_times::{SessionTimes, StoredSessionTimes},
+		sso::pairing::VersionedHandshakeResponse,
+	},
 	host_rpc_client::HostRpcClient,
 	platform::{AuthState, ChainProvider, CoreStorage, CoreStorageKey},
 	runtime::{HostRole, ProductRuntimeHost, sso_request_service::SsoRequestService},
@@ -239,10 +242,10 @@ fn request_login_regenerates_marked_stored_pairing_device_identity() {
 fn request_login_waits_for_pairing_statement() {
 	let wallet_ephemeral_secret = X25519SecretKey::from([2; 32]);
 	let wallet_ephemeral_public = X25519PublicKey::from(&wallet_ephemeral_secret).to_bytes();
-	let handshake = VersionedHandshakeResponse::V2 {
+	let handshake = VersionedHandshakeResponse::V2(v2::Response {
 		encrypted_message: vec![0xde, 0xad],
 		public_key: wallet_ephemeral_public,
-	};
+	});
 	let statement = signed_test_statement(handshake.encode());
 	let notification = format!(
 		r#"{{"jsonrpc":"2.0","method":"statement_statement","params":{{"subscription":"remote-sub","result":{{"event":"newStatements","data":{{"statements":["0x{}"],"remaining":0}}}}}}}}"#,

@@ -45,6 +45,18 @@ pub enum MetadataKey {
 	PlatformVersion,
 }
 
+/// Encrypted answer the wallet posts to the pairing topic.
+///
+/// Host-spec B.1.4 defines the encrypted answer statement and matching topic:
+/// <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/spec/B-inter-host.md?plain=1#L62-L83>
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct Response {
+	/// Nonce-prefixed ChaCha20-Poly1305 ciphertext of an [`EncryptedResponse`].
+	pub encrypted_message: Vec<u8>,
+	/// Wallet's ephemeral X25519 public key for the ECDH key agreement.
+	pub public_key: [u8; 32],
+}
+
 /// Plaintext wallet response after decrypting the pairing statement.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum EncryptedResponse {

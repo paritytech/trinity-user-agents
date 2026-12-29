@@ -59,7 +59,7 @@ fn pairing_deeplink_carries_raw_x25519_key() {
 	let deeplink = build_pairing_deeplink("polkadotapp", SS_PUBLIC, public, &runtime_config());
 	assert!(deeplink.starts_with("polkadotapp://pair?handshake=01"));
 
-	let VersionedHandshakeProposal::V2(proposal) = decode_pairing_deeplink(&deeplink).unwrap();
+	let proposal = decode_pairing_deeplink(&deeplink).unwrap().into_latest();
 	assert_eq!(proposal.device.statement_account_id, SS_PUBLIC);
 	assert_eq!(proposal.device.encryption_public_key, public);
 	assert_eq!(proposal.device.encryption_public_key.len(), 32);
@@ -69,8 +69,7 @@ fn pairing_deeplink_carries_raw_x25519_key() {
 fn established_session_carries_the_account_the_deeplink_advertises() {
 	let identity = generate_pairing_device_identity().unwrap();
 	let bootstrap = create_pairing_bootstrap_from_identity(&runtime_config(), identity).unwrap();
-	let VersionedHandshakeProposal::V2(proposal) =
-		decode_pairing_deeplink(&bootstrap.deeplink).unwrap();
+	let proposal = decode_pairing_deeplink(&bootstrap.deeplink).unwrap().into_latest();
 
 	let session = establish_sso_session_info(&bootstrap, [0x77; 32], x25519_keypair(3).1).unwrap();
 
@@ -101,16 +100,169 @@ fn deeplink_decoder_accepts_bare_hex_and_rejects_trailing_bytes() {
 #[test]
 fn app_handshake_codec_uses_32_byte_ephemeral_key() {
 	let (_, public) = x25519_keypair(2);
-	let answer =
-		VersionedHandshakeResponse::V2 { encrypted_message: vec![0xde, 0xad], public_key: public };
+	let answer = VersionedHandshakeResponse::V2(v2::Response {
+		encrypted_message: vec![0xde, 0xad],
+		public_key: public,
+	});
 	assert_eq!(decode_app_handshake_data(&answer.encode()).unwrap(), answer);
+}
+
+fn device() -> v2::Device {
+	v2::Device { statement_account_id: SS_PUBLIC, encryption_public_key: [0xee; 32] }
+}
+
+/// The bytes of [`device`] on the wire: the two keys, one after the other.
+fn device_bytes() -> Vec<u8> {
+	[SS_PUBLIC, [0xee; 32]].concat()
+}
+
+/// Installed hosts and wallets read and write V2, so declaring the envelopes
+/// with the versioning macro must not move a byte of it.
+#[test]
+fn v2_proposal_and_answer_keep_their_bytes() {
+	let proposal = VersionedHandshakeProposal::V2(v2::Proposal {
+		device: device(),
+		metadata: vec![
+			v2::MetadataEntry(v2::MetadataKey::HostName, "Web".to_string()),
+			v2::MetadataEntry(v2::MetadataKey::Custom("seat".to_string()), "3".to_string()),
+			v2::MetadataEntry(v2::MetadataKey::PlatformVersion, "1".to_string()),
+		],
+	});
+	let proposal_bytes = [
+		&[0x01][..],
+		&device_bytes(),
+		// Three entries: HostName "Web", Custom("seat") "3", PlatformVersion "1".
+		&[0x0c, 0x01, 0x0c, b'W', b'e', b'b'],
+		&[0x00, 0x10, b's', b'e', b'a', b't', 0x04, b'3'],
+		&[0x05, 0x04, b'1'],
+	]
+	.concat();
+
+	let answer = VersionedHandshakeResponse::V2(v2::Response {
+		encrypted_message: vec![0xde, 0xad],
+		public_key: [0x0a; 32],
+	});
+	let answer_bytes = [&[0x01, 0x08, 0xde, 0xad][..], &[0x0a; 32]].concat();
+
+	assert_eq!((proposal.encode(), answer.encode()), (proposal_bytes, answer_bytes));
+}
+
+#[test]
+fn v3_proposal_is_one_key_byte_and_one_string_per_entry() {
+	let proposal = VersionedHandshakeProposal::V3(v3::Proposal {
+		device: device(),
+		metadata: v3::Metadata(vec![
+			v3::MetadataEntry { key: v3::MetadataKey::HostName, value: "Web".to_string() },
+			v3::MetadataEntry { key: v3::MetadataKey::Stack, value: "dot".to_string() },
+		]),
+	});
+	let bytes = [
+		&[0x02][..],
+		&device_bytes(),
+		&[0x08, 0x00, 0x0c, b'W', b'e', b'b'],
+		&[0x04, 0x0c, b'd', b'o', b't'],
+	]
+	.concat();
+
+	assert_eq!(proposal.encode(), bytes);
+	assert_eq!(decode_pairing_deeplink(&hex::encode(bytes)).unwrap(), proposal);
+}
+
+/// A V3 reader has to take a code written by a newer host that added a key,
+/// or every new key would need a new version.
+#[test]
+fn v3_reader_drops_an_entry_whose_key_it_does_not_know() {
+	let bytes = [
+		&[0x02][..],
+		&device_bytes(),
+		&[0x0c, 0x00, 0x0c, b'W', b'e', b'b'],
+		// Key 0x2a is not a key of this reader.
+		&[0x2a, 0x08, b'h', b'i'],
+		&[0x03, 0x04, b'9'],
+	]
+	.concat();
+
+	assert_eq!(
+		decode_pairing_deeplink(&hex::encode(bytes)).unwrap(),
+		VersionedHandshakeProposal::V3(v3::Proposal {
+			device: device(),
+			metadata: v3::Metadata(vec![
+				v3::MetadataEntry { key: v3::MetadataKey::HostName, value: "Web".to_string() },
+				v3::MetadataEntry {
+					key: v3::MetadataKey::PlatformVersion,
+					value: "9".to_string()
+				},
+			]),
+		})
+	);
+}
+
+/// A host tells its user to update when the code is newer than it reads, so
+/// the version has to come back as a value, not as a decode failure.
+#[test]
+fn a_version_this_host_does_not_read_is_named_in_the_error() {
+	let unsupported = |index: u8| {
+		let code = hex::encode([&[index][..], &device_bytes(), &[0x00]].concat());
+		match decode_pairing_deeplink(&code) {
+			Err(PairingDeeplinkDecodeError::UnsupportedVersion { version }) => Some(version),
+			Ok(_) | Err(_) => None,
+		}
+	};
+
+	assert_eq!(
+		(unsupported(0x00), unsupported(0x01), unsupported(0x02), unsupported(0x03)),
+		(Some(1), None, None, Some(4))
+	);
+}
+
+#[test]
+fn v2_proposal_upgrades_to_v3_without_its_icon_and_custom_keys() {
+	let entry = |key, value: &str| v2::MetadataEntry(key, value.to_string());
+	let proposal = VersionedHandshakeProposal::V2(v2::Proposal {
+		device: device(),
+		metadata: vec![
+			entry(v2::MetadataKey::HostName, "Web"),
+			entry(v2::MetadataKey::HostVersion, "1.2.3"),
+			entry(v2::MetadataKey::HostIcon, "https://example.invalid/icon.png"),
+			entry(v2::MetadataKey::Custom("seat".to_string()), "3"),
+			entry(v2::MetadataKey::PlatformType, "Firefox"),
+			entry(v2::MetadataKey::PlatformVersion, "192"),
+		],
+	});
+	let entry = |key, value: &str| v3::MetadataEntry { key, value: value.to_string() };
+
+	assert_eq!(
+		proposal.into_latest(),
+		v3::Proposal {
+			device: device(),
+			metadata: v3::Metadata(vec![
+				entry(v3::MetadataKey::HostName, "Web"),
+				entry(v3::MetadataKey::HostVersion, "1.2.3"),
+				entry(v3::MetadataKey::PlatformType, "Firefox"),
+				entry(v3::MetadataKey::PlatformVersion, "192"),
+			]),
+		}
+	);
+}
+
+/// A pairing host that wrote a V2 code reads only a V2 answer, so the answer
+/// follows the version of the code and not the newest one.
+#[test]
+fn an_answer_is_written_in_the_version_of_its_proposal() {
+	let sealed = v2::Response { encrypted_message: vec![0xde, 0xad], public_key: [0x0a; 32] };
+	let answers = [2, 3].map(|version| {
+		let answer = VersionedHandshakeResponse::from_latest(sealed.clone(), version);
+		(answer.version(), answer.encode()[0], answer.into_latest())
+	});
+
+	assert_eq!(answers, [(2, 0x01, sealed.clone()), (3, 0x02, sealed)]);
 }
 
 #[test]
 fn handshake_x25519_chacha_round_trip_and_authentication() {
 	let (host_secret, host_public) = x25519_keypair(1);
 	let sensitive = response(x25519_keypair(2).1);
-	let VersionedHandshakeResponse::V2 { mut encrypted_message, public_key } =
+	let v2::Response { mut encrypted_message, public_key } =
 		encrypt_v2_handshake_response(host_public, &sensitive).unwrap();
 
 	assert_eq!(

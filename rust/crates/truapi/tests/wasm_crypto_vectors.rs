@@ -113,8 +113,11 @@ fn pairing_deeplink_topic_and_scale_vectors_match_mobile() {
 	let deeplink = build_pairing_deeplink("polkadotapp", SS_PUBLIC, encryption_public, &config);
 	assert!(deeplink.starts_with("polkadotapp://pair?handshake=01"));
 	let encoded = hex::decode(deeplink.split("handshake=").nth(1).unwrap()).unwrap();
-	let decoded = VersionedHandshakeProposal::decode(&mut &encoded[..]).unwrap();
-	let VersionedHandshakeProposal::V2(proposal) = decoded;
+	let VersionedHandshakeProposal::V2(proposal) =
+		VersionedHandshakeProposal::decode(&mut &encoded[..]).unwrap()
+	else {
+		panic!("a pairing host writes a V2 proposal")
+	};
 	assert_eq!(proposal.device.statement_account_id, SS_PUBLIC);
 	assert_eq!(proposal.device.encryption_public_key, encryption_public);
 	assert!(proposal.metadata.contains(&pairing::v2::MetadataEntry(
@@ -130,10 +133,10 @@ fn pairing_deeplink_topic_and_scale_vectors_match_mobile() {
 		"ec8c8d7993ef1b367a704f34cec0fa1fe01d0a060a918688f26b23e88452a6af"
 	);
 
-	let answer = VersionedHandshakeResponse::V2 {
+	let answer = VersionedHandshakeResponse::V2(pairing::v2::Response {
 		encrypted_message: vec![0xde, 0xad],
 		public_key: encryption_public,
-	};
+	});
 	assert_eq!(decode_app_handshake_data(&answer.encode()).unwrap(), answer);
 }
 
@@ -149,8 +152,8 @@ fn x25519_chacha20_poly1305_vectors_work_on_wasm() {
 		device_enc_pub_key: encryption_public(4),
 		root_entropy_source: [5; 32],
 	}));
-	let answer = encrypt_v2_handshake_response(core_public, &sensitive).unwrap();
-	let VersionedHandshakeResponse::V2 { encrypted_message, public_key } = answer;
+	let pairing::v2::Response { encrypted_message, public_key } =
+		encrypt_v2_handshake_response(core_public, &sensitive).unwrap();
 
 	assert_eq!(
 		decrypt_v2_handshake_response(core_secret.to_bytes(), public_key, &encrypted_message)

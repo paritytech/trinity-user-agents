@@ -26,8 +26,8 @@ use crate::{
 	host_logic::{
 		session::SessionInfo,
 		sso::pairing::{
-			PairingBootstrap, PairingDeviceIdentity, VersionedHandshakeResponse,
-			create_pairing_bootstrap_from_identity, decode_app_handshake_data,
+			PairingBootstrap, PairingDeviceIdentity, create_pairing_bootstrap_from_identity,
+			decode_app_handshake_data,
 			decrypt_v2_handshake_response, establish_sso_session_info,
 			generate_pairing_device_identity, v2,
 		},
@@ -47,7 +47,7 @@ use subxt_rpcs::{RpcClient, client::RpcSubscription};
 use tracing::{debug, info, instrument};
 #[cfg(test)]
 use truapi::versioned::account::HostRequestLoginResponse;
-use truapi::{CallError, latest as api, latest::HostRequestLoginError};
+use truapi::{CallError, latest as api, latest::HostRequestLoginError, versioned::IntoLatest};
 
 #[cfg(not(test))]
 const PAIRING_QUERY_INTERVAL: Duration = Duration::from_secs(2);
@@ -372,8 +372,8 @@ impl PairingProgress {
 	) -> Result<Self, String> {
 		let verified =
 			decode_verified_statement_data(statement, None).map_err(|err| err.to_string())?;
-		let VersionedHandshakeResponse::V2 { encrypted_message, public_key } =
-			decode_app_handshake_data(&verified.data)?;
+		let v2::Response { encrypted_message, public_key } =
+			decode_app_handshake_data(&verified.data)?.into_latest();
 		match decrypt_v2_handshake_response(
 			core_encryption_secret_key,
 			public_key,

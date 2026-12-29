@@ -55,6 +55,7 @@ impl WalletAccountHolder {
 		&self,
 		session: &AuthoritySession,
 		peer: PairedSsoPeer,
+		version: u8,
 		device_enc_pub_key: [u8; 32],
 	) -> Result<(SsoSessionInfo, Vec<u8>), AuthorityError> {
 		self.with_keys(session, |keys| {
@@ -73,7 +74,7 @@ impl WalletAccountHolder {
 				device_enc_pub_key,
 				root_entropy_source: keys.root_entropy_source(),
 			}));
-			let statement = prepare_handshake_answer(&transport, peer, &response)
+			let statement = prepare_handshake_answer(&transport, peer, version, &response)
 				.map_err(|reason| AuthorityError::Unknown { reason })?;
 			Ok((transport, statement))
 		})

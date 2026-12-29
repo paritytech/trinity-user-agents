@@ -32,6 +32,7 @@ use futures::{
 };
 use parity_scale_codec::Encode;
 use tracing::{debug, instrument, warn};
+use truapi::versioned::{FromLatest, IntoLatest, Versioned};
 
 use crate::{
 	host_internal::{
@@ -45,8 +46,8 @@ use crate::{
 	host_logic::{
 		session::SsoSessionInfo,
 		sso::pairing::{
-			PairingDeeplinkDecodeError, VersionedHandshakeProposal, bootstrap_topic,
-			decode_pairing_deeplink, encrypt_v2_handshake_response, v2,
+			PairingDeeplinkDecodeError, VersionedHandshakeResponse, bootstrap_topic,
+			decode_pairing_deeplink, encrypt_v2_handshake_response, v2, v3,
 		},
 		statement_store::{build_signed_statement, parse_new_statements_result},
 		x25519_seal::X25519PrivateKey,
@@ -180,12 +181,12 @@ pub struct PairingProposalMetadata {
 	pub host_name: Option<String>,
 	/// Host software version.
 	pub host_version: Option<String>,
-	/// Host icon URL.
-	pub host_icon: Option<String>,
 	/// Platform kind, such as a browser or operating system name.
 	pub platform_type: Option<String>,
 	/// Platform version.
 	pub platform_version: Option<String>,
+	/// Id of the Trinity stack the host runs.
+	pub stack: Option<String>,
 }
 
 /// Everything a pairing deeplink offers a host before it answers.
@@ -196,6 +197,16 @@ pub struct PairingProposal {
 	pub peer: PairedSsoPeer,
 	/// How the peer describes itself on the pairing prompt.
 	pub metadata: PairingProposalMetadata,
+}
+
+/// A pairing deeplink as read: what it offers, and the version it is written
+/// in, which its answer follows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairingCode {
+	/// What the deeplink offers.
+	pub proposal: PairingProposal,
+	/// The handshake version of the deeplink.
+	pub version: u8,
 }
 
 /// Host notified when a device finishes pairing with this signing host.
@@ -244,25 +255,36 @@ impl PairingProposal {
 	/// Decode a pairing deeplink into the peer it advertises and the metadata
 	/// a host prompts with.
 	pub fn from_deeplink(deeplink: &str) -> Result<Self, PairingDeeplinkDecodeError> {
-		let VersionedHandshakeProposal::V2(proposal) = decode_pairing_deeplink(deeplink)?;
+		Ok(PairingCode::from_deeplink(deeplink)?.proposal)
+	}
+}
+
+impl PairingCode {
+	/// Decode a pairing deeplink of any version this host reads.
+	pub fn from_deeplink(deeplink: &str) -> Result<Self, PairingDeeplinkDecodeError> {
+		let envelope = decode_pairing_deeplink(deeplink)?;
+		let version = envelope.version();
+		let v3::Proposal { device, metadata: v3::Metadata(entries) } = envelope.into_latest();
 		let mut metadata = PairingProposalMetadata::default();
-		for v2::MetadataEntry(key, value) in proposal.metadata {
+		for v3::MetadataEntry { key, value } in entries {
 			let value = sanitize_pairing_metadata(value);
 			match key {
-				v2::MetadataKey::HostName => metadata.host_name = value,
-				v2::MetadataKey::HostVersion => metadata.host_version = value,
-				v2::MetadataKey::HostIcon => metadata.host_icon = value,
-				v2::MetadataKey::PlatformType => metadata.platform_type = value,
-				v2::MetadataKey::PlatformVersion => metadata.platform_version = value,
-				v2::MetadataKey::Custom(_) => {},
+				v3::MetadataKey::HostName => metadata.host_name = value,
+				v3::MetadataKey::HostVersion => metadata.host_version = value,
+				v3::MetadataKey::PlatformType => metadata.platform_type = value,
+				v3::MetadataKey::PlatformVersion => metadata.platform_version = value,
+				v3::MetadataKey::Stack => metadata.stack = value,
 			}
 		}
 		Ok(Self {
-			peer: PairedSsoPeer {
-				statement_account_id: proposal.device.statement_account_id,
-				encryption_public_key: proposal.device.encryption_public_key,
+			proposal: PairingProposal {
+				peer: PairedSsoPeer {
+					statement_account_id: device.statement_account_id,
+					encryption_public_key: device.encryption_public_key,
+				},
+				metadata,
 			},
-			metadata,
+			version,
 		})
 	}
 }
@@ -392,13 +414,14 @@ impl SsoResponderService {
 		&self,
 		deeplink: &str,
 	) -> Result<EstablishedPairing, String> {
-		let peer = PairedSsoPeer::from_deeplink(deeplink).map_err(|err| err.to_string())?;
+		let PairingCode { proposal: PairingProposal { peer, .. }, version } =
+			PairingCode::from_deeplink(deeplink).map_err(|err| err.to_string())?;
 		let wallet_session = self.wallet_session()?;
 		let device_enc_secret = X25519PrivateKey::from(self.wallet.encryption_secret().await?);
 		let device_enc_pub_key = device_enc_secret.public_key().0;
 		let (session, statement) = self
 			.wallet
-			.pairing_answer(&wallet_session, peer, device_enc_pub_key)
+			.pairing_answer(&wallet_session, peer, version, device_enc_pub_key)
 			.map_err(|error| error.to_string())?;
 		submit_handshake_answer(&self.services, &statement, "sso-responder handshake").await?;
 		self.wallet
@@ -467,18 +490,19 @@ impl SsoResponderService {
 		&self,
 		deeplink: &str,
 	) -> Result<AnnouncedPairing, String> {
-		let peer = PairedSsoPeer::from_deeplink(deeplink).map_err(|err| err.to_string())?;
+		let PairingCode { proposal: PairingProposal { peer, .. }, version } =
+			PairingCode::from_deeplink(deeplink).map_err(|err| err.to_string())?;
 		let wallet_session = self.wallet_session()?;
 		let transport = self
 			.wallet
 			.sso_session(&wallet_session, peer)
 			.map_err(|error| error.to_string())?;
 		let pending = v2::EncryptedResponse::Pending(v2::Status::AllowanceAllocation);
-		let statement = prepare_handshake_answer(&transport, peer, &pending)?;
+		let statement = prepare_handshake_answer(&transport, peer, version, &pending)?;
 		submit_handshake_answer(&self.services, &statement, "sso-responder allowance allocation")
 			.await?;
 		debug!("told pairing host that allowance allocation started");
-		Ok(AnnouncedPairing { transport, peer })
+		Ok(AnnouncedPairing { transport, peer, version })
 	}
 
 	/// Tell the pairing host that pairing failed, so it reports `reason` and offers
@@ -491,6 +515,7 @@ impl SsoResponderService {
 		let statement = prepare_handshake_answer(
 			&announced.transport,
 			announced.peer,
+			announced.version,
 			&v2::EncryptedResponse::Failed(reason),
 		)?;
 		submit_handshake_answer(&self.services, &statement, "sso-responder pairing failure")
@@ -522,15 +547,19 @@ impl SsoResponderService {
 pub struct AnnouncedPairing {
 	transport: SsoSessionInfo,
 	peer: PairedSsoPeer,
+	version: u8,
 }
 
-/// Encrypt `response` to `peer` and sign it on the handshake topic.
+/// Encrypt `response` to `peer` and sign it on the handshake topic, in the
+/// handshake `version` of the deeplink it answers.
 pub fn prepare_handshake_answer(
 	transport: &SsoSessionInfo,
 	peer: PairedSsoPeer,
+	version: u8,
 	response: &v2::EncryptedResponse,
 ) -> Result<Vec<u8>, String> {
-	let handshake = encrypt_v2_handshake_response(peer.encryption_public_key, response)?;
+	let sealed = encrypt_v2_handshake_response(peer.encryption_public_key, response)?;
+	let handshake = VersionedHandshakeResponse::from_latest(sealed, version);
 	let topic = bootstrap_topic(peer.statement_account_id, peer.encryption_public_key);
 	build_signed_statement(transport, topic, topic, handshake.encode(), fresh_statement_expiry())
 }

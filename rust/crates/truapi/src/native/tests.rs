@@ -904,9 +904,10 @@ pub fn native_product_execution(
 /// A deeplink that is not hex at all, and one that is hex but not a
 /// proposal. The two render differently, so asserting on either alone
 /// passes for a decoder that never saw the second kind.
-pub const UNDECODABLE_DEEPLINKS: [(&str, &str); 2] = [
+pub const UNDECODABLE_DEEPLINKS: [(&str, &str); 3] = [
 	("not-a-deeplink", "invalid pairing deeplink hex"),
-	("polkadotapp://pair?handshake=ff", "invalid pairing handshake proposal"),
+	("polkadotapp://pair?handshake=01", "invalid pairing handshake proposal"),
+	("polkadotapp://pair?handshake=ff", "unsupported pairing handshake version 256"),
 ];
 
 /// Reads the reason out of either refusal, so a test names the failure it

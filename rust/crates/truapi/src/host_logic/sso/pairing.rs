@@ -18,7 +18,10 @@ use crate::platform::{HostInfo, PlatformInfo};
 use parity_scale_codec::{Decode, Encode};
 use schnorrkel::{ExpansionMode, MiniSecretKey, SignatureError};
 use thiserror::Error;
-use truapi::latest::X25519PublicKey;
+use truapi::{
+	latest::X25519PublicKey,
+	versioned::{FromLatest, IntoLatest, Versioned},
+};
 
 use crate::host_logic::{
 	keyed_hash,
@@ -30,6 +33,9 @@ use crate::host_logic::{
 };
 
 const HANDSHAKE_TOPIC_SUFFIX: &[u8] = b"topic";
+
+/// The oldest proposal version [`VersionedHandshakeProposal`] reads.
+const OLDEST_PROPOSAL_VERSION: u16 = 2;
 
 const SESSION_PREFIX: &[u8] = b"session";
 const PIN_SEPARATOR: &[u8] = b"/";
@@ -89,37 +95,79 @@ pub enum PairingDeeplinkDecodeError {
 	/// The proposal decoded successfully but extra bytes remained.
 	#[error("invalid pairing handshake proposal: trailing bytes")]
 	TrailingBytes,
-}
-
-/// Versioned SCALE payload embedded in the pairing deeplink.
-///
-/// Host-spec B.1.1 defines the deeplink as lowercase hex of this SCALE payload:
-/// <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/spec/B-inter-host.md?plain=1#L12-L22>
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-pub enum VersionedHandshakeProposal {
-	/// v2 proposal carrying the host device keys and display metadata.
-	#[codec(index = 1)]
-	V2(v2::Proposal),
-}
-
-/// Versioned encrypted response posted by the wallet to the pairing topic.
-///
-/// Host-spec B.1.4 defines the encrypted answer statement and matching topic:
-/// <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/spec/B-inter-host.md?plain=1#L62-L83>
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-pub enum VersionedHandshakeResponse {
-	/// v2 answer encrypted to the host's advertised X25519 key.
-	#[codec(index = 1)]
-	V2 {
-		/// Nonce-prefixed ChaCha20-Poly1305 ciphertext of a [`v2::EncryptedResponse`].
-		encrypted_message: Vec<u8>,
-		/// Wallet's ephemeral X25519 public key for the ECDH key agreement.
-		public_key: [u8; 32],
+	/// The proposal is written in a version this host does not read. A newer
+	/// one means the host has to update before it can pair.
+	#[error("unsupported pairing handshake version {version}")]
+	UnsupportedVersion {
+		/// The version the proposal is written in.
+		version: u16,
 	},
+}
+
+truapi_macros::versioned_type! {
+	/// Versioned SCALE payload embedded in the pairing deeplink.
+	///
+	/// Host-spec B.1.1 defines the deeplink as lowercase hex of this SCALE payload:
+	/// <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/spec/B-inter-host.md?plain=1#L12-L22>
+	pub enum VersionedHandshakeProposal {
+		/// v2 proposal carrying the host device keys and display metadata.
+		V2 => v2::Proposal,
+		/// v3 proposal, whose metadata a reader takes with keys it does not know.
+		V3 => v3::Proposal,
+	}
+	/// Versioned encrypted response posted by the wallet to the pairing topic,
+	/// in the version of the proposal it answers.
+	pub enum VersionedHandshakeResponse {
+		/// Answer to a v2 proposal, encrypted to the host's advertised X25519 key.
+		V2 => v2::Response,
+		/// Answer to a v3 proposal. Its payload is the v2 one.
+		V3 => v2::Response,
+	}
+}
+
+impl IntoLatest for VersionedHandshakeProposal {
+	fn into_latest(self) -> Self::Latest {
+		let (device, entries) = match self {
+			Self::V2(v2::Proposal { device, metadata }) => (device, metadata),
+			Self::V3(latest) => return latest,
+		};
+		let entries = entries
+			.into_iter()
+			.filter_map(|v2::MetadataEntry(key, value)| {
+				let key = match key {
+					v2::MetadataKey::HostName => v3::MetadataKey::HostName,
+					v2::MetadataKey::HostVersion => v3::MetadataKey::HostVersion,
+					v2::MetadataKey::PlatformType => v3::MetadataKey::PlatformType,
+					v2::MetadataKey::PlatformVersion => v3::MetadataKey::PlatformVersion,
+					v2::MetadataKey::Custom(_) | v2::MetadataKey::HostIcon => return None,
+				};
+				Some(v3::MetadataEntry { key, value })
+			})
+			.collect();
+		v3::Proposal { device, metadata: v3::Metadata(entries) }
+	}
+}
+
+impl IntoLatest for VersionedHandshakeResponse {
+	fn into_latest(self) -> Self::Latest {
+		match self {
+			Self::V2(response) | Self::V3(response) => response,
+		}
+	}
+}
+
+impl FromLatest for VersionedHandshakeResponse {
+	fn from_latest(latest: Self::Latest, target: u8) -> Self {
+		if target >= 3 {
+			return Self::V3(latest);
+		}
+		Self::V2(latest)
+	}
 }
 
 /// Host-papp v2 handshake wire types.
 pub mod v2;
+pub mod v3;
 
 /// Encrypted statement-channel envelope shared with the wallet.
 ///
@@ -156,6 +204,13 @@ pub fn decode_pairing_deeplink(
 		None => deeplink,
 	};
 	let encoded = hex::decode(hex_payload.trim())?;
+	if let Some(&index) = encoded.first() {
+		let version = u16::from(index) + 1;
+		if !(OLDEST_PROPOSAL_VERSION..=VersionedHandshakeProposal::LATEST.into()).contains(&version)
+		{
+			return Err(PairingDeeplinkDecodeError::UnsupportedVersion { version });
+		}
+	}
 	let mut input = encoded.as_slice();
 	let proposal = VersionedHandshakeProposal::decode(&mut input)?;
 	if !input.is_empty() {
@@ -171,13 +226,10 @@ pub fn decode_pairing_deeplink(
 pub fn encrypt_v2_handshake_response(
 	host_encryption_public_key: [u8; 32],
 	response: &v2::EncryptedResponse,
-) -> Result<VersionedHandshakeResponse, String> {
+) -> Result<v2::Response, String> {
 	let sealed = SealedBox::seal(X25519PublicKey(host_encryption_public_key), &response.encode())
 		.map_err(|err| format!("failed to encrypt SSO handshake response: {err}"))?;
-	Ok(VersionedHandshakeResponse::V2 {
-		encrypted_message: sealed.encrypted,
-		public_key: sealed.ephemeral_public.0,
-	})
+	Ok(v2::Response { encrypted_message: sealed.encrypted, public_key: sealed.ephemeral_public.0 })
 }
 
 /// Decode wallet-posted pairing handshake data from SCALE bytes.

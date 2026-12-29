@@ -11,7 +11,7 @@ use crate::{
 		attestation::{SigningContexts, build_lite_registration},
 		root_entropy::RootEntropy,
 		sso::pairing::{
-			ResponderIdentity, SsoStatementData, VersionedHandshakeResponse,
+			ResponderIdentity, SsoStatementData, VersionedHandshakeProposal,
 			decode_app_handshake_data, decrypt_session_statement_data,
 			decrypt_v2_handshake_response, encrypt_v2_handshake_response,
 			establish_responder_session_info, generate_pairing_device_identity,
@@ -22,6 +22,7 @@ use crate::{
 	runtime::{signing_host::SigningHost, sso_service::SsoWithdrawals},
 };
 use parity_scale_codec::Encode;
+use truapi::versioned::{IntoLatest, Versioned};
 
 /// The key a host advertises on chain must be the one it serves over
 /// pairing. These derive independently, so a test that asks only one of
@@ -39,10 +40,10 @@ fn the_advertised_chat_key_is_the_one_the_responder_serves() {
 		statement_account_id: host.statement_store_public_key,
 		encryption_public_key: host.encryption_public_key,
 	};
-	let (_, answer) = responder.wallet.pairing_answer(&session, peer, [0; 32]).unwrap();
+	let (_, answer) = responder.wallet.pairing_answer(&session, peer, 2, [0; 32]).unwrap();
 	let verified = decode_verified_statement_data(&answer, session.identity_account_id).unwrap();
-	let VersionedHandshakeResponse::V2 { public_key, encrypted_message } =
-		decode_app_handshake_data(&verified.data).unwrap();
+	let v2::Response { public_key, encrypted_message } =
+		decode_app_handshake_data(&verified.data).unwrap().into_latest();
 	let v2::EncryptedResponse::Success(served) =
 		decrypt_v2_handshake_response(host.encryption_secret_key, public_key, &encrypted_message)
 			.unwrap()
@@ -187,7 +188,7 @@ fn the_pairing_notices_decode_on_the_pairing_host() {
 		v2::EncryptedResponse::Pending(v2::Status::AllowanceAllocation),
 		v2::EncryptedResponse::Failed("no free StatementStore slot".to_string()),
 	] {
-		let VersionedHandshakeResponse::V2 { encrypted_message, public_key } =
+		let v2::Response { encrypted_message, public_key } =
 			encrypt_v2_handshake_response(peer.encryption_public_key, &response).unwrap();
 
 		assert_eq!(
@@ -329,7 +330,7 @@ fn proposal_metadata_is_sanitized_before_a_host_prompts_with_it() {
 			// rewrites what the surrounding prompt text reads as.
 			v2::MetadataEntry(v2::MetadataKey::HostName, "  Wallet\u{202e}trebo\n  ".to_string()),
 			v2::MetadataEntry(v2::MetadataKey::HostVersion, long.clone()),
-			v2::MetadataEntry(v2::MetadataKey::HostIcon, "\u{2066}\t ".to_string()),
+			v2::MetadataEntry(v2::MetadataKey::PlatformType, "\u{2066}\t ".to_string()),
 			v2::MetadataEntry(v2::MetadataKey::Custom("seat".to_string()), "3".to_string()),
 		],
 	});
@@ -342,13 +343,81 @@ fn proposal_metadata_is_sanitized_before_a_host_prompts_with_it() {
 		PairingProposalMetadata {
 			host_name: Some("Wallettrebo".to_string()),
 			host_version: Some("n".repeat(MAX_PAIRING_METADATA_CHARS)),
-			// Nothing renderable survived, so the host has no name to show
-			// rather than an empty one.
-			host_icon: None,
+			// Nothing renderable survived, so the host has no platform to
+			// show rather than an empty one.
+			platform_type: None,
 			// Neither key was sent, and a key outside the well-known set
 			// is not one a prompt has a place for.
-			platform_type: None,
 			platform_version: None,
+			stack: None,
+		}
+	);
+}
+
+/// A pairing host reads the answer in the version it wrote its code in, so
+/// an answer in the newest version would leave a V2 host on its QR screen.
+#[test]
+fn a_pairing_code_is_answered_in_its_own_version() {
+	let host = generate_pairing_device_identity().unwrap();
+	let device = || v2::Device {
+		statement_account_id: host.statement_store_public_key,
+		encryption_public_key: host.encryption_public_key,
+	};
+	let codes = [
+		VersionedHandshakeProposal::V2(v2::Proposal { device: device(), metadata: Vec::new() }),
+		VersionedHandshakeProposal::V3(v3::Proposal {
+			device: device(),
+			metadata: v3::Metadata(Vec::new()),
+		}),
+	];
+	let (_, signing_host) = signing_fixture(Arc::new(StubPlatform::default()));
+	let responder = signing_host.sso_responder();
+	let session = responder.wallet.current_session().unwrap();
+
+	let answered = codes.map(|code| {
+		let deeplink = format!("polkadotapp://pair?handshake={}", hex::encode(code.encode()));
+		let PairingCode { proposal, version } = PairingCode::from_deeplink(&deeplink).unwrap();
+		let (_, answer) = responder
+			.wallet
+			.pairing_answer(&session, proposal.peer, version, [0; 32])
+			.unwrap();
+		let verified =
+			decode_verified_statement_data(&answer, session.identity_account_id).unwrap();
+		decode_app_handshake_data(&verified.data).unwrap().version()
+	});
+
+	assert_eq!(answered, [2, 3]);
+}
+
+/// Only a V3 code says which stack its host runs, and the pairing prompt is
+/// where the user sees it.
+#[test]
+fn a_v3_code_names_the_stack_its_host_runs() {
+	let entry = |key, value: &str| v3::MetadataEntry { key, value: value.to_string() };
+	let code = VersionedHandshakeProposal::V3(v3::Proposal {
+		device: v2::Device { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] },
+		metadata: v3::Metadata(vec![
+			entry(v3::MetadataKey::HostName, "Polkadot Web"),
+			entry(v3::MetadataKey::Stack, "paseo-next"),
+		]),
+	});
+	let deeplink = format!("polkadotapp://pair?handshake={}", hex::encode(code.encode()));
+
+	assert_eq!(
+		PairingCode::from_deeplink(&deeplink).unwrap(),
+		PairingCode {
+			proposal: PairingProposal {
+				peer: PairedSsoPeer {
+					statement_account_id: [0x31; 32],
+					encryption_public_key: [0x42; 32],
+				},
+				metadata: PairingProposalMetadata {
+					host_name: Some("Polkadot Web".to_string()),
+					stack: Some("paseo-next".to_string()),
+					..PairingProposalMetadata::default()
+				},
+			},
+			version: 3,
 		}
 	);
 }

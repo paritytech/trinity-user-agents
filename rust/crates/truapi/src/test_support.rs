@@ -45,6 +45,7 @@ use schnorrkel::{ExpansionMode, MiniSecretKey};
 use truapi::{
 	latest, v01,
 	versioned::{
+		IntoLatest,
 		account::{HostAccountCreateProofRequest, HostAccountGetAliasRequest},
 		resource_allocation::HostRequestResourceAllocationRequest,
 	},
@@ -1219,9 +1220,9 @@ pub fn pairing_device_from_deeplink(deeplink: &str) -> ([u8; 32], [u8; 32]) {
 		.nth(1)
 		.expect("pairing deeplink should include handshake");
 	let handshake = hex::decode(encoded).expect("handshake should be hex");
-	let decoded = pairing::VersionedHandshakeProposal::decode(&mut handshake.as_slice())
-		.expect("handshake should decode");
-	let pairing::VersionedHandshakeProposal::V2(proposal) = decoded;
+	let proposal = pairing::VersionedHandshakeProposal::decode(&mut handshake.as_slice())
+		.expect("handshake should decode")
+		.into_latest();
 	(proposal.device.statement_account_id, proposal.device.encryption_public_key)
 }
 
@@ -1277,8 +1278,10 @@ fn wallet_handshake_statement_with_response(
 	_nonce_seed: u8,
 ) -> Vec<u8> {
 	let core_public_key = core_encryption_public_key_from_deeplink(deeplink);
-	let handshake = pairing::encrypt_v2_handshake_response(core_public_key, &answer)
-		.expect("wallet handshake response should encrypt");
+	let handshake = pairing::VersionedHandshakeResponse::V2(
+		pairing::encrypt_v2_handshake_response(core_public_key, &answer)
+			.expect("wallet handshake response should encrypt"),
+	);
 
 	signed_test_statement(handshake.encode())
 }

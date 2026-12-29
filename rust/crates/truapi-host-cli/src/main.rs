@@ -2004,7 +2004,7 @@ fn paired_host_from_deeplink(deeplink: &str) -> Result<PairedHost> {
 		PairedHostMetadata {
 			host_name: proposal.metadata.host_name,
 			host_version: proposal.metadata.host_version,
-			host_icon: proposal.metadata.host_icon,
+			host_icon: None,
 			platform_type: proposal.metadata.platform_type,
 			platform_version: proposal.metadata.platform_version,
 		},
