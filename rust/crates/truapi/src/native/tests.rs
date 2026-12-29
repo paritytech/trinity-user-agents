@@ -919,6 +919,11 @@ pub fn pairing_rejection(failure: PairingError) -> String {
 	}
 }
 
+/// The stack a native host opens to check a pairing deeplink before it prompts.
+fn opened_stack() -> Arc<Stack> {
+	Stack::open_bundled(native_host_runtime_config().stack, None).unwrap()
+}
+
 /// The peer a host must register a renewal target for before it answers,
 /// and the name it prompts with. Without this entry point that account is
 /// unreachable from a native host, the answer goes out with no allowance
@@ -940,7 +945,9 @@ fn a_pairing_deeplink_yields_the_proposal_it_carries() {
 	);
 
 	assert_eq!(
-		parse_pairing_deeplink(deeplink).expect("a well-formed deeplink decodes"),
+		opened_stack()
+			.check_pairing_deeplink(deeplink)
+			.expect("a handshake that names no stack pairs on any stack"),
 		PairingProposal {
 			peer: paired_peer(),
 			metadata: PairingProposalMetadata {
@@ -950,14 +957,6 @@ fn a_pairing_deeplink_yields_the_proposal_it_carries() {
 			},
 		}
 	);
-
-	for (deeplink, expected) in UNDECODABLE_DEEPLINKS {
-		let reason = pairing_rejection(
-			parse_pairing_deeplink(deeplink.to_string())
-				.expect_err("an undecodable deeplink carries no peer"),
-		);
-		assert!(reason.contains(expected), "{deeplink} did not reach the core's decoder: {reason}");
-	}
 }
 
 /// Both deeplink entry points have to reach the core's own decoder. One
@@ -1037,22 +1036,21 @@ fn the_deeplink_entry_points_refuse_a_pairing_host_on_another_stack() {
 /// runtime refuses.
 #[test]
 fn a_bundled_stack_checks_a_pairing_deeplink_as_the_runtime_does() {
-	let stack = Stack::open_bundled(native_host_runtime_config().stack, None).unwrap();
+	let stack = opened_stack();
 	let own = stack.pointer().unwrap();
 	let other = crate::test_support::test_stack_pointer(None).stack_id();
 	let check = |stack_ids: &[String]| stack.check_pairing_deeplink(deeplink_naming(stack_ids));
 
-	check(&[]).expect("a handshake that names no stack pairs on any stack");
 	check(&[own.stack_id()]).expect("both hosts run the same stack");
 	std::assert_matches!(
 		check(&[other]),
 		Err(PairingError::StackRefused { refusal })
 			if refusal == crate::test_support::test_stack_refusal(own)
 	);
-	for (deeplink, _) in UNDECODABLE_DEEPLINKS {
+	for (deeplink, expected) in UNDECODABLE_DEEPLINKS {
 		std::assert_matches!(
 			stack.check_pairing_deeplink(deeplink.to_string()),
-			Err(PairingError::UndecodableDeeplink { .. })
+			Err(PairingError::UndecodableDeeplink { reason }) if reason.contains(expected)
 		);
 	}
 }

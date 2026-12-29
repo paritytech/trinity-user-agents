@@ -1503,13 +1503,6 @@ impl HostRuntime<SigningHost> {
 			.map_err(|err| v01::GenericError { reason: err.to_string() })
 	}
 
-	/// Answer a pairing host's handshake deeplink and serve the resulting SSO
-	/// session until it ends.
-	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.respond_to_pairing"))]
-	pub async fn respond_to_pairing(&self, deeplink: &str) -> Result<ResponderExit, PairingError> {
-		self.role.sso_responder().respond_to_pairing(deeplink).await
-	}
-
 	/// Tell a pairing host that allowance allocation is under way, so it leaves
 	/// its QR screen while the allocation runs.
 	///

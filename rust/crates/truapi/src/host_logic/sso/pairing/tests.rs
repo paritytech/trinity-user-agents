@@ -129,12 +129,14 @@ fn deeplink_names_the_pairing_host_stack_in_its_handshake() {
 /// A host's prompt shows the same metadata with or without a stack entry.
 #[test]
 fn the_stack_entry_leaves_the_prompt_metadata_unchanged() {
-	let named = pairing_deeplink_on(test_support::signed_test_stack());
-	let unnamed = pairing_deeplink_on(test_support::dot_test_stack());
+	let running = test_support::signed_test_stack();
+	let offered_by = |pairing_host: Stack| {
+		PairingProposal::answerable_on(&pairing_deeplink_on(pairing_host), &running).unwrap()
+	};
 
 	assert_eq!(
-		PairingProposal::from_deeplink(&named).unwrap(),
-		PairingProposal::from_deeplink(&unnamed).unwrap()
+		offered_by(test_support::signed_test_stack()),
+		offered_by(test_support::dot_test_stack())
 	);
 }
 

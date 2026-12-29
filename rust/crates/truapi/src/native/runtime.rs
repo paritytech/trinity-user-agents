@@ -46,7 +46,7 @@ use crate::{
 };
 
 #[cfg(doc)]
-use super::parse_pairing_deeplink;
+use crate::platform::Stack;
 use super::{
 	callbacks::{
 		ExecutionCallbacks, HostCallbacks, NativeBalanceCallbacks, NativeContactsCallbacks,
@@ -824,11 +824,11 @@ impl NativeTrUApiHostRuntime {
 	///
 	/// Two renewal targets come first. This host's `WalletSso` target has to be
 	/// allocated, or the answer never reaches the Statement Store. The peer's
-	/// device statement account, which [`parse_pairing_deeplink`] reads, has to
-	/// be tracked and allocated, so the peer can write its own session
-	/// statements. If the pairing then fails, untrack that account unless the
-	/// device was already paired. [`PairingError`] says what else each failure
-	/// leaves to do.
+	/// device statement account, which [`Stack::check_pairing_deeplink`]
+	/// returns, has to be tracked and allocated, so the peer can write its own
+	/// session statements. If the pairing then fails, untrack that account
+	/// unless the device was already paired. [`PairingError`] says what else
+	/// each failure leaves to do.
 	///
 	/// A device that pairs here is reported to
 	/// [`HostCallbacks::device_paired`]. The host persists that peer and serves

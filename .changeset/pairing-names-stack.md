@@ -14,9 +14,9 @@ names a stack.
 
 `NativePairingError` is now `PairingError` (`PairingException` in Kotlin). `establishPairing` and
 `notifyPairingAllowanceAllocation` throw its new case, `StackRefused`, with the name and link of the stack to open on
-the pairing host. `Stack.checkPairingDeeplink` runs the same check before a host prompts or tracks the peer. Rust hosts
-call `PairingProposal::answerable_on` instead of `PairedSsoPeer::from_deeplink`, and `respond_to_pairing`,
-`establish_pairing` and `notify_pairing_allowance_allocation` on `HostRuntime` fail with `PairingError`.
+the pairing host. `Stack.checkPairingDeeplink` replaces `parsePairingDeeplink`: it returns the same proposal after
+checking the stack. Rust hosts call `PairingProposal::answerable_on` instead of `from_deeplink`, and `establish_pairing`
+then `resume_pairing` instead of `respond_to_pairing`. Pairing calls on `HostRuntime` fail with `PairingError`.
 
 `truapi-host signing-host` run from a local descriptor file needs `--stack <link>` to pair with a host that names its
 stack. The CLI draws pairing and `stack link` QR codes with less error correction and stops sending its platform

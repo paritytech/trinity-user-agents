@@ -850,9 +850,40 @@ pairing host and scans its new code. This does not work in two cases:
   built-in network. On any other pairing host, the fix is to open the stack on
   the signing host by the link with its key.
 
-A native host can run the same check before it prompts, with
-`Stack::check_pairing_deeplink`. A refusal arrives as
-`PairingError::StackRefused`, which carries the `PairingStackRefusal`.
+A native host reaches the responder through `NativeTrUApiHostRuntime`, and a
+Rust host through the same methods on `HostRuntime<SigningHost>`. The core shows
+no prompt and tracks no accounts for a pairing, so the host does both.
+`truapi-host-cli` is a working example. To pair a device:
+
+1. Check the deeplink. A native host opens the runtime's own `BundledStack` with
+   `Stack::open_bundled`, passing the database directory if the stack is
+   imported, and calls `check_pairing_deeplink` on the result. A Rust host calls
+   `PairingProposal::answerable_on`. Both return the `PairingProposal`, or refuse
+   a deeplink this host cannot answer.
+2. Ask the person, naming the peer by the proposal's `metadata`. The core has
+   made it safe to render, but nothing signs it, so a peer can claim any name.
+3. Allocate `WalletSso`, the identity this host signs its answer with: track it
+   with `track_statement_renewal_targets`, then run `renew_statement_allowances`.
+   Then call `notify_pairing_allowance_allocation`, so the peer leaves its QR
+   screen while it waits.
+4. Track and allocate the proposal's `peer.statement_account_id` the same way, so
+   the peer can write to the session.
+5. Call `establish_pairing`. It does not wait for the allocation, so finish step
+   4 first.
+6. Persist the peer, then call `resume_pairing` with it to serve the session.
+   Only `ResponderExit::PeerDisconnected` allows dropping the stored peer.
+
+`PairingError::UndecodableDeeplink` and `PairingError::StackRefused` come before
+anything is sent or tracked, so they leave nothing to undo. After any other
+failure in steps 3 to 5, call `notify_pairing_failed` if step 3 returned a
+handle, and untrack the peer's account if step 4 tracked it, unless the device
+was already paired. The handle keeps a signing secret, so release it once the
+pairing succeeds or fails.
+
+To end a pairing, call `disconnect_paired_host`, which only sends the notice.
+Then cancel that peer's `resume_pairing` task, untrack its account and drop the
+stored peer. Dropping the stored peer alone leaves the task and the account's
+renewal running.
 
 When a device finishes pairing, the signing host reports it to the embedder's
 [`DevicePairingObserver`](src/runtime/sso_responder_service.rs), installed
@@ -860,31 +891,6 @@ once through `HostRuntime::<SigningHost>::set_device_pairing_observer`, and on a
 host to `HostCallbacks::device_paired`. It carries the `PairedSsoPeer` that
 pairing produced, which is also what `resume_pairing` and
 `disconnect_paired_host` take.
-
-A native host reaches the responder through
-`NativeTrUApiHostRuntime`: `notify_pairing_allowance_allocation` and
-`notify_pairing_failed` for the two notices a peer gets before the answer,
-`establish_pairing` for the answer itself, `resume_pairing` to serve the
-session, and `disconnect_paired_host` to end it. Answering and serving are
-separate calls rather than one `respond_to_pairing`, because the host persists
-the peer between them and it is the host's stored record that `resume_pairing`
-is called with afterwards.
-
-Two steps around those calls are the host's. The answer is signed by this
-host's own SSO statement identity, so the `WalletSso` target has to be
-allocated before `establish_pairing` runs, and the peer's device statement
-account has to be tracked and allocated too, for the peer to author into the
-session:
-`parse_pairing_deeplink` reads that account out of the deeplink, and a pairing
-that then fails untracks it again unless the device was already paired. The
-core prompts for nothing on the way, so that prompt is the host's, and the same
-call carries the `PairingProposalMetadata` it names the peer by, without the
-characters that could change how the prompt reads. Nothing signs that metadata,
-so it says what the peer calls itself and not who it is. In process the same
-decoder is `PairingProposal::from_deeplink`. And
-`disconnect_paired_host` submits the notice and nothing more, so ending a
-pairing also means cancelling that peer's `resume_pairing` task and untracking
-its renewal account. `truapi-host-cli` runs both sequences.
 
 The report fires once the handshake answer is on the Statement Store, which is
 the earliest point the peer could read it. It is not proof that the peer did:
