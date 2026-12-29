@@ -121,9 +121,11 @@ pub struct RetryRules {
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct RetryableFailures {
 	/// The era ended and no block included the attempt. Nothing took effect
-	/// and nobody paid a fee.
+	/// and nobody paid a fee. This includes an attempt that the node refused
+	/// after its era had ended.
 	pub expired: bool,
-	/// The node refused the attempt. The next attempt takes a fresh nonce.
+	/// The node refused the attempt while its era was open. The next attempt
+	/// takes a fresh nonce.
 	pub rejected: bool,
 }
 
