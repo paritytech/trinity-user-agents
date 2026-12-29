@@ -21,4 +21,5 @@ and paragraph separators and tag characters. A detail with nothing visible left 
 
 Breaking: `NativeRuntimeConfigError` has two more cases, so a native host that handles every case has to add them. The
 core fails with `NotImported` when it has no stored copy of the stack it can run, and with `ImportsNotAccepted` when the
-build does not accept imports.
+build does not accept imports. `HostChain` has a new `stackId`, so an app that builds one, for instance in its tests,
+has to pass it.

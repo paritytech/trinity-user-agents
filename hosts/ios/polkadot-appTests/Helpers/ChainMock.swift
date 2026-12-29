@@ -12,6 +12,7 @@ enum ChainMock {
 
     static func makeHostChain(role: String, cacheKey: String = "0x4d43:1:abab") -> HostChain {
         HostChain(
+            stackId: "0x4d43",
             role: role,
             genesisHash: Data(repeating: 0xAB, count: 32),
             rpc: ["wss://\(role).stack.example"],

@@ -34,9 +34,12 @@ pub fn services(chains: Vec<HostChain>, hop_nodes: Vec<&str>) -> StackServices {
 }
 
 /// A stack chain with this role and genesis hash, served at
-/// `wss://<role>.test.invalid`, as the stack generation `cache_key` names it.
+/// `wss://<role>.test.invalid`, as the stack generation `cache_key` names it: a
+/// stack id, a colon and the generation, or the generation alone.
 pub fn chain(role: &str, genesis_hash: [u8; 32], cache_key: &str) -> HostChain {
+	let (stack_id, _) = cache_key.split_once(':').unwrap_or_default();
 	HostChain {
+		stack_id: stack_id.to_owned(),
 		role: role.to_owned(),
 		genesis_hash,
 		rpc: vec![format!("wss://{role}.test.invalid")],

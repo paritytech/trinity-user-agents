@@ -2,12 +2,15 @@ use std::sync::Mutex;
 
 use futures::executor::block_on;
 use serde_json::{Value, json};
+use trinity_stack::Descriptor;
 
 use super::*;
 use crate::{
 	chain::Node,
-	stack::{HeldAsset, PaymentAsset, fixtures},
-	test_support::{PEOPLE_METADATA, ScriptedProvider, extract_id, local_node},
+	stack::{HeldAsset, HostChain, PaymentAsset, fixtures},
+	test_support::{
+		PEOPLE_METADATA, ScriptedProvider, extract_id, local_node, published_test_descriptor_at,
+	},
 	time::RecordingTimer,
 };
 
@@ -71,6 +74,22 @@ fn facts_outlive_a_restart_and_are_given_for_no_other_stack_or_asset() {
 		.map(|services| bundled.facts_of(&services)),
 		[facts(Some(fixtures::held_pusd())), facts(None), HashMap::new()]
 	);
+}
+
+/// An unsigned stack's id is its URL, and another stack's URL can go on after it
+/// with a colon. A host that took that stack's chains for the bundled stack's
+/// would show its amounts and addresses in the bundled stack's formats.
+#[test]
+fn facts_are_given_only_to_the_stack_with_exactly_their_id() {
+	let bundled = parse(&nightly_file()).expect("the file parses");
+	let descriptor: Descriptor =
+		serde_json::from_value(published_test_descriptor_at(1)).expect("a test descriptor parses");
+	let chains_with_facts = |stack_id: &str| {
+		let chains = HostChain::of_stack(stack_id, &descriptor);
+		bundled.facts_of(&fixtures::services(chains, Vec::new())).len()
+	};
+
+	assert_eq!(["0xkey", "0xkey:more"].map(chains_with_facts), [2, 0]);
 }
 
 /// The app formats amounts and addresses with these values, so a file with

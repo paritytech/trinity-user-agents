@@ -58,7 +58,7 @@ pub use fetcher::StackFetcher;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub use fixtures::{held_pusd, issue_pusd, nightly_app_ids, nightly_pusd, token};
 pub use host_chain::{HostChain, StaleChainCaches, stale_chain_caches};
-pub use import::{StackImport, StackImportError, StackImportPrompt};
+pub use import::{RenewalFailure, StackImport, StackImportError, StackImportPrompt};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native_token_reads::NativeTokenReads;
 pub use payment_asset::PaymentAsset;

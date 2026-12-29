@@ -35,6 +35,14 @@ pub trait StackRecords: Send + Sync {
 	) -> Result<(), GenericError>;
 }
 
+/// A record to store, and the check for storing it.
+pub struct RecordWrite {
+	/// The record.
+	pub record: Vec<u8>,
+	/// Whether `record` may replace the one already stored.
+	pub check: ReplaceCheck,
+}
+
 /// Whether a record may replace the one stored for its stack: not when the
 /// stored one holds a copy that passes the core's rules at a higher
 /// `sequence`.

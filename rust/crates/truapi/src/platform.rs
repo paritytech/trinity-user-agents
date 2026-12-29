@@ -42,9 +42,9 @@ pub use crate::{
 	product_id::{ExecutableKind, PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError},
 	stack::{
 		AppIds, BuildConfig, BuildConfigError, CoreStorageRecords, HostChain, PaymentAsset, Pinned,
-		ReplaceCheck, ReservedValuesPolicy, Stack, StackAnswerError, StackChains, StackError,
-		StackFetchAnswer, StackFetchRequest, StackFetchResponse, StackFetcher, StackHost,
-		StackIdentity, StackImport, StackImportError, StackImportPrompt, StackMismatch,
+		RenewalFailure, ReplaceCheck, ReservedValuesPolicy, Stack, StackAnswerError, StackChains,
+		StackError, StackFetchAnswer, StackFetchRequest, StackFetchResponse, StackFetcher,
+		StackHost, StackIdentity, StackImport, StackImportError, StackImportPrompt, StackMismatch,
 		StackRecords, StackRefresh, StackRefreshOutcome, StackRun, StackServices, StackStatus,
 		StaleChainCaches, UnservedProduct, stack_storage_name, stale_chain_caches,
 	},

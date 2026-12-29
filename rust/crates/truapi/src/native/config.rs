@@ -92,6 +92,15 @@ pub struct BundledStack {
 	pub imported: Option<String>,
 }
 
+/// What [`BundledStack::parse`] reads.
+pub struct ParsedStack {
+	/// The build config.
+	pub config: BuildConfig,
+	/// The pointer of the stack the person imported, or `None` to run the
+	/// build's own.
+	pub imported: Option<Pointer>,
+}
+
 #[uniffi::export]
 impl BundledStack {
 	/// The [`StackServices`] the host's own features use for this launch.
@@ -115,8 +124,8 @@ impl BundledStack {
 	) -> Result<StackServices, NativeRuntimeConfigError> {
 		use crate::platform::StackRecords;
 
-		let config = BuildConfig::parse(&self.config)?;
-		if let Some(pointer) = config.imported_pointer(self.imported.as_deref())? {
+		let ParsedStack { config, imported } = self.parse()?;
+		if let Some(pointer) = imported {
 			return Ok(open_imported(&config, pointer, database_directory)?.launch_services()?);
 		}
 		let core_db = database_directory.and_then(|directory| {
@@ -204,6 +213,17 @@ impl BundledStack {
 		Ok(self.storage_name()?.as_deref().map(stack::stack_key_prefix).unwrap_or_default())
 	}
 
+	/// The parsed build config, and which stack runs under it.
+	///
+	/// Fails with `Invalid` when the build config or the imported link is
+	/// refused, and with `ImportsNotAccepted` when the build does not accept
+	/// imports.
+	pub fn parse(&self) -> Result<ParsedStack, NativeRuntimeConfigError> {
+		let config = BuildConfig::parse(&self.config)?;
+		let imported = config.imported_pointer(self.imported.as_deref())?;
+		Ok(ParsedStack { config, imported })
+	}
+
 	/// Starts this stack from `core_db`, and blocks while it reads it.
 	///
 	/// The bundled stack starts from the newer copy there, or else from the
@@ -214,8 +234,7 @@ impl BundledStack {
 	/// is refused. An imported stack can also fail with `ImportsNotAccepted`,
 	/// `NotImported` or `DatabaseUnavailable`.
 	pub fn load(&self, core_db: Db) -> Result<StackRefresh, NativeRuntimeConfigError> {
-		let config = BuildConfig::parse(&self.config)?;
-		let imported = config.imported_pointer(self.imported.as_deref())?;
+		let ParsedStack { config, imported } = self.parse()?;
 		let opened = config.open(&self.descriptor, imported, Box::new(core_db));
 		Ok(futures::executor::block_on(opened)?)
 	}
