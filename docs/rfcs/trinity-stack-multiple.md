@@ -61,11 +61,10 @@ The `stack` route joins `pair` in the host specification's URL schemes.
 - An imported stack runs like a Built-in stack. Only a stack its build marks as allowed may use reserved values, as
   [Hosts load stacks from descriptors](trinity-stack-hosts.md) requires, so an imported stack never uses them and may be
   unsigned.
-- A host switches to an imported stack only after the person confirms it.
-- While an imported stack is active, the host shows it, for example with an icon at the top, and its network status
-  shows the stack's name.
-- A pointer to a stack the host already holds, by its key or, for an unsigned stack, by its URL, opens that stack with
-  no prompt.
+- A host asks the person to confirm before it switches to the stack in a link or QR code, even if it already holds that
+  stack.
+- While an imported stack is active, the host adds the stack's name before or after the label at the top left of every
+  screen. The network status shows the name too.
 - An imported stack has no stored or bundled copy, so the host fetches it before first use.
 - After `expiresAt`, a host stops offering the stack. If it is the active stack, the host tells the person and lets them
   finish or switch rather than cutting them off. The host may then delete what it kept for that stack, telling the
@@ -103,14 +102,14 @@ requires. Neither takes a descriptor's contents on the other's word. How hosts s
   [Hosts load stacks from descriptors](trinity-stack-hosts.md) requires
   ([#1903](https://github.com/paritytech/trinity-user-agents/issues/1903),
   [#1904](https://github.com/paritytech/trinity-user-agents/issues/1904)). Until then only the core moves to it.
-- Hosts gain an import prompt, a stack picker and a marker that an imported stack is active.
+- Hosts gain an import prompt and a stack picker, and show an imported stack's name on every screen.
 - Pairing needs a change to the host specification's pairing messages, which every host implements.
 
 ## Security
 
 - **What an imported stack sees.** Whoever makes an import link chooses the stack's services, so anything a host sends
   them, such as attestation requests to its DUB or addresses to its RPC nodes, reaches that person. The prompt and the
-  marker exist so the person knows which stack they are on.
+  stack's name on every screen tell the person which stack they are on.
 - **Shared accounts.** Accounts derive from the seed and the TLD, so an imported stack that reuses a testnet's TLD sees
   the same accounts as that testnet. A signature not bound to a genesis hash, such as a raw message or a statement, is
   valid on both, and the stack's operator can link the person's activity on it to their testnet account. The risk stays
