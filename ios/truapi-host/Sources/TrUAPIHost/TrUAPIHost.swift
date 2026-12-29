@@ -168,17 +168,19 @@ public protocol HostBridge: AnyObject, Sendable {
     func workerCrashing(productId: ProductId, crashes: UInt32)
 
 
-    /// A device finished pairing with this signing host.
+    /// Give `peer`, a host the user approved pairing with, a statement slot.
     ///
-    /// The core has no chat of its own, so announcing the new device to the
-    /// user's existing contacts is the host's to do. At least once per
-    /// pairing, and the host keeps its own record of which devices it has
-    /// already seen: a resumed pairing reports nothing and the core has no
-    /// list to replay. Arrives on the thread answering the handshake, while
-    /// the pairing call is still running: hand the device off rather than
-    /// announcing it inline. Defaults to a no-op for a host that answers no
-    /// pairing.
-    func devicePaired(device: PairedSsoPeer)
+    /// Called for every pairing the user approves, also of a host that is
+    /// already paired, so allocating twice leaves `peer` one slot. Throw
+    /// `PairedHostSlotError.NoFreeSlot` when every slot is taken: pairing then
+    /// fails with `PairHostError.NoFreeSlot`, which is what the host shows its
+    /// device limit for. Runtime-wide, like `durableWorkChanged`. Defaults to
+    /// a refusal for a host that pairs with no other host.
+    func allocatePairedHostSlot(peer: PairedSsoPeer) async throws
+
+    /// Take back the statement slot of `peer`, which is no longer paired.
+    /// Runtime-wide, like `durableWorkChanged`. Defaults to a no-op.
+    func releasePairedHostSlot(peer: PairedSsoPeer) async throws
 
     /// Whether the core has durable transactions still awaiting a verdict.
     /// While `pending` is true, keep a background task running that awaits
@@ -655,7 +657,10 @@ public extension HostBridge {
         )
     }
     func workerCrashing(productId: ProductId, crashes: UInt32) {}
-    func devicePaired(device: PairedSsoPeer) {}
+    func allocatePairedHostSlot(peer _: PairedSsoPeer) async throws {
+        throw PairedHostSlotError.Failed(reason: "this host allocates no statement slots")
+    }
+    func releasePairedHostSlot(peer _: PairedSsoPeer) async throws {}
     func durableWorkChanged(pending: Bool) {}
     func clearProductStorage(productId _: ProductId) throws {
         throw HostLocalStorageReadError.Unknown(reason: "this host does not clear product storage")
@@ -986,8 +991,20 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         bridge.workerCrashing(productId: productId, crashes: crashes)
     }
 
-    func devicePaired(device: PairedSsoPeer) {
-        bridge.devicePaired(device: device)
+    func allocatePairedHostSlot(peer: PairedSsoPeer) async throws {
+        do {
+            try await bridge.allocatePairedHostSlot(peer: peer)
+        } catch let error as PairedHostSlotError {
+            throw error
+        } catch {
+            throw PairedHostSlotError.Failed(reason: error.hostRejectionReason)
+        }
+    }
+
+    func releasePairedHostSlot(peer: PairedSsoPeer) async throws {
+        try await withHostRejection {
+            try await bridge.releasePairedHostSlot(peer: peer)
+        }
     }
 
     func durableWorkChanged(pending: Bool) {
@@ -1599,75 +1616,51 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         try await inner.clearProductState(productId: productId)
     }
 
-    /// Tell the pairing host behind `deeplink` that allowance allocation is
-    /// under way, so it leaves its QR screen while the allocation runs.
+    /// Pair with the host behind `deeplink` and start serving it.
     ///
-    /// Answering needs this host's own statement-store allowance, so register
-    /// the `WalletSso` renewal target first. The peer's own device statement
-    /// account is the other target, read with ``parsePairingDeeplink(deeplink:)``
-    /// and tracked before ``establishPairing(deeplink:)`` runs; the allocation
-    /// this notice covers is what that call waits on. The returned handle is
-    /// owed a ``notifyPairingFailed(announced:reason:)`` if pairing then
-    /// fails: the peer has dropped its QR and waits without a deadline of its
-    /// own, and the handle holds the responder secret until it is released.
-    public func notifyPairingAllowanceAllocation(
-        deeplink: String
-    ) async throws -> NativeAnnouncedPairing {
-        try await inner.notifyPairingAllowanceAllocation(deeplink: deeplink)
+    /// The core asks the user through
+    /// ``HostBridge/confirmUserAction(review:)`` with `.pairHost`, then asks
+    /// ``HostBridge/allocatePairedHostSlot(peer:)`` for the peer's statement
+    /// slot. Answering needs this host's own statement-store allowance, so
+    /// register the `.walletSso` renewal target first.
+    ///
+    /// `PairHostError.NoFreeSlot` is what the host shows its device limit
+    /// for. The pairing host has been told of every failure that follows the
+    /// user's approval.
+    public func pairHost(deeplink: String) async throws -> PairHostOutcome {
+        try await inner.pairHost(deeplink: deeplink)
     }
 
-    /// Tell a pairing host that already dropped its QR why pairing stopped.
-    ///
-    /// Takes the handle from
-    /// ``notifyPairingAllowanceAllocation(deeplink:)``, so the notice is
-    /// signed by the account that already reached that peer even if this
-    /// host's signer has rotated since.
-    public func notifyPairingFailed(
-        announced: NativeAnnouncedPairing,
-        reason: String
-    ) async throws {
-        try await inner.notifyPairingFailed(announced: announced, reason: reason)
+    /// End the pairing with `peer`: tell it, stop serving it and forget it.
+    /// The host is removed here even when it could not be told, which
+    /// `.unnotified` reports. Throws `UnpairHostError`.
+    @discardableResult
+    public func unpairHost(peer: PairedSsoPeer) async throws -> Unpaired {
+        try await inner.unpairHost(peer: peer)
     }
 
-    /// Answer a pairing host's handshake deeplink, without serving the session
-    /// it opens.
-    ///
-    /// The answer is signed by this host's own SSO statement identity, so the
-    /// `.walletSso` renewal target has to be allocated for it to reach the
-    /// Statement Store at all. The peer's device statement account is the
-    /// other tracked target, since this host allocates the allowance the peer
-    /// authors its own session statements under; read it from the deeplink
-    /// with ``parsePairingDeeplink(deeplink:)``. A pairing that fails after
-    /// that leaves the peer's target to untrack again, unless the device was
-    /// already paired and the target still carries a live pairing.
-    ///
-    /// A device that pairs here reaches ``HostBridge/devicePaired(device:)``.
-    /// Serving the session is ``resumePairing(peer:)``, called with the peer
-    /// this host persisted.
-    public func establishPairing(deeplink: String) async throws {
-        try await inner.establishPairing(deeplink: deeplink)
+    /// The hosts paired with the active wallet, oldest first.
+    public func pairedHosts() async throws -> [PairedHost] {
+        try await inner.pairedHosts()
     }
 
-    /// Serve a paired host's SSO session until it ends.
-    ///
-    /// Runs for the life of the session, so give it its own task. Only
-    /// `.peerDisconnected` authorises dropping the stored pairing; after
-    /// `.subscriptionEnded` or a thrown error the peer is still paired and
-    /// this can be called again.
-    public func resumePairing(peer: PairedSsoPeer) async throws -> ResponderExit {
-        try await inner.resumePairing(peer: peer)
+    /// Every pairing added or removed from now on. The stream never fails.
+    public func pairedHostChanges() -> AsyncThrowingStream<PairedHostChange, Error> {
+        observedStream(PairedHostChangesStreamObserver.init(continuation:)) { observer in
+            inner.observePairedHosts(observer: observer)
+        }
     }
 
-    /// Tell a paired host this signing host is ending their SSO session.
+    /// Serve the paired hosts of the active wallet, on the core's own
+    /// statement store connection.
     ///
-    /// Submits the disconnect notice and nothing else. The local side is the
-    /// caller's: cancel that peer's ``resumePairing(peer:)`` task, which
-    /// otherwise keeps answering a host this one no longer considers paired,
-    /// and untrack its device statement account, which otherwise keeps being
-    /// renewed every period. Dropping the stored pairing alone leaves both
-    /// running.
-    public func disconnectPairedHost(peer: PairedSsoPeer) async throws {
-        try await inner.disconnectPairedHost(peer: peer)
+    /// Never returns normally: it throws `ServePairedHostsError` when the
+    /// hosts cannot be served. A host that pairs is served from then on, an
+    /// unpaired one is not, and one that disconnects is forgotten and its
+    /// slot released. Cancelling the Swift task does not stop serving in the
+    /// core.
+    public func servePairedHosts() async throws {
+        try await inner.servePairedHosts()
     }
 
     /// Reads the core data that `key` names, for the phone that replaces this
@@ -2223,6 +2216,18 @@ private final class PocketCardsStreamObserver: NativePocketObserver, @unchecked 
 
     func onError(reason: String) {
         continuation.finish(throwing: HostRejection.Rejected(reason: reason))
+    }
+}
+
+private final class PairedHostChangesStreamObserver: NativePairedHostObserver, @unchecked Sendable {
+    private let continuation: AsyncThrowingStream<PairedHostChange, Error>.Continuation
+
+    init(continuation: AsyncThrowingStream<PairedHostChange, Error>.Continuation) {
+        self.continuation = continuation
+    }
+
+    func onChange(change: PairedHostChange) {
+        continuation.yield(change)
     }
 }
 

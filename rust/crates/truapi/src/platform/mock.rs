@@ -100,6 +100,8 @@ pub enum ConfirmKind {
 	Content,
 	/// [`UserConfirmationReview::Honour`].
 	Honour,
+	/// [`UserConfirmationReview::PairHost`].
+	PairHost,
 }
 
 impl ConfirmKind {
@@ -121,6 +123,7 @@ impl ConfirmKind {
 			UserConfirmationReview::NftPurseDrain(_) => ConfirmKind::NftPurseDrain,
 			UserConfirmationReview::Content(_) => ConfirmKind::Content,
 			UserConfirmationReview::Honour(_) => ConfirmKind::Honour,
+			UserConfirmationReview::PairHost(_) => ConfirmKind::PairHost,
 		}
 	}
 }

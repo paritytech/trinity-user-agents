@@ -40,7 +40,7 @@ fn the_advertised_chat_key_is_the_one_the_responder_serves() {
 		statement_account_id: host.statement_store_public_key,
 		encryption_public_key: host.encryption_public_key,
 	};
-	let (_, answer) = responder.wallet.pairing_answer(&session, peer, 2, [0; 32]).unwrap();
+	let answer = responder.wallet.pairing_answer(&session, peer, 2, [0; 32]).unwrap();
 	let verified = decode_verified_statement_data(&answer, session.identity_account_id).unwrap();
 	let v2::Response { public_key, encrypted_message } =
 		decode_app_handshake_data(&verified.data).unwrap().into_latest();
@@ -214,82 +214,6 @@ fn pairing_deeplink(peer: PairedSsoPeer) -> String {
 	format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()))
 }
 
-#[derive(Default)]
-struct RecordingPairingObserver {
-	paired: std::sync::Mutex<Vec<PairedSsoPeer>>,
-}
-
-impl RecordingPairingObserver {
-	fn paired(&self) -> Vec<PairedSsoPeer> {
-		self.paired.lock().expect("paired device list mutex poisoned").clone()
-	}
-}
-
-impl DevicePairingObserver for RecordingPairingObserver {
-	fn device_paired(&self, device: PairedSsoPeer) {
-		self.paired.lock().expect("paired device list mutex poisoned").push(device);
-	}
-}
-
-fn pairing_fixture(submit_status: &'static str) -> (Arc<RuntimeServices>, Arc<SigningHost>) {
-	signing_fixture(Arc::new(StubPlatform {
-		rpc_method_responses: submit_answers(submit_status, 1),
-		..Default::default()
-	}))
-}
-
-/// Without this the host never learns a device paired, so no contact is
-/// told a new device joined.
-#[test]
-fn a_paired_device_is_reported_to_the_host() {
-	let peer = paired_peer();
-	let (services, signing_host) = pairing_fixture("new");
-	let observer = Arc::new(RecordingPairingObserver::default());
-	assert!(services.install_device_pairing_observer(observer.clone()));
-
-	futures::executor::block_on(
-		signing_host.sso_responder().establish_pairing(&pairing_deeplink(peer)),
-	)
-	.expect("the handshake is answered");
-
-	assert_eq!(observer.paired(), vec![peer]);
-}
-
-/// Reporting a handshake the peer never received would have the host
-/// announce a device over a session that does not exist.
-#[test]
-fn a_handshake_that_never_landed_reports_no_device() {
-	let peer = paired_peer();
-	// Neither "new" nor "known", so the submit is rejected.
-	let (services, signing_host) = pairing_fixture("ignored");
-	let observer = Arc::new(RecordingPairingObserver::default());
-	assert!(services.install_device_pairing_observer(observer.clone()));
-
-	let failure = futures::executor::block_on(
-		signing_host.sso_responder().establish_pairing(&pairing_deeplink(peer)),
-	)
-	.expect_err("a rejected handshake submit fails the pairing");
-	// Without this the test would also pass on a failure from earlier,
-	// leaving the rule unexercised.
-	assert!(
-		failure.contains("statement_submit not accepted"),
-		"pairing failed before the handshake submit: {failure}"
-	);
-
-	assert_eq!(observer.paired(), Vec::new());
-}
-
-#[test]
-fn pairing_without_an_observer_still_answers_the_handshake() {
-	let peer = paired_peer();
-	let (_, signing_host) = pairing_fixture("new");
-
-	futures::executor::block_on(
-		signing_host.sso_responder().establish_pairing(&pairing_deeplink(peer)),
-	)
-	.expect("the handshake is answered without an observer");
-}
-
 /// The pairing host waits on the failure notice with no deadline, so a
 /// wallet change between the two notices must not silence it.
 #[test]
@@ -304,10 +228,10 @@ fn a_pairing_failure_is_sent_after_the_wallet_changes() {
 		..Default::default()
 	}));
 	let responder = signing_host.sso_responder();
-	let announced = futures::executor::block_on(
-		responder.notify_pairing_allowance_allocation(&pairing_deeplink(peer)),
-	)
-	.expect("the allocation is announced");
+	let code = PairingCode::from_deeplink(&pairing_deeplink(peer)).unwrap();
+	let announced =
+		futures::executor::block_on(responder.notify_pairing_allowance_allocation(&code))
+			.expect("the allocation is announced");
 
 	futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new([0xCD; 16])))
 		.expect("another wallet activates");
@@ -337,7 +261,7 @@ fn proposal_metadata_is_sanitized_before_a_host_prompts_with_it() {
 	let deeplink = format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()));
 
 	assert_eq!(
-		PairingProposal::from_deeplink(&deeplink)
+		PairingCode::from_deeplink(&deeplink)
 			.expect("a well-formed deeplink decodes")
 			.metadata,
 		PairingProposalMetadata {
@@ -376,11 +300,8 @@ fn a_pairing_code_is_answered_in_its_own_version() {
 
 	let answered = codes.map(|code| {
 		let deeplink = format!("polkadotapp://pair?handshake={}", hex::encode(code.encode()));
-		let PairingCode { proposal, version } = PairingCode::from_deeplink(&deeplink).unwrap();
-		let (_, answer) = responder
-			.wallet
-			.pairing_answer(&session, proposal.peer, version, [0; 32])
-			.unwrap();
+		let PairingCode { peer, version, .. } = PairingCode::from_deeplink(&deeplink).unwrap();
+		let answer = responder.wallet.pairing_answer(&session, peer, version, [0; 32]).unwrap();
 		let verified =
 			decode_verified_statement_data(&answer, session.identity_account_id).unwrap();
 		decode_app_handshake_data(&verified.data).unwrap().version()
@@ -406,16 +327,14 @@ fn a_v3_code_names_the_stack_its_host_runs() {
 	assert_eq!(
 		PairingCode::from_deeplink(&deeplink).unwrap(),
 		PairingCode {
-			proposal: PairingProposal {
-				peer: PairedSsoPeer {
-					statement_account_id: [0x31; 32],
-					encryption_public_key: [0x42; 32],
-				},
-				metadata: PairingProposalMetadata {
-					host_name: Some("Polkadot Web".to_string()),
-					stack: Some("paseo-next".to_string()),
-					..PairingProposalMetadata::default()
-				},
+			peer: PairedSsoPeer {
+				statement_account_id: [0x31; 32],
+				encryption_public_key: [0x42; 32],
+			},
+			metadata: PairingProposalMetadata {
+				host_name: Some("Polkadot Web".to_string()),
+				stack: Some("paseo-next".to_string()),
+				..PairingProposalMetadata::default()
 			},
 			version: 3,
 		}
@@ -431,7 +350,7 @@ fn pairing_deeplink_exposes_the_public_material_needed_to_resume() {
 	let deeplink = format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()));
 
 	assert_eq!(
-		PairedSsoPeer::from_deeplink(&deeplink).unwrap(),
+		PairingCode::from_deeplink(&deeplink).unwrap().peer,
 		PairedSsoPeer { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] }
 	);
 }

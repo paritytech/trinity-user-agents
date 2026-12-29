@@ -47,6 +47,8 @@ mod ring_vrf_registry;
 mod served;
 /// Role-neutral runtime services shared by product-facing runtimes.
 pub mod services;
+#[cfg(not(target_arch = "wasm32"))]
+mod paired_hosts;
 mod signing_host;
 mod single_flight;
 mod sso_account_holder_service;
@@ -98,10 +100,13 @@ pub use served::{NamesProducts, Served, serve};
 pub use services::RuntimeServices;
 pub use signing_host::{LocalActivation, SigningHost};
 pub use sso_account_holder_service::SsoAccountHolderService;
-pub use sso_responder_service::{
-	AnnouncedPairing, DevicePairingObserver, MAX_PAIRING_METADATA_CHARS, PairedSsoPeer,
-	PairingProposal, PairingProposalMetadata, ResponderExit, ResumePairingError,
+#[cfg(not(target_arch = "wasm32"))]
+pub use paired_hosts::{
+	PairHostError, PairHostOutcome, PairedHost, PairedHostChange, PairedHostRemoval,
+	PairedHostSlotError, PairedHostSlots, ServePairedHostsError, UnpairHostError,
+	Unpaired,
 };
+pub use sso_responder_service::MAX_PAIRING_METADATA_CHARS;
 use versioning::version;
 #[cfg(all(target_arch = "wasm32", feature = "test-host"))]
 pub use vrf::ring_vrf_member;

@@ -369,53 +369,39 @@ cannot check are the host's to keep: send a render context only for a surface
 the product's manifest `includes`, and publish a renderer action only from the
 current tree of an open render stream.
 
-The runtime answers other devices pairing with it:
-`notifyPairingAllowanceAllocation(deeplink:)` and
-`notifyPairingFailed(announced:reason:)` are the two notices a peer gets before
-the answer, `establishPairing(deeplink:)` is the answer,
-`resumePairing(peer:)` serves the session for its whole life and belongs in its
-own task, and `disconnectPairedHost(peer:)` ends it. Only
-`.peerDisconnected` from `resumePairing` authorises dropping the stored
-pairing. The host persists the peer between answering and serving, which is why
-those are separate calls.
+The runtime pairs with other hosts and serves them. `pairHost(deeplink:)`
+reads a pairing code, asks the user through `confirmUserAction(review:)` with
+`.pairHost`, asks the bridge for the peer's statement slot, stores the paired
+host in the core database and answers the handshake. It returns `.paired`,
+`.alreadyPaired` or `.declined`, and throws `PairHostError`: `.NoFreeSlot` is
+the case to show the device limit for, and `.UnsupportedVersion` names a code
+this build does not read. The pairing host has been told of every failure that
+follows the user's approval. `unpairHost(peer:)` tells the peer, stops serving
+it and removes it, also when the peer could not be told. `pairedHosts()` lists
+the active wallet's hosts and `pairedHostChanges()` reports each one added or
+removed, including a host that ended the session from its side.
 
-Two steps around them are the host's. `establishPairing` signs its answer with
-this host's own SSO statement identity, so `.walletSso` has to be allocated
-before it runs, and the peer's device statement account has to be tracked
-alongside it for the peer to author into the session:
-`parsePairingDeeplink(deeplink:)` reads that account out of the deeplink before
-any notice goes out, and a pairing that then fails untracks it again unless the
-device was already paired. `disconnectPairedHost` submits the notice and nothing more, so ending
-a pairing also means cancelling that peer's `resumePairing` task and untracking
-its renewal account; dropping the stored pairing alone leaves both running.
+`servePairedHosts()` serves the active wallet's paired hosts on the core's own
+statement store connection and belongs in its own task. It follows pairings,
+removals and wallet changes by itself and returns only by throwing.
 
-Which undo a failure owes is the thrown case, not the message: `.rejected`
-means the peer may already have been reached and its target tracked, while
-`.undecodableDeeplink` is refused before either happens and leaves nothing to
-undo.
+The review carries the peer's `metadata` for the prompt: the host name,
+version, platform and stack the peer put in its code, trimmed and stripped of
+the control characters and bidirectional overrides that would otherwise
+rewrite the prompt's own text around them, capped at 512 characters, and `nil`
+where nothing renderable was sent. Safe to render is not verified: nothing
+signs that metadata, so a prompt built from it says what the peer calls
+itself, never who it is.
 
-The core prompts for nothing along the way, so asking the user is the host's
-too. `parsePairingDeeplink` returns the peer's `metadata` alongside it for that
-prompt: the host name, version, icon and platform the peer put in its QR,
-trimmed and stripped of the control characters and bidirectional overrides that
-would otherwise rewrite the prompt's own text around them, capped at 512
-characters, and `nil` where nothing renderable was sent. Safe to render is not
-verified: nothing signs that metadata, so a prompt built from it says what the
-peer calls itself, never who it is.
-
-The handle `notifyPairingAllowanceAllocation` returns holds the responder
-statement secret its notice was signed with, and nothing consumes it, so drop
-the last reference once the pairing settles rather than holding it for the life
-of the session.
-
-`devicePaired` on the runtime bridge reports a device that finished pairing
-with this signing host, carrying the `PairedSsoPeer` the pairing produced. The
-core has no chat of its own, so announcing the new device to the user's
-existing contacts is the host's to do. It fires at least once per pairing, so
-a device that pairs again reports again; a resumed pairing reports nothing, so
-the host keeps its own record of which devices it has already seen. It arrives
-on the thread answering the handshake, so hand the device off rather than
-announcing it inline. Defaults to a no-op for a host that answers no pairing.
+Statement slots stay with the host. `allocatePairedHostSlot(peer:)` on the
+runtime bridge gives an approved peer its slot. It is called for every
+approved pairing, also of a host that is already paired, so allocating twice
+has to leave the peer one slot; throw `PairedHostSlotError.NoFreeSlot` when
+none is free. `releasePairedHostSlot(peer:)` takes the slot back once the peer
+is unpaired or disconnects. The answer is signed with this host's own SSO
+statement identity, so `.walletSso` has to be allocated before `pairHost`
+runs. The defaults refuse to allocate and release nothing, for a host that
+pairs with no other host.
 
 `currentInstallation()` on the runtime bridge returns the 32-byte id of the
 current app installation, the one the host registers for recovery. NFT purse

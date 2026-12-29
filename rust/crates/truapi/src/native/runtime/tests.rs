@@ -95,18 +95,22 @@ fn a_host_pushed_storage_change_reaches_the_products_subscription() {
 	);
 }
 
-/// The runtime installs its own observer, so a host cannot be left with a
-/// pairing nobody forwards.
+/// The runtime installs the host's own slots, so a pairing cannot be left
+/// with no allocator to ask.
 #[test]
-fn the_native_runtime_installs_the_pairing_observer() {
+fn the_native_runtime_installs_the_paired_host_slots() {
 	struct Inert;
-	impl crate::DevicePairingObserver for Inert {
-		fn device_paired(&self, _device: PairedSsoPeer) {}
+	#[async_trait::async_trait]
+	impl crate::PairedHostSlots for Inert {
+		async fn allocate(&self, _peer: PairedSsoPeer) -> Result<(), crate::PairedHostSlotError> {
+			Ok(())
+		}
+		async fn release(&self, _peer: PairedSsoPeer) {}
 	}
 
 	let host = native_host_runtime(Arc::new(EventCallbacks::new()), native_host_runtime_config());
 
-	assert!(!host.runtime.set_device_pairing_observer(Arc::new(Inert)));
+	assert!(!host.runtime.set_paired_host_slots(Arc::new(Inert)));
 }
 
 #[test]

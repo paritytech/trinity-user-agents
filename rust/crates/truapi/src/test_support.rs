@@ -26,7 +26,7 @@ use crate::{
 };
 
 use crate::platform::{
-	AccountAccessReview, AuthPresenter, AuthState, ChainProvider, ContentReview,
+	AccountAccessReview, AuthPresenter, AuthState, ChainProvider, ContentReview, PairHostReview,
 	CoreStorage as PlatformCoreStorage, CoreStorageKey, CreateTransactionReview,
 	Features as PlatformFeatures, HostInfo, JsonRpcConnection, LocaleHost,
 	Navigation as PlatformNavigation, NftPurseDrainReview, Notifications as PlatformNotifications,
@@ -219,6 +219,10 @@ pub struct StubPlatform {
 	pub content_confirmed: bool,
 	/// Every `Content` review passed to `confirm_user_action`, in order.
 	pub content_reviews: Arc<Mutex<Vec<ContentReview>>>,
+	/// Inverted so the derived default (`false`) approves a pairing.
+	pub pair_host_declined: bool,
+	/// Every `PairHost` review passed to `confirm_user_action`, in order.
+	pub pair_host_reviews: Arc<Mutex<Vec<PairHostReview>>>,
 	/// Every Honour sheet shown, in order.
 	pub honour_reviews: Arc<Mutex<Vec<crate::platform::HonourReview>>>,
 	/// Every Honour sheet is declined instead of confirmed.
@@ -2484,6 +2488,13 @@ impl UserConfirmation for StubPlatform {
 					.expect("content review list mutex poisoned")
 					.push(review);
 				(None, self.content_confirmed)
+			},
+			UserConfirmationReview::PairHost(review) => {
+				self.pair_host_reviews
+					.lock()
+					.expect("pair host review list mutex poisoned")
+					.push(review);
+				(None, !self.pair_host_declined)
 			},
 			UserConfirmationReview::Honour(review) => {
 				self.honour_reviews

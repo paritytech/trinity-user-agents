@@ -554,18 +554,17 @@ cfg_select! {
 		pub use platform::{
 			BulletinCid, BulletinCidError, CoreStorageKeyDescription,
 			CoreStorageKeyDescriptionError, CoreStorageKeyOwner, HostIdentity, ImageFormat,
-			ImageReference, PairingHostConfig, PermissionAuthorizationRequest,
-			PermissionAuthorizationStatus, Platform, ProductContext, SigningHostConfig,
-			describe_core_storage_key,
+			ImageReference, PairedSsoPeer, PairingHostConfig, PairingProposalMetadata,
+			PermissionAuthorizationRequest, PermissionAuthorizationStatus, Platform,
+			ProductContext, SigningHostConfig, describe_core_storage_key,
 		};
 		pub use public_profile::{
 			PROFILE_RECORD_KEY, ProfileAvatar, ProfileRecord, ProfileRecordLocation, PublicProfile,
 			PublicProfileError, PublicProfileResolutionOptions,
 		};
 		pub use runtime::{
-			AnnouncedPairing, DevicePairingObserver, FundingFeed, MAX_PAIRING_METADATA_CHARS,
-			PairedSsoPeer, PairingHost, PairingProposal, PairingProposalMetadata, RendererObserver,
-			ResponderExit, ResumePairingError, SigningHost, StatementRenewalTarget, WorkerHold,
+			FundingFeed, MAX_PAIRING_METADATA_CHARS, PairingHost, RendererObserver, SigningHost,
+			StatementRenewalTarget, WorkerHold,
 			login_failure::reports_exhausted_period,
 			membership, personhood,
 			product_manifest::{encode_cached_root_manifest, worker_manifest_cache_key},
@@ -574,6 +573,11 @@ cfg_select! {
 				WorkerAttempt, WorkerCrashObserver, WorkerEngine, WorkerExecution, WorkerLaunch,
 				WorkerManager, WorkerObserver, WorkerOpenError, WorkerState, WorkerTransport,
 			},
+		};
+		#[cfg(not(target_arch = "wasm32"))]
+		pub use runtime::{
+			PairHostError, PairHostOutcome, PairedHost, PairedHostChange, PairedHostRemoval,
+			PairedHostSlotError, PairedHostSlots, ServePairedHostsError, UnpairHostError, Unpaired,
 		};
 		pub use unix_time::current_unix_millis;
 

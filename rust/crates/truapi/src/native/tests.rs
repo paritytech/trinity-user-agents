@@ -20,7 +20,8 @@ use truapi::v01;
 
 use super::ws_bridge::WsBridgeStartError;
 use crate::{
-	CoreRemoteConfig, CoreRemoteConfigRawValue, PairedSsoPeer, PairingProposal,
+	CoreRemoteConfig, CoreRemoteConfigRawValue, PairHostError, PairedHostSlotError,
+	PairedHostSlots, PairedSsoPeer, UnpairHostError,
 	host_internal::bulletin::preimage_key,
 	installation::{InstallationStatus},
 	reported_value::ReportedValue,
@@ -41,12 +42,19 @@ use super::{
 	errors::HostRejection,
 	events::NativeEventBus,
 	platform::{CallbackPlatform, ChatCallbackPlatform, GameCallbackPlatform},
-	runtime::{NativePairingError, NativeProductExecution, NativeTrUApiHostRuntime},
+	runtime::{NativeProductExecution, NativeTrUApiHostRuntime},
 };
 use crate::platform::{CreateTransactionReview, LegacySigningAccount};
 use truapi::{Bytes32, v01::LegacyAccountTxPayload};
 
 pub type PreimageFixtureEntries = Vec<(Vec<u8>, Option<Vec<u8>>)>;
+
+/// One call the core made for a paired host's statement slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotCall {
+	Allocate(PairedSsoPeer),
+	Release(PairedSsoPeer),
+}
 
 #[test]
 fn an_unexpected_foreign_error_converts_instead_of_panicking() {
@@ -240,8 +248,8 @@ pub struct EventCallbacks {
 	pub chain_sends: Mutex<Vec<(u32, String)>>,
 	pub chain_send_rejection: Mutex<Option<String>>,
 	pub chain_closes: Mutex<Vec<u32>>,
-	/// Devices reported as paired, in arrival order.
-	pub paired_devices: Mutex<Vec<PairedSsoPeer>>,
+	/// Every paired host slot call, in arrival order.
+	pub slot_calls: Mutex<Vec<SlotCall>>,
 	/// Every `durable_work_changed` report, in order.
 	pub durable_work: Mutex<Vec<bool>>,
 	/// Capability this host reports as refused by the OS, if any.
@@ -316,7 +324,7 @@ impl EventCallbacks {
 			chain_sends: Mutex::new(Vec::new()),
 			chain_send_rejection: Mutex::new(None),
 			chain_closes: Mutex::new(Vec::new()),
-			paired_devices: Mutex::new(Vec::new()),
+			slot_calls: Mutex::new(Vec::new()),
 			durable_work: Mutex::new(Vec::new()),
 			os_refused: None,
 			remote_permission_result: Ok(PermissionDecision::Deny),
@@ -353,8 +361,23 @@ impl HostCallbacks for EventCallbacks {
 	}
 	fn worker_crashing(&self, _product_id: ProductId, _crashes: u32) {}
 
-	fn device_paired(&self, device: PairedSsoPeer) {
-		self.paired_devices.lock().expect("paired device mutex poisoned").push(device);
+	async fn allocate_paired_host_slot(
+		&self,
+		peer: PairedSsoPeer,
+	) -> Result<(), PairedHostSlotError> {
+		self.slot_calls
+			.lock()
+			.expect("slot call mutex poisoned")
+			.push(SlotCall::Allocate(peer));
+		Ok(())
+	}
+
+	async fn release_paired_host_slot(&self, peer: PairedSsoPeer) -> Result<(), HostRejection> {
+		self.slot_calls
+			.lock()
+			.expect("slot call mutex poisoned")
+			.push(SlotCall::Release(peer));
+		Ok(())
 	}
 
 	fn durable_work_changed(&self, pending: bool) {
@@ -901,193 +924,80 @@ pub fn native_product_execution(
 	open_app(&host, callbacks, product_id)
 }
 
-/// A deeplink that is not hex at all, and one that is hex but not a
-/// proposal. The two render differently, so asserting on either alone
-/// passes for a decoder that never saw the second kind.
-pub const UNDECODABLE_DEEPLINKS: [(&str, &str); 3] = [
-	("not-a-deeplink", "invalid pairing deeplink hex"),
-	("polkadotapp://pair?handshake=01", "invalid pairing handshake proposal"),
-	("polkadotapp://pair?handshake=ff", "unsupported pairing handshake version 256"),
-];
+/// Build a deeplink carrying `peer`, the way a pairing host puts its QR
+/// together.
+fn pairing_deeplink(peer: PairedSsoPeer) -> String {
+	use crate::host_logic::sso::pairing::{VersionedHandshakeProposal, v2};
 
-/// Reads the reason out of either refusal, so a test names the failure it
-/// expected rather than the enum shape.
-pub fn pairing_rejection(failure: NativePairingError) -> String {
-	match failure {
-		NativePairingError::UndecodableDeeplink { reason } |
-		NativePairingError::Rejected { reason } => reason,
-	}
-}
-
-/// Build a deeplink carrying `peer` and `metadata`, the way a pairing host
-/// puts its QR together.
-pub fn proposal_deeplink(
-	peer: PairedSsoPeer,
-	metadata: Vec<crate::host_logic::sso::pairing::v2::MetadataEntry>,
-) -> String {
-	let proposal = crate::host_logic::sso::pairing::VersionedHandshakeProposal::V2(
-		crate::host_logic::sso::pairing::v2::Proposal {
-			device: crate::host_logic::sso::pairing::v2::Device {
-				statement_account_id: peer.statement_account_id,
-				encryption_public_key: peer.encryption_public_key,
-			},
-			metadata,
+	let proposal = VersionedHandshakeProposal::V2(v2::Proposal {
+		device: v2::Device {
+			statement_account_id: peer.statement_account_id,
+			encryption_public_key: peer.encryption_public_key,
 		},
-	);
+		metadata: Vec::new(),
+	});
 	format!(
 		"polkadotapp://pair?handshake={}",
 		hex::encode(parity_scale_codec::Encode::encode(&proposal))
 	)
 }
 
-/// The peer a host must register a renewal target for before it answers,
-/// and the name it prompts with. Without this entry point that account is
-/// unreachable from a native host, the answer goes out with no allowance
-/// behind it, and the prompt can only name the peer by its raw key.
+/// A host tells its user to update only for a code in a newer version, so
+/// the native entry point has to reach the core's decoder and keep its
+/// failure typed.
 #[test]
-fn a_pairing_deeplink_yields_the_proposal_it_carries() {
-	use crate::{
-		PairingProposalMetadata,
-		host_logic::sso::pairing::v2::{MetadataEntry, MetadataKey},
-	};
-
-	let peer =
-		PairedSsoPeer { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] };
-	let deeplink = proposal_deeplink(
-		peer,
-		vec![
-			MetadataEntry(MetadataKey::HostName, "Polkadot Desktop Host".to_string()),
-			MetadataEntry(MetadataKey::PlatformType, "macOS".to_string()),
-			MetadataEntry(MetadataKey::Custom("seat".to_string()), "3".to_string()),
-		],
-	);
+fn pairing_says_why_it_cannot_read_a_code() {
+	let host = native_host_runtime_no_session();
+	let pair = |deeplink: &str| futures::executor::block_on(host.pair_host(deeplink.to_string()));
 
 	assert_eq!(
-		parse_pairing_deeplink(deeplink).expect("a well-formed deeplink decodes"),
-		PairingProposal {
-			peer,
-			metadata: PairingProposalMetadata {
-				host_name: Some("Polkadot Desktop Host".to_string()),
-				platform_type: Some("macOS".to_string()),
-				..PairingProposalMetadata::default()
-			},
-		}
+		[pair("not-a-deeplink"), pair("polkadotapp://pair?handshake=ff")],
+		[
+			Err(PairHostError::UnreadableCode {
+				reason: "invalid pairing deeplink hex: Invalid character 'n' at position 0"
+					.to_string(),
+			}),
+			Err(PairHostError::UnsupportedVersion { version: 256 }),
+		]
 	);
-
-	for (deeplink, expected) in UNDECODABLE_DEEPLINKS {
-		let reason = pairing_rejection(
-			parse_pairing_deeplink(deeplink.to_string())
-				.expect_err("an undecodable deeplink carries no peer"),
-		);
-		assert!(reason.contains(expected), "{deeplink} did not reach the core's decoder: {reason}");
-	}
 }
 
-/// Both deeplink entry points have to reach the core's own decoder. One
-/// wired to nothing would answer the same way for every input.
-///
-/// The variant is what a host branches on: an undecodable deeplink
-/// announced nothing and tracked nothing, so reading it as an ordinary
-/// refusal would have the host untrack a target it never tracked and
-/// notify a peer that never heard from it.
+/// The paired host entry points have to reach the core's signing host. One
+/// wired to nothing would pair, list or unpair without a wallet to do it for.
 #[test]
-fn the_deeplink_entry_points_reject_what_they_cannot_decode() {
-	let host = native_host_runtime_no_session();
-
-	for (deeplink, expected) in UNDECODABLE_DEEPLINKS {
-		let answered = futures::executor::block_on(host.establish_pairing(deeplink.to_string()))
-			.expect_err("an undecodable deeplink cannot be answered");
-		let announced = futures::executor::block_on(
-			host.notify_pairing_allowance_allocation(deeplink.to_string()),
-		)
-		.err()
-		.expect("an undecodable deeplink cannot be announced");
-
-		for failure in [answered, announced] {
-			std::assert_matches!(
-				failure,
-				NativePairingError::UndecodableDeeplink { .. },
-				"{deeplink} was not reported as undecodable: {failure:?}"
-			);
-			let reason = pairing_rejection(failure);
-			assert!(
-				reason.contains(expected),
-				"{deeplink} did not reach the core's decoder: {reason}"
-			);
-		}
-	}
-}
-
-/// A deeplink that decodes and then fails is the opposite case: the peer
-/// may have been reached and its renewal target tracked, so the host owes
-/// both an undo. Sharing one variant with the undecodable case would leave
-/// that difference readable only by matching on the reason string.
-#[test]
-fn a_decodable_deeplink_that_fails_is_not_reported_as_undecodable() {
-	let host = native_host_runtime_no_session();
-	let deeplink = proposal_deeplink(
-		PairedSsoPeer { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] },
-		Vec::new(),
-	);
-
-	let answered = futures::executor::block_on(host.establish_pairing(deeplink.clone()))
-		.expect_err("no session means no handshake to answer");
-	let announced = futures::executor::block_on(host.notify_pairing_allowance_allocation(deeplink))
-		.err()
-		.expect("no session means no notice to sign");
-
-	for failure in [answered, announced] {
-		std::assert_matches!(
-			failure,
-			NativePairingError::Rejected { .. },
-			"a decodable deeplink was reported as undecodable: {failure:?}"
-		);
-		let reason = pairing_rejection(failure);
-		assert!(
-			reason.contains("no active local session"),
-			"the core's session check did not reach the host: {reason}"
-		);
-	}
-}
-
-/// The two peer entry points have to reach the core's signing host. One
-/// wired to nothing would answer without a session to answer from.
-#[test]
-fn the_peer_entry_points_need_the_core_signing_host() {
-	let host = native_host_runtime_no_session();
+fn the_paired_host_entry_points_need_an_active_wallet() {
+	let callbacks = Arc::new(EventCallbacks::new());
+	let mut config = native_host_runtime_config();
+	config.local_session_secret = None;
+	config.local_session_lite_username = None;
+	let host = native_host_runtime(callbacks.clone(), config);
 	let peer =
 		PairedSsoPeer { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] };
 
-	for failure in [
-		pairing_rejection(
-			futures::executor::block_on(host.resume_pairing(peer))
-				.expect_err("no session means no pairing to serve"),
+	assert_eq!(
+		(
+			futures::executor::block_on(host.pair_host(pairing_deeplink(peer))),
+			futures::executor::block_on(host.unpair_host(peer)),
+			callbacks.slot_calls.lock().expect("slot call mutex poisoned").clone(),
 		),
-		pairing_rejection(
-			futures::executor::block_on(host.disconnect_paired_host(peer))
-				.expect_err("no session means no disconnect to sign"),
-		),
-	] {
-		assert!(
-			failure.contains("no active local session"),
-			"the core's session check did not reach the host: {failure}"
-		);
-	}
+		(Err(PairHostError::NoActiveWallet), Err(UnpairHostError::NoActiveWallet), Vec::new())
+	);
 }
 
-/// Without this a paired device stops at the core and the host never hears
-/// of it, so no contact is told a new device joined.
+/// The core allocates nothing itself, so a slot request that stops at the
+/// core leaves a paired host with no allowance to post its requests under.
 #[test]
-fn a_paired_device_reaches_the_host_callbacks() {
+fn paired_host_slots_reach_the_host_callbacks() {
 	let (callbacks, _events, platform) = event_platform();
-	let device =
+	let peer =
 		PairedSsoPeer { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] };
 
-	crate::DevicePairingObserver::device_paired(&platform, device);
+	let allocated = futures::executor::block_on(PairedHostSlots::allocate(&platform, peer));
+	futures::executor::block_on(PairedHostSlots::release(&platform, peer));
 
 	assert_eq!(
-		*callbacks.paired_devices.lock().expect("paired device mutex poisoned"),
-		vec![device]
+		(allocated, callbacks.slot_calls.lock().expect("slot call mutex poisoned").clone()),
+		(Ok(()), vec![SlotCall::Allocate(peer), SlotCall::Release(peer)])
 	);
 }
 
@@ -3227,7 +3137,18 @@ fn start_ws_bridge_twice_returns_already_running() {
 		fn on_core_event(&self, _marker: String, _attributes: Vec<crate::logging::CoreAttribute>) {}
 		fn worker_crashing(&self, _product_id: ProductId, _crashes: u32) {}
 		fn durable_work_changed(&self, _pending: bool) {}
-		fn device_paired(&self, _device: PairedSsoPeer) {}
+		async fn allocate_paired_host_slot(
+			&self,
+			_peer: PairedSsoPeer,
+		) -> Result<(), PairedHostSlotError> {
+			Ok(())
+		}
+		async fn release_paired_host_slot(
+			&self,
+			_peer: PairedSsoPeer,
+		) -> Result<(), HostRejection> {
+			Ok(())
+		}
 		async fn current_installation(&self) -> Result<Vec<u8>, HostRejection> {
 			Ok(vec![0; 32])
 		}
@@ -3404,7 +3325,18 @@ fn pending_permission_decision_does_not_stall_bridge() {
 		fn on_core_event(&self, _marker: String, _attributes: Vec<crate::logging::CoreAttribute>) {}
 		fn worker_crashing(&self, _product_id: ProductId, _crashes: u32) {}
 		fn durable_work_changed(&self, _pending: bool) {}
-		fn device_paired(&self, _device: PairedSsoPeer) {}
+		async fn allocate_paired_host_slot(
+			&self,
+			_peer: PairedSsoPeer,
+		) -> Result<(), PairedHostSlotError> {
+			Ok(())
+		}
+		async fn release_paired_host_slot(
+			&self,
+			_peer: PairedSsoPeer,
+		) -> Result<(), HostRejection> {
+			Ok(())
+		}
 		async fn current_installation(&self) -> Result<Vec<u8>, HostRejection> {
 			Ok(vec![0; 32])
 		}

@@ -6,7 +6,7 @@ use crate::platform::{
 };
 use truapi::latest;
 
-use crate::PairedSsoPeer;
+use crate::{PairedHostSlotError, PairedSsoPeer};
 
 #[cfg(doc)]
 use super::NativeTrUApiHostRuntime;
@@ -178,18 +178,25 @@ pub trait HostCallbacks: Send + Sync {
 	/// Can arrive on any thread.
 	fn worker_crashing(&self, product_id: ProductId, crashes: u32);
 
-	/// A device finished pairing with this signing host.
+	/// Give `peer`, a host the user approved pairing with, a statement slot.
 	///
-	/// The core has no chat of its own, so announcing the new device to the
-	/// user's existing contacts is the host's to do. At least once per
-	/// pairing, and the host keeps its own record of which devices it has
-	/// already seen: a resumed pairing reports nothing and the core has no
-	/// list to replay.
+	/// Called for every pairing the user approves, also of a host that is
+	/// already paired, so allocating twice leaves `peer` one slot.
+	/// [`PairedHostSlotError::NoFreeSlot`] is what the host shows its device
+	/// limit for.
 	///
-	/// Arrives on the thread answering the handshake, while the pairing call
-	/// is still running: hand the device off rather than announcing it
-	/// inline.
-	fn device_paired(&self, device: PairedSsoPeer);
+	/// Runtime-wide, so invoked only on the callbacks the runtime was built
+	/// with.
+	async fn allocate_paired_host_slot(
+		&self,
+		peer: PairedSsoPeer,
+	) -> Result<(), PairedHostSlotError>;
+
+	/// Take back the statement slot of `peer`, which is no longer paired.
+	///
+	/// Runtime-wide, so invoked only on the callbacks the runtime was built
+	/// with.
+	async fn release_paired_host_slot(&self, peer: PairedSsoPeer) -> Result<(), HostRejection>;
 
 	/// Whether durable transactions are still awaiting a verdict. `true`
 	/// means keep a background task running that awaits

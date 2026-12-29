@@ -1871,15 +1871,19 @@ fn dispose_cancels_active_subscriptions() {
 	}
 }
 
-/// A second installer must not take over the announcement between two
-/// pairings.
+/// A slot is released by the allocator that gave it, so a second installer
+/// must not take over between a pairing and its removal.
 #[test]
-fn the_device_pairing_observer_is_installed_once() {
+fn the_paired_host_slots_are_installed_once() {
 	use crate::platform::{HostInfo, PlatformInfo, SigningHostConfig};
 
 	struct Inert;
-	impl crate::DevicePairingObserver for Inert {
-		fn device_paired(&self, _device: crate::PairedSsoPeer) {}
+	#[async_trait::async_trait]
+	impl crate::PairedHostSlots for Inert {
+		async fn allocate(&self, _peer: PairedSsoPeer) -> Result<(), crate::PairedHostSlotError> {
+			Ok(())
+		}
+		async fn release(&self, _peer: PairedSsoPeer) {}
 	}
 
 	let config = SigningHostConfig::new(
@@ -1899,8 +1903,8 @@ fn the_device_pairing_observer_is_installed_once() {
 		Spawner::for_test(),
 	);
 
-	assert!(runtime.set_device_pairing_observer(Arc::new(Inert)));
-	assert!(!runtime.set_device_pairing_observer(Arc::new(Inert)));
+	assert!(runtime.set_paired_host_slots(Arc::new(Inert)));
+	assert!(!runtime.set_paired_host_slots(Arc::new(Inert)));
 }
 
 /// A signing host runtime over a stub platform, with no core database.
@@ -2285,7 +2289,7 @@ fn disconnect_paired_host_submits_one_disconnected_message_to_the_selected_peer(
 		responder_encryption_public_key,
 	)
 	.expect("pairing session derivation succeeds");
-	futures::executor::block_on(runtime.disconnect_paired_host(peer))
+	futures::executor::block_on(runtime.role.sso_responder().disconnect_paired_host(peer))
 		.expect("disconnect submission succeeds");
 
 	let submits = platform
@@ -2332,11 +2336,12 @@ fn disconnect_paired_host_propagates_submission_failure() {
 		encryption_public_key: X25519PrivateKey::from([0x42; 32]).public_key().0,
 	};
 
-	let error = futures::executor::block_on(runtime.disconnect_paired_host(peer))
-		.expect_err("disconnect submission failure is returned to the caller");
+	let error =
+		futures::executor::block_on(runtime.role.sso_responder().disconnect_paired_host(peer))
+			.expect_err("disconnect submission failure is returned to the caller");
 
 	assert_eq!(
-		error.reason,
+		error,
 		r#"statement_submit not accepted: {"reason":"badProof","status":"rejected"}"#
 	);
 }

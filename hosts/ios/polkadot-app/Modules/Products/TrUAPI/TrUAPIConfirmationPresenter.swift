@@ -76,6 +76,8 @@ private extension TrUAPIConfirmationPresenter {
             await confirmAction(promptMapper.makeActionRequest(from: drainReview))
         case let .honour(honourReview):
             await confirmAction(promptMapper.makeActionRequest(from: honourReview))
+        case .pairHost:
+            false
         case .identityDisclosure,
              .accountAccess,
              .accountAlias:

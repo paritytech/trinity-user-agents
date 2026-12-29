@@ -6,9 +6,10 @@ use crate::{
 		session::SsoSessionInfo,
 		sso::pairing::{establish_responder_session_info, v2},
 	},
+	platform::PairedSsoPeer,
 	runtime::{
 		authority::{AuthorityError, AuthoritySession},
-		sso_responder_service::{PairedSsoPeer, prepare_handshake_answer},
+		sso_responder_service::prepare_handshake_answer,
 	},
 };
 
@@ -57,7 +58,7 @@ impl WalletAccountHolder {
 		peer: PairedSsoPeer,
 		version: u8,
 		device_enc_pub_key: [u8; 32],
-	) -> Result<(SsoSessionInfo, Vec<u8>), AuthorityError> {
+	) -> Result<Vec<u8>, AuthorityError> {
 		self.with_keys(session, |keys| {
 			let (identity, chat_private_key) = keys.responder_identity()?;
 			let transport = establish_responder_session_info(
@@ -74,9 +75,8 @@ impl WalletAccountHolder {
 				device_enc_pub_key,
 				root_entropy_source: keys.root_entropy_source(),
 			}));
-			let statement = prepare_handshake_answer(&transport, peer, version, &response)
-				.map_err(|reason| AuthorityError::Unknown { reason })?;
-			Ok((transport, statement))
+			prepare_handshake_answer(&transport, peer, version, &response)
+				.map_err(|reason| AuthorityError::Unknown { reason })
 		})
 	}
 }

@@ -17,6 +17,8 @@ pub use wallet_account_holder::{StatementRenewalTarget, WalletAccountHolder};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::allowances::current_unix_secs;
+#[cfg(not(target_arch = "wasm32"))]
+use super::paired_hosts::PairedHosts;
 use super::{
 	AccountHolder, HostAccounts, HostRole, HostSession, RuntimeServices, authority::AuthorityError,
 	connected_session_ui_info, device_enc_public_key, host_grants::HostGrantStore,
@@ -57,7 +59,9 @@ pub struct SigningHost {
 	auth_state: AuthStateMachine,
 	/// Product account policy and the grants kept for this wallet activation.
 	accounts: Arc<HostAccounts<WalletAccountHolder>>,
-	sso_responder: SsoResponderService,
+	sso_responder: Arc<SsoResponderService>,
+	#[cfg(not(target_arch = "wasm32"))]
+	paired_hosts: PairedHosts,
 	/// Storage the username lookup watches for gateway registrations.
 	chain_storage: Arc<dyn WatchedStorage>,
 	/// The username lookup of the local session last activated. Activating
@@ -116,9 +120,17 @@ impl SigningHost {
 			#[cfg(feature = "test-host")]
 			wallet.resource_controls().clone(),
 		));
+		let sso_responder =
+			Arc::new(SsoResponderService::new(services.clone(), wallet.clone(), consent));
 		Arc::new(Self {
-			services: services.clone(),
-			sso_responder: SsoResponderService::new(services, wallet.clone(), consent),
+			#[cfg(not(target_arch = "wasm32"))]
+			paired_hosts: PairedHosts::new(
+				services.clone(),
+				wallet.clone(),
+				sso_responder.clone(),
+			),
+			services,
+			sso_responder,
 			auth_state: AuthStateMachine::new(platform),
 			accounts,
 			wallet,
@@ -174,6 +186,12 @@ impl SigningHost {
 	/// Incoming SSO for this host's wallet, answered by its runtime.
 	pub fn sso_responder(&self) -> &SsoResponderService {
 		&self.sso_responder
+	}
+
+	/// The hosts paired with this host's wallet.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn paired_hosts(&self) -> &PairedHosts {
+		&self.paired_hosts
 	}
 
 	/// This install's X25519 encryption secret, the key behind
