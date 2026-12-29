@@ -7,7 +7,12 @@ pub struct GuestLimits {
 	/// Largest size of the QuickJS heap. Past it an allocation throws an out-of-memory
 	/// error the script can catch.
 	pub heap_bytes: usize,
-	/// Deepest the JavaScript stack may grow before QuickJS throws a `RangeError`.
+	/// Deepest the JavaScript stack may grow before QuickJS throws a `RangeError` the
+	/// script can catch.
+	///
+	/// QuickJS applies it only where it can measure its stack. Built as a wasm module it
+	/// cannot and ignores the limit, so there the module's host has to bound how deep the
+	/// script's calls nest.
 	pub stack_bytes: usize,
 }
 

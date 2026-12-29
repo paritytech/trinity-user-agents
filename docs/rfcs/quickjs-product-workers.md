@@ -77,7 +77,7 @@ flowchart TB
     core["Core: worker host"]
     subgraph instance["wasm2c instance, one per worker"]
       subgraph memory["Linear memory: every load and store checked, growth capped at the worker's limit"]
-        subgraph runtime["QuickJS runtime: memory limit, stack limit, interrupt handler"]
+        subgraph runtime["QuickJS runtime: memory limit, interrupt handler"]
           product["Product worker code"]
         end
       end
@@ -90,7 +90,7 @@ flowchart TB
 | Concern            | QuickJS, from inside                                                | wasm boundary, from outside                                                               |
 | ------------------ | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | Memory             | A memory limit a little below the worker's: catchable out-of-memory | Linear memory cannot grow past the worker's limit; an access past its current size traps  |
-| Stack              | A stack size limit: catchable `RangeError`                          | A call depth limit: trap                                                                  |
+| Stack              | None: QuickJS cannot measure its stack inside wasm                  | A limit of about 2,000 nested calls: a trap the script cannot catch                       |
 | Time               | The interrupt handler checks the turn budget and stops the script   | None                                                                                      |
 | A fault in QuickJS | Not contained                                                       | Reads and writes only the worker's own memory; a trap ends the worker and the app runs on |
 

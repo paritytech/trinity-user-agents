@@ -21,6 +21,9 @@ use crate::{
 };
 
 /// Deepest the JavaScript stack may grow before QuickJS throws a `RangeError`.
+///
+/// QuickJS ignores it in the sandbox, which ends a worker whose calls nest too deep with
+/// [`Trap::StackExhausted`].
 const SCRIPT_STACK_BYTES: usize = 1 << 20;
 
 /// Most timers a script may have pending. The table lives outside the script's heap
