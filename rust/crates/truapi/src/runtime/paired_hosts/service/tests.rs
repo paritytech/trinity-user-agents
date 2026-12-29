@@ -746,9 +746,15 @@ fn a_host_that_disconnects_is_forgotten() {
 	futures::executor::block_on(fixture.store_host(ENTROPY, other_peer(), 10));
 	let mut changes = fixture.hosts().observe();
 	let (events, _serving) = mpsc::unbounded();
+	let disconnects = reporting_server(events, Some(ServingEnd::PeerDisconnected));
 
-	let removed =
-		while_serving(&fixture, reporting_server(events, Some(ServingEnd::PeerDisconnected)), changes.next());
+	let removed = while_serving(&fixture, disconnects, async {
+		let removed = changes.next().await;
+		while fixture.slot_calls().is_empty() {
+			futures_timer::Delay::new(Duration::from_millis(5)).await;
+		}
+		removed
+	});
 
 	assert_eq!(
 		(removed, fixture.paired(), fixture.slot_calls()),
@@ -763,14 +769,7 @@ fn a_host_that_disconnects_is_forgotten() {
 	);
 }
 
-/// Waits until `peer` is stored for the active wallet.
-async fn stored(fixture: &Fixture, peer: PairedSsoPeer) {
-	while !fixture.hosts().list().await.unwrap().iter().any(|host| host.peer == peer) {
-		futures_timer::Delay::new(Duration::from_millis(5)).await;
-	}
-}
-
-/// A host is stored before it is answered, so the caller that serves can pick
+/// A host is stored before it is answered, so the caller that serves picks
 /// it up while its answer is on the way. A host whose answer is lost is not
 /// paired, and a host that is not paired must get no signatures.
 #[test]
@@ -786,9 +785,6 @@ fn a_host_whose_answer_never_landed_is_not_left_served() {
 		let deeplink = fixture.deeplink();
 		let pairing = fixture.hosts().pair(fixture.responder(), &deeplink);
 		let served = async {
-			stored(&fixture, fixture.peer()).await;
-			// The serving caller lists the hosts again, as it does when another host changes.
-			fixture.hosts().stored_hosts_changed();
 			let started = serving.next().await;
 			let _ = send_answer.send(());
 			[started, serving.next().await]
@@ -837,6 +833,32 @@ fn a_slot_taken_back_slowly_does_not_pause_serving() {
 	});
 
 	assert_eq!(served, Some(Serving::Started(fixture.peer())));
+}
+
+/// A host stops serving when it goes away, and may do so right after a paired
+/// host disconnected. The slot of that host is still the wallet's to get
+/// back, and nothing is left that would ask for it again.
+#[test]
+fn a_slot_is_taken_back_even_when_serving_stops_first() {
+	let fixture = Fixture::accepting(&[]);
+	futures::executor::block_on(fixture.store_host(ENTROPY, other_peer(), 10));
+	let (finish_release, release_held) = oneshot::channel::<()>();
+	let (release_finished, release_finishes) = oneshot::channel();
+	*fixture.slots.during_release.lock().unwrap() = Some(
+		async move {
+			let _ = release_held.await;
+			let _ = release_finished.send(());
+		}
+		.boxed(),
+	);
+	let mut changes = fixture.hosts().observe();
+	let (events, _serving) = mpsc::unbounded();
+	let disconnects = reporting_server(events, Some(ServingEnd::PeerDisconnected));
+
+	while_serving(&fixture, disconnects, changes.next());
+	let _ = finish_release.send(());
+
+	assert_eq!(futures::executor::block_on(within(SCRIPT_LIMIT, release_finishes)), Some(Ok(())));
 }
 
 /// A session that cannot be served under this wallet says nothing about what
@@ -936,4 +958,19 @@ fn the_paired_hosts_are_served_by_one_caller() {
 	});
 
 	assert_eq!(second, Err(ServePairedHostsError::AlreadyServing));
+}
+
+/// A host stops serving and serves again on the same runtime, as the CLI does
+/// when its serving task ended.
+#[test]
+fn a_caller_that_stopped_serving_can_serve_again() {
+	let fixture = Fixture::accepting(&[]);
+	futures::executor::block_on(fixture.store_host(ENTROPY, other_peer(), 10));
+
+	let served = [(), ()].map(|()| {
+		let (events, mut serving) = mpsc::unbounded();
+		while_serving(&fixture, reporting_server(events, None), serving.next())
+	});
+
+	assert_eq!(served, [Some(Serving::Started(other_peer())); 2]);
 }

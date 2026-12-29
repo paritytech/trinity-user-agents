@@ -2,10 +2,14 @@
 //! statement account.
 
 use const_format::concatcp;
+use futures::stream::BoxStream;
 use rusqlite::{Connection, OptionalExtension, Row, named_params};
 
 use super::paired_host::PairedHost;
-use crate::platform::{PairedSsoPeer, PairingProposalMetadata};
+use crate::{
+	platform::{PairedSsoPeer, PairingProposalMetadata},
+	store::{Db, DbError},
+};
 
 const SELECT: &str = r"
 	SELECT statement_account_id, encryption_public_key, host_name, host_version,
@@ -42,6 +46,16 @@ pub fn list(conn: &Connection, wallet: &[u8; 32]) -> rusqlite::Result<Vec<Paired
 	conn.prepare_cached(LIST)?
 		.query_map(named_params! { ":wallet": wallet }, paired_host)?
 		.collect()
+}
+
+/// [`list`], now and again after every change to the hosts of `wallet`.
+pub fn observe_list(
+	db: &Db,
+	wallet: [u8; 32],
+) -> BoxStream<'static, Result<Vec<PairedHost>, DbError>> {
+	db.observe(LIST, move |statement| {
+		statement.query_map(named_params! { ":wallet": wallet }, paired_host)
+	})
 }
 
 /// The host `wallet` has paired on `statement_account_id`.
