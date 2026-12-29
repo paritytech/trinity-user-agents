@@ -29,6 +29,9 @@ interface TopUpRepository {
     /** The top-ups that have not reached a verdict, across every product. */
     suspend fun unfinished(): List<TopUpOperation>
 
+    /** The top-ups of [productId] that reached a verdict. */
+    suspend fun settled(productId: ProductId): List<TopUpOperation>
+
     /** Writes the verdict. [outcome] must be terminal: nothing may change after this. */
     suspend fun settle(operation: TopUpOperation, outcome: TopUpStatus): Result<Unit>
 }
@@ -45,6 +48,9 @@ class RealTopUpRepository @Inject constructor(
         dao.get(productId, id.asHex())?.toDomain()
 
     override suspend fun unfinished(): List<TopUpOperation> = dao.getUnfinished().map { it.toDomain() }
+
+    override suspend fun settled(productId: ProductId): List<TopUpOperation> =
+        dao.getSettled(productId).map { it.toDomain() }
 
     override suspend fun settle(operation: TopUpOperation, outcome: TopUpStatus): Result<Unit> =
         runCancellableCatching {

@@ -21,6 +21,9 @@ interface ProductTopUpDao {
     @Query("SELECT * FROM product_top_ups WHERE outcome IS NULL")
     suspend fun getUnfinished(): List<ProductTopUpLocal>
 
+    @Query("SELECT * FROM product_top_ups WHERE productId = :productId AND outcome IS NOT NULL")
+    suspend fun getSettled(productId: ProductId): List<ProductTopUpLocal>
+
     @Query(
         """
         UPDATE product_top_ups

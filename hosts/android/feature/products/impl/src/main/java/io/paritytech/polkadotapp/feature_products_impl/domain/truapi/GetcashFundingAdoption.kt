@@ -1,26 +1,40 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
+import io.paritytech.polkadotapp.chains.network.binding.intoBalance
 import io.paritytech.polkadotapp.common.data.storage.preferences.Preferences
 import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
 import io.paritytech.polkadotapp.feature_account_api.data.repository.awaitAccountsInitialized
+import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.ExternalPaymentService
+import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.SettledPayment
+import io.paritytech.polkadotapp.feature_products_impl.data.repository.TopUpRepository
+import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.TopUpOperation
+import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.TopUpStatus
 import timber.log.Timber
 import uniffi.truapi.ProductId
 import uniffi.truapi.ProductValue
+import uniffi.truapi.SettledTopUp
+import java.math.BigInteger
 import javax.inject.Inject
+import kotlin.time.ExperimentalTime
+import uniffi.truapi.SettledPayment as SettledCorePayment
 
 /**
  * Hands the core what getcash kept in the app's own preferences, where product storage lived before the core held it:
- * the core stores the values as getcash's and takes over the funding its jobs still owe.
+ * the core stores the values as getcash's and takes over the funding its jobs still owe. The top-ups and payments
+ * the app settled for getcash go with them, as its funding history.
  *
- * The values are removed only once the core took them, so a launch that fails leaves them for the next one.
+ * The values are removed only once the core took both, so a launch that fails leaves them for the next one.
  */
+@OptIn(ExperimentalTime::class)
 class GetcashFundingAdoption @Inject constructor(
     private val preferences: Preferences,
     private val accountRepository: AccountRepository,
     private val runtimeProvider: TrUAPIHostRuntimeProvider,
+    private val topUps: TopUpRepository,
+    private val payments: ExternalPaymentService,
 ) {
     suspend fun adoptStored() {
         val stored = storedByProduct()
@@ -35,7 +49,18 @@ class GetcashFundingAdoption @Inject constructor(
         ProductId.parse(product)
             .flatMap { providerId ->
                 runtimeProvider.runtime().flatMap { runtime ->
-                    runCancellableCatching { runtime.adoptGetcashFunding(providerId, stored.map(StoredValue::value)) }
+                    payments.settledPayments(providerId.value).flatMap { settledPayments ->
+                        runCancellableCatching {
+                            // The history leaves out what belongs to a session, so the sessions come first.
+                            val adopted = runtime.adoptGetcashFunding(providerId, stored.map(StoredValue::value))
+                            runtime.adoptGetcashHistory(
+                                providerId,
+                                topUps.settled(providerId).map { it.toSettled() },
+                                settledPayments.map { it.toSettled() },
+                            )
+                            adopted
+                        }
+                    }
                 }
             }
             .onSuccess { adopted ->
@@ -44,6 +69,26 @@ class GetcashFundingAdoption @Inject constructor(
             }
             .logFailure("The core did not take over what getcash stored")
     }
+
+    private fun TopUpOperation.toSettled() = SettledTopUp(
+        id = id.asHex(),
+        amount = amount.toU128(),
+        startedAtMs = startedAt.toEpochMilliseconds().toULong(),
+        credited = when (val verdict = outcome) {
+            is TopUpStatus.Claimed -> amount
+            is TopUpStatus.ClaimedPartially -> verdict.actualClaimed
+            else -> BigInteger.ZERO.intoBalance()
+        }.toU128(),
+    )
+
+    private fun SettledPayment.toSettled() = SettledCorePayment(
+        id = context.key.id,
+        amount = context.amount.toU128(),
+        destination = context.destination.value,
+        createdAtMs = createdAtMillis.toULong(),
+        settledAtMs = settledAtMillis.toULong(),
+        paid = paid.toU128(),
+    )
 
     private fun storedByProduct(): Map<String, List<StoredValue>> =
         preferences.fieldsStartingWith(FIELD_PREFIX)

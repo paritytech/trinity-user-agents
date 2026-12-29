@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.feature_coinage_impl.domain.externalPayment.repository
 
 import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.ExternalPaymentKey
+import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.PaymentOrigin
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.externalPayment.model.ExternalPayment
 import kotlinx.coroutines.flow.Flow
 
@@ -13,6 +14,8 @@ interface ExternalPaymentRepository {
     suspend fun getNextPending(): ExternalPayment?
 
     suspend fun countPending(): Int
+
+    suspend fun getSettled(origin: PaymentOrigin): List<ExternalPayment>
 
     fun observe(key: ExternalPaymentKey): Flow<ExternalPayment?>
 }

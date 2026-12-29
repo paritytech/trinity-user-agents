@@ -24,6 +24,9 @@ interface ExternalPaymentService {
      * registered under [key].
      */
     fun subscribePaymentStatus(key: ExternalPaymentKey): Flow<PaymentStatus>
+
+    /** The payments of [origin] that reached a terminal status. */
+    suspend fun settledPayments(origin: PaymentOrigin): Result<List<SettledPayment>>
 }
 
 suspend fun ExternalPaymentService.awaitTransferOutcome(key: ExternalPaymentKey): Result<Unit> = runCancellableCatching {

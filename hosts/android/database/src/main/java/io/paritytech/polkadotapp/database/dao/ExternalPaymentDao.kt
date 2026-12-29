@@ -33,6 +33,9 @@ interface ExternalPaymentDao {
     )
     suspend fun getNextPending(): ExternalPaymentLocal?
 
+    @Query("SELECT * FROM external_payments WHERE origin = :origin AND stage IN $TERMINAL_EXTERNAL_PAYMENT_STAGES")
+    suspend fun getSettled(origin: String): List<ExternalPaymentLocal>
+
     @Query("SELECT COUNT(*) FROM external_payments WHERE stage NOT IN $TERMINAL_EXTERNAL_PAYMENT_STAGES")
     suspend fun countPending(): Int
 

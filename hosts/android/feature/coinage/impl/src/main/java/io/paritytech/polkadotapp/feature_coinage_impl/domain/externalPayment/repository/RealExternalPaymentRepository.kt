@@ -5,6 +5,7 @@ import io.paritytech.polkadotapp.common.domain.model.intoAccountId
 import io.paritytech.polkadotapp.database.dao.ExternalPaymentDao
 import io.paritytech.polkadotapp.database.model.ExternalPaymentLocal
 import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.ExternalPaymentKey
+import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.PaymentOrigin
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.externalPayment.SelectedVoucherKeysCodec
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.externalPayment.model.ExternalPayment
 import kotlinx.coroutines.flow.Flow
@@ -26,6 +27,9 @@ class RealExternalPaymentRepository @Inject constructor(
         dao.getNextPending()?.toDomain()
 
     override suspend fun countPending(): Int = dao.countPending()
+
+    override suspend fun getSettled(origin: PaymentOrigin): List<ExternalPayment> =
+        dao.getSettled(origin).map { it.toDomain() }
 
     override fun observe(key: ExternalPaymentKey): Flow<ExternalPayment?> =
         dao.observeById(key.origin, key.id).map { it?.toDomain() }
