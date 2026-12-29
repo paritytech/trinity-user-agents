@@ -50,6 +50,8 @@ pub enum WorkerStop {
 	StartFailed(StartError),
 	/// One turn ran past [`WorkerLimits::turn_budget`].
 	BudgetExceeded,
+	/// The script set a timer while it had as many pending as a worker may have.
+	TooManyTimers,
 }
 
 /// Where a running worker's output goes. The worker calls it on its own thread.

@@ -20,7 +20,7 @@ use crate::{WorkerHost, WorkerLimits, WorkerScript, WorkerStop, archive::Archive
 const SCRIPT_STACK_BYTES: usize = 1 << 20;
 
 /// Most timers a script may have pending. The table lives outside the script's heap
-/// limit, and no worker needs more.
+/// limit, and no worker needs more. One more ends the worker.
 const MAX_PENDING_TIMERS: usize = 10_000;
 
 /// Where a log line is cut. The host receives at most this many bytes of it, then `…`.
@@ -55,6 +55,7 @@ pub fn run<H: WorkerHost>(
 		budget: limits.turn_budget,
 		deadline: Cell::new(None),
 		over_budget: Cell::new(false),
+		too_many_timers: Cell::new(false),
 		stopping,
 	});
 	let reason = session.clone().serve(script, limits.heap_bytes, commands);
@@ -69,6 +70,7 @@ struct Session<H> {
 	budget: Duration,
 	deadline: Cell<Option<Instant>>,
 	over_budget: Cell<bool>,
+	too_many_timers: Cell<bool>,
 	stopping: Arc<AtomicBool>,
 }
 
@@ -140,6 +142,8 @@ impl<H: WorkerHost> Session<H> {
 	fn end_turn(&self) -> Result<(), WorkerStop> {
 		if self.stopping.load(Ordering::Relaxed) {
 			Err(WorkerStop::Stopped)
+		} else if self.too_many_timers.get() {
+			Err(WorkerStop::TooManyTimers)
 		} else if self.over_budget.get() {
 			Err(WorkerStop::BudgetExceeded)
 		} else {
@@ -190,10 +194,7 @@ impl<H: WorkerHost> GuestHost for Session<H> {
 			return;
 		};
 		if timers.len() >= MAX_PENDING_TIMERS && !timers.contains_key(&id) {
-			let refusal = format!(
-				"a timer was not set: {MAX_PENDING_TIMERS} are pending, the most a worker may have"
-			);
-			self.log(LogLevel::Error, &refusal);
+			self.too_many_timers.set(true);
 			return;
 		}
 		timers.insert(id, due);
@@ -216,7 +217,7 @@ impl<H: WorkerHost> GuestHost for Session<H> {
 	}
 
 	fn should_interrupt(&self) -> bool {
-		if self.stopping.load(Ordering::Relaxed) {
+		if self.stopping.load(Ordering::Relaxed) || self.too_many_timers.get() {
 			return true;
 		}
 		let over = self.deadline.get().is_some_and(|deadline| Instant::now() > deadline);
