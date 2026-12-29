@@ -32,6 +32,8 @@ impl BuildRound {
 		let limit = self.find_wait_limit(params.retry(), facts);
 		// A load that may not wait has no deadline, and is built if that is possible now.
 		let may_not_wait = limit == WaitLimit::FirstLook;
+		// Only the clock counts here, and not the time of the best block. Otherwise a node that
+		// shows an old block could let the payer be charged after the top-up has ended.
 		if !may_not_wait && limit.has_passed(self.now) {
 			return Decision::End(EndReason::TopUpEnded);
 		}

@@ -57,8 +57,8 @@ impl WaitLimit {
 	}
 }
 
-/// What the age of a coin is measured with: the current time, and the finalized
-/// block at that time.
+/// Estimates when a block was built, from the current time and the finalized block at that
+/// time.
 #[derive(Clone, Copy, Debug)]
 pub struct ChainClock {
 	/// The current time, in Unix seconds.

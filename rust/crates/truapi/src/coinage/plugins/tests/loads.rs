@@ -12,7 +12,7 @@ use crate::coinage::{
 /// The account that pays for the top-ups here.
 fn payer() -> KeypairFunding {
 	let seed = schnorrkel::MiniSecretKey::from_bytes(&[8; 32]).unwrap();
-	KeypairFunding(seed.expand_to_keypair(schnorrkel::ExpansionMode::Ed25519))
+	KeypairFunding::new(seed.expand_to_keypair(schnorrkel::ExpansionMode::Ed25519))
 }
 
 /// A load of one entry of exponent 3, paid by [`payer`], as the operation `id`.

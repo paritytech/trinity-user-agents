@@ -34,6 +34,7 @@ impl BuildRound {
 			return Decision::End(EndReason::RingEndsSoon);
 		}
 		let entries = &facts.assets.inputs;
+		let Some(first) = entries.first() else { return Decision::End(EndReason::NoInput) };
 		let limit = self.find_wait_limit(params.retry(), facts);
 		let reads = self.read_unload_entries(entries, limit).await;
 		let states = self.entry_states(entries, &reads);
@@ -43,22 +44,23 @@ impl BuildRound {
 		if self.awaits_commit(facts) {
 			return Decision::wait_for(CoinageWaitTag::Commit(facts.operation.clone()));
 		}
-		let Some(first) = entries.first() else { return Decision::End(EndReason::NoInput) };
-		let ring = find_first_ring(entries, &reads);
-		let exponent = self.view.asset(first).map(|entry| entry.exponent);
-		let (Some(index), Some(exponent), Some(outputs)) =
-			(ring, exponent, self.find_outputs(facts))
-		else {
-			return Decision::ask_again();
-		};
+		let Some(ring) = self.find_ring(first, &reads) else { return Decision::ask_again() };
+		let Some(outputs) = self.find_outputs(facts) else { return Decision::ask_again() };
 		let retry = retry_for_attempt(params.retry(), limit, self.now);
 		Decision::Unload(Box::new(PlannedUnload {
 			record: facts.record,
 			tx: Transaction { call: params.call(), inputs: entries.clone(), outputs },
 			params: params.with_retry(retry),
-			ring: RecyclerRing { exponent, index },
+			ring,
 			wait_limit: limit,
 		}))
+	}
+
+	/// The ring that `entry` is in. None when `reads` does not show it in one.
+	fn find_ring(&self, entry: &Asset, reads: &EntryReads) -> Option<RecyclerRing> {
+		let index = ring_index(reads.get(entry)?)?;
+		let exponent = self.view.asset(entry)?.exponent;
+		Some(RecyclerRing { exponent, index })
 	}
 
 	/// Whether the rescue sweep has to unload an entry of the waiting unload `facts`. Its
@@ -102,21 +104,23 @@ impl BuildRound {
 		entries.iter().filter_map(read).collect()
 	}
 
+	/// The state of each of `entries`. The first one that is in a ring says which ring the
+	/// unload is built in.
 	fn entry_states(&self, entries: &[Asset], reads: &EntryReads) -> Vec<(Asset, InputState)> {
-		let ring = find_first_ring(entries, reads);
+		let ring = entries.iter().find_map(|entry| ring_index(reads.get(entry)?));
 		let page_size = self.params().config().ring_page_size;
 		let state = |entry| entry_input_state(reads.get(entry), ring, page_size, self.now);
 		entries.iter().map(|entry| (*entry, state(entry))).collect()
 	}
 }
 
-/// The ring of the first of `entries` that is in one. The unload is built in it.
-fn find_first_ring(entries: &[Asset], reads: &EntryReads) -> Option<u32> {
-	entries.iter().find_map(|entry| match reads.get(entry)? {
+/// The index of the ring that `entry` can be unloaded from, if it is in one.
+fn ring_index(entry: &EntryRead) -> Option<u32> {
+	match entry {
 		EntryRead::Included(entry) => Some(entry.ring),
 		EntryRead::Absent |
 		EntryRead::Onboarding |
 		EntryRead::Suspended |
 		EntryRead::Unloaded(_) => None,
-	})
+	}
 }

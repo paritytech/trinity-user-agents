@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use super::chain_reads::ChainReads;
 use crate::{
-	coinage::{Asset, Exponent, Snapshot, chain::AliasState, registration::RecordFacts},
+	coinage::{Asset, Snapshot, chain::AliasState, registration::RecordFacts},
 	durable::DurableTxId,
 	runtime::membership::MemberInclusion,
 };
@@ -161,20 +161,17 @@ impl Judge<'_> {
 	/// Whether the head shows `asset`. For an entry it is enough that the chain lists its
 	/// key, whether or not it was unloaded.
 	fn shown(&self, asset: &Asset) -> Shown {
-		let on_chain: Option<Option<i8>> = match asset {
+		let read = match asset {
 			Asset::Entry { .. } => self.reads.loaded_exponents.get(asset).copied(),
 			Asset::Coin { .. } | Asset::PeerCoin(_) => {
 				self.reads.coins.get(asset).map(|coin| coin.map(|coin| coin.value))
 			},
 		};
+		let Some(on_chain) = read else { return Shown::Unknown };
+		let Some(found) = on_chain else { return Shown::Absent };
 		let record = self.evidence.view.asset(asset);
-		let expected: Option<i8> = record.map(|record| Exponent::to_chain(record.exponent));
-		match on_chain {
-			None => Shown::Unknown,
-			Some(None) => Shown::Absent,
-			Some(found) if found == expected => Shown::Present,
-			Some(Some(_)) => Shown::Unknown,
-		}
+		let expected: Option<i8> = record.map(|record| record.exponent.to_chain());
+		if expected == Some(found) { Shown::Present } else { Shown::Unknown }
 	}
 
 	/// Whether an unload has consumed `entry`.

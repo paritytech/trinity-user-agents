@@ -65,9 +65,9 @@ impl SubmissionPolicy for CoinagePolicy {
 	}
 }
 
-/// Warns about each transaction of `batch` that is built again. Before its deadline
-/// nothing limits how often that happens, and each unload that fails on chain uses up a
-/// free token.
+/// Warns about each transaction of `batch` that is built again. [`is_retried`] limits only
+/// the time and not the number of tries, and each unload that fails on chain uses up a free
+/// token.
 fn log_rebuilds(batch: &[DeferredDurableTx], answers: &HashMap<DurableTxId, Preparation>) {
 	for waiting in batch.iter().filter(|waiting| waiting.attempts > 0) {
 		if matches!(answers.get(&waiting.id), Some(Preparation::Ready { .. })) {

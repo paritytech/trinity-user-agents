@@ -20,7 +20,14 @@ pub trait Funding: Send + Sync {
 
 /// A funding account whose keypair is held in memory: a product account of
 /// this wallet, or a one-time account the product handed over.
-pub struct KeypairFunding(pub schnorrkel::Keypair);
+pub struct KeypairFunding(schnorrkel::Keypair);
+
+impl KeypairFunding {
+	/// Signs with `keypair`, whose account pays.
+	pub fn new(keypair: schnorrkel::Keypair) -> Self {
+		Self(keypair)
+	}
+}
 
 impl Funding for KeypairFunding {
 	fn account(&self) -> AccountId32 {
