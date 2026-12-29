@@ -50,7 +50,7 @@ class RealDeviceSyncCoordinator @Inject constructor(
 ) : DeviceSyncCoordinator, CoroutineScope {
     override val coroutineContext = dispatchers.io + SupervisorJob()
 
-    private val engines = MutableStateFlow<Map<AccountId, DeviceSyncEngine>>(emptyMap())
+    private val engines = MutableStateFlow<Map<String, DeviceSyncEngine>>(emptyMap())
 
     override fun startSubscriptions() {
         Timber.i("DeviceSyncCoordinator: starting")
@@ -64,10 +64,20 @@ class RealDeviceSyncCoordinator @Inject constructor(
     }
 
     private suspend fun applyDiff(diff: CollectionDiffer.Diff<OwnDeviceSession>) {
+        // Removed devices go first, and each engine has stopped writing before its checkpoints go: a device that
+        // pairs again on the same statement account must sync from the start.
+        diff.removed.forEach { session ->
+            engines.value[session.identifier]?.dispose()
+            engines.update { it - session.identifier }
+            ownDevicesJournal.forget(session.statementAccountId)
+
+            Timber.d("Device ${session.host.metadata.hostName}-${session.identifier} stopped sync")
+        }
+
         val ourStatementAccountId = ourStatementAccountId()
 
         diff.added.forEach { session ->
-            Timber.d("Device ${session.peer.name}-${session.peer.id} started sync")
+            Timber.d("Device ${session.host.metadata.hostName}-${session.identifier} started sync")
             val engineScope = childScope(supervised = true)
             val engine = DeviceSyncEngine(
                 ourStatementAccountId = ourStatementAccountId,
@@ -83,15 +93,7 @@ class RealDeviceSyncCoordinator @Inject constructor(
                 scope = engineScope,
             )
             engine.start()
-            engines.update { it + (session.peer.statementAccountId to engine) }
-        }
-
-        diff.removed.forEach { session ->
-            val deviceId = session.peer.statementAccountId
-            engines.value[deviceId]?.dispose()
-            engines.update { it - deviceId }
-
-            Timber.d("Device ${session.peer.name}-${session.peer.id} stopped sync")
+            engines.update { it + (session.identifier to engine) }
         }
     }
 
@@ -100,7 +102,7 @@ class RealDeviceSyncCoordinator @Inject constructor(
         return walletAccount.accountIdIn(chainRegistry.getChain(knownChains.people))
     }
 
-    private fun OwnDeviceSession.getIfSyncableOrNull() = takeIf { peer.name == SYNCABLE_HOST_NAME }
+    private fun OwnDeviceSession.getIfSyncableOrNull() = takeIf { host.metadata.hostName == SYNCABLE_HOST_NAME }
 
     private companion object {
         private const val SYNCABLE_HOST_NAME = "Polkadot Desktop"

@@ -24,6 +24,7 @@ import io.paritytech.polkadotapp.database.dao.ChatSeenDao
 import io.paritytech.polkadotapp.database.dao.CoinDao
 import io.paritytech.polkadotapp.database.dao.ContactDao
 import io.paritytech.polkadotapp.database.dao.ContactDeviceDao
+import io.paritytech.polkadotapp.database.dao.DeviceSyncCheckpointDao
 import io.paritytech.polkadotapp.database.dao.ExternalPaymentDao
 import io.paritytech.polkadotapp.database.dao.FileDownloadDao
 import io.paritytech.polkadotapp.database.dao.FileUploadDao
@@ -36,8 +37,6 @@ import io.paritytech.polkadotapp.database.dao.RecyclerVoucherDao
 import io.paritytech.polkadotapp.database.dao.RemovedChatDao
 import io.paritytech.polkadotapp.database.dao.RingVrfKeyRegistrationDao
 import io.paritytech.polkadotapp.database.dao.ScheduledProductNotificationDao
-import io.paritytech.polkadotapp.database.dao.SsoHandledRequestDao
-import io.paritytech.polkadotapp.database.dao.SsoSessionDao
 import io.paritytech.polkadotapp.database.dao.StatementStoreSlotAllocationDao
 import io.paritytech.polkadotapp.database.migrations.ChatMessageContentMigration
 import javax.inject.Singleton
@@ -120,12 +119,8 @@ class DbModule {
 
     @Provides
     @Singleton
-    fun provideSsoSessionDao(appDatabase: AppDatabase): SsoSessionDao = appDatabase.ssoSessionDao()
-
-    @Provides
-    @Singleton
-    fun provideSsoHandledRequestDao(appDatabase: AppDatabase): SsoHandledRequestDao =
-        appDatabase.ssoHandledRequestDao()
+    fun provideDeviceSyncCheckpointDao(appDatabase: AppDatabase): DeviceSyncCheckpointDao =
+        appDatabase.deviceSyncCheckpointDao()
 
     @Provides
     @Singleton

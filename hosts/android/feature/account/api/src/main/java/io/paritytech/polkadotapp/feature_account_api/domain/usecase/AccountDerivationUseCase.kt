@@ -6,7 +6,5 @@ import io.paritytech.polkadotapp.common.domain.model.EncodedPublicKey
 interface AccountDerivationUseCase {
     suspend fun deriveAccount(derivationPath: String): Result<EncodedPublicKey>
 
-    suspend fun deriveRootAccount(): Result<EncodedPublicKey>
-
     suspend fun deriveKeypair(derivationPath: String): Result<Keypair>
 }

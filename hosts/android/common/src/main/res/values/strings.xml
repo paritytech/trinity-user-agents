@@ -417,15 +417,11 @@
     <string name="pair_request_info_chats">Your chats and messages will be available on it</string>
     <string name="pair_request_info_send_receive">You can send and receive messages from it</string>
     <string name="pair_request_info_remove">You can remove it anytime in Settings</string>
-    <string name="pair_request_progress_verifying">Verifying device</string>
-    <string name="pair_request_progress_registering">Registering securely</string>
-    <string name="pair_request_progress_syncing">Syncing data</string>
     <string name="stall_report_taking_longer">This is taking longer than usual</string>
     <string name="stall_report_details">Details</string>
     <string name="stall_report_details_title">What\'s happening</string>
     <string name="stall_reading_chain_state">Reading chain state</string>
     <string name="stall_submitting_transaction">Submitting transaction</string>
-    <string name="sso_stall_responding_to_device">Responding to device</string>
     <string name="statement_store_stall_allocating_voucher">Allocating statement store usage voucher</string>
     <string name="statement_store_stall_reading_slots">Reading claimed vouchers</string>
     <string name="statement_store_stall_renewing_vouchers">Renewing statement store usage vouchers</string>
@@ -434,7 +430,6 @@
     <string name="transaction_storage_stall_awaiting_bulletin">Waiting for the allowance to appear on Bulletin</string>
     <string name="pgas_stall_claiming">Allocating smart contract allowance</string>
     <string name="pgas_stall_picking_slot">Looking for a free gas claim</string>
-    <string name="chats_stall_broadcasting_device">Broadcasting to network</string>
     <string name="coinage_stall_preparing_transfer">Preparing payment</string>
     <string name="coinage_stall_picking_unload_token">Looking for a free transfer allowance</string>
     <string name="coinage_stall_reading_anonymity_set">Reading the anonymity set</string>

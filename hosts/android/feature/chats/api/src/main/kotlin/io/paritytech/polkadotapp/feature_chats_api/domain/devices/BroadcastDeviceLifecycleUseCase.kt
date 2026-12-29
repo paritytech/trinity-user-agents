@@ -2,10 +2,8 @@ package io.paritytech.polkadotapp.feature_chats_api.domain.devices
 
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.domain.model.X25519PublicKey
-import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessReportCollector
 
 interface BroadcastDeviceLifecycleUseCase {
-    context(diagnostics: StalenessReportCollector)
     suspend fun broadcastDeviceAdded(
         statementAccountId: AccountId,
         encryptionPublicKey: X25519PublicKey,

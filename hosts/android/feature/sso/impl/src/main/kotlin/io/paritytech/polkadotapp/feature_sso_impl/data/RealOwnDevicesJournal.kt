@@ -1,26 +1,35 @@
 package io.paritytech.polkadotapp.feature_sso_impl.data
 
 import io.paritytech.polkadotapp.common.domain.model.AccountId
-import io.paritytech.polkadotapp.database.dao.SsoSessionDao
+import io.paritytech.polkadotapp.database.dao.DeviceSyncCheckpointDao
+import io.paritytech.polkadotapp.database.model.DeviceSyncCheckpointLocal
 import io.paritytech.polkadotapp.feature_sso_api.domain.OwnDevicesJournal
 import javax.inject.Inject
 
 class RealOwnDevicesJournal @Inject constructor(
-    private val ssoSessionDao: SsoSessionDao,
+    private val checkpointDao: DeviceSyncCheckpointDao,
 ) : OwnDevicesJournal {
     override suspend fun getOutgoingUpdateTime(deviceStatementAccountId: AccountId): Long? {
-        return ssoSessionDao.getOutgoingUpdateTime(deviceStatementAccountId.value)
+        return checkpointDao.getOutgoingUpdateTime(deviceStatementAccountId.value)
     }
 
     override suspend fun updateOutgoingUpdateTime(deviceStatementAccountId: AccountId, timePoint: Long) {
-        ssoSessionDao.updateOutgoingUpdateTime(deviceStatementAccountId.value, timePoint)
+        checkpointDao.saveOutgoingUpdateTime(
+            DeviceSyncCheckpointLocal.OutgoingUpdateTime(deviceStatementAccountId.value, timePoint)
+        )
     }
 
     override suspend fun getLastSyncOfferId(deviceStatementAccountId: AccountId): String? {
-        return ssoSessionDao.getLastSyncOfferId(deviceStatementAccountId.value)
+        return checkpointDao.getLastSyncOfferId(deviceStatementAccountId.value)
     }
 
     override suspend fun saveLastSyncOfferId(deviceStatementAccountId: AccountId, offerId: String) {
-        ssoSessionDao.updateLastSyncOfferId(deviceStatementAccountId.value, offerId)
+        checkpointDao.saveLastSyncOfferId(
+            DeviceSyncCheckpointLocal.LastSyncOfferId(deviceStatementAccountId.value, offerId)
+        )
+    }
+
+    override suspend fun forget(deviceStatementAccountId: AccountId) {
+        checkpointDao.delete(deviceStatementAccountId.value)
     }
 }

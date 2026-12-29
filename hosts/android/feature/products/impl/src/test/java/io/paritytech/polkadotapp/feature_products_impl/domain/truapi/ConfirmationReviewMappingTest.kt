@@ -40,6 +40,9 @@ import uniffi.truapi.LegacySigningAccount
 import uniffi.truapi.NftPurseDrainDestination
 import uniffi.truapi.NftPurseDrainReview
 import uniffi.truapi.NftPurseOwner
+import uniffi.truapi.PairHostReview
+import uniffi.truapi.PairedSsoPeer
+import uniffi.truapi.PairingProposalMetadata
 import uniffi.truapi.ProductAccountTxPayload
 import uniffi.truapi.ProductBrand
 import uniffi.truapi.ProductId
@@ -539,6 +542,19 @@ class ConfirmationReviewMappingTest {
         val confirmation = contentReview(brand = null).toConfirmation() as TrUAPIConfirmation.Content
 
         assertEquals(caller.value, confirmation.requesterName)
+    }
+
+    /** The sheet that starts a pairing confirms it, so a product bridge asked in its place has nothing to show. */
+    @Test
+    fun `a pairing review has no confirmation of its own`() {
+        val review = UserConfirmationReview.PairHost(
+            PairHostReview(
+                peer = PairedSsoPeer(ByteArray(32) { 1 }, ByteArray(32) { 2 }),
+                metadata = PairingProposalMetadata(null, null, null, null, null),
+            ),
+        )
+
+        assertThrows(IllegalStateException::class.java) { review.toConfirmation() }
     }
 
     private fun contentReview(brand: ProductBrand?) = UserConfirmationReview.Content(

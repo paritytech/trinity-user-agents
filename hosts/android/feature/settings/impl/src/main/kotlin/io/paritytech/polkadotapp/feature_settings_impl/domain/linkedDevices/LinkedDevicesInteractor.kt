@@ -1,14 +1,14 @@
 package io.paritytech.polkadotapp.feature_settings_impl.domain.linkedDevices
 
-import io.paritytech.polkadotapp.feature_sso_api.domain.GetActiveSsoSessionsUseCase
-import io.paritytech.polkadotapp.feature_sso_api.domain.model.ActiveSsoSession
+import io.paritytech.polkadotapp.feature_sso_api.domain.PairedHosts
 import kotlinx.coroutines.flow.Flow
+import uniffi.truapi.PairedHost
 import javax.inject.Inject
 
 class LinkedDevicesInteractor @Inject constructor(
-    private val getActiveSsoSessionsUseCase: GetActiveSsoSessionsUseCase
+    private val pairedHosts: PairedHosts
 ) {
-    fun observeLinkedDevices(): Flow<List<ActiveSsoSession>> {
-        return getActiveSsoSessionsUseCase.observeSessions()
+    fun observeLinkedDevices(): Flow<List<PairedHost>> {
+        return pairedHosts.observe()
     }
 }

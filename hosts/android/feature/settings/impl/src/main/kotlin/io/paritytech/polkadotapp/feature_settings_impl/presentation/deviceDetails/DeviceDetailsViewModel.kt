@@ -12,7 +12,6 @@ import io.paritytech.polkadotapp.common.utils.withLoading
 import io.paritytech.polkadotapp.feature_settings_impl.SettingsRouter
 import io.paritytech.polkadotapp.feature_settings_impl.domain.deviceDetails.DeviceDetailsInteractor
 import io.paritytech.polkadotapp.feature_settings_impl.presentation.deviceDetails.models.DeviceDetailsUiState
-import io.paritytech.polkadotapp.feature_sso_api.domain.model.ActiveSsoSession
 import io.paritytech.polkadotapp.feature_sso_api.presentation.formatHostVersionLabel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -22,7 +21,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import uniffi.truapi.PairedHost
 import javax.inject.Inject
+import kotlin.time.Duration.Companion.seconds
 import io.paritytech.polkadotapp.common.R as RCommon
 
 @HiltViewModel
@@ -73,7 +74,7 @@ class DeviceDetailsViewModel @Inject constructor(
             val device = deviceFlow.mapNotNull { it }.first()
 
             isRemoving.value = true
-            interactor.removeDevice(device.statementAccountId)
+            interactor.removeDevice(device)
                 .onSuccess { router.back() }
                 .onFailure {
                     isRemoving.value = false
@@ -83,10 +84,14 @@ class DeviceDetailsViewModel @Inject constructor(
         }
     }
 
-    private fun ActiveSsoSession.toUiState(isRemoving: Boolean, confirmationVisible: Boolean): DeviceDetailsUiState {
-        val deviceLabel = platformType
-        val hostLabel = if (hostVersion != null) "$name ${formatHostVersionLabel(hostVersion!!)}" else name
-        val addedLabel = timeFormatter.formatChatDateSeparator(addedAt, relativeTo = System.currentTimeMillis())
+    private fun PairedHost.toUiState(isRemoving: Boolean, confirmationVisible: Boolean): DeviceDetailsUiState {
+        val deviceLabel = metadata.platformType
+        val name = metadata.hostName.orEmpty()
+        val hostLabel = metadata.hostVersion?.let { "$name ${formatHostVersionLabel(it)}" } ?: name
+        val addedLabel = timeFormatter.formatChatDateSeparator(
+            pairedAt.toLong().seconds.inWholeMilliseconds,
+            relativeTo = System.currentTimeMillis()
+        )
 
         return DeviceDetailsUiState(
             deviceLabel = deviceLabel,

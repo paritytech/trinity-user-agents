@@ -8,7 +8,7 @@ import io.paritytech.polkadotapp.feature_settings_impl.presentation.linkedDevice
 import io.paritytech.polkadotapp.feature_settings_impl.presentation.linkedDevices.models.LinkedDeviceUiModel
 import io.paritytech.polkadotapp.feature_settings_impl.presentation.linkedDevices.models.LinkedDevicesSectionUiModel
 import io.paritytech.polkadotapp.feature_settings_impl.presentation.linkedDevices.models.LinkedDevicesUiState
-import io.paritytech.polkadotapp.feature_sso_api.domain.model.ActiveSsoSession
+import io.paritytech.polkadotapp.feature_sso_api.domain.deviceId
 import io.paritytech.polkadotapp.feature_sso_api.presentation.formatHostVersionLabel
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import uniffi.truapi.PairedHost
 import javax.inject.Inject
 
 @HiltViewModel
@@ -25,7 +26,7 @@ class LinkedDevicesViewModel @Inject constructor(
     interactor: LinkedDevicesInteractor
 ) : BaseViewModel(), LinkedDevicesContract {
     override val state: StateFlow<LinkedDevicesUiState> = interactor.observeLinkedDevices()
-        .map { sessions -> LinkedDevicesUiState(sections = sessions.toSections()) }
+        .map { hosts -> LinkedDevicesUiState(sections = hosts.toSections()) }
         .stateIn(
             scope = this,
             started = SharingStarted.Eagerly,
@@ -48,7 +49,7 @@ class LinkedDevicesViewModel @Inject constructor(
         router.openDeviceDetails(deviceId)
     }
 
-    private fun List<ActiveSsoSession>.toSections(): ImmutableList<LinkedDevicesSectionUiModel> {
+    private fun List<PairedHost>.toSections(): ImmutableList<LinkedDevicesSectionUiModel> {
         if (isEmpty()) return persistentListOf()
 
         return map { it.toUi() }
@@ -59,11 +60,11 @@ class LinkedDevicesViewModel @Inject constructor(
             .toPersistentList()
     }
 
-    private fun ActiveSsoSession.toUi(): LinkedDeviceUiModel {
+    private fun PairedHost.toUi(): LinkedDeviceUiModel {
         return LinkedDeviceUiModel(
-            id = id,
-            name = name,
-            description = hostVersion?.let(::formatHostVersionLabel),
+            id = deviceId,
+            name = metadata.hostName.orEmpty(),
+            description = metadata.hostVersion?.let(::formatHostVersionLabel),
             category = LinkedDeviceCategory.LAPTOP_DESKTOP
         )
     }

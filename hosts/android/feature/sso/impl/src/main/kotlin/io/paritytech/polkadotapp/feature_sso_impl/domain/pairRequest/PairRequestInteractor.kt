@@ -1,50 +1,36 @@
 package io.paritytech.polkadotapp.feature_sso_impl.domain.pairRequest
 
+import io.paritytech.polkadotapp.common.domain.model.intoAccountId
+import io.paritytech.polkadotapp.common.utils.flatMap
+import io.paritytech.polkadotapp.common.utils.flatRecover
 import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessReportCollector
-import io.paritytech.polkadotapp.feature_sso_api.domain.devices.RegisterDeviceProgress
-import io.paritytech.polkadotapp.feature_sso_api.domain.devices.RegisterDeviceUseCase
-import io.paritytech.polkadotapp.feature_sso_api.domain.devices.SyncDeviceProgress
-import io.paritytech.polkadotapp.feature_sso_api.domain.devices.SyncDeviceUseCase
-import io.paritytech.polkadotapp.feature_sso_api.domain.model.HandshakeOffer
-import io.paritytech.polkadotapp.feature_sso_impl.presentation.pairRequest.DeviceOnboardingProgress
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapNotNull
-import kotlinx.coroutines.flow.transformWhile
+import io.paritytech.polkadotapp.feature_chain_resources_api.domain.slotAllocator.NoFreeStmtStoreSlotsException
+import io.paritytech.polkadotapp.feature_sso_api.domain.PairedHosts
+import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlotAllocator
+import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.totalCount
+import uniffi.truapi.PairHostException
+import uniffi.truapi.PairHostOutcome
+import uniffi.truapi.PairHostReview
+import uniffi.truapi.PairedSsoPeer
 import javax.inject.Inject
 
 class PairRequestInteractor @Inject constructor(
-    private val registerDeviceUseCase: RegisterDeviceUseCase,
-    private val syncDeviceUseCase: SyncDeviceUseCase,
+    private val pairedHosts: PairedHosts,
+    private val slotAllocator: StatementStoreSlotAllocator,
 ) {
     context(diagnostics: StalenessReportCollector)
-    fun approveHandshake(offer: HandshakeOffer): Flow<DeviceOnboardingProgress> {
-        val deviceStatementAccountId = offer.device.statementAccountId
+    suspend fun pair(deeplink: String, confirm: suspend (PairHostReview) -> Boolean): Result<PairHostOutcome> {
+        var reviewed: PairedSsoPeer? = null
 
-        return flow {
-            emitAll(registerDeviceUseCase(offer).mapNotNull { it.toOnboarding() })
-            emitAll(syncDeviceUseCase(deviceStatementAccountId).map { it.toOnboarding() })
-        }.stopOnFailure()
-    }
+        return pairedHosts.pair(deeplink) { review ->
+            reviewed = review.peer
+            confirm(review)
+        }.flatRecover { failure ->
+            val peer = reviewed.takeIf { failure is PairHostException.NoFreeSlot }
+                ?: return@flatRecover Result.failure(failure)
 
-    private fun Flow<DeviceOnboardingProgress>.stopOnFailure(): Flow<DeviceOnboardingProgress> =
-        transformWhile { progress ->
-            emit(progress)
-            progress !is DeviceOnboardingProgress.Failed
+            slotAllocator.allocationsFor(peer.statementAccountId.intoAccountId())
+                .flatMap { slots -> Result.failure(NoFreeStmtStoreSlotsException(slots.totalCount())) }
         }
-
-    private fun RegisterDeviceProgress.toOnboarding(): DeviceOnboardingProgress? = when (this) {
-        RegisterDeviceProgress.Verifying -> DeviceOnboardingProgress.Verifying
-        RegisterDeviceProgress.Registering -> DeviceOnboardingProgress.Registering
-        RegisterDeviceProgress.Done -> null
-        is RegisterDeviceProgress.Failed -> DeviceOnboardingProgress.Failed(error)
-    }
-
-    private fun SyncDeviceProgress.toOnboarding(): DeviceOnboardingProgress = when (this) {
-        SyncDeviceProgress.Syncing -> DeviceOnboardingProgress.Syncing
-        SyncDeviceProgress.Done -> DeviceOnboardingProgress.Done
-        is SyncDeviceProgress.Failed -> DeviceOnboardingProgress.Failed(error)
     }
 }

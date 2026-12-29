@@ -4,6 +4,8 @@ import io.paritytech.polkadotapp.chains.multiNetwork.ChainRegistry
 import io.paritytech.polkadotapp.chains.multiNetwork.KnownChains
 import io.paritytech.polkadotapp.chains.multiNetwork.getChain
 import io.paritytech.polkadotapp.common.domain.model.AccountId
+import io.paritytech.polkadotapp.common.domain.model.intoAccountId
+import io.paritytech.polkadotapp.common.domain.model.requireX25519PublicKey
 import io.paritytech.polkadotapp.common.utils.CollectionDiffer
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.Identifiable
@@ -12,9 +14,8 @@ import io.paritytech.polkadotapp.common.utils.childScope
 import io.paritytech.polkadotapp.common.utils.diffed
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
-import io.paritytech.polkadotapp.feature_sso_api.domain.GetActiveSsoSessionsUseCase
-import io.paritytech.polkadotapp.feature_sso_api.domain.model.ActiveSsoSession
-import io.paritytech.polkadotapp.feature_sso_api.domain.model.DeviceStatus
+import io.paritytech.polkadotapp.feature_sso_api.domain.PairedHosts
+import io.paritytech.polkadotapp.feature_sso_api.domain.deviceId
 import io.paritytech.polkadotapp.feature_statement_store_api.data.encryption.CommunicationEncryption
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.CommunicationSessionCreator
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.OurDeviceKeypairProvider
@@ -28,13 +29,14 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
+import uniffi.truapi.PairedHost
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Keeps an [OwnDeviceSession] alive for each active SSO-paired device. ECDH uses our
- * per-device P-256 ([OurDeviceKeypairProvider]) on our side and the peer's
- * [ActiveSsoSession.encryptionPublicKey] on the remote side.
+ * Keeps an [OwnDeviceSession] alive for each paired host. ECDH uses our
+ * per-device P-256 ([OurDeviceKeypairProvider]) on our side and the paired host's
+ * encryption key on the remote side.
  */
 @Singleton
 class DevicesSessionManager @Inject constructor(
@@ -44,7 +46,7 @@ class DevicesSessionManager @Inject constructor(
     private val accountRepository: AccountRepository,
     private val chainRegistry: ChainRegistry,
     private val knownChains: KnownChains,
-    private val getActiveSsoSessionsUseCase: GetActiveSsoSessionsUseCase,
+    private val pairedHosts: PairedHosts,
     dispatchers: CoroutineDispatchers,
 ) : CoroutineScope {
     private companion object {
@@ -59,8 +61,8 @@ class DevicesSessionManager @Inject constructor(
     private var localSessionAccount: SessionAccount.Local? = null
 
     fun startSubscriptions() {
-        getActiveSsoSessionsUseCase.observeSessions()
-            .map { sessions -> sessions.filter { it.status == DeviceStatus.ACTIVE }.map(::DiffablePeer) }
+        pairedHosts.observe()
+            .map { hosts -> hosts.map(::DiffablePeer) }
             .diffed()
             .onEach(::applyDiff)
             .launchIn(this)
@@ -72,11 +74,11 @@ class DevicesSessionManager @Inject constructor(
     private suspend fun applyDiff(diff: CollectionDiffer.Diff<DiffablePeer>) {
         val added = buildList {
             diff.added.forEach { peer ->
-                createSession(peer.session)
-                    .onSuccess { add(peer.session.statementAccountId to it) }
+                createSession(peer.host)
+                    .onSuccess { add(it.statementAccountId to it) }
             }
         }
-        val removedIds = diff.removed.map { it.session.statementAccountId }
+        val removedIds = diff.removed.map { it.host.peer.statementAccountId.intoAccountId() }
         val replacedIds = added.map { it.first } + removedIds
 
         replacedIds.forEach { sessionsFlow.value[it]?.dispose() }
@@ -84,19 +86,20 @@ class DevicesSessionManager @Inject constructor(
         sessionsFlow.update { current -> (current - replacedIds.toSet()) + added.toMap() }
     }
 
-    private suspend fun createSession(peer: ActiveSsoSession) = runCatching {
+    private suspend fun createSession(host: PairedHost) = runCatching {
         val sessionCreator = ensureCreator()
         val localAccount = requireNotNull(localSessionAccount) { "localSessionAccount initialised in ensureCreator()" }
+        val peerPublicKey = host.peer.encryptionPublicKey.requireX25519PublicKey()
 
         val encryption = communicationEncryptionFactory.createEncryption(
             localKeypair = ourDeviceKeypairProvider.get(),
-            peerPublicKey = peer.encryptionPublicKey,
+            peerPublicKey = peerPublicKey,
         )
 
         val remoteAccount = SessionAccount.Remote(
-            accountId = peer.statementAccountId,
+            accountId = host.peer.statementAccountId.intoAccountId(),
             pin = null,
-            publicKey = peer.encryptionPublicKey,
+            publicKey = peerPublicKey,
         )
 
         val scope = childScope(supervised = true)
@@ -108,8 +111,8 @@ class DevicesSessionManager @Inject constructor(
             maxStatementSize = MAX_STATEMENT_SIZE,
         )
 
-        OwnDeviceSession(peer = peer, communicationSession = communicationSession, scope = scope)
-    }.logFailure("DevicesSessionManager: failed to create session for device ${peer.statementAccountId}")
+        OwnDeviceSession(host = host, communicationSession = communicationSession, scope = scope)
+    }.logFailure("DevicesSessionManager: failed to create session for device ${host.deviceId}")
 
     private suspend fun ensureCreator(): CommunicationSessionCreator {
         creator?.let { return it }
@@ -123,7 +126,7 @@ class DevicesSessionManager @Inject constructor(
         ).also { creator = it }
     }
 
-    private class DiffablePeer(val session: ActiveSsoSession) : Identifiable {
-        override val identifier: String = session.id
+    private class DiffablePeer(val host: PairedHost) : Identifiable {
+        override val identifier: String = host.deviceId
     }
 }

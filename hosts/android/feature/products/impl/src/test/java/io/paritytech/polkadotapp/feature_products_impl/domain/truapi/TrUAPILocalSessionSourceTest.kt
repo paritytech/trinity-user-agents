@@ -4,7 +4,6 @@ import io.novasama.substrate_sdk_android.encrypt.mnemonic.MnemonicCreator
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
 import io.paritytech.polkadotapp.feature_account_api.data.storage.accountSecrets.AccountSecretsStorage
 import io.paritytech.polkadotapp.feature_account_api.domain.model.MetaAccount
-import io.paritytech.polkadotapp.feature_products_impl.domain.deriveEntropy.RealDeriveEntropyUseCase
 import io.paritytech.polkadotapp.feature_usernames_api.data.LocalUsernameStorage
 import io.paritytech.polkadotapp.feature_usernames_api.domain.model.Username
 import io.paritytech.polkadotapp.test_shared.whenever
@@ -52,17 +51,6 @@ class TrUAPILocalSessionSourceTest {
         val session = source.resolve().getOrNull()
 
         assertArrayEquals(walletEntropy, session?.secret)
-    }
-
-    @Test
-    fun `the secret is not the product entropy derivation`() = runBlocking {
-        val derived = RealDeriveEntropyUseCase(accountRepository, accountSecretsStorage)
-            .deriveRootEntropySource()
-            .getOrNull()
-
-        val session = source.resolve().getOrNull()
-
-        assertTrue(derived != null && !derived.contentEquals(session?.secret))
     }
 
     @Test
