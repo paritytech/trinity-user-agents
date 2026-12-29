@@ -1,14 +1,15 @@
 import Foundation
+import TrUAPIHost
 
 final class LinkedDevicesInteractor {
     weak var presenter: LinkedDevicesInteractorOutputProtocol?
 
-    private let deviceDataProviderFactory: LocalDeviceDataProviderMaking
+    private let pairedHosts: any PairedHostsProviding
 
     private var devicesSubscriptionTask: Task<Void, Never>?
 
-    init(deviceDataProviderFactory: LocalDeviceDataProviderMaking = LocalDeviceDataProviderFactory()) {
-        self.deviceDataProviderFactory = deviceDataProviderFactory
+    init(pairedHosts: any PairedHostsProviding) {
+        self.pairedHosts = pairedHosts
     }
 
     deinit {
@@ -25,11 +26,11 @@ extension LinkedDevicesInteractor: LinkedDevicesInteractorInputProtocol {
 private extension LinkedDevicesInteractor {
     func subscribeToDevices() {
         devicesSubscriptionTask = Task { [weak self] in
-            guard let sequence = self?.deviceDataProviderFactory.subscribeDevices() else {
+            guard let sequence = self?.pairedHosts.observeHosts() else {
                 return
             }
-            for await devices in sequence {
-                await self?.reportNewDevices(devices)
+            for await hosts in sequence {
+                await self?.reportHosts(hosts)
             }
         }
     }
@@ -40,7 +41,7 @@ private extension LinkedDevicesInteractor {
     }
 
     @MainActor
-    func reportNewDevices(_ devices: [Chat.LocalDevice]) {
-        presenter?.didReceiveDevices(devices)
+    func reportHosts(_ hosts: [PairedHost]) {
+        presenter?.didReceiveHosts(hosts)
     }
 }

@@ -8,7 +8,7 @@ enum LinkedDevicesViewFactory {
         let wireframe = LinkedDevicesWireframe(
             serviceCoordinator: serviceCoordinator
         )
-        let interactor = LinkedDevicesInteractor()
+        let interactor = LinkedDevicesInteractor(pairedHosts: serviceCoordinator.pairedHosts)
         let presenter = LinkedDevicesPresenter(
             interactor: interactor,
             wireframe: wireframe

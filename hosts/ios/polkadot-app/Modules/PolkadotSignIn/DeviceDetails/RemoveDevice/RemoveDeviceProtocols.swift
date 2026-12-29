@@ -1,4 +1,5 @@
 import PolkadotUI
+import TrUAPIHost
 import UIKitExt
 
 protocol RemoveDeviceViewProtocol: ControllerBackedProtocol {
@@ -14,7 +15,7 @@ protocol RemoveDevicePresenterProtocol: AnyObject {
 }
 
 protocol RemoveDeviceInteractorInputProtocol: AnyObject {
-    func removeDevice(identifier: String)
+    func removeDevice(_ peer: PairedSsoPeer)
 }
 
 @MainActor

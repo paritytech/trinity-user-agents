@@ -15,7 +15,7 @@ extension DeviceSyncExchangeTests {
         flow: MockDevicePeerConnectionFlow,
         failureRecorder: DeviceSyncFailureRecorder? = nil,
         remoteContactResolver: RemoteContactResolving = MockRemoteContactResolver(result: .success(nil)),
-        deviceRepositoryFactory: LocalDeviceRepositoryMaking = MockLocalDeviceRepositoryFactory(),
+        pairedHosts: any PairedHostsProviding = MockPairedHosts(),
         contactRepositoryFactory: ChatContactRepositoryMaking = MockChatContactRepositoryFactory(),
         messageRepositoryFactory: ChatMessageRepositoryMaking = MockChatMessageRepositoryFactory(),
         removedChatRepositoryFactory: RemovedChatRepositoryMaking = MockRemovedChatRepositoryFactory(),
@@ -34,7 +34,7 @@ extension DeviceSyncExchangeTests {
             dependencies: .init(
                 remoteContactResolver: remoteContactResolver,
                 noContactStrategy: DeviceSyncRetryOnceNoContactStrategy(),
-                deviceRepositoryFactory: deviceRepositoryFactory,
+                pairedHosts: pairedHosts,
                 contactRepositoryFactory: contactRepositoryFactory,
                 chatRepositoryFactory: MockChatRepositoryFactory(),
                 messageRepositoryFactory: messageRepositoryFactory,

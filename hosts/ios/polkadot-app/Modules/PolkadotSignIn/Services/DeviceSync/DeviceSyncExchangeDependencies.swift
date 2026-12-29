@@ -9,7 +9,7 @@ struct DeviceSyncExchangePeer {
 struct DeviceSyncExchangeDependencies {
     let remoteContactResolver: RemoteContactResolving
     let noContactStrategy: any DeviceSyncNoContactStrategyProtocol
-    let deviceRepositoryFactory: LocalDeviceRepositoryMaking
+    let pairedHosts: any PairedHostsProviding
     let contactRepositoryFactory: ChatContactRepositoryMaking
     let chatRepositoryFactory: ChatRepositoryMaking
     let messageRepositoryFactory: ChatMessageRepositoryMaking
@@ -55,7 +55,7 @@ extension DeviceSyncExchangeDependencies {
 
     func makeOutgoingChangesCollector() -> DeviceSyncOutgoingChangesCollector {
         DeviceSyncOutgoingChangesCollector(
-            deviceRepositoryFactory: deviceRepositoryFactory,
+            pairedHosts: pairedHosts,
             contactRepositoryFactory: contactRepositoryFactory,
             messageRepositoryFactory: messageRepositoryFactory,
             removedChatRepositoryFactory: removedChatRepositoryFactory,

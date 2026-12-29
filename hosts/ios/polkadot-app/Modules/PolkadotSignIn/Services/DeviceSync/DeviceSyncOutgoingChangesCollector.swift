@@ -9,7 +9,7 @@ struct DeviceSyncCollectedChanges {
 }
 
 struct DeviceSyncOutgoingChangesCollector {
-    private let deviceRepositoryFactory: LocalDeviceRepositoryMaking
+    private let pairedHosts: (any PairedHostsProviding)?
     private let contactRepositoryFactory: ChatContactRepositoryMaking
     private let messageRepositoryFactory: ChatMessageRepositoryMaking
     private let removedChatRepositoryFactory: RemovedChatRepositoryMaking
@@ -17,8 +17,9 @@ struct DeviceSyncOutgoingChangesCollector {
     private let coinageStateCollector: DeviceSyncCoinageStateCollecting
     private let ownSignKeyIds: Set<String>
 
+    /// - Parameter pairedHosts: `nil` for a transfer to a new phone, which pairs its own hosts.
     init(
-        deviceRepositoryFactory: LocalDeviceRepositoryMaking,
+        pairedHosts: (any PairedHostsProviding)?,
         contactRepositoryFactory: ChatContactRepositoryMaking,
         messageRepositoryFactory: ChatMessageRepositoryMaking,
         removedChatRepositoryFactory: RemovedChatRepositoryMaking,
@@ -26,7 +27,7 @@ struct DeviceSyncOutgoingChangesCollector {
         coinageStateCollector: DeviceSyncCoinageStateCollecting,
         ownSignKeyIds: Set<String>
     ) {
-        self.deviceRepositoryFactory = deviceRepositoryFactory
+        self.pairedHosts = pairedHosts
         self.contactRepositoryFactory = contactRepositoryFactory
         self.messageRepositoryFactory = messageRepositoryFactory
         self.removedChatRepositoryFactory = removedChatRepositoryFactory
@@ -177,13 +178,14 @@ extension DeviceSyncOutgoingChangesCollector: DeviceTransferChangesCollecting {
 
 private extension DeviceSyncOutgoingChangesCollector {
     func collectDeviceChanges(after cutoff: Date?) async throws -> [Chat.DeviceSyncEntity] {
-        let deviceFilter = cutoff.map { NSPredicate.devicesCreatedAtOrAfter($0) }
-        let devices = try await deviceRepositoryFactory
-            .createRepository(forFilter: deviceFilter)
-            .fetchAllOperation(with: .init())
-            .asyncExecute()
-
-        let wireDevices = devices.map { Chat.DeviceSyncWireDevice(from: $0) }
+        guard let pairedHosts else {
+            return []
+        }
+        // `pairedAt` has whole seconds: a host paired in the cutoff's own second is sent again rather than lost.
+        let cutoffSeconds = cutoff.map { UInt64($0.timeIntervalSince1970) } ?? 0
+        let wireDevices = try await pairedHosts.hosts()
+            .filter { $0.pairedAt >= cutoffSeconds }
+            .map { Chat.DeviceSyncWireDevice(from: $0) }
         return wireDevices.isEmpty ? [] : [.devices(wireDevices)]
     }
 

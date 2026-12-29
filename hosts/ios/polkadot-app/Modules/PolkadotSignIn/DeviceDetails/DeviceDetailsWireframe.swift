@@ -1,5 +1,6 @@
 import UIKit
 import PolkadotUI
+import TrUAPIHost
 
 @MainActor
 final class DeviceDetailsWireframe: DeviceDetailsWireframeProtocol {
@@ -11,11 +12,11 @@ final class DeviceDetailsWireframe: DeviceDetailsWireframeProtocol {
 
     func showRemoveDevice(
         from view: DeviceDetailsViewProtocol?,
-        device: Chat.LocalDevice,
+        host: PairedHost,
         onResult: @escaping (Bool) -> Void
     ) {
         guard let removeView = RemoveDeviceViewFactory.createView(
-            device: device,
+            host: host,
             serviceCoordinator: serviceCoordinator,
             onResult: onResult
         ) else {

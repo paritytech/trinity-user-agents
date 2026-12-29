@@ -1,5 +1,5 @@
 {
-  "count": 39,
+  "count": 38,
   "warnings": [
     {
       "path": "",
@@ -165,11 +165,6 @@
       "path": "polkadot-app/Modules/PolkadotSignIn/LinkedDevices/LinkedDevicesPresenter.swift",
       "line": 41,
       "message": "Todo Violation: TODOs should be resolved (Navigate to how it works) (todo)"
-    },
-    {
-      "path": "polkadot-app/Modules/PolkadotSignIn/Services/PolkadotHandshakeService.swift",
-      "line": 161,
-      "message": "Todo Violation: TODOs should be resolved (Derive shared statement store ...) (todo)"
     },
     {
       "path": "polkadot-app/Modules/Products/Permissions/OS/OSPermissionAsker.swift",

@@ -18,11 +18,11 @@ extension Chat.OutgoingUpdateTimeUpdate: Identifiable {
 
 final class OutgoingUpdateTimeMapper {
     var entityIdentifierFieldName: String {
-        #keyPath(CDLocalDevice.identifier)
+        #keyPath(CDDeviceSyncCheckpoint.identifier)
     }
 
     typealias DataProviderModel = Chat.OutgoingUpdateTimeUpdate
-    typealias CoreDataEntity = CDLocalDevice
+    typealias CoreDataEntity = CDDeviceSyncCheckpoint
 }
 
 extension OutgoingUpdateTimeMapper: CoreDataMapperProtocol {
@@ -35,6 +35,7 @@ extension OutgoingUpdateTimeMapper: CoreDataMapperProtocol {
         from model: DataProviderModel,
         using _: NSManagedObjectContext
     ) throws {
+        entity.identifier = model.identifier
         entity.outgoingUpdateTime = model.outgoingUpdateTime.map { NSNumber(value: $0) }
     }
 }

@@ -180,7 +180,7 @@ private extension DeviceTransferSenderClientTests {
 
     func makeCollector() -> DeviceSyncOutgoingChangesCollector {
         DeviceSyncOutgoingChangesCollector(
-            deviceRepositoryFactory: LocalDeviceRepositoryFactory(storageFacade: world.facade),
+            pairedHosts: nil,
             contactRepositoryFactory: ChatContactRepositoryFactory(storageFacade: world.facade),
             messageRepositoryFactory: ChatMessageRepositoryFactory(storageFacade: world.facade),
             removedChatRepositoryFactory: RemovedChatRepositoryFactory(storageFacade: world.facade),

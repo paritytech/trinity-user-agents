@@ -2,32 +2,26 @@ import Foundation
 import Operation_iOS
 import CoreData
 
-protocol PolkadotSignInHostRepositoryMaking {
-    var databaseService: CoreDataServiceProtocol { get }
-
+protocol DeviceSyncCheckpointRepositoryMaking {
     func createRepository(
         forFilter filter: NSPredicate?
-    ) -> AnyDataProviderRepository<PolkadotSignInHost>
+    ) -> AnyDataProviderRepository<Chat.DeviceSyncCheckpoint>
 }
 
-final class PolkadotSignInHostRepositoryFactory: PolkadotSignInHostRepositoryMaking {
+final class DeviceSyncCheckpointRepositoryFactory: DeviceSyncCheckpointRepositoryMaking {
     private let storageFacade: StorageFacadeProtocol
 
     init(storageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared) {
         self.storageFacade = storageFacade
     }
 
-    var databaseService: CoreDataServiceProtocol {
-        storageFacade.databaseService
-    }
-
     func createRepository(
         forFilter filter: NSPredicate?
-    ) -> AnyDataProviderRepository<PolkadotSignInHost> {
+    ) -> AnyDataProviderRepository<Chat.DeviceSyncCheckpoint> {
         AnyDataProviderRepository(storageFacade.createRepository(
             filter: filter,
             sortDescriptors: [],
-            mapper: AnyCoreDataMapper(PolkadotSignInHostMapper())
+            mapper: AnyCoreDataMapper(DeviceSyncCheckpointMapper())
         ))
     }
 }

@@ -22,10 +22,12 @@ enum MultideviceComponentFactory {
 
     static func makePendingDeviceFanOutProcessor(
         chatContactDataProviderFactory: ChatContactDataProviderMaking,
+        pairedHosts: any PairedHostsProviding,
         logger: LoggerProtocol = Logger.shared
     ) -> PendingDeviceFanOutProcessor {
         PendingDeviceFanOutProcessor(
             chatContactDataProviderFactory: chatContactDataProviderFactory,
+            pairedHosts: pairedHosts,
             logger: logger
         )
     }

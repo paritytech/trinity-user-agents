@@ -18,11 +18,11 @@ extension Chat.LastSyncOfferIdUpdate: Identifiable {
 
 final class LastSyncOfferIdMapper {
     var entityIdentifierFieldName: String {
-        #keyPath(CDLocalDevice.identifier)
+        #keyPath(CDDeviceSyncCheckpoint.identifier)
     }
 
     typealias DataProviderModel = Chat.LastSyncOfferIdUpdate
-    typealias CoreDataEntity = CDLocalDevice
+    typealias CoreDataEntity = CDDeviceSyncCheckpoint
 }
 
 extension LastSyncOfferIdMapper: CoreDataMapperProtocol {
@@ -35,6 +35,7 @@ extension LastSyncOfferIdMapper: CoreDataMapperProtocol {
         from model: DataProviderModel,
         using _: NSManagedObjectContext
     ) throws {
+        entity.identifier = model.identifier
         entity.lastSyncOfferId = model.lastSyncOfferId
     }
 }

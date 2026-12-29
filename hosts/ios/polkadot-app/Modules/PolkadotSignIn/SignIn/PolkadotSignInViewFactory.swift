@@ -8,8 +8,7 @@ enum PolkadotSignInViewFactory {
         onResult: ((PolkadotSignInResult) -> Void)? = nil
     ) -> PolkadotSignInViewProtocol? {
         let interactor = PolkadotSignInInteractor(
-            serviceCoordinator: serviceCoordinator,
-            deviceMessageBroadcaster: MultideviceComponentFactory.makeDeviceMessageBroadcaster(),
+            pairedHosts: serviceCoordinator.pairedHosts,
             localNetworkPermissionService: LocalNetworkPermissionService.shared,
             url: url
         )

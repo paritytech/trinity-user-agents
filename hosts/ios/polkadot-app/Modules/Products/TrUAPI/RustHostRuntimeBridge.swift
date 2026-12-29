@@ -20,6 +20,8 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
     private let chainRegistry: ChainRegistryProtocol
     private let chainConnections: TrUAPIChainConnecting
     private let confirmationPresenter: TrUAPIConfirmationPresenting
+    private let pendingPairing: PendingHostPairing
+    private let pairedHostSlots: PairedHostSlotAllocating
     private let backedUpInstallation: TrUAPIBackedUpInstallation
     private let encryptedStorage: TrUAPIEncryptedStorage
     private let logger: CoreEventLoggerProtocol
@@ -31,6 +33,8 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
         coreStorage: TrUAPILocalStoring,
         chainConnections: TrUAPIChainConnecting,
         confirmationPresenter: TrUAPIConfirmationPresenting,
+        pendingPairing: PendingHostPairing,
+        pairedHostSlots: PairedHostSlotAllocating,
         backedUpInstallation: TrUAPIBackedUpInstallation,
         encryptedStorage: TrUAPIEncryptedStorage,
         logger: CoreEventLoggerProtocol
@@ -38,6 +42,8 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
         self.chainRegistry = chainRegistry
         self.chainConnections = chainConnections
         self.confirmationPresenter = confirmationPresenter
+        self.pendingPairing = pendingPairing
+        self.pairedHostSlots = pairedHostSlots
         self.backedUpInstallation = backedUpInstallation
         self.encryptedStorage = encryptedStorage
         self.logger = logger
@@ -102,11 +108,23 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
     }
 
     func confirmUserAction(review: UserConfirmationReview) async throws -> Bool {
-        await confirmationPresenter.confirm(review: review)
+        if case let .pairHost(pairReview) = review {
+            return await pendingPairing.confirm(pairReview)
+        }
+
+        return await confirmationPresenter.confirm(review: review)
     }
 
     func confirmPermission(review: UserConfirmationReview) async throws -> TrUAPIPermissionDecision {
         await confirmationPresenter.confirmPermission(review: review)
+    }
+
+    func allocatePairedHostSlot(peer: PairedSsoPeer) async throws {
+        try await pairedHostSlots.allocate(for: peer)
+    }
+
+    func releasePairedHostSlot(peer: PairedSsoPeer) async throws {
+        try await pairedHostSlots.release(for: peer)
     }
 
     func featureSupported(request: HostFeatureSupportedRequest) async throws -> Bool {

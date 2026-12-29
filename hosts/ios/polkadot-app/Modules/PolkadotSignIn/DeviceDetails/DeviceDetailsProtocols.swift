@@ -1,4 +1,5 @@
 import PolkadotUI
+import TrUAPIHost
 import UIKitExt
 
 protocol DeviceDetailsViewProtocol: ControllerBackedProtocol {
@@ -15,7 +16,7 @@ protocol DeviceDetailsPresenterProtocol: AnyObject {
 protocol DeviceDetailsWireframeProtocol: AlertPresentable, ErrorPresentable {
     func showRemoveDevice(
         from view: DeviceDetailsViewProtocol?,
-        device: Chat.LocalDevice,
+        host: PairedHost,
         onResult: @escaping (Bool) -> Void
     )
 

@@ -4,6 +4,7 @@ import MessageExchangeKit
 import StatementStore
 import SubstrateSdk
 import Testing
+import TrUAPIHost
 
 @Suite(.timeLimit(.minutes(1)))
 struct DeviceSyncServiceTests {
@@ -14,11 +15,10 @@ struct DeviceSyncServiceTests {
         let service = DeviceSyncService(
             ownStatementAccountId: Data(repeating: 1, count: 32),
             ownSignKeyIds: [],
+            pairedHosts: MockPairedHosts(),
             configFactory: MockDeviceSyncWebRTCConfigFactory(),
             remoteContactResolver: MockRemoteContactResolver(result: .success(nil)),
             storageDependencies: .init(
-                deviceDataProviderFactory: EmptyLocalDeviceDataProviderFactory(),
-                deviceRepositoryFactory: MockLocalDeviceRepositoryFactory(),
                 contactRepositoryFactory: MockChatContactRepositoryFactory(),
                 chatRepositoryFactory: MockChatRepositoryFactory(),
                 messageRepositoryFactory: MockChatMessageRepositoryFactory(),
@@ -58,23 +58,69 @@ struct DeviceSyncServiceTests {
     @Test("Device snapshots reconcile peer engine membership")
     func deviceSnapshotsReconcilePeerEngines() async {
         let peerAccountId = Data(repeating: 2, count: 32)
-        let devices = ControllableLocalDeviceDataProviderFactory()
+        let pairedHosts = MockPairedHosts()
         let engine = MockDeviceSyncPeerEngine()
         let service = DeviceSyncService(
             ownStatementAccountId: Data(repeating: 1, count: 32),
             ownSignKeyIds: [],
+            pairedHosts: pairedHosts,
             configFactory: MockDeviceSyncWebRTCConfigFactory(),
-            storageDependencies: .init(deviceDataProviderFactory: devices),
+            storageDependencies: .init(checkpointRepositoryFactory: MockDeviceSyncCheckpointRepositoryFactory()),
             peerEngineFactory: { _, _ in engine }
         )
         await service.setup(configuration: makeConfiguration())
 
-        devices.send([makeDevice(accountId: peerAccountId)])
+        pairedHosts.send([.desktop(accountId: peerAccountId)])
         await engine.waitUntilStarted()
-        devices.send([])
+        pairedHosts.send([])
         await engine.waitUntilDisposalStarts()
 
         #expect(await engine.isDisposed)
+        await service.throttle()
+    }
+
+    /// A host that pairs again would otherwise resume from the sync state of its earlier pairing
+    /// and never receive what was sent before it.
+    @Test("Only paired hosts keep their checkpoint")
+    func checkpointsOfUnpairedHostsAreForgotten() async throws {
+        let pairedPeer = Data(repeating: 2, count: 32)
+        let laterPeer = Data(repeating: 3, count: 32)
+        let keptCheckpoint = Chat.DeviceSyncCheckpoint(
+            statementAccountId: pairedPeer,
+            outgoingUpdateTime: 7,
+            lastSyncOfferId: nil
+        )
+        let checkpoints = MockDeviceSyncCheckpointRepositoryFactory()
+        try await checkpoints.save([
+            keptCheckpoint,
+            Chat.DeviceSyncCheckpoint(
+                statementAccountId: laterPeer,
+                outgoingUpdateTime: 8,
+                lastSyncOfferId: nil
+            )
+        ])
+        let pairedHosts = MockPairedHosts()
+        let firstEngine = MockDeviceSyncPeerEngine()
+        let laterEngine = MockDeviceSyncPeerEngine()
+        let service = DeviceSyncService(
+            ownStatementAccountId: Data(repeating: 1, count: 32),
+            ownSignKeyIds: [],
+            pairedHosts: pairedHosts,
+            configFactory: MockDeviceSyncWebRTCConfigFactory(),
+            storageDependencies: .init(checkpointRepositoryFactory: checkpoints),
+            peerEngineFactory: { peerAccountId, _ in
+                peerAccountId == pairedPeer ? firstEngine : laterEngine
+            }
+        )
+        await service.setup(configuration: makeConfiguration())
+
+        pairedHosts.send([.desktop(accountId: pairedPeer)])
+        await firstEngine.waitUntilStarted()
+        // An update is handled once the one before it is over, cleanup included.
+        pairedHosts.send([.desktop(accountId: pairedPeer), .desktop(accountId: laterPeer)])
+        await laterEngine.waitUntilStarted()
+
+        #expect(try await checkpoints.fetchAll() == [keptCheckpoint])
         await service.throttle()
     }
 
@@ -82,24 +128,25 @@ struct DeviceSyncServiceTests {
     func throttleDuringDevicesUpdateDisposesEveryEngine() async {
         let firstPeer = Data(repeating: 2, count: 32)
         let secondPeer = Data(repeating: 3, count: 32)
-        let devices = ControllableLocalDeviceDataProviderFactory()
+        let pairedHosts = MockPairedHosts()
         let disposalGate = DeviceSyncCancellationGate()
         let firstEngine = MockDeviceSyncPeerEngine(disposalGate: disposalGate)
         let secondEngine = MockDeviceSyncPeerEngine()
         let service = DeviceSyncService(
             ownStatementAccountId: Data(repeating: 1, count: 32),
             ownSignKeyIds: [],
+            pairedHosts: pairedHosts,
             configFactory: MockDeviceSyncWebRTCConfigFactory(),
-            storageDependencies: .init(deviceDataProviderFactory: devices),
+            storageDependencies: .init(checkpointRepositoryFactory: MockDeviceSyncCheckpointRepositoryFactory()),
             peerEngineFactory: { peerAccountId, _ in
                 peerAccountId == firstPeer ? firstEngine : secondEngine
             }
         )
         await service.setup(configuration: makeConfiguration())
 
-        devices.send([makeDevice(accountId: firstPeer)])
+        pairedHosts.send([.desktop(accountId: firstPeer)])
         await firstEngine.waitUntilStarted()
-        devices.send([makeDevice(accountId: secondPeer)])
+        pairedHosts.send([.desktop(accountId: secondPeer)])
         await secondEngine.waitUntilStarted()
         await firstEngine.waitUntilDisposalStarts()
 
@@ -118,20 +165,6 @@ private extension DeviceSyncServiceTests {
             encryptionManager: ClosureEncryptionManager { _ in fatalError("Encryption is not used") },
             ownSignKeyId: "sign-key",
             ownEncryptionKeyId: "encryption-key"
-        )
-    }
-
-    func makeDevice(accountId: Data) -> Chat.LocalDevice {
-        Chat.LocalDevice(
-            statementAccountId: accountId,
-            encryptionPublicKey: Data(repeating: 4, count: 65),
-            hostName: "Polkadot Desktop",
-            createdAt: Date(),
-            hostVersion: nil,
-            osType: nil,
-            osVersion: nil,
-            outgoingUpdateTime: nil,
-            lastSyncOfferId: nil
         )
     }
 }

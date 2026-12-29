@@ -151,7 +151,7 @@ private extension DeviceTransferServicesFactory {
         return DeviceTransferClientDependencies(
             storageFacade: facade,
             collector: DeviceSyncOutgoingChangesCollector(
-                deviceRepositoryFactory: storage.deviceRepositoryFactory,
+                pairedHosts: nil,
                 contactRepositoryFactory: storage.contactRepositoryFactory,
                 messageRepositoryFactory: storage.messageRepositoryFactory,
                 removedChatRepositoryFactory: storage.removedChatRepositoryFactory,

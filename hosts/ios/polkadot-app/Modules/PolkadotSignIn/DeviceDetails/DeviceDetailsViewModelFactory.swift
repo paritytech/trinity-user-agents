@@ -1,8 +1,9 @@
 import Foundation
 import PolkadotUI
+import TrUAPIHost
 
 protocol DeviceDetailsViewModelMaking {
-    func makeViewModel(from device: Chat.LocalDevice) -> DeviceDetailsViewLayout.ViewModel
+    func makeViewModel(from host: PairedHost) -> DeviceDetailsViewLayout.ViewModel
 }
 
 final class DeviceDetailsViewModelFactory {
@@ -15,11 +16,11 @@ final class DeviceDetailsViewModelFactory {
 }
 
 extension DeviceDetailsViewModelFactory: DeviceDetailsViewModelMaking {
-    func makeViewModel(from device: Chat.LocalDevice) -> DeviceDetailsViewLayout.ViewModel {
+    func makeViewModel(from host: PairedHost) -> DeviceDetailsViewLayout.ViewModel {
         DeviceDetailsViewLayout.ViewModel(
-            deviceValue: device.displayDeviceName,
-            hostValue: device.displayHostName,
-            addedValue: makeAddedValue(from: device.createdAt)
+            deviceValue: host.metadata.displayDeviceName,
+            hostValue: host.metadata.displayHostName,
+            addedValue: makeAddedValue(from: Date(timeIntervalSince1970: TimeInterval(host.pairedAt)))
         )
     }
 }

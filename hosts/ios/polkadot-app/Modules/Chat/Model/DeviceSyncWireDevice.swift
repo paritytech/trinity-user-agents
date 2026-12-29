@@ -1,5 +1,6 @@
 import Foundation
 import SubstrateSdk
+import TrUAPIHost
 
 // MARK: - Model
 
@@ -22,11 +23,11 @@ extension Chat {
 // MARK: - Local Mapping
 
 extension Chat.DeviceSyncWireDevice {
-    init(from local: Chat.LocalDevice) {
-        statementAccountId = local.statementAccountId
-        encryptionPublicKey = local.encryptionPublicKey
+    init(from host: PairedHost) {
+        statementAccountId = host.peer.statementAccountId
+        encryptionPublicKey = host.peer.encryptionPublicKey
         status = .active
-        lastUpdate = UInt64(local.createdAt.timeIntervalSince1970 * 1_000)
+        lastUpdate = host.pairedAt * 1_000
     }
 }
 

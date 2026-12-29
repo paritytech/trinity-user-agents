@@ -1,23 +1,23 @@
 import Foundation
+import os
+import TrUAPIHost
 
-final class PolkadotSignInInteractor {
+final class PolkadotSignInInteractor: @unchecked Sendable {
     weak var presenter: PolkadotSignInInteractorOutputProtocol?
 
-    private let serviceCoordinator: ServiceCoordinatorProtocol
-    private let deviceMessageBroadcaster: DeviceMessageBroadcasting
+    private let pairedHosts: any PairedHostsProviding
     private let localNetworkPermissionService: LocalNetworkPermissionServicing
     private let url: URL
     private let logger: LoggerProtocol
+    private let pendingAnswer = OSAllocatedUnfairLock<CheckedContinuation<Bool, Never>?>(initialState: nil)
 
     init(
-        serviceCoordinator: ServiceCoordinatorProtocol,
-        deviceMessageBroadcaster: DeviceMessageBroadcasting,
+        pairedHosts: any PairedHostsProviding,
         localNetworkPermissionService: LocalNetworkPermissionServicing,
         url: URL,
         logger: LoggerProtocol = Logger.shared
     ) {
-        self.serviceCoordinator = serviceCoordinator
-        self.deviceMessageBroadcaster = deviceMessageBroadcaster
+        self.pairedHosts = pairedHosts
         self.localNetworkPermissionService = localNetworkPermissionService
         self.url = url
         self.logger = logger
@@ -26,84 +26,51 @@ final class PolkadotSignInInteractor {
 
 extension PolkadotSignInInteractor: PolkadotSignInInteractorInputProtocol {
     func setup() {
-        fetchInput()
-    }
-
-    func approve(with input: HandshakeInput) {
         Task {
-            await reportSendHandshakeStart()
-
             do {
-                logger.debug("Going to send handshake for \(input.metadata.name)")
-                let device = try await serviceCoordinator
-                    .polkadotHandshakeService
-                    .sendHandshake(with: input)
-                logger.debug("Handshake sent for \(input.metadata.name)")
-
-                try await deviceMessageBroadcaster.broadcastDeviceAdded(
-                    statementAccountId: device.statementAccountId,
-                    encryptionPublicKey: device.encryptionPublicKey
-                )
-
-                await reportSendHandshakeFinish(device: device)
+                let outcome = try await pairedHosts.pair(deeplink: url.absoluteString, confirmer: self)
+                await reportOutcome(outcome)
             } catch {
-                logger.error("Error: \(error)")
-                await reportSendHandshakeError(error)
+                logger.error("Pairing failed: \(error)")
+                await reportError(error)
             }
         }
     }
+
+    func answer(approved: Bool) {
+        let continuation = pendingAnswer.withLock { pendingAnswer in
+            defer { pendingAnswer = nil }
+            return pendingAnswer
+        }
+        continuation?.resume(returning: approved)
+    }
 }
 
-private extension PolkadotSignInInteractor {
-    enum SignInError: Error {
-        case missingInput
-    }
-
-    func fetchInput() {
-        Task {
-            await reportFetchInputStart()
-
-            do {
-                guard let input = try await serviceCoordinator
-                    .polkadotHandshakeService
-                    .prepareInput(for: url)
-                else {
-                    throw SignInError.missingInput
-                }
-                logger.debug("Received handshake from \(input.metadata.name)")
-                await reportFetchInputFinish(input)
-            } catch {
-                logger.error("Error: \(error)")
-                await reportFetchInputError(error)
-            }
+extension PolkadotSignInInteractor: PairHostConfirming {
+    func confirmPairing(with review: PairHostReview) async -> Bool {
+        await withCheckedContinuation { continuation in
+            pendingAnswer.withLock { $0 = continuation }
+            Task { await reportReview(review) }
         }
     }
 }
 
 @MainActor
 private extension PolkadotSignInInteractor {
-    func reportFetchInputStart() {
-        presenter?.didStartFetchingInput()
-    }
-
-    func reportFetchInputFinish(_ input: HandshakeInput) async {
-        presenter?.didFinishFetchingInput(input)
+    func reportReview(_ review: PairHostReview) async {
+        guard let presenter else {
+            // Nobody is left to answer, and a review left open holds every later pairing off.
+            return answer(approved: false)
+        }
+        presenter.didReceiveReview(review)
         await localNetworkPermissionService.requestPermissionIfNeeded()
     }
 
-    func reportFetchInputError(_ error: Error) {
-        presenter?.didFailToFetchInput(with: error)
+    func reportOutcome(_ outcome: PairHostOutcome) {
+        presenter?.didFinishPairing(with: outcome)
     }
 
-    func reportSendHandshakeStart() {
-        presenter?.didStartSendingHandshake()
-    }
-
-    func reportSendHandshakeFinish(device: Chat.LocalDevice) {
-        presenter?.didFinishSendingHandshake(with: device)
-    }
-
-    func reportSendHandshakeError(_ error: Error) {
-        presenter?.didFailToSendHandshake(with: error)
+    func reportError(_ error: Error) {
+        presenter?.didFailToPair(with: error)
     }
 }

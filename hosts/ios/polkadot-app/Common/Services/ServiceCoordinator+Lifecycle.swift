@@ -42,7 +42,7 @@ extension ServiceCoordinator {
         interactiveStart = Task { [self] in
             await ProductNotificationScheduler.shared.start()
             await chainStatusProvider.start()
-            await signInHostCoordinator.setup()
+            await pairedHostsCoordinator.setup()
             await setupDeviceSyncService()
             await setupDeviceTransferServices()
 
@@ -112,7 +112,7 @@ private extension ServiceCoordinator {
         await activeInstallationService.throttle()
         await coinageTransferMonitor.throttle()
         await w3sPaymentTracking.throttle()
-        await signInHostCoordinator.throttle()
+        await pairedHostsCoordinator.throttle()
     }
 
     func runDurabilityStart() async -> Bool {

@@ -1,5 +1,7 @@
 import Foundation
 import PolkadotUI
+import SubstrateSdk
+import TrUAPIHost
 
 final class LinkedDevicesPresenter {
     weak var view: LinkedDevicesViewProtocol?
@@ -7,7 +9,7 @@ final class LinkedDevicesPresenter {
     private let interactor: LinkedDevicesInteractorInputProtocol
     private let wireframe: LinkedDevicesWireframeProtocol
 
-    private var devices = [Chat.LocalDevice]()
+    private var hosts = [PairedHost]()
 
     init(
         interactor: LinkedDevicesInteractorInputProtocol,
@@ -25,8 +27,8 @@ extension LinkedDevicesPresenter: LinkedDevicesPresenterProtocol {
     }
 
     func selectDevice(at index: Int) {
-        guard index < devices.count else { return }
-        wireframe.showDeviceDetails(from: view, device: devices[index])
+        guard index < hosts.count else { return }
+        wireframe.showDeviceDetails(from: view, host: hosts[index])
     }
 
     func scanQRCode() {
@@ -49,15 +51,15 @@ extension LinkedDevicesPresenter: URLScanDelegate {
 }
 
 extension LinkedDevicesPresenter: LinkedDevicesInteractorOutputProtocol {
-    func didReceiveDevices(_ devices: [Chat.LocalDevice]) {
-        self.devices = devices
+    func didReceiveHosts(_ hosts: [PairedHost]) {
+        self.hosts = hosts.sorted { $0.pairedAt > $1.pairedAt }
         provideViewModel()
     }
 }
 
 private extension LinkedDevicesPresenter {
     func provideViewModel() {
-        if devices.isEmpty {
+        if hosts.isEmpty {
             provideEmptyViewModel()
         } else {
             provideDevicesViewModel()
@@ -76,18 +78,18 @@ private extension LinkedDevicesPresenter {
     }
 
     func provideDevicesViewModel() {
-        let items = devices.map { device in
+        let items = hosts.map { host in
             LinkedDevicesViewLayout.DeviceItem(
-                id: device.identifier,
+                id: host.peer.statementAccountId.toHex(),
                 icon: nil,
-                name: device.displayDeviceName,
-                subtitle: device.displayHostName
+                name: host.metadata.displayDeviceName,
+                subtitle: host.metadata.displayHostName
             )
         }
 
         let sectionHeader = LinkedDevicesViewLayout.DeviceSectionHeader(
             title: String(localized: .linkedDevicesSectionTitle),
-            count: String(localized: .linkedDevicesSectionCount(devices.count))
+            count: String(localized: .linkedDevicesSectionCount(hosts.count))
         )
 
         let devicesModel = LinkedDevicesViewLayout.DevicesViewModel(

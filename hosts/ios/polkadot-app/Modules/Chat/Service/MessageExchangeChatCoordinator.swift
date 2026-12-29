@@ -55,6 +55,7 @@ final class MessageExchangeChatCoordinator {
         messagesStorageService: MessagesLocalStorageServicing = MessagesLocalStorageService(),
         contactsStorageService: ContactsLocalStorageServicing = ContactsLocalStorageService(),
         chatContactDataProviderFactory: ChatContactDataProviderMaking,
+        pairedHosts: any PairedHostsProviding,
         statementStoreMonitor: StatementStoreActivityMonitoring,
         workQueue: DispatchQueue = DispatchQueue(label: "ChatCoordinator.workQueue", qos: .utility),
         operationQueue: OperationQueue = OperationManagerFacade.sharedDefaultQueue,
@@ -119,6 +120,7 @@ final class MessageExchangeChatCoordinator {
         deviceMessageBroadcaster = MultideviceComponentFactory.makeDeviceMessageBroadcaster(logger: logger)
         pendingDeviceFanOutProcessor = MultideviceComponentFactory.makePendingDeviceFanOutProcessor(
             chatContactDataProviderFactory: chatContactDataProviderFactory,
+            pairedHosts: pairedHosts,
             logger: logger
         )
         self.logger = logger

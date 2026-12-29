@@ -8,17 +8,6 @@ final class PolkadotSignInService {
     let host = "pair"
 
     weak var output: PolkadotSignInServiceOutputProtocol?
-
-    private let polkadotHandshakeService: PolkadotHandshakeServicing
-    private let logger: LoggerProtocol
-
-    init(
-        polkadotHandshakeService: PolkadotHandshakeServicing,
-        logger: LoggerProtocol = Logger.shared
-    ) {
-        self.polkadotHandshakeService = polkadotHandshakeService
-        self.logger = logger
-    }
 }
 
 extension PolkadotSignInService: URLHandlingServiceProtocol {

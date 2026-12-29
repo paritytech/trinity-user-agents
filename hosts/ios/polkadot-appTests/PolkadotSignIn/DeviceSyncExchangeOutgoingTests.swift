@@ -2,6 +2,7 @@
 import Foundation
 import SubstrateSdk
 import Testing
+import TrUAPIHost
 
 extension DeviceSyncExchangeTests {
     // MARK: - Outgoing Updates
@@ -9,28 +10,17 @@ extension DeviceSyncExchangeTests {
     @Test("Outgoing checkpoint advances only after ack")
     func outgoingCheckpointAdvancesOnlyAfterAck() async throws {
         let peerAccountId = Data(repeating: 13, count: 32)
-        let createdAt = Date(timeIntervalSince1970: 2_345.678)
-        let deviceRepositoryFactory = MockLocalDeviceRepositoryFactory()
-        let outgoingUpdateTimeRepositoryFactory = MockOutgoingUpdateTimeRepositoryFactory()
-        try await deviceRepositoryFactory.save([
-            Chat.LocalDevice(
-                statementAccountId: Data(repeating: 14, count: 32),
-                encryptionPublicKey: Data(repeating: 15, count: 65),
-                hostName: "acked-device",
-                createdAt: createdAt,
-                hostVersion: nil,
-                osType: nil,
-                osVersion: nil,
-                outgoingUpdateTime: nil
-            )
+        let pairedHosts = MockPairedHosts(hosts: [
+            .desktop(accountId: Data(repeating: 14, count: 32), pairedAt: 2_345)
         ])
+        let outgoingUpdateTimeRepositoryFactory = MockOutgoingUpdateTimeRepositoryFactory()
 
         let dataChannel = MockDevicePeerConnectionFlow(startResult: .success(()))
 
         let session = makeSession(
             peerAccountId: peerAccountId,
             flow: dataChannel,
-            deviceRepositoryFactory: deviceRepositoryFactory,
+            pairedHosts: pairedHosts,
             contactRepositoryFactory: MockChatContactRepositoryFactory(),
             messageRepositoryFactory: MockChatMessageRepositoryFactory(),
             removedChatRepositoryFactory: MockRemovedChatRepositoryFactory(),
@@ -59,18 +49,8 @@ extension DeviceSyncExchangeTests {
     @Test("Ack timeout retries from the durable checkpoint without closing the connection")
     func ackTimeoutRetriesWithoutClosingConnection() async throws {
         let peerAccountId = Data(repeating: 18, count: 32)
-        let deviceRepositoryFactory = MockLocalDeviceRepositoryFactory()
-        try await deviceRepositoryFactory.save([
-            Chat.LocalDevice(
-                statementAccountId: Data(repeating: 19, count: 32),
-                encryptionPublicKey: Data(repeating: 20, count: 65),
-                hostName: "timeout-device",
-                createdAt: Date(timeIntervalSince1970: 4_567.89),
-                hostVersion: nil,
-                osType: nil,
-                osVersion: nil,
-                outgoingUpdateTime: nil
-            )
+        let pairedHosts = MockPairedHosts(hosts: [
+            .desktop(accountId: Data(repeating: 19, count: 32), pairedAt: 4_567)
         ])
         let dataChannel = MockDevicePeerConnectionFlow(startResult: .success(()))
         let failureRecorder = DeviceSyncFailureRecorder()
@@ -80,7 +60,7 @@ extension DeviceSyncExchangeTests {
             peerAccountId: peerAccountId,
             flow: dataChannel,
             failureRecorder: failureRecorder,
-            deviceRepositoryFactory: deviceRepositoryFactory,
+            pairedHosts: pairedHosts,
             contactRepositoryFactory: MockChatContactRepositoryFactory(),
             messageRepositoryFactory: MockChatMessageRepositoryFactory(),
             removedChatRepositoryFactory: MockRemovedChatRepositoryFactory(),
@@ -105,20 +85,10 @@ extension DeviceSyncExchangeTests {
     @Test("Ack timeout during a blocked multi-chunk push retries without advancing its checkpoint")
     func ackTimeoutDuringBlockedPushPreservesSnapshotAccounting() async throws {
         let peerAccountId = Data(repeating: 31, count: 32)
-        let devices = (1 ... 3).map { index in
-            Chat.LocalDevice(
-                statementAccountId: Data(repeating: UInt8(index), count: 32),
-                encryptionPublicKey: Data(repeating: UInt8(index), count: 65),
-                hostName: "device-\(index)",
-                createdAt: Date(timeIntervalSince1970: TimeInterval(index)),
-                hostVersion: nil,
-                osType: nil,
-                osVersion: nil,
-                outgoingUpdateTime: nil
-            )
+        let hosts = (1 ... 3).map { index in
+            PairedHost.desktop(accountId: Data(repeating: UInt8(index), count: 32), pairedAt: UInt64(index))
         }
-        let deviceRepositoryFactory = MockLocalDeviceRepositoryFactory()
-        try await deviceRepositoryFactory.save(devices)
+        let pairedHosts = MockPairedHosts(hosts: hosts)
 
         let dataChannel = MockDevicePeerConnectionFlow(
             startResult: .success(()),
@@ -129,7 +99,7 @@ extension DeviceSyncExchangeTests {
         let session = makeSession(
             peerAccountId: peerAccountId,
             flow: dataChannel,
-            deviceRepositoryFactory: deviceRepositoryFactory,
+            pairedHosts: pairedHosts,
             outgoingUpdateTimeRepositoryFactory: outgoingUpdateTimeRepositoryFactory,
             ackTimeout: .seconds(30),
             sleep: { duration in try await sleeper.sleep(for: duration) },
@@ -163,20 +133,10 @@ extension DeviceSyncExchangeTests {
     @Test("Send update failure notifies failure handler")
     func sendUpdateFailureNotifiesFailureHandler() async throws {
         let peerAccountId = Data(repeating: 21, count: 32)
-        let deviceRepositoryFactory = MockLocalDeviceRepositoryFactory()
-        let outgoingUpdateTimeRepositoryFactory = MockOutgoingUpdateTimeRepositoryFactory()
-        try await deviceRepositoryFactory.save([
-            Chat.LocalDevice(
-                statementAccountId: Data(repeating: 22, count: 32),
-                encryptionPublicKey: Data(repeating: 23, count: 65),
-                hostName: "send-failure-device",
-                createdAt: Date(timeIntervalSince1970: 5_678.91),
-                hostVersion: nil,
-                osType: nil,
-                osVersion: nil,
-                outgoingUpdateTime: nil
-            )
+        let pairedHosts = MockPairedHosts(hosts: [
+            .desktop(accountId: Data(repeating: 22, count: 32), pairedAt: 5_678)
         ])
+        let outgoingUpdateTimeRepositoryFactory = MockOutgoingUpdateTimeRepositoryFactory()
         let dataChannel = MockDevicePeerConnectionFlow(
             startResult: .success(()),
             sendUpdateResult: .failure(MockDeviceSyncError.sendUpdateFailed)
@@ -187,7 +147,7 @@ extension DeviceSyncExchangeTests {
             peerAccountId: peerAccountId,
             flow: dataChannel,
             failureRecorder: failureRecorder,
-            deviceRepositoryFactory: deviceRepositoryFactory,
+            pairedHosts: pairedHosts,
             contactRepositoryFactory: MockChatContactRepositoryFactory(),
             messageRepositoryFactory: MockChatMessageRepositoryFactory(),
             removedChatRepositoryFactory: MockRemovedChatRepositoryFactory(),

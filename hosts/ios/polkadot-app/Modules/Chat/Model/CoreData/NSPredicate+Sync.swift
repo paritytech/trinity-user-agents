@@ -29,14 +29,6 @@ extension NSPredicate {
         NSPredicate(format: "%K == %@", #keyPath(CDRemovedChat.identifier), accountId.toHex())
     }
 
-    static func devicesCreatedAtOrAfter(_ date: Date) -> NSPredicate {
-        NSPredicate(
-            format: "%K >= %@",
-            #keyPath(CDLocalDevice.createdAt),
-            date as NSDate
-        )
-    }
-
     static func messagesModifiedAfter(_ timestamp: UInt64) -> NSPredicate {
         messagesModified(.after, timestamp)
     }
