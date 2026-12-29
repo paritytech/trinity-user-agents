@@ -51,10 +51,7 @@ final class FirebaseApplicationService: RemoteConfigManaging {
     )
 
     #if TESTNET_FEATURE
-        /// The bundled stack's storage on every stack, because the overrides belong to the device.
-        private static let overrideStorage = CoreStorageBackend(
-            storage: TrUAPILocalStorage.createCoreLocalStorage(stack: .bundled)
-        )
+        private static let overrideStorage = CoreStorageBackend(storage: TrUAPILocalStorage.createCoreLocalStorage())
     #else
         private static let overrideStorage: HostCoreStorage? = nil
     #endif

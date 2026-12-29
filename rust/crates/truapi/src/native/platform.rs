@@ -140,15 +140,31 @@ pub struct CallbackPlatform {
 	pub callbacks: Arc<dyn HostCallbacks>,
 	/// Core storage for the user selected by this bridge.
 	pub core_storage: Arc<dyn HostCoreStorage>,
+	/// What every key the host stores starts with, from
+	/// [`BundledStack::storage_key_prefix`](super::BundledStack::storage_key_prefix).
+	pub key_prefix: String,
 	/// Events scoped to this execution.
 	pub events: Arc<NativeEventBus>,
 	/// Storage changes are product-wide rather than per-execution: a worker
 	/// and the screen share one namespace, so they subscribe and publish on
-	/// the runtime-wide bus instead of this execution's own.
+	/// the runtime-wide bus instead of this execution's own. The bus takes
+	/// keys as the host stores them.
 	pub storage_events: Arc<NativeEventBus>,
 	/// Whether this phone is the active installation, shared by the whole
 	/// runtime.
 	pub installation_status: Arc<ReportedValue<InstallationStatus>>,
+}
+
+impl CallbackPlatform {
+	/// `key` as the host stores it.
+	fn stored_key(&self, key: &str) -> String {
+		format!("{}{key}", self.key_prefix)
+	}
+
+	/// [`Self::stored_key`] for core and encrypted storage.
+	fn stored_key_bytes(&self, key: &[u8]) -> Vec<u8> {
+		[self.key_prefix.as_bytes(), key].concat()
+	}
 }
 
 impl WorkerCrashObserver for CallbackPlatform {
@@ -175,16 +191,19 @@ impl EncryptedStorage for CallbackPlatform {
 		&self,
 		key: &[u8],
 	) -> Result<Option<Zeroizing<Vec<u8>>>, v01::GenericError> {
-		let value = self.callbacks.encrypted_storage_read(key.to_vec()).await?;
+		let value = self.callbacks.encrypted_storage_read(self.stored_key_bytes(key)).await?;
 		Ok(value.map(Zeroizing::new))
 	}
 
 	async fn write_encrypted(&self, key: &[u8], value: &[u8]) -> Result<(), v01::GenericError> {
-		Ok(self.callbacks.encrypted_storage_write(key.to_vec(), value.to_vec()).await?)
+		Ok(self
+			.callbacks
+			.encrypted_storage_write(self.stored_key_bytes(key), value.to_vec())
+			.await?)
 	}
 
 	async fn delete_encrypted(&self, key: &[u8]) -> Result<(), v01::GenericError> {
-		Ok(self.callbacks.encrypted_storage_delete(key.to_vec()).await?)
+		Ok(self.callbacks.encrypted_storage_delete(self.stored_key_bytes(key)).await?)
 	}
 }
 
@@ -337,7 +356,7 @@ impl Features for CallbackPlatform {
 #[async_trait::async_trait]
 impl ProductStorage for CallbackPlatform {
 	async fn read(&self, key: String) -> Result<Option<Vec<u8>>, v01::HostLocalStorageReadError> {
-		self.callbacks.local_storage_read(key).await
+		self.callbacks.local_storage_read(self.stored_key(&key)).await
 	}
 
 	async fn write(
@@ -345,28 +364,42 @@ impl ProductStorage for CallbackPlatform {
 		key: String,
 		value: Vec<u8>,
 	) -> Result<(), v01::HostLocalStorageReadError> {
+		let key = self.stored_key(&key);
 		self.callbacks.local_storage_write(key.clone(), value.clone()).await?;
 		self.storage_events.notify_storage_changed(&key, Some(value));
 		Ok(())
 	}
 
 	async fn clear(&self, key: String) -> Result<(), v01::HostLocalStorageReadError> {
+		let key = self.stored_key(&key);
 		self.callbacks.local_storage_clear(key.clone()).await?;
 		self.storage_events.notify_storage_changed(&key, None);
 		Ok(())
 	}
 
 	async fn keys(&self, prefix: String) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
-		self.callbacks.local_storage_keys(prefix).await
+		let stored = self.callbacks.local_storage_keys(self.stored_key(&prefix)).await?;
+		Ok(stored
+			.iter()
+			.filter_map(|key| key.strip_prefix(&self.key_prefix))
+			.map(str::to_owned)
+			.collect())
 	}
 
 	async fn clear_product(
 		&self,
 		product_id: ProductId,
 	) -> Result<(), v01::HostLocalStorageReadError> {
-		let owned = ProductStorageKey::owner_prefix(&product_id);
-		self.callbacks.clear_product_storage(product_id).await?;
-		self.storage_events.notify_storage_cleared_under(&owned);
+		// The unscoped values too: a host that opens product storage only for a
+		// running product reaches them through `clear_product_storage` alone.
+		for owned in [
+			ProductStorageKey::unscoped_owner_prefix(&product_id),
+			ProductStorageKey::owner_prefix(&product_id),
+		] {
+			let owned = self.stored_key(&owned);
+			self.callbacks.clear_product_storage(owned.clone()).await?;
+			self.storage_events.notify_storage_cleared_under(&owned);
+		}
 		Ok(())
 	}
 
@@ -374,6 +407,7 @@ impl ProductStorage for CallbackPlatform {
 		&self,
 		key: String,
 	) -> BoxStream<'static, Result<v01::HostLocalStorageChangeItem, v01::GenericError>> {
+		let key = self.stored_key(&key);
 		// Subscribe before reading, so a change landing between the two repeats
 		// rather than being lost. The host pushes later changes via
 		// `notify_storage_changed`.
@@ -392,15 +426,15 @@ impl ProductStorage for CallbackPlatform {
 
 impl HostCoreStorage for CallbackPlatform {
 	fn read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
-		self.core_storage.read(key)
+		self.core_storage.read(self.stored_key_bytes(&key))
 	}
 
 	fn write(&self, key: Vec<u8>, value: Vec<u8>) -> Result<(), HostRejection> {
-		self.core_storage.write(key, value)
+		self.core_storage.write(self.stored_key_bytes(&key), value)
 	}
 
 	fn clear(&self, key: Vec<u8>) -> Result<(), HostRejection> {
-		self.core_storage.clear(key)
+		self.core_storage.clear(self.stored_key_bytes(&key))
 	}
 }
 

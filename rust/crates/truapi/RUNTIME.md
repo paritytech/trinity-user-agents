@@ -295,15 +295,22 @@ a suffix.
 #### Storage per stack
 
 Apart from `StackRecord`, the core's storage keys do not say which stack they
-belong to, so the host has to keep stacks apart. Product storage keys name a
-wallet, but a wallet used on two stacks has the same key on both. A host that
-can run more than one stack gives each one its own `CoreStorage`,
-`ProductStorage`, encrypted store and core database directory, and chooses them
-before it starts the core.
+belong to. Product storage keys name a wallet, but a wallet used on two stacks
+has the same key on both. So each stack's data has to be kept apart:
 
-It chooses them by the stack's pointer. The descriptor cannot tell stacks
-apart: a fork has the same genesis hashes and TLD as its source, and its
-descriptor can declare any `id`, its source's included.
+- A native core does it for core, product and encrypted storage. It puts an
+  imported stack's name and a colon before every key it gives the host, so the
+  host uses the same stores for every stack. The host picks the core database
+  directory and gives each stack its own. To delete an imported stack's storage,
+  the host deletes that directory and every key that starts with the stack's name
+  and a colon. The Remote Config overrides of a debug menu are the same on every
+  stack.
+- A browser host and the CLI do it themselves. A host that can run more than one
+  stack gives each one its own stores and chooses them before it starts the core.
+
+A stack is told apart by its pointer. The descriptor cannot do that: a fork has
+the same genesis hashes and TLD as its source, and its descriptor can declare any
+`id`, its source's included.
 
 One stack can keep its data without a name, so nothing moves when a host that
 has run a single stack starts offering others. Every other stack's data goes

@@ -4,7 +4,7 @@ mod workers;
 use super::*;
 use crate::{
 	CoreRemoteConfig, CoreRemoteConfigValue, PairedSsoPeer,
-	native::tests::*,
+	native::{BundledStack, HostRuntimeConfig, tests::*},
 	nft::PurseId,
 	platform::{PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision},
 	store::{Db, core_db_config},
@@ -93,6 +93,153 @@ fn a_host_pushed_storage_change_reaches_the_products_subscription() {
 		Some(Some(Ok(v01::HostLocalStorageChangeItem { value: Some(vec![7]) }))),
 		"a change the host made itself still reaches the product"
 	);
+}
+
+/// Two stacks a person switches between share the host's three stores, so what
+/// one stored must not be read, listed or cleared on the other.
+///
+/// The bundled stack's keys are the ones installed apps already have. An
+/// imported stack's keys must not change between releases either, or the app
+/// loses its data.
+#[test]
+fn stacks_that_share_a_hosts_stores_keep_their_data_apart() {
+	use crate::platform::{CoreStorageKey, ProductStorageKey, ProductStorageScope};
+
+	let callbacks = Arc::new(EventCallbacks::new());
+	let run = |stack: BundledStack, database_directory: &tempfile::TempDir| {
+		native_host_runtime(
+			callbacks.clone(),
+			HostRuntimeConfig {
+				stack,
+				database_directory: database_directory.path().to_string_lossy().into_owned(),
+				local_session_secret: None,
+				local_session_lite_username: None,
+				..native_host_runtime_config()
+			},
+		)
+	};
+	let bundled_directory = tempfile::tempdir().expect("a temporary directory");
+	let bundled_host = run(importing_stack(true, None), &bundled_directory);
+	let bundled_app = open_app(&bundled_host, callbacks.clone(), "myapp.paseo");
+	let bundled = &bundled_app.transport.adapters.platform;
+
+	let imported_directory = tempfile::tempdir().expect("a temporary directory");
+	let imported_stack = importing_stack(true, Some(unsigned_link()));
+	import(imported_stack.clone(), imported_directory.path(), importable_descriptor("testnet"))
+		.expect("the stack imports");
+	let imported_host = run(imported_stack, &imported_directory);
+	let imported_app = open_app(&imported_host, callbacks.clone(), "myapp.testnet");
+	let imported = &imported_app.transport.adapters.platform;
+
+	let secrets = |app: &NativeProductExecution| {
+		app.admin()
+			.product_runtime()
+			.connection()
+			.services()
+			.encrypted_storage()
+			.expect("a native runtime has encrypted storage")
+	};
+	let (bundled_secrets, imported_secrets) = (secrets(&bundled_app), secrets(&imported_app));
+	let product = ProductId::for_test("myapp.testnet");
+	let theme =
+		ProductStorageKey::new(product.clone(), ProductStorageScope::Anonymous, "theme").encode();
+	let own_keys = ProductStorageKey::owner_prefix(&product);
+
+	futures::executor::block_on(async {
+		imported.write(theme.clone(), vec![1]).await.expect("the write lands");
+		imported
+			.write_core_storage(CoreStorageKey::FundingSupport, vec![1])
+			.await
+			.expect("the write lands");
+		imported_secrets
+			.write_encrypted(b"secret", &[1])
+			.await
+			.expect("the write lands");
+
+		assert_eq!(
+			(
+				bundled.read(theme.clone()).await,
+				bundled.keys(own_keys.clone()).await,
+				bundled.read_core_storage(CoreStorageKey::FundingSupport).await,
+				bundled_secrets.read_encrypted(b"secret").await,
+			),
+			(Ok(None), Ok(Vec::new()), Ok(None), Ok(None)),
+			"the bundled stack finds nothing of the imported one's"
+		);
+
+		bundled.write(theme.clone(), vec![2]).await.expect("the write lands");
+		let stored: Vec<String> =
+			callbacks.product_values.lock().unwrap().keys().cloned().collect();
+		assert_eq!(
+			stored,
+			[
+				format!("stack-f3c80d5bebf0a4095681a31ceee4947e:{theme}"),
+				"truapi:product-storage:v2:13:myapp.testnet:anonymous:theme".to_owned(),
+			],
+			"installed apps have their values under these keys, so a change loses them"
+		);
+		let cleared_prefix = format!("stack-f3c80d5bebf0a4095681a31ceee4947e:{own_keys}");
+		let owners: Vec<_> = stored
+			.into_iter()
+			.chain([cleared_prefix])
+			.map(crate::native::product_storage_key_owner)
+			.collect();
+		assert_eq!(
+			owners,
+			[Some(product.clone()), Some(product.clone()), Some(product.clone())],
+			"a host with a store per product finds it on either stack, by a key or a prefix to clear"
+		);
+
+		assert_eq!(
+			(
+				imported.keys(own_keys).await,
+				imported.read_core_storage(CoreStorageKey::FundingSupport).await,
+				imported_secrets.read_encrypted(b"secret").await,
+			),
+			(Ok(vec![theme.clone()]), Ok(Some(vec![1])), Ok(Some(vec![1].into()))),
+			"the imported stack finds its own under the keys it wrote them with"
+		);
+
+		imported_host
+			.clear_product_state(product)
+			.await
+			.expect("the product's state clears");
+		assert_eq!(
+			(imported.read(theme.clone()).await, bundled.read(theme.clone()).await),
+			(Ok(None), Ok(Some(vec![2]))),
+			"a product cleared on the imported stack keeps its values on the bundled one"
+		);
+
+		let slot = CoreStorageKey::FundingSupport;
+		imported.write(theme.clone(), vec![1]).await.expect("the write lands");
+		bundled
+			.write_core_storage(slot.clone(), vec![2])
+			.await
+			.expect("the write lands");
+		bundled_secrets.write_encrypted(b"secret", &[2]).await.expect("the write lands");
+
+		imported.clear(theme.clone()).await.expect("the value clears");
+		imported.clear_core_storage(slot.clone()).await.expect("the slot clears");
+		imported_secrets.delete_encrypted(b"secret").await.expect("the secret goes");
+		assert_eq!(
+			(
+				imported.read(theme.clone()).await,
+				imported.read_core_storage(slot.clone()).await,
+				imported_secrets.read_encrypted(b"secret").await,
+			),
+			(Ok(None), Ok(None), Ok(None)),
+			"the imported stack's own values are gone"
+		);
+		assert_eq!(
+			(
+				bundled.read(theme).await,
+				bundled.read_core_storage(slot).await,
+				bundled_secrets.read_encrypted(b"secret").await,
+			),
+			(Ok(Some(vec![2])), Ok(Some(vec![2])), Ok(Some(vec![2].into()))),
+			"a delete on the imported stack must not sign the person out of the bundled one"
+		);
+	});
 }
 
 /// The runtime installs its own observer, so a host cannot be left with a

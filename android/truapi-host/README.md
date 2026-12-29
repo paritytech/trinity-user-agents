@@ -72,6 +72,10 @@ before the import, and deletes it when the person declines a stack they never
 confirmed. [RUNTIME.md](../../rust/crates/truapi/RUNTIME.md#imported-stacks) has
 the import rules.
 
+The app uses the same `storage`, `coreStorage` and encrypted storage on every
+stack, because
+[the core keeps their keys apart](../../rust/crates/truapi/RUNTIME.md#storage-per-stack).
+
 Before building the runtime, read the services and contracts the app's own
 features use, such as the DUB and the dotNS contracts, with
 `BundledStack.launchServices(databaseDirectory)`, and pass them to each runtime
