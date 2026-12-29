@@ -97,10 +97,22 @@ pub struct ChainCoin {
 	pub locked_until: Option<u64>,
 }
 
+/// An entry as the pallet lists it since it was loaded. The pallet keeps it after the entry
+/// was unloaded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadedEntry {
+	/// Its instance.
+	pub instance: u32,
+	/// Its exponent, signed as the pallet stores it.
+	pub exponent: i8,
+}
+
 /// An alias's state in a recycler ring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AliasState {
-	/// Locked by a failed dispatch until this time, in Unix seconds.
+	/// Locked by a failed dispatch until this time, in Unix seconds. Only an unload that
+	/// pays its fee from its own output locks its aliases. This layer pays with a free token,
+	/// so its own failed unloads leave no lock.
 	Locked(u64),
 	/// Consumed by a successful unload.
 	Unloaded,
@@ -134,12 +146,12 @@ pub trait CoinageChain: Send + Sync {
 		at: H256,
 		accounts: &[[u8; 32]],
 	) -> Result<Vec<Option<ChainCoin>>, StorageWatchError>;
-	/// The instance and exponent each member key was loaded under.
+	/// The entry that was loaded with each member key.
 	async fn members_at(
 		&self,
 		at: H256,
 		members: &[[u8; 32]],
-	) -> Result<Vec<Option<(u32, i8)>>, StorageWatchError>;
+	) -> Result<Vec<Option<LoadedEntry>>, StorageWatchError>;
 	/// The state of each alias in ring `ring` of `exponent`, none for an
 	/// alias the pallet holds nothing for. A held value that is not an
 	/// `AliasState` fails the read, so it is never taken for a free alias.

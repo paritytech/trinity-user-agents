@@ -9,7 +9,7 @@ use subxt::{
 };
 
 use super::{
-	AliasState, ChainCoin, CoinageChain, FREE_TOKEN_INFO, FreeTokenLimits, PALLET,
+	AliasState, ChainCoin, CoinageChain, FREE_TOKEN_INFO, FreeTokenLimits, LoadedEntry, PALLET,
 	storage_entries::{
 		account_entry, alias_state_entry, asset_account_entry, coin_entry, coin_lock_entry,
 		consumed_token_entry, instance_entry, loaded_member_entry, unloaded_count_entry,
@@ -113,9 +113,11 @@ impl CoinageChain for CoinageStorage {
 		&self,
 		at: H256,
 		members: &[[u8; 32]],
-	) -> Result<Vec<Option<(u32, i8)>>, StorageWatchError> {
+	) -> Result<Vec<Option<LoadedEntry>>, StorageWatchError> {
 		let keys: Vec<([u8; 32],)> = members.iter().map(|member| (*member,)).collect();
-		self.read_values(at, loaded_member_entry(), &keys).await
+		let loaded = self.read_values(at, loaded_member_entry(), &keys).await?;
+		let entry = |(instance, exponent)| LoadedEntry { instance, exponent };
+		Ok(loaded.into_iter().map(|loaded| loaded.map(entry)).collect())
 	}
 
 	async fn aliases_at(

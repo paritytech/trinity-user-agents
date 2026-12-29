@@ -41,10 +41,10 @@ fn an_entry_reads_with_its_position_its_lock_and_the_end_of_its_ring() {
 		closed: true,
 		expires_at: Some(FULL_SINCE + params.config().ring_lifetime.as_secs()),
 		locked_until: None,
-		unloaded: Some(3),
+		unloaded: None,
 	};
 	let read = |alias| {
-		let entry = ChainEntry { inclusion, alias, unloaded_in_ring: Some(3) };
+		let entry = ChainEntry { inclusion, alias };
 		EntryRead::from_chain_data(entry, &params)
 	};
 	let locked = EntryOnChain { locked_until: Some(60), ..entry };

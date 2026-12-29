@@ -49,7 +49,7 @@ impl EntryRead {
 			closed: ring.immutable_since.is_some(),
 			expires_at: ring.immutable_since.map(|since| since + lifetime),
 			locked_until: lock_end(entry.alias),
-			unloaded: entry.unloaded_in_ring,
+			unloaded: None,
 		};
 		match entry.alias {
 			Some(AliasState::Unloaded) => Self::Unloaded(in_ring),

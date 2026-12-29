@@ -13,7 +13,7 @@ use subxt::utils::H256;
 use super::{
 	Asset, Exponent,
 	assembly::AssetKeys,
-	chain::{AliasState, ChainCoin, PeopleChain, RecyclerRing},
+	chain::{AliasState, ChainCoin, LoadedEntry, PeopleChain, RecyclerRing},
 	ledger::AssetRecord,
 };
 use crate::{
@@ -29,6 +29,9 @@ pub struct AssetReader<'a> {
 }
 
 /// What the chain stores about the key of an entry.
+///
+/// Two pallets know it. The members pallet knows whether and where the key is in a ring. The
+/// coinage pallet knows by the alias whether the entry was unloaded or is locked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChainEntry {
 	/// Whether and where the key is in a ring. None when the chain does not list it.
@@ -36,8 +39,6 @@ pub struct ChainEntry {
 	/// The state of the entry's alias in its ring. None for a free alias, and for a key
 	/// that is in no ring.
 	pub alias: Option<AliasState>,
-	/// How many aliases of the ring are unloaded. None when that is not known.
-	pub unloaded_in_ring: Option<u32>,
 }
 
 /// An entry that is read, with the keys the chain knows it by.
@@ -54,7 +55,7 @@ impl<'a> AssetReader<'a> {
 	}
 
 	/// The coin at the account of each of `coins`, or none where the account holds none.
-	/// A coin that could not be read is missing.
+	/// A coin that could not be read has no item in the map.
 	pub async fn read_coins(&self, coins: &[Asset]) -> HashMap<Asset, Option<ChainCoin>> {
 		let account = |coin: &Asset| Some((*coin, self.coin_account(coin)?));
 		let (coins, accounts): (Vec<Asset>, Vec<[u8; 32]>) =
@@ -68,8 +69,8 @@ impl<'a> AssetReader<'a> {
 		}
 	}
 
-	/// What the chain stores about each of `entries`. An entry that could not be read is
-	/// missing. The unloaded aliases of the rings are not counted.
+	/// What the chain stores about each of `entries`. An entry that could not be read has no
+	/// item in the map.
 	pub async fn read_entries(&self, entries: &[AssetRecord]) -> HashMap<Asset, ChainEntry> {
 		let entries_by_exponent = entries.iter().into_group_map_by(|entry| entry.exponent);
 		let mut read = HashMap::new();
@@ -82,22 +83,18 @@ impl<'a> AssetReader<'a> {
 		read
 	}
 
-	/// The exponent that each of `entries` was loaded under, or none for one that the chain
-	/// does not list as loaded. An entry that could not be read is missing.
-	pub async fn read_loaded_exponents(
+	/// What was loaded with the key of each of `entries`, or none for a key that the chain does
+	/// not list as loaded. An entry that could not be read has no item in the map.
+	pub async fn read_loaded_entries(
 		&self,
 		entries: &[AssetRecord],
-	) -> HashMap<Asset, Option<i8>> {
+	) -> HashMap<Asset, Option<LoadedEntry>> {
 		let member =
 			|entry: &AssetRecord| Some((entry.asset, self.keys.member(&entry.asset).ok()?));
 		let (entries, members): (Vec<Asset>, Vec<[u8; 32]>) =
 			entries.iter().filter_map(member).unzip();
 		match self.people.coinage.members_at(self.at, &members).await {
-			Ok(loaded) => {
-				let exponents =
-					loaded.into_iter().map(|loaded| loaded.map(|(_instance, exponent)| exponent));
-				entries.into_iter().zip(exponents).collect()
-			},
+			Ok(loaded) => entries.into_iter().zip(loaded).collect(),
 			Err(error) => {
 				tracing::debug!(%error, "the loaded entries could not be read");
 				HashMap::new()
@@ -133,13 +130,13 @@ impl<'a> AssetReader<'a> {
 		let aliases = self.read_aliases(exponent, &entries, &inclusions).await?;
 		let read = |(entry, inclusion): (&EntryKeys, Option<MemberInclusion>)| {
 			let alias = aliases.get(&entry.alias).copied();
-			(entry.asset, ChainEntry { inclusion, alias, unloaded_in_ring: None })
+			(entry.asset, ChainEntry { inclusion, alias })
 		};
 		Ok(entries.iter().zip(inclusions).map(read).collect())
 	}
 
 	/// The state of the alias of each of `entries` that is in a ring, by alias. A free
-	/// alias is missing.
+	/// alias has no item in the map.
 	async fn read_aliases(
 		&self,
 		exponent: Exponent,
