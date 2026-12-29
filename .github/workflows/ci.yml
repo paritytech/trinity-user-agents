@@ -302,6 +302,9 @@ jobs:
       android_core: ${{ steps.hosts.outputs.android_core }}
       android_tree: ${{ steps.hosts.outputs.android_tree }}
       android_changed: ${{ steps.hosts.outputs.android_changed }}
+      # The desktop app installs the published packages rather than the core
+      # in this tree, so only its own tree gates it.
+      desktop_tree: ${{ steps.hosts.outputs.desktop_tree }}
       # And one per package a host consumes, from the same registry.
       package_swift: ${{ steps.hosts.outputs.package_swift }}
       package_kotlin: ${{ steps.hosts.outputs.package_kotlin }}

@@ -36,6 +36,7 @@ A pull request usually carries a size and a status, and nothing else.
 | `area:core` | `rust/crates/` |
 | `area:ios` | `hosts/ios/`, `ios/` |
 | `area:android` | `hosts/android/`, `android/` |
+| `area:desktop` | `hosts/desktop/` |
 | `area:js` | `js/`, `playground/`, `explorer/` |
 | `area:ci` | `.github/workflows/`, `.github/actions/` |
 | `area:docs` | `docs/` except `docs/rfcs/`, any `*.md` at the root |

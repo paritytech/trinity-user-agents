@@ -46,3 +46,6 @@
 "area:android":
   - "hosts/android/**"
   - "android/**"
+
+"area:desktop":
+  - "hosts/desktop/**"

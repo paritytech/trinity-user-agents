@@ -41,6 +41,11 @@ labels:
     target: issues
     addedBy: issue-areas, humans
     previously: [host-android]
+  - name: "area:desktop"
+    color: "1d76db"
+    description: "Touches the desktop host app"
+    target: issues
+    addedBy: issue-areas, humans
   - name: "area:js"
     color: "1d76db"
     description: "Touches the TypeScript packages, the playground or the explorer"
