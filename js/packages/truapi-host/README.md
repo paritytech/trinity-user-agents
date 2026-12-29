@@ -88,8 +88,8 @@ A refused import saves nothing. `importStack` rejects with a `StackImportError`,
   - `tldChanged`: the server gives a copy on another TLD than the stored one. The publisher moved the stack, or someone
     else controls what the server gives. Trying again fails while the server gives that copy. To run it, first import
     the stack with callbacks that use empty core storage, because the core may refuse the copy for another reason too.
-    If that works and the person agrees, replace the stack's old storage with the new one, which loses what the person
-    did there.
+    If that works and the person agrees, delete all of the stack's old storage and use the new one, which loses what the
+    person did there.
   - `noUsableCopy`: the publisher's own copy is expired, or the core refuses it for another reason. Trying again works
     only once they publish a new one.
 - `notStored`: the descriptor was fetched but could not be saved. After a first import, a later start may find no copy

@@ -160,8 +160,8 @@ pub enum RenewalFailure {
 	/// again fails while the server gives that copy. To run it, the host first
 	/// imports the stack into empty storage, in another directory on native,
 	/// because the core may refuse the copy for another reason too. If that
-	/// works and the person agrees, the new storage replaces the stack's old
-	/// one, which loses what the person did there.
+	/// works and the person agrees, the host deletes all of the stack's old
+	/// storage and uses the new one, which loses what the person did there.
 	TldChanged,
 	/// The publisher's own copy is expired, or the core refuses it for another
 	/// reason. Trying again works only once they publish a new one.
