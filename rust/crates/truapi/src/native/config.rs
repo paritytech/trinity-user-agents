@@ -95,6 +95,15 @@ pub struct BundledStack {
 	pub imported: Option<String>,
 }
 
+/// What [`BundledStack::parse`] reads.
+pub struct ParsedStack {
+	/// The build config.
+	pub config: BuildConfig,
+	/// The pointer of the stack the person imported, or `None` to run the
+	/// build's own.
+	pub imported: Option<Pointer>,
+}
+
 #[uniffi::export]
 impl BundledStack {
 	/// The [`StackServices`] the host's own features use for this launch.
@@ -118,8 +127,8 @@ impl BundledStack {
 	) -> Result<StackServices, NativeRuntimeConfigError> {
 		use crate::platform::StackRecords;
 
-		let config = BuildConfig::parse(&self.config)?;
-		if let Some(pointer) = config.imported_pointer(self.imported.as_deref())? {
+		let ParsedStack { config, imported } = self.parse()?;
+		if let Some(pointer) = imported {
 			return Ok(open_imported(&config, pointer, database_directory)?.launch_services()?);
 		}
 		let core_db = database_directory.and_then(|directory| {
@@ -152,9 +161,9 @@ impl BundledStack {
 	/// refused, and with `ImportsNotAccepted` when the build does not accept
 	/// imports.
 	pub fn chain_id(&self, role: ChainIdentifier) -> Result<String, NativeRuntimeConfigError> {
-		let config = BuildConfig::parse(&self.config)?;
+		let ParsedStack { config, imported } = self.parse()?;
 		let role: &str = role.into();
-		Ok(match config.imported_pointer(self.imported.as_deref())? {
+		Ok(match imported {
 			Some(pointer) => config.app_ids().for_imports().chain_id(&pointer.stack_id(), role),
 			None => config.app_ids().chain_id(&config.pointer().stack_id(), role),
 		})
@@ -214,6 +223,17 @@ impl BundledStack {
 }
 
 impl BundledStack {
+	/// The parsed build config, and which stack runs under it.
+	///
+	/// Fails with `Invalid` when the build config or the imported link is
+	/// refused, and with `ImportsNotAccepted` when the build does not accept
+	/// imports.
+	pub fn parse(&self) -> Result<ParsedStack, NativeRuntimeConfigError> {
+		let config = BuildConfig::parse(&self.config)?;
+		let imported = config.imported_pointer(self.imported.as_deref())?;
+		Ok(ParsedStack { config, imported })
+	}
+
 	/// Starts this stack from `core_db`, and blocks while it reads it.
 	///
 	/// The bundled stack starts from the newer copy there, or else from the
@@ -224,8 +244,7 @@ impl BundledStack {
 	/// is refused. An imported stack can also fail with `ImportsNotAccepted`,
 	/// `NotImported` or `DatabaseUnavailable`.
 	pub fn load(&self, core_db: Db) -> Result<StackRefresh, NativeRuntimeConfigError> {
-		let config = BuildConfig::parse(&self.config)?;
-		let imported = config.imported_pointer(self.imported.as_deref())?;
+		let ParsedStack { config, imported } = self.parse()?;
 		let opened = config.open(&self.descriptor, imported, Box::new(core_db));
 		Ok(futures::executor::block_on(opened)?)
 	}

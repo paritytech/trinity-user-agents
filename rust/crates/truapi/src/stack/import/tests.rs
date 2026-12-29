@@ -107,7 +107,7 @@ fn the_prompt_shows_the_name_without_what_could_reorder_the_prompt() {
 			named("n".repeat(200)),
 			named("\u{202e} \u{202e}".to_owned()),
 			named("\u{200b}\u{feff}".to_owned()),
-			named("\u{2060}\u{200e} \u{200d}\u{3164}".to_owned()),
+			named("\u{2060}\u{200e} \u{200d}\u{3164}\u{2800}".to_owned()),
 			named("\u{202e} Padded \u{202e}".to_owned()),
 			named(format!("\u{200d}{}Hidden", " ".repeat(crate::stack::MAX_DISPLAY_NAME_CHARS))),
 			named("\u{1f468}\u{200d}\u{1f467} Devs".to_owned()),
@@ -339,6 +339,10 @@ fn holds_a_record(records: &MemoryStackRecords) -> bool {
 	!records.records.lock().expect("records mutex poisoned").is_empty()
 }
 
+fn not_renewed(renewal: RenewalFailure) -> StackImportError {
+	StackImportError::Expired { renewal }
+}
+
 /// RFC 3: after `expiresAt` a host stops offering the stack. A fetched copy
 /// past it is refused and stores no record, and so is one already stored,
 /// which the person can still open to finish or switch.
@@ -354,7 +358,12 @@ fn an_expired_stack_is_not_offered_but_one_already_imported_still_opens() {
 			import_into(testnet_build(), &expired, &holding(&expired)),
 			open_stored(testnet_build(), &expired),
 		),
-		(Err(StackImportError::Expired), false, Err(StackImportError::Expired), Ok(true))
+		(
+			Err(not_renewed(RenewalFailure::NoUsableCopy)),
+			false,
+			Err(not_renewed(RenewalFailure::NoUsableCopy)),
+			Ok(true)
+		)
 	);
 }
 
@@ -384,8 +393,10 @@ fn hosts_on_an_imported_stack_pair_by_the_link_it_was_imported_by() {
 /// the newer one, shows it in the prompt and stores it.
 ///
 /// A stored copy that is still good stays. So does one whose publisher moved to
-/// another TLD, since the stored copy pins the TLD. When the app cannot launch
-/// on the newer copy either, the error is about that copy.
+/// another TLD, since the stored copy pins the TLD. The error then says so,
+/// because only a new import on empty storage gets the person that copy. A
+/// newer copy the core refuses for another reason gives no such advice. When
+/// the app cannot launch on the newer copy either, the error is about that copy.
 #[test]
 fn a_stored_copy_that_would_be_refused_is_renewed_from_its_publisher() {
 	let copy = |name: &str, sequence: u32, generation: &str| {
@@ -402,6 +413,8 @@ fn a_stored_copy_that_would_be_refused_is_renewed_from_its_publisher() {
 	let restarted = copy("Restarted", 2, "second");
 	let mut on_another_tld = renewed.clone();
 	on_another_tld["tld"] = "other".into();
+	let mut on_polkadot = launchable(POLKADOT_PEOPLE_GENESIS);
+	on_polkadot["sequence"] = 2.into();
 	let mut renewed_without_services = renewed.clone();
 	renewed_without_services["services"] = serde_json::json!([]);
 	let import_over = |stored: &serde_json::Value, served: &serde_json::Value| {
@@ -416,6 +429,7 @@ fn a_stored_copy_that_would_be_refused_is_renewed_from_its_publisher() {
 			import_over(&expired, &restarted),
 			import_over(&without_services, &restarted),
 			import_over(&expired, &on_another_tld),
+			import_over(&expired, &on_polkadot),
 			import_over(&expired, &renewed_without_services),
 			import_over(&stored, &renewed),
 		],
@@ -423,7 +437,8 @@ fn a_stored_copy_that_would_be_refused_is_renewed_from_its_publisher() {
 			(Ok("Renewed".to_owned()), "Renewed".to_owned()),
 			(Ok("Restarted".to_owned()), "Restarted".to_owned()),
 			(Ok("Restarted".to_owned()), "Restarted".to_owned()),
-			(Err(StackImportError::Expired), "Stored".to_owned()),
+			(Err(not_renewed(RenewalFailure::TldChanged)), "Stored".to_owned()),
+			(Err(not_renewed(RenewalFailure::NoUsableCopy)), "Stored".to_owned()),
 			(
 				Err(StackImportError::Refused {
 					reason: StackError::MissingService {
@@ -466,8 +481,8 @@ fn name_at_the_next_start(records: Arc<MemoryStackRecords>) -> String {
 
 /// A server that is down says nothing about a renewal. A first import then
 /// fails as unreachable. An import over an expired copy still fails as expired,
-/// which is what the core knows about the stack, and keeps the copy a later
-/// start opens.
+/// which is what the core knows about the stack, and says the server was down,
+/// so the person can try again later. It keeps the copy a later start opens.
 #[test]
 fn an_import_with_its_server_down_reports_what_the_stored_copy_says() {
 	let expired = expired(launchable(TEST_STACK_PEOPLE));
@@ -487,7 +502,7 @@ fn an_import_with_its_server_down_reports_what_the_stored_copy_says() {
 					.to_string(),
 			}),
 			false,
-			Err(StackImportError::Expired),
+			Err(not_renewed(RenewalFailure::Unreachable)),
 			"Test".to_owned(),
 		)
 	);

@@ -245,7 +245,7 @@ impl BundledChainFacts {
 	}
 
 	fn is_of_stack(&self, services: &StackServices) -> bool {
-		services.chains.iter().any(|chain| chain.is_of_stack(&self.stack))
+		services.chains.iter().any(|chain| chain.stack_id == self.stack)
 	}
 
 	/// What these facts say of the chains of `services`, by
@@ -257,7 +257,7 @@ impl BundledChainFacts {
 		let mut facts: HashMap<String, ChainFacts> = services
 			.chains
 			.iter()
-			.filter(|chain| chain.is_of_stack(&self.stack))
+			.filter(|chain| chain.stack_id == self.stack)
 			.filter_map(|chain| {
 				Some((chain.chain_id.clone(), self.chains.get(&chain.role)?.facts()))
 			})

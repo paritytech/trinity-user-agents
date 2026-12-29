@@ -15,8 +15,9 @@ use trinity_stack::{
 #[cfg(not(target_arch = "wasm32"))]
 use super::StackServices;
 use super::{
-	AppIds, ReplaceCheck, ReservedValuesPolicy, Stack, StackError,
+	AppIds, RenewalFailure, ReplaceCheck, ReservedValuesPolicy, Stack, StackError,
 	held::{CopyRules, HeldCopy},
+	records::RecordWrite,
 };
 use crate::chain_runtime::{GenesisHashes, encode_hex};
 
@@ -806,15 +807,48 @@ impl StackSource {
 		}
 	}
 
-	/// The check for storing `record`, which [`Self::fetched`] returned.
+	/// How to store `record`, which [`Self::fetched`] returned.
 	///
 	/// A record that only drops the `ETag` of the copy the core held replaces
 	/// no record the core ignores, since that record may be another build's.
-	pub fn replace_check(&self, record: &[u8]) -> ReplaceCheck {
-		if self.record_drops_etag {
-			ReplaceCheck::without_etag(self.rules.clone(), record)
+	pub fn record_write(&self, record: Vec<u8>) -> RecordWrite {
+		let check = if self.record_drops_etag {
+			ReplaceCheck::without_etag(self.rules.clone(), &record)
 		} else {
-			ReplaceCheck::new(self.rules.clone(), record)
+			ReplaceCheck::new(self.rules.clone(), &record)
+		};
+		RecordWrite { record, check }
+	}
+
+	/// Whether the record the last [`Self::fetched`] returned holds the copy
+	/// the server gave, and not the one the core held, without its `ETag`.
+	pub fn took_served_copy(&self) -> bool {
+		!self.record_drops_etag
+	}
+
+	/// Whether the newest copy was past `expiresAt` when the core last looked.
+	pub fn expired(&self) -> bool {
+		self.expired
+	}
+
+	/// Why an expired copy of an imported stack has no renewed one, as the last
+	/// fetch left it.
+	///
+	/// [`RenewalFailure::NoUsableCopy`] also when that fetch brought the
+	/// expired copy itself, and before any fetch.
+	pub fn renewal_failure(&self) -> RenewalFailure {
+		match &self.last_refresh {
+			Some(StackRefreshOutcome::Unreachable { .. }) => RenewalFailure::Unreachable,
+			// An imported stack pins no other field than its TLD.
+			Some(StackRefreshOutcome::Refused { .. }) if self.served_changes_a_pin => {
+				RenewalFailure::TldChanged
+			},
+			Some(
+				StackRefreshOutcome::Refused { .. } |
+				StackRefreshOutcome::Current |
+				StackRefreshOutcome::NotStored { .. },
+			) |
+			None => RenewalFailure::NoUsableCopy,
 		}
 	}
 

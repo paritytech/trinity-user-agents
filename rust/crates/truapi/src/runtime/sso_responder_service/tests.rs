@@ -38,7 +38,7 @@ fn the_advertised_chat_key_is_the_one_the_responder_serves() {
 		statement_account_id: host.statement_store_public_key,
 		encryption_public_key: host.encryption_public_key,
 	};
-	let (_, answer) = responder.wallet.pairing_answer(&session, peer, [0; 32]).unwrap();
+	let answer = responder.wallet.pairing_answer(&session, peer, [0; 32]).unwrap();
 	let verified = decode_verified_statement_data(&answer, session.identity_account_id).unwrap();
 	let VersionedHandshakeResponse::V2 { public_key, encrypted_message } =
 		decode_app_handshake_data(&verified.data).unwrap();
@@ -307,7 +307,7 @@ fn signed_stack_fixture() -> (Arc<SigningHost>, Arc<StubPlatform>, Arc<Recording
 /// a notice or an answer, and reports no paired device.
 #[test]
 fn a_pairing_host_on_another_stack_is_refused_before_anything_is_submitted() {
-	let other = crate::test_support::deeplink_naming(paired_peer(), &["0x00".to_owned()]);
+	let other = crate::test_support::deeplink_naming(&["0x00".to_owned()]);
 	let (signing_host, platform, observer) = signed_stack_fixture();
 	let responder = signing_host.sso_responder();
 
@@ -339,7 +339,7 @@ fn a_pairing_host_on_the_same_stack_is_answered() {
 	futures::executor::block_on(
 		signing_host
 			.sso_responder()
-			.establish_pairing(&crate::test_support::deeplink_naming(peer, &[own.stack_id()])),
+			.establish_pairing(&crate::test_support::deeplink_naming(&[own.stack_id()])),
 	)
 	.expect("both hosts run the same stack");
 
@@ -410,7 +410,7 @@ fn proposal_metadata_is_sanitized_before_a_host_prompts_with_it() {
 	);
 
 	assert_eq!(
-		PairingProposal::from_deeplink(&deeplink)
+		PairingProposal::answerable_on(&deeplink, &crate::test_support::dot_test_stack())
 			.expect("a well-formed deeplink decodes")
 			.metadata,
 		PairingProposalMetadata {

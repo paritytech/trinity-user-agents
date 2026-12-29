@@ -542,8 +542,8 @@ suite("real WASM core ↔ createMockHost bridge", () => {
   });
 
   it("rejects each refused import with the kind of refusal", async () => {
-    // The host reads `kind`, never the message, to tell the person what to do:
-    // fix the link, try later, or pick another stack.
+    // The host reads `kind` and `renewal`, never the message, to tell the
+    // person what to do: fix the link, try later, or pick another stack.
     const { initSync, importStack } = await import(glueUrl.href);
     const { createWasmRawCallbacks } =
       await import("../generated/host-callbacks-adapter.js");
@@ -580,7 +580,10 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     const kindOf = (stack: BundledStack, replaced = {}) =>
       importStack({ ...callbacks, ...replaced }, stack).then(
         () => "imported",
-        (error: StackImportError) => [error.kind, error.message.split(":")[0]],
+        ({ kind, renewal, message }: StackImportError) => [
+          renewal ? `${kind} ${renewal}` : kind,
+          message.split(":")[0],
+        ],
       );
     const failing = async () => {
       throw new Error("storage failed");
@@ -625,7 +628,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
       ["importsNotAccepted", "importStack"],
       ["unreachable", "importStack"],
       ["refused", "importStack"],
-      ["expired", "importStack"],
+      ["expired noUsableCopy", "importStack"],
       ["notStored", "importStack"],
       ["storageUnavailable", "importStack"],
     ]);

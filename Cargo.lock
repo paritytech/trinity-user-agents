@@ -6071,6 +6071,7 @@ dependencies = [
  "hash-db",
  "hex",
  "hkdf",
+ "icu_properties",
  "imagesize",
  "itertools 0.14.0",
  "js-sys",

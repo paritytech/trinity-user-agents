@@ -103,9 +103,9 @@ The design has five parts:
 - `extraGenesisHashes` and `extraTlds` name more genesis hashes and TLDs that the build's stack may not use. The core
   refuses them together with `allowed: true`.
 - `imports` is optional and false when absent. It says whether the build can run a stack that a person imports from a
-  link, as [RFC 3](https://github.com/paritytech/trinity-user-agents/pull/1565) describes. A link to the build's own
-  stack works in every build, whatever `imports` says. An imported stack may not name reserved values. Its chains get
-  their own ids, because `chainIds` names the build's chains.
+  link, as [RFC 3](../rfcs/trinity-stack-multiple.md) describes. A link to the build's own stack works in every build,
+  whatever `imports` says. An imported stack may not name reserved values. Its chains get their own ids, because
+  `chainIds` names the build's chains.
   [RUNTIME.md](../../rust/crates/truapi/RUNTIME.md#imported-stacks) has the import rules.
 - `chainIds` is optional and maps a chain's role in the descriptor to the id the build's apps use for that chain in
   their stored data. A native host gets the chain under that id whichever copy of the descriptor the
