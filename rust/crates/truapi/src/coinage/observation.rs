@@ -33,7 +33,6 @@ use super::{
 	chain::PeopleChain,
 	classification::is_settled,
 	ledger::{AssetRecord, CoinRead},
-	registration::RecordFacts,
 };
 use crate::{
 	chain::{HashAndNumber, StorageWatchError},
@@ -185,7 +184,7 @@ fn find_changeable_assets(view: &Snapshot) -> RequestedAssets {
 		changeable.copied().partition(|record| record.asset.is_entry());
 	let records = view.registrations().records();
 	let claimed_coins = records
-		.filter(|facts: &&RecordFacts| facts.is_open())
+		.filter(|facts| facts.is_open())
 		.flat_map(|facts| facts.assets.inputs.iter().copied())
 		.filter(|input| matches!(input, Asset::PeerCoin(_)));
 	let coins = coins.iter().map(|record| record.asset).chain(claimed_coins).collect();

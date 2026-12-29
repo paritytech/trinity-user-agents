@@ -251,7 +251,7 @@ fn an_entry_records_when_its_key_was_first_seen_included() {
 /// start again, as on Android. Otherwise the entry would be unloaded right after it
 /// came among members it has never been mixed with.
 #[test]
-fn a_vouchers_timer_starts_again_in_another_ring() {
+fn an_entrys_waiting_time_starts_again_in_another_ring() {
 	let db = ledger();
 	let entry = allocate_entry(&db);
 	let in_ring = |ring| crate::coinage::testing::entry_in_ring(ring);

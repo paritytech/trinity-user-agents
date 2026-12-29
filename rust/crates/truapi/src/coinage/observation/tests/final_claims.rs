@@ -58,6 +58,26 @@ fn a_finalized_read_before_the_mint_marks_no_claim() {
 	assert_eq!(bench.export_status(coin), Some(ExportStatus::Claimed { stable: true }));
 }
 
+/// Nothing is concluded from a node that still syncs, also when the block that it calls
+/// finalized is newer than the coin.
+#[test]
+fn a_node_that_is_behind_makes_no_claim_final() {
+	let bench = Bench::new();
+	let coin = bench.wallet.add_coin(2);
+	let account = own_keys().coin_account(&coin).unwrap();
+	bench.mint(coin, Some(30));
+	bench.hand_out(coin);
+	bench.put_coin(account, 2);
+	bench.observe_with_finalized(50);
+	bench.chain.best_state.coins.lock().remove(&account);
+
+	bench.observe_with_finalized(40);
+	assert_eq!(bench.wallet.view().claimed_at(&coin), None);
+
+	bench.observe_with_finalized(51);
+	assert_eq!(bench.wallet.view().claimed_at(&coin), Some(NOW));
+}
+
 /// After a restart the oracle can prove a mint without finding its block. A scan and
 /// an import know no mint at all. The block that first showed the coin counts then.
 #[test]

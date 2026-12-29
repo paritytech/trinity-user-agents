@@ -278,6 +278,25 @@ fn a_payment_that_has_failed_answers_that_it_failed() {
 	assert_eq!(phase, Some(Phase::Failed));
 }
 
+/// It is planned again every two seconds. A write each time would wake everyone who observes
+/// the operations.
+#[test]
+fn a_payment_that_waits_for_the_next_block_stores_that_once() {
+	let wallet = TestWallet::new(PrivacyPolicy::fastest());
+	allocate_asset(&wallet.db, AssetKind::Entry, 4);
+	let payment = Payment::begin(wallet, 10);
+	assert_eq!(payment.step_wait(), Some(StepWait::NextRun));
+	let count_changes = || {
+		let changes = payment.wallet.db.write(|tx| Ok(tx.total_changes()));
+		block_on(changes).unwrap()
+	};
+	let changes_before = count_changes();
+
+	payment.resume();
+
+	assert_eq!(count_changes(), changes_before);
+}
+
 #[test]
 fn an_external_payment_goes_on_after_recycling_in_a_best_block() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());

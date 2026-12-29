@@ -175,6 +175,16 @@ fn an_entry_that_becomes_ready_is_waited_for_until_then() {
 	assert!(matches!(phase, Phase::PayOut(_)), "{phase:?}");
 }
 
+/// Any block can show the arriving entry, and the time of the other one says nothing about
+/// it. A payment that slept until that time could wait for a day without need.
+#[test]
+fn a_payment_that_also_needs_an_arriving_entry_waits_only_for_the_next_block() {
+	let wallet = TestWallet::new(waiting_policy(HeldBackSpend::Never));
+	entry_seen_at(&wallet, 3, 0, NOW - 100);
+	allocate_asset(&wallet.db, AssetKind::Entry, 3);
+	assert_eq!(phase_of(&wallet, 10), Phase::Wait(StepWait::NextRun));
+}
+
 /// The runtime may keep no count of the unloaded members, and then no rule tells when the
 /// voucher is ready. Its value is there all the same. Counted as missing, it would end the
 /// payment or make it recycle a coin that it does not need.
