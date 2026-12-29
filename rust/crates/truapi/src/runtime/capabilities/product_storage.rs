@@ -20,7 +20,9 @@ impl RuntimeServices {
 	/// Stores `values` as `product_id`'s own in `scope`, keeping any value the
 	/// scope already holds under the same key, and returns what the scope then
 	/// holds under each of those keys, read back from the host. Storing the
-	/// same values again changes nothing.
+	/// same values again changes nothing. A value the host does not hold
+	/// after it was written is an error, so a host whose storage keeps
+	/// nothing is not taken for one that stored it.
 	pub async fn seed_product_storage(
 		&self,
 		product_id: &ProductId,
@@ -33,9 +35,12 @@ impl RuntimeServices {
 			if self.platform.read(stored.clone()).await?.is_none() {
 				self.platform.write(stored.clone(), value).await?;
 			}
-			if let Some(value) = self.platform.read(stored).await? {
-				held.push(ProductValue { key, value });
-			}
+			let Some(value) = self.platform.read(stored).await? else {
+				return Err(HostLocalStorageWriteError::Unknown {
+					reason: "the host does not hold a value it was given to store".to_string(),
+				});
+			};
+			held.push(ProductValue { key, value });
 		}
 		Ok(held)
 	}

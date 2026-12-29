@@ -2718,6 +2718,26 @@ fn getcash_jobs_already_in_its_storage_are_the_ones_adopted() {
 	assert_eq!(adopted, vec!["dot:held".to_string()]);
 }
 
+/// A host whose product storage accepts a write and keeps nothing has not
+/// stored getcash's values, so the call fails rather than answer that
+/// nothing was owed, and the host keeps its own copy.
+#[test]
+fn getcash_values_a_host_does_not_keep_fail_the_adoption() {
+	use crate::{host_logic::funding::getcash_jobs::TOP_UPS_KEY, platform::ProductValue};
+
+	let platform =
+		Arc::new(StubPlatform { product_storage_keeps_nothing: true, ..StubPlatform::default() });
+	let runtime = activated_signing_runtime(platform);
+	runtime.set_core_db(crate::store::open_memory_core_db());
+
+	let result = futures::executor::block_on(runtime.adopt_getcash_funding(
+		&ProductId::for_test("getcash.testnet"),
+		vec![ProductValue { key: TOP_UPS_KEY.to_string(), value: getcash_top_up_jobs("dot:1") }],
+	));
+
+	assert_eq!((result.is_err(), runtime.funding_session("dot:1").is_none()), (true, true));
+}
+
 /// With nobody signed in there is no wallet to store the values for, so
 /// nothing is stored and nothing adopted.
 #[test]
