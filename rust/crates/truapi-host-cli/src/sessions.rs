@@ -2,7 +2,6 @@
 
 use std::{
 	fs,
-	fs::OpenOptions,
 	path::{Component, Path, PathBuf},
 };
 
@@ -18,10 +17,6 @@ use crate::{
 pub const DEFAULT_SESSION_NAME: &str = "default";
 const CURRENT_SESSION_FILE: &str = "current-session";
 const SESSION_INFO_FILE: &str = "session.json";
-const PAIRED_HOSTS_FILE: &str = "paired-hosts.json";
-const PAIRED_HOSTS_LOCK_FILE: &str = "paired-hosts.json.lock";
-const PAIRED_HOST_VERSION: u32 = 1;
-const PAIRED_HOST_STORE_VERSION: u32 = 1;
 
 /// Which session a base path restores when no name is selected.
 ///
@@ -44,102 +39,6 @@ pub enum CurrentSession {
 	},
 	/// No provisioned session exists yet.
 	Fresh,
-}
-
-/// Safe display metadata retained from a paired host's proposal.
-#[derive(Clone, Default, Serialize, Deserialize, Debug, PartialEq)]
-pub struct PairedHostMetadata {
-	/// Human-readable host name.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub host_name: Option<String>,
-	/// Host software version.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub host_version: Option<String>,
-	/// Host icon URL.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub host_icon: Option<String>,
-	/// Platform kind, such as a browser or operating system name.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub platform_type: Option<String>,
-	/// Platform version.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub platform_version: Option<String>,
-}
-
-/// Versioned public data for a host paired with one managed session.
-#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
-pub struct PairedHost {
-	version: u32,
-	statement_account_id: [u8; 32],
-	encryption_public_key: [u8; 32],
-	#[serde(flatten)]
-	metadata: PairedHostMetadata,
-}
-
-impl PairedHost {
-	/// Create the current persisted representation of a paired host.
-	pub fn new(
-		statement_account_id: [u8; 32],
-		encryption_public_key: [u8; 32],
-		metadata: PairedHostMetadata,
-	) -> Self {
-		Self { version: PAIRED_HOST_VERSION, statement_account_id, encryption_public_key, metadata }
-	}
-
-	/// Return the statement account ID that uniquely identifies this host.
-	pub fn statement_account_id(&self) -> [u8; 32] {
-		self.statement_account_id
-	}
-
-	/// Return the host's public encryption key.
-	pub fn encryption_public_key(&self) -> [u8; 32] {
-		self.encryption_public_key
-	}
-
-	/// Return safe display metadata retained from the pairing proposal.
-	pub fn metadata(&self) -> &PairedHostMetadata {
-		&self.metadata
-	}
-}
-
-#[derive(Serialize, Deserialize)]
-struct PairedHostStore {
-	version: u32,
-	#[serde(default)]
-	paired_hosts: Vec<PairedHost>,
-}
-
-impl Default for PairedHostStore {
-	fn default() -> Self {
-		Self { version: PAIRED_HOST_STORE_VERSION, paired_hosts: Vec::new() }
-	}
-}
-
-struct PairedHostStoreLock {
-	file: fs::File,
-}
-
-impl PairedHostStoreLock {
-	fn acquire(session_path: &Path) -> Result<Self> {
-		file_access::create_dir_all(session_path, FileAccess::Private)
-			.with_context(|| format!("create session {}", session_path.display()))?;
-		let path = session_path.join(PAIRED_HOSTS_LOCK_FILE);
-		let file = OpenOptions::new()
-			.create(true)
-			.truncate(false)
-			.read(true)
-			.write(true)
-			.open(&path)
-			.with_context(|| format!("open paired host lock {}", path.display()))?;
-		file.lock().with_context(|| format!("lock paired hosts {}", path.display()))?;
-		Ok(Self { file })
-	}
-}
-
-impl Drop for PairedHostStoreLock {
-	fn drop(&mut self) {
-		let _ = self.file.unlock();
-	}
 }
 
 /// Persistent signing-host session data selected for permanent removal.
@@ -649,56 +548,6 @@ impl SessionCatalog {
 		write_session_info(&profile.path, &info)
 	}
 
-	/// Return all paired hosts in stable statement-account order.
-	pub fn paired_hosts(&self, profile: &SessionProfile) -> Result<Vec<PairedHost>> {
-		let mut paired_hosts = read_paired_host_store(&profile.path)?.paired_hosts;
-		paired_hosts.sort_by_key(PairedHost::statement_account_id);
-		Ok(paired_hosts)
-	}
-
-	/// Insert or replace a paired host using its statement account ID.
-	pub fn store_paired_host(
-		&self,
-		profile: &SessionProfile,
-		paired_host: PairedHost,
-	) -> Result<()> {
-		let _lock = PairedHostStoreLock::acquire(&profile.path)?;
-		let mut store = read_paired_host_store(&profile.path)?;
-		if let Some(existing) = store
-			.paired_hosts
-			.iter_mut()
-			.find(|existing| existing.statement_account_id() == paired_host.statement_account_id())
-		{
-			if existing == &paired_host {
-				return Ok(());
-			}
-			*existing = paired_host;
-		} else {
-			store.paired_hosts.push(paired_host);
-		}
-		store.paired_hosts.sort_by_key(PairedHost::statement_account_id);
-		write_paired_host_store(&profile.path, &store)
-	}
-
-	/// Remove exactly one paired host selected by statement account ID.
-	pub fn remove_paired_host(
-		&self,
-		profile: &SessionProfile,
-		statement_account_id: &[u8; 32],
-	) -> Result<bool> {
-		let _lock = PairedHostStoreLock::acquire(&profile.path)?;
-		let mut store = read_paired_host_store(&profile.path)?;
-		let original_len = store.paired_hosts.len();
-		store
-			.paired_hosts
-			.retain(|paired_host| paired_host.statement_account_id() != *statement_account_id);
-		if store.paired_hosts.len() == original_len {
-			return Ok(false);
-		}
-		write_paired_host_store(&profile.path, &store)?;
-		Ok(true)
-	}
-
 	/// Return the last script used in this session, if it still exists.
 	pub fn last_script(&self, profile: &SessionProfile) -> Result<Option<PathBuf>> {
 		session_last_script(&profile.path)
@@ -732,7 +581,7 @@ fn migrate_default_profile(
 	target_path: &Path,
 	promotion: &mut SessionPromotion,
 ) -> Result<()> {
-	for name in ["core-storage.json", SESSION_INFO_FILE, PAIRED_HOSTS_FILE] {
+	for name in ["core-storage.json", SESSION_INFO_FILE] {
 		let source = profile.path.join(name);
 		if source.is_file() {
 			promotion.move_path(&source, target_path.join(name))?;
@@ -817,56 +666,6 @@ fn write_session_info(session_path: &Path, info: &SessionInfo) -> Result<()> {
 	let text = serde_json::to_string_pretty(info)?;
 	file_access::write_atomically(&path, format!("{text}\n").as_bytes(), FileAccess::Private)
 		.context("write session metadata")
-}
-
-fn read_paired_host_store(session_path: &Path) -> Result<PairedHostStore> {
-	let path = session_path.join(PAIRED_HOSTS_FILE);
-	let text = match fs::read_to_string(&path) {
-		Ok(text) => text,
-		Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-			return Ok(PairedHostStore::default());
-		},
-		Err(error) => {
-			return Err(error).with_context(|| format!("read paired hosts {}", path.display()));
-		},
-	};
-	let store: PairedHostStore = serde_json::from_str(&text)
-		.with_context(|| format!("decode paired hosts {}", path.display()))?;
-	anyhow::ensure!(
-		store.version == PAIRED_HOST_STORE_VERSION,
-		"unsupported paired host store version {} in {}",
-		store.version,
-		path.display()
-	);
-	for paired_host in &store.paired_hosts {
-		anyhow::ensure!(
-			paired_host.version == PAIRED_HOST_VERSION,
-			"unsupported paired host version {} in {}",
-			paired_host.version,
-			path.display()
-		);
-	}
-	let mut statement_account_ids = store
-		.paired_hosts
-		.iter()
-		.map(PairedHost::statement_account_id)
-		.collect::<Vec<_>>();
-	statement_account_ids.sort();
-	let original_len = statement_account_ids.len();
-	statement_account_ids.dedup();
-	anyhow::ensure!(
-		statement_account_ids.len() == original_len,
-		"duplicate paired host statement account ID in {}",
-		path.display()
-	);
-	Ok(store)
-}
-
-fn write_paired_host_store(session_path: &Path, store: &PairedHostStore) -> Result<()> {
-	let path = session_path.join(PAIRED_HOSTS_FILE);
-	let text = serde_json::to_string_pretty(store)?;
-	file_access::write_atomically(&path, format!("{text}\n").as_bytes(), FileAccess::Private)
-		.context("write paired hosts")
 }
 
 /// A session name cannot safely identify a user-owned profile.

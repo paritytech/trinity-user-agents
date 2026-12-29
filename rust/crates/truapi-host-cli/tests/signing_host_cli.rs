@@ -40,32 +40,41 @@ fn seed_earlier_shared_store(base_path: &Path, lite_username: &str) -> String {
 	store
 }
 
-fn seed_two_paired_hosts(base_path: &Path) -> PathBuf {
-	let profile = base_path.join(state_directory()).join("alice_signing_host");
+/// Seeds the session `alice.01` with a signer that starts without a chain and two hosts
+/// paired with its wallet, `First` and `Second`.
+fn seed_two_paired_hosts(base_path: &Path) {
+	let profile = base_path.join(state_directory()).join("alice.01_signing_host");
 	std::fs::create_dir_all(&profile).expect("create signing-host profile");
 	std::fs::write(
-		profile.join("paired-hosts.json"),
-		serde_json::to_vec_pretty(&serde_json::json!({
-			"version": 1,
-			"paired_hosts": [
-				{
-					"version": 1,
-					"statement_account_id": vec![1_u8; 32],
-					"encryption_public_key": vec![11_u8; 32],
-					"host_name": "First"
-				},
-				{
-					"version": 1,
-					"statement_account_id": vec![2_u8; 32],
-					"encryption_public_key": vec![22_u8; 32],
-					"host_name": "Second"
-				}
-			]
-		}))
-		.expect("encode paired hosts"),
+		profile.join("accounts.json"),
+		accounts_json(
+			r#"{"version":1,"accounts":[{"name":"auto-1","network":"@stack","mnemonic":"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about","lite_username":"alice.01","public_key_hex":"0x00","address":"5GrwvaEF5zXb26Fz9rcQpDWSKfwVwqNxyvE9uZunJMtBEw2s","created_at_unix":1,"attested":true}]}"#,
+		),
 	)
-	.expect("seed paired hosts");
-	profile
+	.expect("seed the session's account");
+	drop(
+		futures::executor::block_on(truapi::store::Db::open(truapi::store::core_db_config(
+			&profile,
+		)))
+		.expect("create the core database"),
+	);
+	let wallet = truapi::host_logic::root_entropy::RootEntropy::new([0; 16])
+		.derive_root_keypair()
+		.expect("the mnemonic's root key")
+		.public
+		.to_bytes();
+	let database = rusqlite::Connection::open(profile.join(truapi::store::CORE_DB_FILE))
+		.expect("open the core database");
+	for (byte, host_name) in [(1_u8, "First"), (2, "Second")] {
+		database
+			.execute(
+				"INSERT INTO paired_host \
+				 (wallet, statement_account_id, encryption_public_key, host_name, paired_at) \
+				 VALUES (?1, ?2, ?3, ?4, ?5)",
+				rusqlite::params![wallet, [byte; 32], [byte + 10; 32], host_name, byte],
+			)
+			.expect("seed a paired host");
+	}
 }
 
 /// State from before `v2` is neither read nor moved, both under the descriptor's namespace,
@@ -178,7 +187,7 @@ fn exec_help_is_plain_and_exits_successfully() {
 	assert!(String::from_utf8_lossy(&output.stdout).contains("/product"));
 	assert!(String::from_utf8_lossy(&output.stdout).contains("/session"));
 	assert!(String::from_utf8_lossy(&output.stdout).contains("/devices"));
-	assert!(String::from_utf8_lossy(&output.stdout).contains("/devices --remove <id> --force"));
+	assert!(String::from_utf8_lossy(&output.stdout).contains("/devices --remove <id>"));
 	assert!(String::from_utf8_lossy(&output.stdout).contains("/approval automatic"));
 	assert!(String::from_utf8_lossy(&output.stdout).contains("/session --clear-all"));
 	#[cfg(unix)]
@@ -363,82 +372,59 @@ fn exec_clear_all_removes_every_session_for_the_network() {
 	assert!(!output.stdout.contains(&0x1b));
 }
 
+/// Paired hosts are kept for the session's wallet, so a signer that starts without a chain
+/// lists them. One that cannot be told is removed all the same, and the others stay.
 #[test]
-fn exec_device_removal_preserves_pairings_when_the_local_session_is_inactive() {
+fn exec_device_removal_removes_exactly_one_pairing_when_notification_fails() {
 	let temporary = tempfile::tempdir().expect("create temporary session root");
-	let profile = seed_two_paired_hosts(temporary.path());
-	let pairings_before =
-		std::fs::read(profile.join("paired-hosts.json")).expect("read paired hosts");
+	seed_two_paired_hosts(temporary.path());
+	let devices = |operation: &str| {
+		command()
+			.args(["signing-host", "--frame-listen", "127.0.0.1:0"])
+			.arg("--base-path")
+			.arg(temporary.path())
+			.args(["--session", "alice.01", "exec", operation])
+			.stdin(Stdio::null())
+			.output()
+			.expect("run a device operation")
+	};
+	let first = format!("0x{}  First", hex::encode([1_u8; 32]));
+	let second = format!("0x{}  Second", hex::encode([2_u8; 32]));
 
-	let listed = command()
-		.args(["signing-host", "--frame-listen", "127.0.0.1:0"])
-		.arg("--base-path")
-		.arg(temporary.path())
-		.args(["--session", "alice", "exec", "/devices"])
-		.stdin(Stdio::null())
-		.output()
-		.expect("list paired devices");
-	assert!(listed.status.success());
-	let stdout = String::from_utf8_lossy(&listed.stdout);
-	assert!(stdout.contains("Paired devices for session alice"));
-	assert!(stdout.contains(&format!("0x{}  First", hex::encode([1; 32]))));
-	assert!(stdout.contains(&format!("0x{}  Second", hex::encode([2; 32]))));
+	let listed = devices("/devices");
+	let removed = devices(&format!("/devices --remove 0x{}", hex::encode([1_u8; 32])));
+	let remaining = devices("/devices");
 
-	let remove_command = format!("/devices --remove 0x{}", hex::encode([1; 32]));
-	let removed = command()
-		.args(["signing-host", "--frame-listen", "127.0.0.1:0"])
-		.arg("--base-path")
-		.arg(temporary.path())
-		.args(["--session", "alice", "exec", &remove_command])
-		.stdin(Stdio::null())
-		.output()
-		.expect("remove paired device");
-	assert_eq!(removed.status.code(), Some(1));
-	assert!(String::from_utf8_lossy(&removed.stderr).contains("no active local session"));
-
-	assert_eq!(
-		std::fs::read(profile.join("paired-hosts.json")).expect("read paired hosts"),
-		pairings_before,
+	let stdout = |output: &std::process::Output| {
+		String::from_utf8_lossy(&output.stdout)
+			.lines()
+			.rev()
+			.take(3)
+			.map(str::to_string)
+			.collect::<Vec<_>>()
+	};
+	assert!(
+		String::from_utf8_lossy(&removed.stderr)
+			.contains("Paired device removed without notification"),
+		"{}",
+		String::from_utf8_lossy(&removed.stderr)
 	);
-}
-
-#[test]
-fn exec_force_device_removal_removes_exactly_one_pairing_when_notification_fails() {
-	let temporary = tempfile::tempdir().expect("create temporary session root");
-	let profile = seed_two_paired_hosts(temporary.path());
-
-	let remove_command = format!("/devices --remove 0x{} --force", hex::encode([1_u8; 32]));
-	let removed = command()
-		.args(["signing-host", "--frame-listen", "127.0.0.1:0"])
-		.arg("--base-path")
-		.arg(temporary.path())
-		.args(["--session", "alice", "exec", &remove_command])
-		.stdin(Stdio::null())
-		.output()
-		.expect("force remove paired device");
-
-	assert!(removed.status.success());
-	let expected =
-		format!("Removed paired device 0x{} from session alice", hex::encode([1_u8; 32]));
-	assert_eq!(String::from_utf8_lossy(&removed.stdout).lines().last(), Some(expected.as_str()));
-	let stderr = String::from_utf8_lossy(&removed.stderr);
-	assert!(stderr.contains("Paired device removed without notification"));
-	assert!(stderr.contains("no active local session"));
-
-	let stored: serde_json::Value = serde_json::from_slice(
-		&std::fs::read(profile.join("paired-hosts.json")).expect("read paired hosts"),
-	)
-	.expect("decode paired hosts");
 	assert_eq!(
-		stored["paired_hosts"],
-		serde_json::json!([
-			{
-				"version": 1,
-				"statement_account_id": vec![2_u8; 32],
-				"encryption_public_key": vec![22_u8; 32],
-				"host_name": "Second"
-			}
-		])
+		(
+			stdout(&listed),
+			removed.status.success(),
+			stdout(&removed)[..1].to_vec(),
+			stdout(&remaining)[..2].to_vec(),
+		),
+		(
+			vec![second.clone(), first, "Paired devices for session alice.01".to_string()],
+			true,
+			vec![format!(
+				"Removed paired device 0x{} from session alice.01",
+				hex::encode([1_u8; 32])
+			)],
+			vec![second, "Paired devices for session alice.01".to_string()],
+		)
 	);
 }
 

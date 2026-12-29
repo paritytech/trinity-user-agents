@@ -35,8 +35,8 @@ pub enum ProfileCommand {
 pub enum DeviceCommand {
 	/// List paired devices for the active managed session.
 	List,
-	/// Notify and remove one device; `force` permits cleanup if notification fails.
-	Remove { statement_account_id: [u8; 32], force: bool },
+	/// Notify and remove one device, also when the notification fails.
+	Remove { statement_account_id: [u8; 32] },
 }
 
 /// Operation selected through `/approval`.
@@ -266,23 +266,14 @@ pub fn parse_command(input: &str) -> Result<ShellCommand, CommandParseError> {
 			}
 			let arguments = shlex::split(argument).ok_or("invalid /devices quoting")?;
 			if arguments.first().is_some_and(|value| value == "--remove") {
-				let (statement_account_id, force) = match arguments.as_slice() {
-					[_, statement_account_id] => (statement_account_id, false),
-					[_, statement_account_id, force] if force == "--force" => {
-						(statement_account_id, true)
-					},
-					_ => {
-						return Err(
-							"usage: /devices --remove <statement-account-id> [--force]".into()
-						);
-					},
+				let [_, statement_account_id] = arguments.as_slice() else {
+					return Err("usage: /devices --remove <statement-account-id>".into());
 				};
 				return Ok(ShellCommand::Devices(DeviceCommand::Remove {
 					statement_account_id: parse_statement_account_id(statement_account_id)?,
-					force,
 				}));
 			}
-			Err("usage: /devices [--list | --remove <statement-account-id> [--force]]".into())
+			Err("usage: /devices [--list | --remove <statement-account-id>]".into())
 		},
 		"/approval" => match argument {
 			"" => Ok(ShellCommand::Approval(ApprovalCommand::Current)),
@@ -518,16 +509,6 @@ fn completions_for_scope(
 	if scope == CommandScope::SigningHost &&
 		let Some(prefix) = input.strip_prefix("/devices ")
 	{
-		if let Some((statement_account_id, force_prefix)) = prefix
-			.strip_prefix("--remove ")
-			.and_then(|value| value.split_once(char::is_whitespace))
-		{
-			return fixed_argument_completions(
-				&format!("/devices --remove {statement_account_id}"),
-				force_prefix.trim_start(),
-				&[("--force", "remove locally if notification fails")],
-			);
-		}
 		return fixed_argument_completions(
 			"/devices",
 			prefix,
@@ -898,7 +879,6 @@ pub const HELP_TEXT: &str = "\
 /pair <url>             answer a Polkadot Mobile pairing URL
 /devices                list paired devices for the active session
 /devices --remove <id>  disconnect and remove one paired device by statement account ID
-/devices --remove <id> --force  remove locally even if notification fails
 /approval               show the current confirmation approval mode
 /approval manual        prompt for every future confirmation
 /approval automatic     approve every future confirmation automatically

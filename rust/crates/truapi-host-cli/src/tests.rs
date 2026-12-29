@@ -2,7 +2,6 @@ mod profile_tests;
 
 use super::*;
 use crate::frame_server::ProductRuntimeFactory;
-use parity_scale_codec::Encode;
 use truapi::{DebugEvent, FrameSink, ProductContext, ProductRuntime};
 
 /// A script turns `HOST_CLI_ALLOW_RESERVED_VALUES` off with `0` or `false`, so
@@ -269,9 +268,9 @@ async fn session_selection_failure_keeps_the_working_identity_and_responders() -
 	let runtime = session.runtime.clone();
 	let owner = runtime.statement_renewal_owner_key().unwrap();
 	let resets = session.runtime_factory.connection_reset().unwrap();
-	let responder = tokio::spawn(std::future::pending::<()>());
-	let responder_abort = responder.abort_handle();
-	session.responders.insert([7; 32], responder);
+	let serving = tokio::spawn(std::future::pending::<()>());
+	let serving_abort = serving.abort_handle();
+	session.serving = Some(serving);
 	session.network = session.network.with_dub("http://127.0.0.1:1/");
 
 	session.catalog.ensure_profile("workbench.99")?;
@@ -300,8 +299,8 @@ async fn session_selection_failure_keeps_the_working_identity_and_responders() -
 				session.runtime.statement_renewal_owner_key().ok(),
 				session.catalog.current_session()?,
 				resets.has_changed()?,
-				session.responders.tasks.keys().copied().collect::<Vec<_>>(),
-				responder_abort.is_finished(),
+				session.serving.is_some(),
+				serving_abort.is_finished(),
 				session.catalog.exists(name),
 			),
 			(
@@ -310,7 +309,7 @@ async fn session_selection_failure_keeps_the_working_identity_and_responders() -
 				Some(owner),
 				CurrentSession::Pointed("pending.01".to_string()),
 				false,
-				vec![[7; 32]],
+				true,
 				false,
 				matches!(name, "workbench.99" | "another"),
 			)
@@ -329,28 +328,35 @@ fn session_profile_at(path: &Path) -> SessionProfile {
 	}
 }
 
-/// Without a local session every restart fails the same way, so `/pair`
-/// has to end with the failure instead of restarting forever.
+/// A paired host's statement slot is renewed every period until it is
+/// released, so a host the core forgets has to leave the renewal ledger.
 #[tokio::test]
-async fn a_responder_without_a_local_session_stops_instead_of_restarting() {
-	let profile = tempfile::tempdir().unwrap();
-	let (runtime, _platform) = build_signing_runtime(
-		&crate::network::Network::PaseoNextV2.bundled_stack(ChainBackend::Rpc),
-		&session_profile_at(profile.path()),
-		ApprovalPolicy::AutoAccept,
-		None,
-		None,
-		None,
+async fn a_released_slot_is_no_longer_renewed() -> Result<()> {
+	let temporary = tempfile::tempdir()?;
+	let mut session = unfinished_session(temporary.path(), "pending").await?;
+	finish_session_account(&session)?;
+	switch_session(&mut session, "pending".to_string()).await?;
+	let peer = PairedSsoPeer { statement_account_id: [7; 32], encryption_public_key: [8; 32] };
+	let kept = pairing_device_renewal_target([9; 32]);
+	session
+		.runtime
+		.track_statement_renewal_targets(vec![
+			pairing_device_renewal_target(peer.statement_account_id),
+			kept.clone(),
+		])
+		.await
+		.expect("the targets are tracked");
+	let (requests, _allocations) = mpsc::unbounded_channel();
+
+	truapi::PairedHostSlots::release(
+		&CliPairedHostSlots::new(Arc::downgrade(&session.runtime), requests),
+		peer,
 	)
-	.unwrap();
-	let host = PairedHost::new([0x31; 32], [0x42; 32], PairedHostMetadata::default());
+	.await;
 
-	let served =
-		tokio::time::timeout(Duration::from_secs(5), supervise_responder(runtime, host, None))
-			.await
-			.expect("the responder stops instead of restarting");
-
-	std::assert_matches!(served, Err(ResumePairingError::CannotServe { .. }), "{served:?}");
+	let renewed = session.runtime.statement_renewal_targets().await.expect("the ledger is read");
+	assert_eq!(renewed.into_iter().map(|tracked| tracked.target).collect::<Vec<_>>(), vec![kept]);
+	Ok(())
 }
 
 #[tokio::test]
@@ -358,7 +364,7 @@ async fn the_signing_runtime_keeps_its_core_database_in_the_profile_directory() 
 	// Each profile keeps its own durable state, so switching users never
 	// mixes two ledgers.
 	let profile = tempfile::tempdir().unwrap();
-	let (runtime, _platform) = build_signing_runtime(
+	let SigningRuntime { runtime, .. } = build_signing_runtime(
 		&crate::network::Network::PaseoNextV2.bundled_stack(ChainBackend::Rpc),
 		&session_profile_at(profile.path()),
 		ApprovalPolicy::AutoAccept,
@@ -410,69 +416,13 @@ async fn a_core_database_this_build_cannot_open_asks_for_cleanup() {
 		format!(
 			"cannot open the core database {database}. A newer truapi-host may have \
 			 written it, or it is damaged. Run a newer truapi-host, or delete it to \
-			 start clean; the session keeps its accounts and pairings:\n  {cleanup}"
+			 start clean; the session keeps its accounts and its paired devices pair \
+			 again:\n  {cleanup}"
 		)
 	);
 	let status = std::process::Command::new("sh").arg("-c").arg(&cleanup).status().unwrap();
 	assert!(status.success());
 	build().expect("the session starts cleanly after cleanup");
-}
-
-#[test]
-fn pairing_deeplink_becomes_a_public_persistable_host_record() {
-	use truapi::host_logic::sso::pairing::{
-		VersionedHandshakeProposal,
-		v2::{Device, MetadataEntry, MetadataKey, Proposal},
-	};
-
-	let proposal = VersionedHandshakeProposal::V2(Proposal {
-		device: Device { statement_account_id: [1; 32], encryption_public_key: [2; 32] },
-		metadata: vec![
-			MetadataEntry(
-				MetadataKey::HostName,
-				" Desk\u{202e}top\u{2066}\nHost\u{061c} ".to_string(),
-			),
-			MetadataEntry(MetadataKey::HostVersion, "1.2.3".to_string()),
-		],
-	});
-	let deeplink = format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()));
-
-	assert_eq!(
-		paired_host_from_deeplink(&deeplink).unwrap(),
-		PairedHost::new(
-			[1; 32],
-			[2; 32],
-			PairedHostMetadata {
-				host_name: Some("DesktopHost".to_string()),
-				host_version: Some("1.2.3".to_string()),
-				..PairedHostMetadata::default()
-			}
-		)
-	);
-}
-
-#[tokio::test]
-async fn responder_manager_keeps_unrelated_peers_and_replaces_only_the_same_peer() {
-	let mut manager = ResponderManager::default();
-	let first = tokio::spawn(std::future::pending::<()>());
-	let first_abort = first.abort_handle();
-	let second = tokio::spawn(std::future::pending::<()>());
-	let second_abort = second.abort_handle();
-	manager.insert([1; 32], first);
-	manager.insert([2; 32], second);
-
-	let replacement = tokio::spawn(std::future::pending::<()>());
-	manager.insert([1; 32], replacement);
-	tokio::task::yield_now().await;
-
-	assert_eq!(
-		(
-			manager.tasks.keys().copied().collect::<std::collections::HashSet<_>>(),
-			first_abort.is_finished(),
-			second_abort.is_finished(),
-		),
-		([[1; 32], [2; 32]].into_iter().collect(), true, false,)
-	);
 }
 
 /// The light client drops a PGAS claim, so a submit there would only wait
@@ -492,43 +442,27 @@ async fn pgas_check_refuses_to_submit_on_the_light_client() {
 	);
 }
 
-#[tokio::test]
-async fn responder_manager_removes_only_the_selected_peer() {
-	let mut manager = ResponderManager::default();
-	let first = tokio::spawn(std::future::pending::<()>());
-	let first_abort = first.abort_handle();
-	let second = tokio::spawn(std::future::pending::<()>());
-	let second_abort = second.abort_handle();
-	manager.insert([1; 32], first);
-	manager.insert([2; 32], second);
-
-	assert!(manager.remove(&[1; 32]));
-	tokio::task::yield_now().await;
-
-	assert_eq!(
-		(
-			manager.tasks.keys().copied().collect::<Vec<_>>(),
-			first_abort.is_finished(),
-			second_abort.is_finished(),
-		),
-		(vec![[2; 32]], true, false)
-	);
-}
-
 #[test]
 fn paired_device_list_is_sorted_and_includes_available_display_metadata() {
-	let named = PairedHost::new(
-		[2; 32],
-		[22; 32],
-		PairedHostMetadata {
+	let host = |byte: u8, metadata| PairedHost {
+		peer: PairedSsoPeer {
+			statement_account_id: [byte; 32],
+			encryption_public_key: [byte + 10; 32],
+		},
+		metadata,
+		paired_at: 0,
+	};
+	let named = host(
+		2,
+		truapi::platform::PairingProposalMetadata {
 			host_name: Some("Desktop".to_string()),
 			host_version: Some("1.2.3".to_string()),
-			host_icon: None,
 			platform_type: Some("macOS".to_string()),
 			platform_version: Some("26.1".to_string()),
+			stack: None,
 		},
 	);
-	let unknown = PairedHost::new([1; 32], [11; 32], PairedHostMetadata::default());
+	let unknown = host(1, truapi::platform::PairingProposalMetadata::default());
 
 	assert_eq!(
 		format_paired_device_list("alice.01", vec![named, unknown]),
@@ -603,20 +537,23 @@ fn allowance_exhaustion_is_recognized_through_operation_context() {
 	}
 }
 
+/// The core words what the pairing host hears from the kind of failure, so an
+/// exhausted period has to reach it as one whatever operation ran into it.
 #[test]
-fn remote_pairing_failures_preserve_exhaustion_without_local_details() {
+fn slot_exhaustion_reaches_the_core_as_no_free_slot() {
 	let errors = [
-		anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
-			.context("write paired hosts /home/alice/private/paired-hosts.json"),
+		anyhow::anyhow!("People chain is unavailable").context("pairing allowance renewal failed"),
 		anyhow::anyhow!("no free StatementStore slot in period 42 (max 3)")
 			.context("pairing allowance renewal failed"),
 	];
 
 	assert_eq!(
-		errors.each_ref().map(pairing_failure_reason),
+		errors.each_ref().map(slot_error),
 		[
-			"Pairing failed. Check the signing host for details.",
-			"No free StatementStore slot. Remove a paired device or wait for a new allowance period.",
+			PairedHostSlotError::Failed {
+				reason: "pairing allowance renewal failed: People chain is unavailable".to_string(),
+			},
+			PairedHostSlotError::NoFreeSlot,
 		]
 	);
 }

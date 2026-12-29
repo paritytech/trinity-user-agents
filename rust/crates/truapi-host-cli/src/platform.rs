@@ -936,6 +936,11 @@ impl UserConfirmation for CliPlatform {
 		&self,
 		review: UserConfirmationReview,
 	) -> Result<bool, api::GenericError> {
+		// A pairing code reaches this host only from its operator, on the
+		// command line or through `/pair`, so the pairing is already approved.
+		if matches!(review, UserConfirmationReview::PairHost(_)) {
+			return Ok(true);
+		}
 		let (action, detail) = approval_summary(&review);
 		let decision = self
 			.decide_with(self.policy_for(&review), action, detail, ApprovalKind::Action)
@@ -1077,6 +1082,9 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
             ("confirm call", format!("{} requested {}", asking(review), content_summary(content)))
         },
         UserConfirmationReview::Honour(review) => describe_honour_review(review),
+        UserConfirmationReview::PairHost(_) => {
+            ("pair host", "A host asked to pair with this wallet.".to_string())
+        },
     }
 }
 

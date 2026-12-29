@@ -281,8 +281,7 @@ Commands always start with `/`:
 | `/pair <image-path>` | Decode a pairing QR from a PNG, JPEG, or WebP image (signing host). |
 | `/pair <url>` | Validate and answer a `polkadotapp://pair?...` deeplink (signing host). |
 | `/devices` or `/devices --list` | List every paired device saved for the active signing-host session. |
-| `/devices --remove <statement-account-id>` | Disconnect and remove one paired device by its 32-byte statement account ID. |
-| `/devices --remove <statement-account-id> --force` | Attempt to disconnect one paired device, then remove its local pairing even if notification fails. |
+| `/devices --remove <statement-account-id>` | Disconnect and remove one paired device by its 32-byte statement account ID. Its pairing is removed even if it cannot be told. |
 | `/approval` | Show whether signing-host confirmations are manual or automatic. |
 | `/approval manual` | Prompt for every future signing-host confirmation. |
 | `/approval automatic` | Approve every future signing-host confirmation automatically. |
@@ -508,14 +507,14 @@ including when that name is already selected but setup is unfinished. Selecting
 an already-connected session keeps its signer and product connections.
 Inspecting with bare `/session` never starts network onboarding.
 
-Each managed session stores all of its paired hosts in `paired-hosts.json`.
-Mutations are serialized through `paired-hosts.json.lock`. `/pair` inserts or
-updates the host selected by its statement account ID only after the encrypted
-handshake response is submitted, and leaves every other responder running.
-Interactive mode and `--serve` restore responders for all saved hosts at
-startup. Transient responder failures and ended subscriptions are retried with
-backoff. A remote `Disconnected` message removes only that peer's saved pairing
-and responder.
+The Rust core pairs, serves and unpairs hosts. It keeps the paired hosts of
+each wallet in the session's core database. `/pair` saves the host selected by
+its statement account ID once it has a statement slot, forgets a newly paired
+one again when the encrypted handshake response cannot be submitted, and
+leaves every other responder running. Interactive mode and `--serve` serve all
+saved hosts from startup. Transient responder failures and ended subscriptions
+are retried with backoff. A remote `Disconnected` message removes only that
+peer's saved pairing and responder.
 
 Handled SSO request IDs are stored per signing identity and paired host. The
 signing host records a request before executing it, so restarting or retrying a
@@ -528,16 +527,13 @@ statement lifetime.
 order with available host and platform metadata. Interactive
 `/devices --remove <statement-account-id>` asks for confirmation. The same
 command through `exec` is an explicit one-shot removal and runs without another
-prompt. Removal first submits `Disconnected` to the selected remote host. Only
-after the statement store accepts it does it stop that responder, remove the
-saved pairing, and stop its allowance renewal. A submission failure preserves all
-local pairing state. The other saved pairings and the signing identity are
-unchanged. For recovery when notification cannot be submitted, append
-`--force`. The command still attempts notification first, but warns and
-continues with local cleanup if that attempt fails or times out after 30 seconds.
-Submission does not wait for the remote host to acknowledge receipt. The remote
-host may continue to show stale connected state, but it cannot reach a responder
-on this signing host.
+prompt. Removal first submits `Disconnected` to the selected remote host, then
+stops that responder, removes the saved pairing, and stops its allowance
+renewal. The other saved pairings and the signing identity are unchanged. If
+the submission fails or times out after 30 seconds, removal warns and completes
+all the same: the remote host may continue to show stale connected state, but
+it cannot reach a responder on this signing host. Submission does not wait for
+the remote host to acknowledge receipt.
 
 `/session --clear <name>` permanently deletes that session's local signer
 keys, session-local scripts, core/product storage, and permissions. Persistent
@@ -597,7 +593,6 @@ truapi-host signing-host exec '/pair polkadotapp://pair?handshake=...'
 truapi-host signing-host --session alice.01 exec '/devices'
 truapi-host signing-host --session alice.01 exec '/devices --list'
 truapi-host signing-host --session alice.01 exec '/devices --remove 0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
-truapi-host signing-host --session alice.01 exec '/devices --remove 0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --force'
 ```
 
 `exec` does not enable raw mode or emit terminal controls. Command results go

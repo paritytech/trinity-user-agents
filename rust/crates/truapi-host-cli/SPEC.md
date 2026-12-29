@@ -464,10 +464,11 @@ using `/help`, using `/product`, or inspecting sessions does not create a new ac
 
 ### 6.3 One-shot `--script`
 
-The host binds its product listener, optionally starts a background responder
-for the explicitly supplied `--deeplink`, ensures and activates a signer, runs
-Bun with inherited stdio, stops that responder after the script, and exits with
-the child status. It does not restore saved responders.
+The host binds its product listener, optionally pairs with the explicitly
+supplied `--deeplink`, ensures and activates a signer, runs Bun with inherited
+stdio, and exits with the child status. Without `--deeplink` it serves no
+paired host. With it, it serves the wallet's paired hosts until the script
+ends.
 
 ### 6.4 `signing-host exec`
 
@@ -481,9 +482,9 @@ truapi-host signing-host [parent options] exec '<slash-command>'
 - starts the same signing runtime and product-frame listener;
 - does not enter raw mode or the alternate screen;
 - writes human output to normal stdout/stderr;
-- optionally runs `--deeplink` in the background for the command lifetime;
-- does not restore saved responders;
-- stops the explicitly started responder when the command completes; and
+- optionally pairs with `--deeplink` and then serves the wallet's paired hosts
+  for the command lifetime;
+- serves no paired host otherwise, unless the command is `/pair`; and
 - exits after the command.
 
 Parent options must appear before `exec`.
@@ -499,19 +500,18 @@ For example:
 truapi-host signing-host --session alice.01 exec '/devices'
 truapi-host signing-host --session alice.01 exec '/devices --list'
 truapi-host signing-host --session alice.01 exec '/devices --remove 0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
-truapi-host signing-host --session alice.01 exec '/devices --remove 0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --force'
 ```
 
 `exec '/script'` needs a TTY because it opens an editor. In non-TTY execution,
 use `exec '/script <path>'` instead. `/copy` and `/approval` are unavailable.
 `/clear` and `/quit` are successful no-ops in one-shot mode.
 
-`exec '/devices'` and `exec '/devices --list'` inspect the selected session's
-saved pairings without starting their responders. `exec '/devices --remove
-<statement-account-id>'` is an explicit removal and does not ask for another
-confirmation. It submits `Disconnected` directly and removes local state only
-after the statement store accepts it. Appending `--force` still attempts that
-submission, but warns and continues with local cleanup if it fails.
+`exec '/devices'` and `exec '/devices --list'` inspect the pairings saved for
+the selected session's wallet without starting their responders. `exec
+'/devices --remove <statement-account-id>'` is an explicit removal and does not
+ask for another confirmation. It submits `Disconnected` directly, then removes
+local state. If the submission fails, it warns and removes local state all the
+same.
 
 ### 6.5 `--serve`
 
@@ -692,8 +692,7 @@ Commands start with `/`. There are no `q`, `quit`, `exit`, or non-slash aliases.
 | `/pair <url>` | no | yes | Validate and answer a `polkadotapp://pair?...` link. |
 | `/devices` | no | yes | List paired devices saved for the active managed session. |
 | `/devices --list` | no | yes | List paired devices saved for the active managed session. |
-| `/devices --remove <statement-account-id>` | no | yes | Disconnect and remove one paired device by its 32-byte statement account ID. |
-| `/devices --remove <statement-account-id> --force` | no | yes | Attempt to disconnect one paired device, then remove its local pairing even if notification fails. |
+| `/devices --remove <statement-account-id>` | no | yes | Disconnect and remove one paired device by its 32-byte statement account ID. Its pairing is removed even if it cannot be told. |
 | `/approval` | no | yes | Print the current manual or automatic approval mode. TUI only. |
 | `/approval manual` | no | yes | Prompt for every future confirmation. TUI only. |
 | `/approval automatic` | no | yes | Approve every future confirmation automatically. TUI only. |
@@ -719,13 +718,12 @@ quoted or escaped `/pair` argument is treated as an image path.
 `/devices` and `/devices --list` are equivalent. They sort peers by statement
 account ID and print each ID with any available host and platform metadata.
 `/devices --remove` accepts exactly one 32-byte hexadecimal statement account ID
-with an optional `0x` prefix and an optional trailing `--force`. Interactive
+with an optional `0x` prefix. Interactive
 removal uses the `[y/N]` approval and describes that only the selected peer is
 affected. `exec` removal runs directly. Both modes submit one `Disconnected`
 message before local cleanup, allowing up to 30 seconds for the statement store
 to accept it. This does not wait for a peer acknowledgement. If submission fails
-or times out, ordinary removal preserves the saved pairing, responder, and
-allowance-renewal target. Forced removal emits
+or times out, removal emits
 an unfiltered warning and continues with local cleanup, so the remote host may
 continue to show stale connected state, but it cannot reach a responder on this
 signing host.
@@ -1178,32 +1176,32 @@ cancels that login attempt.
 
 ### 11.2 Signing-host response
 
-Before a signing host answers a link, it:
+The Rust core pairs with the host behind a link. The CLI ensures a signer,
+gives the core the link, and allocates the Statement Store allowances when the
+core asks for the candidate's slot. Together they:
 
-1. ensures a signer;
-2. decodes the V2 handshake;
-3. derives its RFC-0028 `peopl.<tld>` identity account;
-4. reads the pairing device Statement Store account from the proposal;
-5. finds the signer's rings through the pairing-attestation bootstrap `peopl.<tld>`
+1. ensure a signer;
+2. decode the V2 or V3 handshake;
+3. derive the RFC-0028 `peopl.<tld>` identity account;
+4. read the pairing device Statement Store account from the proposal;
+5. find the signer's rings through the pairing-attestation bootstrap `peopl.<tld>`
    keys, index 0 for `People` and index 1 for `LitePeople`, scanning back from
    the current ring in each (RFC-0024 operational key selection uses the
    registry instead);
-6. grants or reuses Statement Store allowance for the identity account;
-7. grants or reuses allowance for every saved pairing device and the
+6. grant or reuse Statement Store allowance for the identity account;
+7. grant or reuse allowance for every saved pairing device and the
    candidate;
-8. submits the encrypted handshake response;
-9. after a successful submission, stores the candidate for a managed session;
-   and
-10. starts the resumable SSO responder.
+8. store the candidate in the core database (§13.4);
+9. submit the encrypted handshake response, in the version of the link, and
+   forget a newly stored candidate again if the submission fails; and
+10. start the resumable SSO responder.
 
-For a managed session, `/pair` stores the candidate in `paired-hosts.json`
-after the handshake succeeds and before starting the resumable responder. The
-statement account ID is the key. Pairing the same host again updates its public
-key and display metadata and replaces only that host's responder. Responders for
-other statement accounts keep running.
+The statement account ID is the key. Pairing the same host again updates its
+public key and display metadata, answers again and keeps its responder.
+Responders for other statement accounts keep running.
 
-Interactive mode and `--serve` restore every saved peer for the selected
-session. Background responders treat transient failures and ended subscriptions
+Interactive mode and `--serve` serve every saved peer of the selected
+session's wallet. Background responders treat transient failures and ended subscriptions
 as retryable, with exponential backoff capped at 30 seconds. After a session
 that ran for more than 30 seconds, the backoff starts again at one second. When
 the People chain cannot be reached, a responder sends an acknowledgement, a
@@ -1211,9 +1209,9 @@ pairing answer or a disconnect notice again for about 15 seconds before it
 fails. It sends a response again until the People chain takes it, because the
 request behind it has already run and is not run again. A responder whose
 session cannot be served at all, such as one without an active local session,
-reports why and stops instead of restarting. A remote
+logs why and stays stopped until the local session changes. A remote
 `Disconnected` protocol message stops retrying and removes only that peer from
-`paired-hosts.json` and allowance renewal. Other peers remain saved and active.
+the core database and allowance renewal. Other peers remain saved and active.
 
 Each responder uses a durable, versioned replay ledger scoped by the root
 public key, peer statement account ID, and peer encryption public key. A
@@ -1232,13 +1230,12 @@ seven-day SSO statement lifetime. At 1,024 live entries the ledger rejects a new
 request before acknowledging or executing it instead of evicting an unexpired
 replay marker.
 
-In `exec`, `/pair` waits for the responder to finish. It restarts the responder
-after a failure, like a background responder, and finishes when the paired host
-disconnects. A session that cannot be served at all fails `/pair` with that
-reason. With `--deeplink` plus
-another `exec` command or a script, the responder runs only for that command's
-lifetime and is then stopped. One-shot `exec` and `--script` do not restore
-other saved responders.
+In `exec`, `/pair` waits until the paired host is no longer paired. Its
+responder restarts after a failure, like a background responder, and `/pair`
+finishes when the paired host disconnects. With `--deeplink` plus
+another `exec` command or a script, the responders run only for that command's
+lifetime and are then stopped. A one-shot `exec` or `--script` that pairs
+serves the wallet's other saved peers too. One that does not pair serves none.
 
 ### 11.3 Logout and re-pairing
 
@@ -1305,9 +1302,11 @@ Explicit mnemonic mode:
 - reports the session as `ephemeral`; and
 - disables commands that switch or import managed sessions.
 
-It can answer a deeplink for the current process, but it has no managed profile
-in which to save the peer. It does not restore paired hosts, and `/devices` is
-unavailable.
+It can answer a deeplink for the current process, but it keeps no pairing
+from one run to the next. The core saves the peer under the mnemonic's wallet in
+the bootstrap core database, so before the first pairing of a run the host
+unpairs the peers an earlier run left there. It does not restore paired hosts,
+and `/devices` is unavailable.
 
 Explicit account mode looks up a named record in the default account store and
 ensures its on-chain identity and ring readiness. It is not considered
@@ -1544,8 +1543,6 @@ The layout may contain compatibility paths as well as identity-owned paths:
       accounts.json                   # default/bootstrap accounts
       accounts.json.lock
       session.json                    # default/bootstrap metadata, when used
-      paired-hosts.json               # default/bootstrap paired hosts, when used
-      paired-hosts.json.lock
       core-storage.json               # default/bootstrap core state
       scripts/
       storage/
@@ -1564,8 +1561,6 @@ The layout may contain compatibility paths as well as identity-owned paths:
       accounts.json
       accounts.json.lock
       session.json
-      paired-hosts.json
-      paired-hosts.json.lock
       core-storage.json
       scripts/
       storage/
@@ -1597,8 +1592,8 @@ of the stack's descriptor it verified, which the next command starts from
 (§14.1); a local file has none.
 
 An explicit mnemonic has no account profile, but its signing runtime uses the
-default/bootstrap signing storage path for core and product state. It does not
-read or write that path's paired-host store.
+default/bootstrap signing storage path for core and product state, its core
+database included. The hosts it pairs are saved there for the run only (§12.2).
 
 ### 13.2 Pairing-user storage switching
 
@@ -1659,20 +1654,26 @@ treated as not remembered.
 
 ### 13.4 Paired-host store
 
-`paired-hosts.json` is version `1`. It contains a list of versioned peer records.
-Each record contains:
+The Rust core keeps paired hosts in the session's core database
+(`core.sqlite3`), one record per wallet and peer. Each record contains:
 
-- the statement account ID used as its unique key;
-- the public encryption key needed to resume SSO; and
-- sanitized host name, host version, icon, platform type, and platform version
-  metadata when the proposal supplied them.
+- the root public key of the wallet the peer is paired with;
+- the statement account ID that, with the wallet, is its unique key;
+- the public encryption key needed to resume SSO;
+- sanitized host name, host version, platform type, platform version, and
+  stack metadata when the proposal supplied them; and
+- when the peer was first paired.
 
-Records are returned and written in stable statement-account order. `/pair`
-uses read-modify-write upsert semantics, so it updates the matching statement
-account without replacing unrelated peers. Removal deletes exactly one matching
-statement account. Both operations hold an exclusive
-`paired-hosts.json.lock`. Changes are written to a temporary file and renamed
-over the store (§13.8).
+`/pair` updates the matching record without replacing unrelated peers, and
+keeps the time it was first paired. Removal deletes exactly one matching
+record. `/devices` lists the records of the active wallet in stable
+statement-account order.
+
+A `paired-hosts.json` an earlier release wrote is not read. Its hosts pair
+again.
+
+Promoting the bootstrap profile to a username leaves its core database behind
+(§13.1), and with it the hosts paired under the bootstrap profile.
 
 ### 13.5 Product storage
 
