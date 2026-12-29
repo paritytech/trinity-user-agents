@@ -1074,8 +1074,9 @@ impl HostRuntime<SigningHost> {
 
 	/// Take over `funding`, which `provider_id` began outside the core: each
 	/// becomes an open session that provider serves, whether or not the host
-	/// offers it. Funding whose intent the core already holds is left as it
-	/// is. Returns the intents adopted.
+	/// offers it, and funding that already ended becomes history. Funding
+	/// whose intent the core already holds is left as it is. Returns the
+	/// intents of the sessions the provider now serves.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.adopt_funding_sessions"))]
 	pub async fn adopt_funding_sessions(
 		&self,
@@ -1093,11 +1094,11 @@ impl HostRuntime<SigningHost> {
 	/// key, so getcash's worker finds its records where it reads them. The
 	/// jobs that storage then holds under `getsome.funding.jobs` and
 	/// `getsome.withdraw.jobs` and that still owe the user something become
-	/// sessions `provider_id` serves.
+	/// sessions `provider_id` serves, and those that ended become history.
 	///
 	/// Fails with nothing adopted when no wallet is signed in or a value
 	/// cannot be stored or read back, and can be called again. Returns the
-	/// intents adopted.
+	/// intents of the sessions the provider now serves.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.adopt_getcash_funding"))]
 	pub async fn adopt_getcash_funding(
 		&self,

@@ -575,8 +575,11 @@ impl FundingRegistry {
 	/// One whose intent the registry already holds, in full or compacted, is
 	/// left as it is, so adopting the same funding again changes nothing, and
 	/// one with no intent, no amount or progress its direction cannot have is
-	/// not a session and is passed over.
-	/// All of it is stored in one write. Returns the intents adopted.
+	/// not a session and is passed over. Funding that already finished goes
+	/// straight to history as its provider's, with no call to the provider
+	/// and no change announced.
+	/// All of it is stored in one write. Returns the intents of the sessions
+	/// the provider now serves.
 	pub async fn adopt(
 		&self,
 		now_ms: u64,
@@ -598,10 +601,17 @@ impl FundingRegistry {
 						continue;
 					}
 					let intent = funding.intent.clone();
+					let ended = funding.progress.is_ended();
 					let Some(session) = FundingSession::adopted(funding, &provider, now_ms) else {
 						tracing::warn!(%intent, "funding to adopt does not fit its direction");
 						continue;
 					};
+					// Funding that finished elsewhere is history only: nothing
+					// changed for the host to hear of or the provider to do.
+					if ended {
+						draft.repacked.insert(intent, PackedSession::from(&session));
+						continue;
+					}
 					adopted.push(session.assignment());
 					draft.sessions.insert(session.intent.clone(), session);
 				}
@@ -2638,7 +2648,7 @@ impl RuntimeServices {
 	/// sessions `provider_id` serves: `top_ups` and `withdrawals` are the
 	/// values its product storage held under
 	/// [`getcash_jobs::TOP_UPS_KEY`] and [`getcash_jobs::WITHDRAWALS_KEY`],
-	/// read as [`getcash_jobs::pending`] describes. Nothing is adopted when
+	/// read as [`getcash_jobs::read`] describes. Nothing is adopted when
 	/// either value is not a map of jobs. Returns the intents adopted.
 	pub async fn adopt_getcash_funding(
 		&self,
@@ -2646,7 +2656,7 @@ impl RuntimeServices {
 		top_ups: Option<&[u8]>,
 		withdrawals: Option<&[u8]>,
 	) -> Result<Vec<String>, GenericError> {
-		let funding = getcash_jobs::pending(top_ups, withdrawals)
+		let funding = getcash_jobs::read(top_ups, withdrawals)
 			.map_err(|error| GenericError { reason: error.to_string() })?;
 		Ok(self.adopt_funding_sessions(provider_id, funding).await?)
 	}

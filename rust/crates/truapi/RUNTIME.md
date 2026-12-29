@@ -1068,6 +1068,12 @@ for raw bytes signed inside the `<Bytes>` watermark.
   already goes home through a top-up the host holds, for no more than the
   withdrawal, so the core follows that top-up as the refund and the provider
   has nothing left to report. Every other step is the provider's to report.
+  Funding that already ended is history only: `Delivered` is a top-up
+  credited for the amount it names, `PaidOut` a withdrawal released and paid
+  out, and `Failed` either with its reason and no money moved. Each is kept
+  in `funding_history` under the provider, marked as already told to the
+  user, never handed to the provider, and left out of the ids the call
+  answers.
   Progress the direction cannot have is passed over.
   `adopt_getcash_funding(provider_id, values)` takes over what getcash kept
   outside the core. `values` is everything its earlier product storage held,
@@ -1076,15 +1082,20 @@ for raw bytes signed inside the `<Bytes>` watermark.
   value that wallet already holds under the same key, so getcash's worker
   finds its records where it reads them. It then reads the job records that
   storage holds under `getsome.funding.jobs` and `getsome.withdraw.jobs`, and
-  adopts each job that still owes the user something: a finished job, a
-  failed one with nothing on its key, a withdrawal's own way home, and a
-  record of another version or shape are passed over, and at most 64 jobs of
-  each kind are read, those whose money moved before the newest of the rest.
+  adopts each job: one that still owes the user something as a session, and
+  one that ended as history. A withdrawal's own way home and a record of
+  another version or shape are passed over. At most 64 jobs of each kind are
+  read as sessions, those whose money moved before the newest of the rest,
+  and at most 256 of each kind as history, the newest.
   A top-up is read as not started, payment received once its deposit was
-  seen, or crediting once its claim is registered with the host; a
-  withdrawal as not started, released once its payment was seen, or
-  refunding once its whole payment goes home on a claim registered with the
-  host. The call
+  seen, crediting once its claim is registered with the host, or delivered
+  for what the host minted once claimed; a withdrawal as not started,
+  released once its payment was seen, refunding once its whole payment goes
+  home on a claim registered with the host, or paid out once done. A job that
+  failed with nothing on its key is failed: `expired` and `channel-expired`
+  as `Expired`, `cancelled` as `Cancelled`, `timeout` as `ProviderTimeout`,
+  `too-small` as `BelowMinimum`, and any other as `Other` under the worker's
+  name with its last error as the text. The call
   fails with nothing adopted when no wallet is signed in, when a value cannot
   be stored or read back, or when a job store is not a map of jobs, and it
   can be repeated: a host removes its own copy of the values only after it

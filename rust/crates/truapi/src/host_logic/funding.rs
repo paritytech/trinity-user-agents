@@ -236,6 +236,39 @@ pub enum AdoptedProgress {
 		/// Amount the top-up asks to credit, no more than the withdrawal's.
 		amount: u128,
 	},
+	/// A top-up that finished: history, with nothing left for its provider.
+	Delivered {
+		/// When the provider saw the user's payment, in Unix milliseconds.
+		received_at_ms: u64,
+		/// Amount credited to the user's balance.
+		credited: u128,
+		/// When it finished, in Unix milliseconds.
+		at_ms: u64,
+	},
+	/// A withdrawal that was paid out: history, with nothing left for its
+	/// provider.
+	PaidOut {
+		/// When the provider saw the payment, in Unix milliseconds.
+		released_at_ms: u64,
+		/// When the payout landed, in Unix milliseconds.
+		at_ms: u64,
+	},
+	/// Funding that failed with no money moved: history, with nothing left
+	/// for its provider.
+	Failed {
+		/// Why it failed.
+		reason: FundingFailure,
+		/// When it failed, in Unix milliseconds.
+		at_ms: u64,
+	},
+}
+
+impl AdoptedProgress {
+	/// Whether the funding ended before the core took it over, so it is kept
+	/// as history and never handed to a provider.
+	pub fn is_ended(&self) -> bool {
+		matches!(self, Self::Delivered { .. } | Self::PaidOut { .. } | Self::Failed { .. })
+	}
 }
 
 /// What the core knows about one session, independent of any host surface.
@@ -940,11 +973,12 @@ impl FundingSession {
 		}
 	}
 
-	/// A session for `funding`, open and assigned to `provider_id` at `now_ms`
-	/// with no quote and no owner product, so its provider's silence is
-	/// counted from `now_ms`. It starts where `funding.progress` says, with
-	/// each time held between when it opened and `now_ms`. `None` when the
-	/// progress does not fit the direction.
+	/// A session for `funding`, assigned to `provider_id` at `now_ms` with no
+	/// quote and no owner product, so its provider's silence is counted from
+	/// `now_ms`. It starts where `funding.progress` says, with each time held
+	/// between when it opened and `now_ms`; funding that finished is an ended
+	/// session the user was already told about. `None` when the progress does
+	/// not fit the direction.
 	pub fn adopted(funding: AdoptedFunding, provider_id: &ProductId, now_ms: u64) -> Option<Self> {
 		let AdoptedFunding { intent, direction, amount, opened_at_ms, progress } = funding;
 		let opened_at_ms = opened_at_ms.min(now_ms);
@@ -1010,6 +1044,31 @@ impl FundingSession {
 				let top_up = held(top_up_id, refund);
 				session.started.push(top_up.clone());
 				session.refund = Some(FundingRefund { top_up, refunded: None });
+			},
+			(
+				AdoptedProgress::Delivered { received_at_ms, credited, at_ms },
+				FundingDirection::In,
+			) => {
+				session.updates.push(received(true, received_at_ms));
+				session.stage = FundingStage::Delivered { credited, settled_at_ms: within(at_ms) };
+				session.acknowledged = true;
+			},
+			(AdoptedProgress::PaidOut { released_at_ms, at_ms }, FundingDirection::Out) => {
+				session.stage = FundingStage::Released {
+					debited: amount,
+					settled_at_ms: within(released_at_ms),
+				};
+				session.updates.push(FundingUpdateRecord {
+					update: FundingUpdate::Out(FundingOutboundUpdate::Payout {
+						outcome: FundingPayout::PaidOut,
+					}),
+					at_ms: within(at_ms),
+				});
+				session.acknowledged = true;
+			},
+			(AdoptedProgress::Failed { reason, at_ms }, _) => {
+				session.stage = FundingStage::Failed { reason, settled_at_ms: within(at_ms) };
+				session.acknowledged = true;
 			},
 			_ => return None,
 		}

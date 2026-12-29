@@ -5,22 +5,33 @@
 //! [`TOP_UPS_KEY`] and withdrawals under [`WITHDRAWALS_KEY`]. A record says
 //! which phase the job is in and what the worker saw on its disposable key.
 //!
-//! Only jobs that are still owed something become funding: one that finished,
-//! or failed before any money reached its key, is history. Each is read to
-//! the furthest point that changes how the core treats the session, and the
-//! rest of its progress is getcash's to report once it is handed the session:
+//! A job that is still owed something becomes funding its provider serves;
+//! one that finished, or failed before any money reached its key, becomes
+//! history. Each is read to the furthest point that changes how the core
+//! treats the session, and the rest of an open one's progress is getcash's to
+//! report once it is handed the session:
 //!
 //! | Job | Funding |
 //! | --- | --- |
 //! | Top-up, no deposit seen | Not started |
 //! | Top-up, deposit seen, also when it then failed | Payment received |
 //! | Top-up, claim registered with the host, also when it then failed | Crediting that top-up |
-//! | Top-up, claimed | None |
+//! | Top-up, claimed | Delivered, crediting what the claim minted |
 //! | Withdrawal, no payment seen | Not started |
 //! | Withdrawal, payment seen, also when it then failed | Released |
 //! | Withdrawal, whole payment going home on a claim registered with the host | Refunding through that top-up |
-//! | Withdrawal, done | None |
-//! | Any job that failed with nothing on its key | None |
+//! | Withdrawal, done | Paid out |
+//! | Any job that failed with nothing on its key | Failed |
+//!
+//! A failed job's reason is read from the name the worker gave it:
+//!
+//! | Failure | Reason |
+//! | --- | --- |
+//! | `expired`, `channel-expired` | Expired |
+//! | `cancelled` | Cancelled |
+//! | `timeout` | Provider timeout |
+//! | `too-small` | Below minimum |
+//! | Any other | Other, under the worker's name with its last error as the text |
 //!
 //! A withdrawal sends what a sale left on its key home through a top-up job
 //! of its own, which is part of that withdrawal and never funding.
@@ -29,7 +40,7 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 use serde_json::Value;
-use truapi::latest::FundingDirection;
+use truapi::latest::{FundingDirection, FundingFailure};
 
 use super::{AdoptedFunding, AdoptedProgress};
 
@@ -37,9 +48,11 @@ use super::{AdoptedFunding, AdoptedProgress};
 pub const TOP_UPS_KEY: &str = "getsome.funding.jobs";
 /// The product storage key getcash keeps its withdrawal jobs under.
 pub const WITHDRAWALS_KEY: &str = "getsome.withdraw.jobs";
-/// Most jobs of one kind read as funding, the newest kept, so a store that
-/// grew without bound cannot open sessions without bound.
+/// Most jobs of one kind read as funding still owed, the newest kept, so a
+/// store that grew without bound cannot open sessions without bound.
 pub const JOBS_LIMIT: usize = 64;
+/// Most jobs of one kind read as history, the newest kept.
+pub const HISTORY_LIMIT: usize = 256;
 
 /// The record version of a top-up job this reads.
 const TOP_UP_RECORD: u64 = 2;
@@ -69,6 +82,10 @@ struct Job {
 	claim: Option<Claim>,
 	/// Why the job failed, as the worker names it.
 	failure: Option<String>,
+	/// The worker's text for the last thing that went wrong.
+	last_error: Option<String>,
+	/// When the worker last worked on the job, in Unix milliseconds.
+	last_tick_at: Option<u64>,
 	/// How a withdrawal's key goes home.
 	residue: Option<Residue>,
 }
@@ -113,8 +130,11 @@ struct Claim {
 	phase: String,
 	/// The id the top-up is registered with the host under, as hex.
 	id: Option<String>,
-	/// What it asks to credit, as a decimal string.
+	/// What it asks to credit, as a decimal string; once claimed, what the
+	/// host minted.
 	amount: Option<String>,
+	/// When it reached its phase, in Unix milliseconds; zero while unset.
+	at: Option<u64>,
 }
 
 /// A stored value that is not a map of getcash jobs, so what it owes the
@@ -126,13 +146,13 @@ pub struct UnreadableJobs {
 	pub key: &'static str,
 }
 
-/// The funding getcash's stored jobs still owe the user, oldest first:
-/// `top_ups` and `withdrawals` are the values under [`TOP_UPS_KEY`] and
-/// [`WITHDRAWALS_KEY`], when the store holds them. A value that is not a map
-/// of jobs is an error, as reading it as none would drop what it owes. A
-/// record in the map that does not read as a job of the version this knows
-/// is passed over and logged.
-pub fn pending(
+/// The funding in getcash's stored jobs, oldest first, both what it still
+/// owes the user and what ended: `top_ups` and `withdrawals` are the values
+/// under [`TOP_UPS_KEY`] and [`WITHDRAWALS_KEY`], when the store holds them.
+/// A value that is not a map of jobs is an error, as reading it as none would
+/// drop what it owes. A record in the map that does not read as a job of the
+/// version this knows is passed over and logged.
+pub fn read(
 	top_ups: Option<&[u8]>,
 	withdrawals: Option<&[u8]>,
 ) -> Result<Vec<AdoptedFunding>, UnreadableJobs> {
@@ -173,23 +193,54 @@ fn jobs(stored: Option<&[u8]>, key: &'static str, version: u64) -> Result<Vec<Jo
 		.collect())
 }
 
-/// At most [`JOBS_LIMIT`] of `funding`: every job whose money moved before
-/// any that has not started, and within each the newest.
-fn within_limit(mut funding: Vec<AdoptedFunding>) -> Vec<AdoptedFunding> {
-	funding.sort_by_key(|funding| {
+/// At most [`JOBS_LIMIT`] of the `funding` still owed, every job whose money
+/// moved before any that has not started and within each the newest, and at
+/// most [`HISTORY_LIMIT`] of what ended, the newest.
+fn within_limit(funding: Vec<AdoptedFunding>) -> Vec<AdoptedFunding> {
+	let (mut ended, mut owed): (Vec<_>, Vec<_>) =
+		funding.into_iter().partition(|funding| funding.progress.is_ended());
+	owed.sort_by_key(|funding| {
 		(funding.progress == AdoptedProgress::NotStarted, core::cmp::Reverse(funding.opened_at_ms))
 	});
-	if funding.len() > JOBS_LIMIT {
-		tracing::warn!(jobs = funding.len(), "more getcash jobs than are read as funding");
-		funding.truncate(JOBS_LIMIT);
+	if owed.len() > JOBS_LIMIT {
+		tracing::warn!(jobs = owed.len(), "more getcash jobs than are read as funding");
+		owed.truncate(JOBS_LIMIT);
 	}
-	funding
+	ended.sort_by_key(|funding| core::cmp::Reverse(funding.opened_at_ms));
+	if ended.len() > HISTORY_LIMIT {
+		tracing::warn!(jobs = ended.len(), "more getcash jobs than are read as history");
+		ended.truncate(HISTORY_LIMIT);
+	}
+	owed.extend(ended);
+	owed
 }
 
-/// The funding a top-up job still owes, if any.
+/// Why a job that failed with nothing on its key did, and when.
+fn failed(job: &Job) -> AdoptedProgress {
+	let reason = match job.failure.as_deref().unwrap_or_default() {
+		"expired" | "channel-expired" => FundingFailure::Expired,
+		"cancelled" => FundingFailure::Cancelled,
+		"timeout" => FundingFailure::ProviderTimeout,
+		"too-small" => FundingFailure::BelowMinimum,
+		code => FundingFailure::Other {
+			code: code.to_string(),
+			message: job.last_error.clone().unwrap_or_default(),
+		},
+	};
+	AdoptedProgress::Failed { reason, at_ms: job.ended_at_ms() }
+}
+
+impl Job {
+	/// When the worker last worked on the job, which is when it ended once it
+	/// has, in Unix milliseconds.
+	fn ended_at_ms(&self) -> u64 {
+		self.last_tick_at.unwrap_or(self.created_at)
+	}
+}
+
+/// The funding a top-up job holds, if any.
 fn top_up(job: Job) -> Option<AdoptedFunding> {
-	let claim_phase = job.claim.as_ref().map(|claim| claim.phase.as_str());
-	if job.way_home || claim_phase == Some("claimed") {
+	if job.way_home {
 		return None;
 	}
 	let failed = job.phase == "failed";
@@ -205,11 +256,18 @@ fn top_up(job: Job) -> Option<AdoptedFunding> {
 		.as_ref()
 		.filter(|claim| claim.phase == "claiming")
 		.and_then(Claim::registered);
-	let progress = match (registered, seen) {
-		(Some((top_up_id, amount)), _) => {
+	let claimed = job.claim.as_ref().filter(|claim| claim.phase == "claimed");
+	let progress = match (claimed, registered, seen) {
+		// What the host minted is the top-up, whatever became of the job.
+		(Some(claim), ..) => AdoptedProgress::Delivered {
+			received_at_ms,
+			credited: units(claim.amount.as_deref())?,
+			at_ms: claim.at.filter(|at| *at > 0).unwrap_or(job.ended_at_ms()),
+		},
+		(None, Some((top_up_id, amount)), _) => {
 			AdoptedProgress::Crediting { received_at_ms, top_up_id, amount }
 		},
-		(None, true) => AdoptedProgress::PaymentReceived {
+		(None, None, true) => AdoptedProgress::PaymentReceived {
 			at_ms: received_at_ms,
 			// A job waiting on its deposit holds how final it saw it; one
 			// past that step acted on a final one.
@@ -217,8 +275,8 @@ fn top_up(job: Job) -> Option<AdoptedFunding> {
 				job.phase != "await-native" ||
 				job.deposit_seen.as_ref().is_none_or(|deposit| deposit.finalized),
 		},
-		(None, false) if failed => return None,
-		(None, false) => AdoptedProgress::NotStarted,
+		(None, None, false) if failed => self::failed(&job),
+		(None, None, false) => AdoptedProgress::NotStarted,
 	};
 	Some(AdoptedFunding {
 		intent: job.session_id,
@@ -229,13 +287,22 @@ fn top_up(job: Job) -> Option<AdoptedFunding> {
 	})
 }
 
-/// The funding a withdrawal job still owes, if any. `homes` holds the claim
-/// the host has for each way home, by the session id of its top-up job.
+/// The funding a withdrawal job holds, if any. `homes` holds the claim the
+/// host has for each way home, by the session id of its top-up job.
 fn withdrawal(job: Job, homes: &HashMap<String, ([u8; 32], u128)>) -> Option<AdoptedFunding> {
-	if job.done {
-		return None;
-	}
 	let amount = units(job.amount.as_deref())?;
+	if job.done {
+		return Some(AdoptedFunding {
+			progress: AdoptedProgress::PaidOut {
+				released_at_ms: job.state.funds_seen_at.unwrap_or(job.created_at),
+				at_ms: job.ended_at_ms(),
+			},
+			intent: job.session_id,
+			direction: FundingDirection::Out,
+			amount,
+			opened_at_ms: job.created_at,
+		});
+	}
 	// The whole payment going home through a claim the host holds.
 	let home = job
 		.residue
@@ -251,7 +318,7 @@ fn withdrawal(job: Job, homes: &HashMap<String, ([u8; 32], u128)>) -> Option<Ado
 			amount,
 		},
 		(Some(at_ms), None) => AdoptedProgress::Released { at_ms },
-		(None, _) if job.phase == "failed" => return None,
+		(None, _) if job.phase == "failed" => failed(&job),
 		(None, _) => AdoptedProgress::NotStarted,
 	};
 	Some(AdoptedFunding {

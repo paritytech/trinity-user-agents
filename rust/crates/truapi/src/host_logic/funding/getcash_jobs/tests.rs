@@ -95,7 +95,7 @@ fn a_top_up_job_is_read_to_where_its_money_is() {
 		top_up_job("meld-card:1/2", "done", claim("claiming")),
 	]);
 
-	let funding = pending(Some(&jobs), None).expect("read");
+	let funding = read(Some(&jobs), None).expect("read");
 
 	let received =
 		|at_ms, finalized| Some(AdoptedProgress::PaymentReceived { at_ms, finalized });
@@ -138,7 +138,7 @@ fn a_withdrawal_job_is_released_once_its_payment_was_seen() {
 		withdrawal_job("usdt-assethub:3", "handoff", seen()),
 	]);
 
-	let funding = pending(None, Some(&jobs)).expect("read");
+	let funding = read(None, Some(&jobs)).expect("read");
 
 	assert_eq!(
 		(
@@ -199,7 +199,7 @@ fn a_withdrawal_going_home_on_a_registered_claim_is_refunding() {
 		going_home(4, false),
 	]);
 
-	let funding = pending(Some(&top_ups), Some(&withdrawals)).expect("read");
+	let funding = read(Some(&top_ups), Some(&withdrawals)).expect("read");
 
 	let released = Some(AdoptedProgress::Released { at_ms: SEEN });
 	assert_eq!(
@@ -225,10 +225,11 @@ fn a_withdrawal_going_home_on_a_registered_claim_is_refunding() {
 	);
 }
 
-// A failed job is funding only while money sits on its key or the host holds
-// its claim: the user is still owed it, and getcash decides how to carry on.
+// A failed job is still owed while money sits on its key or the host holds
+// its claim, and getcash decides how to carry on. One that holds nothing is
+// history, failed for the reason the worker named.
 #[test]
-fn a_failed_job_is_funding_only_while_it_holds_money() {
+fn a_failed_job_is_owed_only_while_it_holds_money() {
 	let failed = |failure: &str, extra: Value| {
 		let mut fields = json!({ "failure": failure });
 		merge(&mut fields, extra);
@@ -255,11 +256,15 @@ fn a_failed_job_is_funding_only_while_it_holds_money() {
 		),
 	]);
 	let withdrawals = stored(vec![
-		withdrawal_job("usdt-assethub:1", "failed", failed("expired", json!({}))),
+		withdrawal_job(
+			"usdt-assethub:1",
+			"failed",
+			failed("no-rail", json!({ "lastError": "no rail serves it", "lastTickAt": SEEN })),
+		),
 		withdrawal_job("usdt-assethub:2", "failed", failed("rail-failed", seen())),
 	]);
 
-	let funding = pending(Some(&top_ups), Some(&withdrawals)).expect("read");
+	let funding = read(Some(&top_ups), Some(&withdrawals)).expect("read");
 
 	assert_eq!(
 		funding
@@ -279,22 +284,97 @@ fn a_failed_job_is_funding_only_while_it_holds_money() {
 					amount: 2_400_000
 				}
 			),
+			(
+				"dot-assethub:1",
+				AdoptedProgress::Failed { reason: FundingFailure::Expired, at_ms: CREATED }
+			),
+			(
+				"dot-assethub:2",
+				AdoptedProgress::Failed { reason: FundingFailure::Cancelled, at_ms: CREATED }
+			),
 			("usdt-assethub:2", AdoptedProgress::Released { at_ms: SEEN }),
+			(
+				"usdt-assethub:1",
+				AdoptedProgress::Failed {
+					reason: FundingFailure::Other {
+						code: "no-rail".to_string(),
+						message: "no rail serves it".to_string()
+					},
+					at_ms: SEEN
+				}
+			),
 		]
 	);
 }
 
-// A finished job, a withdrawal's own way home, a record of another version
-// and one that does not read as a job are not funding, and do not hold back
-// the jobs beside them.
+// A job that finished is history: a top-up for what the host minted, which
+// may be less than it sought, and a withdrawal as paid out.
 #[test]
-fn records_that_owe_nothing_or_do_not_read_are_passed_over() {
+fn a_finished_job_is_history() {
 	let top_ups = stored(vec![
 		top_up_job(
 			"dot-assethub:1",
 			"done",
-			json!({ "done": true, "claim": { "phase": "claimed", "credited": "2500000" } }),
+			json!({
+				"done": true,
+				"state": { "attempts": 1, "fundsSeenAt": SEEN },
+				"claim": { "phase": "claimed", "amount": "2400000", "at": SEEN + 5 },
+			}),
 		),
+		top_up_job(
+			"dot-assethub:2",
+			"failed",
+			json!({
+				"failure": "claim",
+				"lastTickAt": SEEN + 9,
+				"claim": { "phase": "claimed", "amount": "100", "partial": true, "at": 0 },
+			}),
+		),
+	]);
+	let withdrawals = stored(vec![withdrawal_job(
+		"usdt-assethub:1",
+		"done",
+		json!({
+			"done": true,
+			"lastTickAt": SEEN + 7,
+			"state": { "attempts": 1, "fundsSeenAt": SEEN },
+		}),
+	)]);
+
+	let funding = read(Some(&top_ups), Some(&withdrawals)).expect("read");
+
+	assert_eq!(
+		(
+			funding.len(),
+			funding.iter().all(|funding| funding.progress.is_ended()),
+			progress_of(&funding, "dot-assethub:1"),
+			progress_of(&funding, "dot-assethub:2"),
+			progress_of(&funding, "usdt-assethub:1"),
+		),
+		(
+			3,
+			true,
+			Some(AdoptedProgress::Delivered {
+				received_at_ms: SEEN,
+				credited: 2_400_000,
+				at_ms: SEEN + 5
+			}),
+			Some(AdoptedProgress::Delivered {
+				received_at_ms: CREATED,
+				credited: 100,
+				at_ms: SEEN + 9
+			}),
+			Some(AdoptedProgress::PaidOut { released_at_ms: SEEN, at_ms: SEEN + 7 }),
+		)
+	);
+}
+
+// A claimed top-up that does not say what was minted, a withdrawal's own way
+// home, a record of another version and one that does not read as a job are
+// not funding, and do not hold back the jobs beside them.
+#[test]
+fn records_that_do_not_read_are_passed_over() {
+	let top_ups = stored(vec![
 		top_up_job("dot-assethub:7", "claim", json!({ "claim": { "phase": "claimed" } })),
 		top_up_job("usdt-assethub:9/home", "swap", json!({ "wayHome": true })),
 		top_up_job("dot-assethub:2", "swap", json!({ "v": 3 })),
@@ -303,12 +383,10 @@ fn records_that_owe_nothing_or_do_not_read_are_passed_over() {
 		("dot-assethub:5".to_string(), json!("not a job")),
 		top_up_job("dot-assethub:6", "starting", json!({})),
 	]);
-	let withdrawals = stored(vec![
-		withdrawal_job("usdt-assethub:1", "done", json!({ "done": true })),
-		withdrawal_job("usdt-assethub:2", "await-cash", json!({ "v": 2 })),
-	]);
+	let withdrawals =
+		stored(vec![withdrawal_job("usdt-assethub:2", "await-cash", json!({ "v": 2 }))]);
 
-	let funding = pending(Some(&top_ups), Some(&withdrawals)).expect("read");
+	let funding = read(Some(&top_ups), Some(&withdrawals)).expect("read");
 
 	assert_eq!(
 		funding.iter().map(|funding| funding.intent.as_str()).collect::<Vec<_>>(),
@@ -324,13 +402,13 @@ fn a_value_that_is_not_a_map_of_jobs_is_an_error() {
 	let jobs = stored(vec![top_up_job("dot-assethub:1", "starting", json!({}))]);
 
 	for value in values {
-		assert_eq!(pending(Some(value), None), Err(UnreadableJobs { key: TOP_UPS_KEY }));
+		assert_eq!(read(Some(value), None), Err(UnreadableJobs { key: TOP_UPS_KEY }));
 		assert_eq!(
-			pending(Some(&jobs), Some(value)),
+			read(Some(&jobs), Some(value)),
 			Err(UnreadableJobs { key: WITHDRAWALS_KEY })
 		);
 	}
-	assert_eq!(pending(None, None), Ok(Vec::new()));
+	assert_eq!(read(None, None), Ok(Vec::new()));
 }
 
 // A store that grew without bound yields a bounded number of sessions: every
@@ -351,7 +429,7 @@ fn a_long_store_keeps_the_jobs_with_money_and_the_newest_of_the_rest() {
 			.collect(),
 	);
 
-	let funding = pending(Some(&jobs), None).expect("read");
+	let funding = read(Some(&jobs), None).expect("read");
 
 	assert_eq!(
 		(

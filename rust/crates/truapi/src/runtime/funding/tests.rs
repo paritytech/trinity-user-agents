@@ -1541,6 +1541,88 @@ fn an_adopted_withdrawal_going_home_is_refunded_through_the_hosts_top_up() {
 	);
 }
 
+// Funding that ended before the core took it over is history under its
+// provider: listed as it ended, stored, never held as a session or handed to
+// the provider, and taken once however often it is adopted.
+#[test]
+fn adopted_funding_that_ended_is_history_only() {
+	let db = open_memory_core_db();
+	let registry = registry_on(&db);
+	let ended = || {
+		vec![
+			AdoptedFunding {
+				progress: AdoptedProgress::Delivered {
+					received_at_ms: NOW - DAY_MS,
+					credited: 90,
+					at_ms: NOW - DAY_MS + 5,
+				},
+				..adopted("job_in", NOW - 2 * DAY_MS)
+			},
+			AdoptedFunding {
+				direction: FundingDirection::Out,
+				progress: AdoptedProgress::PaidOut {
+					released_at_ms: NOW - DAY_MS,
+					at_ms: NOW - DAY_MS + 7,
+				},
+				..adopted("job_out", NOW - 2 * DAY_MS)
+			},
+			AdoptedFunding {
+				progress: AdoptedProgress::Failed {
+					reason: FundingFailure::Expired,
+					at_ms: NOW - DAY_MS,
+				},
+				..adopted("job_failed", NOW - 2 * DAY_MS)
+			},
+		]
+	};
+
+	let served = block_on(registry.adopt(NOW, &ramp(), ended())).expect("adopted");
+	let again = block_on(registry.adopt(NOW + 1, &ramp(), ended())).expect("adopted");
+	let restarted = registry_on(&db);
+	block_on(restarted.sweep(NOW + 2)).expect("loaded");
+
+	let listed = |registry: &FundingRegistry| {
+		let mut history: Vec<_> = registry
+			.history()
+			.into_iter()
+			.map(|summary| (summary.intent, summary.provider_id, summary.stage, summary.payout))
+			.collect();
+		history.sort_by(|a, b| a.0.cmp(&b.0));
+		history
+	};
+	let expected = vec![
+		(
+			"job_failed".to_string(),
+			Some(ramp()),
+			FundingStage::Failed { reason: FundingFailure::Expired, settled_at_ms: NOW - DAY_MS },
+			None,
+		),
+		(
+			"job_in".to_string(),
+			Some(ramp()),
+			FundingStage::Delivered { credited: 90, settled_at_ms: NOW - DAY_MS + 5 },
+			None,
+		),
+		(
+			"job_out".to_string(),
+			Some(ramp()),
+			FundingStage::Released { debited: 100, settled_at_ms: NOW - DAY_MS },
+			Some(FundingPayout::PaidOut),
+		),
+	];
+	assert_eq!(
+		(
+			served,
+			again,
+			registry.get("job_in"),
+			registry.pending_calls(&ramp()).len(),
+			listed(&registry),
+			listed(&restarted),
+		),
+		(Vec::<String>::new(), Vec::<String>::new(), None, 0, expected.clone(), expected)
+	);
+}
+
 // Progress only the other direction can have is not a session.
 #[test]
 fn funding_further_than_its_direction_goes_is_not_adopted() {
