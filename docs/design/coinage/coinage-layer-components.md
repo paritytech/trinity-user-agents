@@ -1124,39 +1124,49 @@ impl UnloadQuota {
 E1 turns what an operation is asked to do into an ordered set of transactions: which call each transaction makes (§1), what it consumes, and what it creates and where. It plans every kind of operation.
 
 ```rust
-enum Destination { Purse(PurseId), Export(PurseId), External(AccountId) }   // Export: fresh accounts in the payer's purse, whose secrets are handed out
+enum Destination { Purse(PurseId), Export, External(AccountId) }   // Export: fresh accounts in the paying purse, whose secrets are handed out
 
 enum PlanInput {
     Spend { selection: Selection, to: Destination },   // Selection: B3's result, or the inputs a sweep or an offload phase chose (F2, F3)
-    Import  { coins: Vec<CoinSecret>, into: PurseId },  // peer coins, each named by the account its secret controls (C1 PeerCoin)
+    Import  { coins: Vec<PeerCoin>, into: PurseId },   // peer coins, each with its secret and the account the secret controls (C1 PeerCoin)
     Reclaim { coins: Vec<Asset>, into: PurseId },       // marked coins of this layer (C1 Admission::Reclaim)
-    Load  { from: AccountId, amount: Amount, into: PurseId },   // a top-up
+    TopUp { from: AccountId, amount: Amount, into: PurseId },
     Recycle { coins: Vec<Asset>, into: PurseId },       // a recycling sweep (F2) or an offload's recycle phase (F3)
 }
 
 enum Call { Split, Transfer, Recycle, UnloadToCoins, UnloadToExternal(AccountId),
             Load(AccountId) }    // §1's calls
-enum Output { Coin { purse: PurseId, exponent: Exponent }, Entry { purse: PurseId, exponent: Exponent } }
-
-struct Planned {
-    call: Call,
-    inputs: Vec<Asset>,
-    outputs: Vec<Output>,       // the caller binds each to a fresh index (E3)
+struct PlannedOutput { kind: AssetKind, purse: PurseId, value: OutputValue }
+enum OutputValue {
+    Delivered(Exponent),            // a part of the value the operation delivers
+    Change(Exponent),               // change for the paying purse
+    ClaimedFromPeer(Option<Exponent>),   // an import's output, with the exponent of the coin it claims; none while no block has shown that coin (B1)
 }
 
-fn tokens_needed(input: PlanInput, view: Snapshot, params: ChainParams) -> u32;
-fn plan(input: PlanInput, view: Snapshot, params: ChainParams) -> Vec<Planned>;
+struct PlannedTransaction {
+    call: Call,
+    inputs: Vec<Asset>,
+    outputs: Vec<PlannedOutput>,   // the caller binds each to a fresh index (E3)
+}
+
+struct Plan {
+    transactions: Vec<PlannedTransaction>,
+    coins_exported_as_is: Vec<Asset>,   // coins an export hands out with no transaction (G1 invariant 5)
+}
+
+fn plan(input: PlanInput, view: Snapshot, params: ChainParams) -> Plan;
+fn tokens_needed(plan: Plan) -> usize;
 ```
 
-- **`tokens_needed`** counts the unload transactions `plan` will produce for this input, which is the number of tokens the operation needs. An unload group that a cap splits counts once for each part (invariant 4).
-- **`plan`** returns the transactions in a fixed order, each with its call, its inputs and the kind, purse and denomination of each output. A `Spend` produces the splits of the selection, transfers of coins already in shape, and one unload per unload group; for `Destination::Export`, a coin already in the right denomination is handed out as it is, with no transaction (G1 invariant 5), and every other coin is minted into a fresh account of the payer's own purse. An `Import` or a `Reclaim` produces one transfer per coin into a fresh account of `into`. For `Destination::Purse`, coins move by direct transfer, or by recycling into entries of the destination purse when A4's `move_through_recycler` is on. A `Load` produces the loads that turn `amount` from `from` into entries of `into`. A `Recycle` produces one recycle per coin, into fresh entries of `into`.
+- **`tokens_needed`** counts the unload transactions of a plan, which is the number of tokens the operation needs. An unload group that a cap splits counts once for each part (invariant 4).
+- **`plan`** returns the transactions in a fixed order, each with its call, its inputs and the kind, purse and value of each output. A `Spend` produces the splits of the selection, transfers of coins already in shape, and one unload per unload group; for `Destination::Export`, a coin already in the right denomination is handed out as it is, with no transaction (G1 invariant 5), and every other coin is minted into a fresh account of the payer's own purse. An `Import` or a `Reclaim` produces one transfer per coin into a fresh account of `into`. For `Destination::Purse`, coins move by direct transfer, or by recycling into entries of the destination purse when A4's `move_through_recycler` is on. A `TopUp` produces the loads that turn `amount` from `from` into entries of `into`. A `Recycle` produces one recycle per coin, into fresh entries of `into`.
 
 **Invariants**
 1. **A payment's transactions are independent of one another.** Both split and unload name a destination for each coin they produce, so a payment's coins are minted directly where they end up: into fresh accounts of the payer's own, whose secrets are then exported. A payment never needs to mint a coin and then move it, and when one transaction fails, the others do not depend on it.
 2. **No transaction depends on another one.** Selection takes only coins a best block shows (B3), so an operation never plans a spend of an output that is still being minted. The exception is a reclaim of a coin whose minting is open, and it waits for the coin, not for the transaction (C1 invariant 5). A5 guarantees that no split consumes another split's output, so a whole split plan is submitted in one round. And an offload plans each phase only from what a best block shows (F3 invariant 2).
 3. Each unload group is one ring, and presents its own token. One unload names one ring at one revision, and all its proofs have to verify against that revision. The build reads the ring once, at the best block, and proves every entry of the group against what it read (E2). So the revisions at which the entries were last observed do not matter here, and grouping by them would only spend a second token. The group's outputs equal its inputs in value, and the group's own change takes the remainder. **No transaction mints into more than one purse**, except a move between purses, where the user chose to link the two purses (A4).
-4. Per-transaction caps are chain limits, and they are enforced here, before anything is derived. An unload has two caps, on its entries and on its outputs. A group over either one is split across several transactions, each with its own token, so no transaction is built over a cap.
-5. **Planning is deterministic.** Outputs take the allocated indices in order, and an over-cap group is cut at a fixed size. A plan names no unload token. The start only counts how many the plan needs, and each build picks its own (D1).
+4. Per-transaction caps are chain limits, and they are enforced here, before anything is derived. An unload has two caps, on its entries and on its outputs. A group over either one is split across several transactions, each with its own token, so no transaction is built over a cap. How many outputs a group has depends on where its value divides into delivered value and change. So a group is planned first and cut in half until its outputs fit, as in the shipped iOS wallet. An unload to an external account creates outputs only for its change, because the chain pays the account one amount. The groups of the largest denomination deliver first, so the change comes out of the smallest one. Selection counts unloads with the same division, so it never promises fewer tokens than the plan needs.
+5. **Planning is deterministic.** Outputs take the allocated indices in order, a group with too many entries is cut at a fixed size, and one with too many outputs in half. A plan names no unload token. The start only counts how many the plan needs, and each build picks its own (D1).
 
 **Verified by** checking value conservation per group and cap compliance, and that no planned transaction consumes an output of the same plan.
 
@@ -1201,38 +1211,44 @@ fn assemble(tx: Planned, token: Option<TokenId>, context: Context, birth: HashAn
 Every primitive of G1 that starts transactions does so through E3, after B4 has given the operation its identity. Building attempts afterwards is C2's: the durability layer calls `prepare` and `can_retry`, and the layer itself never submits, tracks or retries.
 
 ```rust
-struct Registered { records: Vec<RecordId>, exported: Vec<ExportedCoin> }   // exported: for Destination::Export only
+struct StartedOperation { transactions: Vec<RecordId>, exported: Vec<ExportedCoin> }   // exported: for an export only
 
-enum Request {
-    Select { from: PurseId, amount: Amount, to: Destination,     // B3 chooses the inputs
-             initiator: Option<Initiator>, confirmed: bool },     // A4; an export's, none for a rebalance
-    Given(PlanInput),                                              // the caller already chose: a sweep, an offload phase, a claim, a load
+enum StartRequest {
+    SelectInputs { from: PurseId, amount: Amount, to: SpendDestination,   // B3 chooses the inputs
+                   kind: SpendKind, held_back_confirmed: bool },          // B3's SpendKind: PurseMove for a rebalance; held_back_confirmed: A4
+    InputsChosen(PlanInput),                                             // the caller already chose: a sweep, an offload phase, a claim, a top-up
 }
+enum SpendDestination { Purse(PurseId), Export }   // not External: such a spend takes only entries, which its caller chooses
 
-fn start(op: Op, request: Request) -> Result<Registered, Error>;
-fn needs_confirmation(view: Snapshot, request: Request, now: Time, params: ChainParams) -> bool;
+async fn start_new_operation(op: Op, operation: NewOperation, request: StartRequest, tracker: UnloadQuotaTracker, now: Time, params: ChainParams) -> Result<StartOutcome, Error>;
+async fn start_next_step(op: Op, request: StartRequest, tracker: UnloadQuotaTracker, now: Time, params: ChainParams) -> Result<StartedOperation, Error>;
+fn needs_confirmation(facts: WalletFacts, request: StartRequest) -> bool;   // B1's WalletFacts
 ```
 
-**`start`** runs these steps:
+**`start_new_operation`** records the operation (B4 `begin`) in the same store transaction, and answers that it exists when the key names it already. **`start_next_step`** starts more transactions of an operation that is recorded. Both are called a start below, and run these steps:
 
 ```
 1. Plan       the plan callback, inside the registration's store transaction (§1), reading through it:
-              for Select, B3 chooses the inputs; refuse with NoUnloadToken when the tokens
-              needed (E1 tokens_needed) are more than D1 count_tokens_for_new_operation; plan the transactions (E1 plan);
+              for SelectInputs, B3 chooses the inputs; plan the transactions (E1 plan); refuse with
+              NoUnloadToken when the quota is known and the plan needs more tokens
+              (E1 tokens_needed) than D1 count_tokens_for_new_operation counts;
               allocate a fresh index for each planned output (B2 allocate);
+              for an export, write the uncommitted disclosure marks (B2 mark_disclosed);
               for an import, keep the peer coins' secrets under this operation (B2 store_peer_secrets);
               return each planned transaction's call, retry policy and unpicked token as its policy parameters
 2. Rows       the registration callback, in the same store transaction, with the records'
               identities in the order step 1 planned them: write C1's rows (C1 register);
-              for an export, write the uncommitted disclosure marks (B2 mark_disclosed)
+              for an export, record its coins with the operation (B4)
                                                                 → waiting to be built
 ```
 
 **Policy parameters.** Each record's policy parameters are the SCALE encoding of four values, in this order: a version number, currently 1, as one byte; the record's call, by name (G3 invariant 7); its retry policy (G1 `Retry`); and its unload token. The token is *not picked* at registration, *picked* with a `TokenId` once an attempt was built, and *unknown* for an unload that was imported (B2). The durability layer stores them with the record and hands them back to C2 in every later release, so a release that changes the layout adds a new version and keeps decoding every earlier one. For a record whose parameters do not decode, `prepare` gives the record up and `can_retry` answers no (C2 invariants 3 and 5).
 
-The registration is made in the domain `coinage` (§1). Step 1 refuses a plan with no transactions, because the durability layer would otherwise register an operation with no records. C1 `register` is called with `Admission::Reclaim` for `PlanInput::Reclaim`, and with `Admission::Ordinary` for everything else. For `Select`, C1 never refuses an input B3 chose, because selection reads the state the registration commits against (invariant 1). For `Given`, the caller chose the inputs from its own snapshot; if C1 refuses one because another registration took it first, the registration rolls back and `start` fails with `InputTaken`, and the caller decides again from a fresh snapshot. Otherwise `start` fails, with nothing written, only when selection fails (`InsufficientFunds`, B3 invariant 4) or the tokens are short (`NoUnloadToken`, D1 invariant 1). On success it returns the records, and for an export the coins and their secrets (invariant 4). Nothing is built at registration. The bytes are built later, when the inputs are usable and, for an export, once the handoff is committed.
+The registration is made in the domain `coinage` (§1). Step 1 refuses a `TopUp` above a million dollars with `AmountTooLarge` before it plans it, because the number of transactions grows with the amount and a product chooses it. It also refuses a request with nothing to do, such as a spend of zero cents or an import of no coins, with `EmptyRequest`, because the durability layer would otherwise register an operation with no records. C1 `register` is called with `Admission::Reclaim` for `PlanInput::Reclaim`, and with `Admission::Ordinary` for everything else. For `SelectInputs`, C1 never refuses an input B3 chose, because selection reads the state the registration commits against (invariant 1). For `InputsChosen`, the caller chose the inputs from its own snapshot; if C1 refuses one because another registration took it first, the registration rolls back and the start fails with `InputTaken`, and the caller decides again from a fresh snapshot. Otherwise a start fails, with nothing written, only when selection fails (`InsufficientFunds`, B3 invariant 4), when the user has to confirm held-back value (`NeedsConfirmation`, below) or when the tokens are short (`NoUnloadToken`, D1 invariant 1). On success it returns the records, and for an export the coins and their secrets (invariant 4). Nothing is built at registration. The bytes are built later, when the inputs are usable and, for an export, once the handoff is committed.
 
-**Held-back value (A4).** For `Select`, B3 selects with the `SpendKind` of the request's `initiator`, or `PurseMove` when it has none, and first with `may_take_held_back` off. If that fails with `InsufficientFunds` and the request has an initiator, E3 reads the stored policy's setting for it, `held_back_for_user` or `held_back_for_products`. It selects again with `may_take_held_back` on when the setting is `Always`, or `AfterConfirmation` and `confirmed` is set; otherwise `start` fails with `InsufficientFunds`. **`needs_confirmation`** is the check G1's `export` makes before B4 `begin` (G1): it holds when the setting is `AfterConfirmation`, `confirmed` is not set, selection with `may_take_held_back` off fails with `InsufficientFunds`, and selection with `may_take_held_back` on succeeds.
+**The unload quota (D1).** A start takes the quota that the tracker knows, and does not wait for the chain. An operation that waits is not stored, so the user would lose the payment by closing the app. While the quota is not known, the operation starts whatever it needs, and its build reads the tokens itself. The chain is read in two cases only, once each time, and the start then runs again with the answer. The first case is a known quota that is too small. Only a start that still finds too few tokens fails with `NoUnloadToken`. The second case is a spend that is not covered while the quota is not known. When few tokens are left, the recycling stops, and the coins that were due for it cover more.
+
+**Held-back value (A4).** For `SelectInputs`, B3 selects with the request's `kind`, and first with `may_take_held_back` off. If that fails with `InsufficientFunds`, E3 reads the stored policy's setting for the kind: `held_back_for_user` for `User` and `held_back_for_products` for `Product`. A `PurseMove` never takes held-back value. E3 selects again with `may_take_held_back` on when the setting is `Always` or `AfterConfirmation`. It does this also while value is still being minted that would cover the amount, as both shipped wallets do. When that selection fails too, the start fails with its reason, also without a confirmation. So a payment that only held-back entries cover is refused with `NoUnloadToken` when no token is free. When the selection succeeds but the setting is `AfterConfirmation` and `held_back_confirmed` is not set, the start fails with `NeedsConfirmation`. **`needs_confirmation`** answers the same question before a start, for a caller that wants to ask the user first. It is only an early answer: another payment can take a coin between the two, and the start then answers `NeedsConfirmation` from the state it would change.
 
 **The retry policy is an argument, not a global setting**, because the right policy depends on what the caller is doing, not on the user's privacy preference. It is G1's `Retry`, given in each operation's `Op`, and stored in each record's policy parameters, where C2's `can_retry` reads it:
 
@@ -1247,10 +1263,10 @@ The registration is made in the domain `coinage` (§1). Step 1 refuses a plan wi
 Whether to retry past the deadline depends on **why** an attempt failed. An attempt that expired without being included may be rebuilt while its inputs are still on chain. An attempt whose dispatch failed, or which the runtime refused, can mean that the request itself is wrong, so it is rebuilt only until the deadline. For an unload, each such try spends one token (§1).
 
 **Invariants**
-1. **A selection is made on the state it commits against.** Selection runs in the plan callback, inside the registration's store transaction, and while that transaction is open no other write runs (§1). So no other registration can take a selected input before this one commits, and a selection that is rolled back holds nothing. C1 invariant 2 still checks every input in the same transaction. That check is what refuses an input that a `Given` caller chose from an older snapshot, which would otherwise be spent twice.
+1. **A selection is made on the state it commits against.** Selection runs in the plan callback, inside the registration's store transaction, and while that transaction is open no other write runs (§1). So no other registration can take a selected input before this one commits, and a selection that is rolled back holds nothing. C1 invariant 2 still checks every input in the same transaction. That check is what refuses an input that the caller of an `InputsChosen` start chose from an older snapshot, which would otherwise be spent twice.
 2. **Registration comes before building, without exception.** No bytes are built for inputs that no registration holds, and every attempt the durability layer submits belongs to a record whose rows are already durable.
 3. **Once an attempt is in flight, the layer can no longer stop it.** A cancellation still stops every rebuild after it, but the attempt already in flight is settled by the durability layer's status and never by a local decision.
-4. **Exported coin secrets are released as soon as the registration is durable** (step 2), before any bytes are built. So a payment can be sent without waiting for proving or finality. This is safe because a secret controls only its output account, and the registration fixes that account for every attempt (C2 invariant 5), so the payee's key works as soon as the coin lands. If the transaction never succeeds, the coin never exists, the inputs are free again (B1 invariant 2), and the index is never used again (B2 invariant 4). Every other consumer of an output waits until a best block shows it (B3).
+4. **Exported coin secrets are released as soon as the registration is durable** (step 2), before any bytes are built. They are derived before the commit, so an export whose keys cannot be derived records nothing. So a payment can be sent without waiting for proving or finality. This is safe because a secret controls only its output account, and the registration fixes that account for every attempt (C2 invariant 5), so the payee's key works as soon as the coin lands. If the transaction never succeeds, the coin never exists, the inputs are free again (B1 invariant 2), and the index is never used again (B2 invariant 4). Every other consumer of an output waits until a best block shows it (B3).
 
 **Verified by** driving every path against a model durability layer that calls `prepare` and `can_retry`; by interrupting at each step and checking that the store holds either the whole registration or none of it; and by checking every record status has a B4 status to project onto.
 
@@ -1310,8 +1326,8 @@ The chain limits both forms that value can take, coins and entries, in different
 Both thresholds come from A4. When a coin is old enough to recycle is a privacy choice. How much value may sit in the recycler at once is part of the same trade between privacy and availability.
 
 - **`run_due(now)`** starts, in this order and from the records alone (invariant 3):
-  1. a **rescue** for every entry whose ring is within the rescue margin of its expiry (invariant 1): an operation of its own, under the layer's reserved scope, that unloads one unload group into fresh coins of the purse the entries belong to (E3 `start` with `PlanInput::Spend`, `Destination::Purse`), with retry policy `Until(the ring's expiry)`. A rescue that fails on chain ends (C2 invariant 3), and the next call that starts one for the same entries is in the next token period, so a rescue that keeps failing uses one token a day;
-  2. a **recycling** for every coin B1's `coins_due_for_recycling` returns, and for every coin of class `Available` at the age cutoff (invariant 6): an operation of its own that recycles one coin into fresh entries of the purse it belongs to (E3 `start` with `PlanInput::Recycle`), with retry policy `Until` one token period after it starts; a recycling that gives up leaves its coin to be recycled by a later call;
+  1. a **rescue** for every entry whose ring is within the rescue margin of its expiry (invariant 1): an operation of its own, under the layer's reserved scope, that unloads one unload group into fresh coins of the purse the entries belong to (E3 `start_new_operation` with `PlanInput::Spend`, `Destination::Purse`), with retry policy `Until(the ring's expiry)`. A rescue that fails on chain ends (C2 invariant 3), and the next call that starts one for the same entries is in the next token period, so a rescue that keeps failing uses one token a day;
+  2. a **recycling** for every coin B1's `coins_due_for_recycling` returns, and for every coin of class `Available` at the age cutoff (invariant 6): an operation of its own that recycles one coin into fresh entries of the purse it belongs to (E3 `start_new_operation` with `PlanInput::Recycle`), with retry policy `Until` one token period after it starts; a recycling that gives up leaves its coin to be recycled by a later call;
   3. the next **Plan** of every open offload whose current phase has ended and whose wait has ended (B4 `offload_wait`, F3 invariant 2). Each offload is planned on its own, so one that waits for a token does not hold up a later one;
   4. the **drain** of every purse with a deletion open: of what the purse holds and no drain of this run has taken yet (G1 invariant 4);
   5. the **default reconstruction** when it is due (F4 invariant 5), and the continuation of every reconstruction a restart interrupted, from its stored progress (F4);
@@ -1343,7 +1359,7 @@ Both thresholds come from A4. When a coin is old enough to recycle is a privacy 
 
 **Owns** nothing; it decides each phase of an `offload` operation. **Band:** pure decision with an effectful half. The effectful half reads a snapshot and then starts a phase through E3 or stores a wait or an end in B4; the choice of phase is a pure function of the snapshot, the remaining amount and `now`.
 
-F3 is the behaviour of G1's `offload(op, from, amount, to, initiator, confirmed)`: it moves `amount` out of the purse `from` into the external asset's account `to`. Offload is the only operation that is planned in more than one phase. Each phase registers its transactions under the offload's own operation key through E3 `start`, and B4 stores the offload's wait and its end.
+F3 is the behaviour of G1's `offload(op, from, amount, to, initiator, confirmed)`: it moves `amount` out of the purse `from` into the external asset's account `to`. Offload is the only operation that is planned in more than one phase. Each phase registers its transactions under the offload's own operation key through E3 `start_next_step`, and B4 stores the offload's wait and its end.
 
 ```
         ┌───────────────────────────────────────────────┐
@@ -1604,6 +1620,7 @@ enum Error {                          // failing to start, or a query that canno
     InsufficientFunds { available: Amount },        // B3 invariant 4
     NoUnloadToken,                    // D1 invariant 1
     InputTaken,                       // E3: another registration took an input the request named first
+    AmountTooLarge { amount: Amount, largest: Amount },   // E3: a top-up above a million dollars
     BelowMinimumBalance,              // F3 invariant 5
     InvalidSecret(u32),               // invariant 5: the coin secret at this position is not a canonical key
     UnknownOperation(OpKey),
@@ -1646,11 +1663,11 @@ enum Event {
 - **`create_purse`** waits until the registry's list was read successfully in this run and the first scan of every other installation is done (F4), so a new purse never gets the identifier of a purse the scan finds. Without a registry contract there is nothing to wait for. It then allocates a purse in B2 and returns its identifier. It emits `PurseCreated` and `PurseMetadataChanged`.
 - **`query_purse`** and **`list_purses`** read B2's stored state and balance; they read no chain. A closed purse is not listed, and querying it fails with `PurseNotFound`. A purse with a deletion open is still listed until it closes.
 - **`resolve_purse`** returns the purse a purse's value goes to: the purse itself while it is open, otherwise the purse its deletion drains into, followed through repeated deletions until an open purse (B2). It fails with `PurseNotFound` only for an identifier that never named a purse.
-- **`rebalance`** moves `amount` from `from` to `to`. Both must be open, and neither may have a deletion open (`PurseNotFound(to)`, `DeletionOpen(from)`). It starts the operation through E3 with `Request::Select { from, amount, to: Destination::Purse(to), initiator: None, confirmed: false }`. Whether the value moves by a direct transfer or through the recycler follows A4's `move_through_recycler` (E1).
+- **`rebalance`** moves `amount` from `from` to `to`. Both must be open, and neither may have a deletion open (`PurseNotFound(to)`, `DeletionOpen(from)`). It starts the operation through E3 with `StartRequest::SelectInputs { from, amount, to: SpendDestination::Purse(to), kind: SpendKind::PurseMove, held_back_confirmed: false }`. Whether the value moves by a direct transfer or through the recycler follows A4's `move_through_recycler` (E1).
 - **`delete_purse`** refuses the main purse (`MainPurse`), a purse that is unknown or closed (`PurseNotFound(purse)`), a purse that already has a deletion open (`DeletionOpen(purse)`), a `drain_into` that equals `purse`, is not open or has a deletion open (`PurseNotFound(drain_into)`), and a purse holding value that cannot move (`PurseHoldsUnmovableValue`). Otherwise it records in B2 that the purse has a deletion open, with `drain_into` as its target (B2 `begin_delete`), and starts one operation through E3 that moves everything the purse holds into `drain_into`, at once and at each later `run_due` (invariant 4). The operation ends once B2 records the purse closed (B2 `close_purse`), and the layer then emits `PurseDeleted` and `PurseMetadataChanged`.
-- **`top_up`** loads `amount` cents into recycler entries of `into`, paid from the funding account in the external asset at the instance's `asset_unit` (A3). It starts the operation through E3 with `Request::Given(PlanInput::Load { from: funding.account(), amount, into })`; E1 plans one load per transaction (§6). While the funding account cannot cover a load, `prepare` waits (C2 invariant 5), until the retry policy's deadline. An account covers a load when it holds, at the best block, the load's value in the external asset. A top-up runs in steps. A step first waits for the full amount. When the account is still short after the shipped wallets' waiting time, the step loads the entries the account does cover, the largest first, and another step loads the rest if more money arrives before the deadline. A load debits the account as `Expendable`, as the shipped wallet's loads do, so it may empty the account. The loads of one funding account are built one at a time, in registration order (E2 invariant 4). `Funding::sign` is called once per attempt, when E2 assembles it. If the signer declines, the record is given up and the operation ends `Failed(GivenUp)`. After a restart the caller supplies the capability again (invariant 6).
+- **`top_up`** loads `amount` cents into recycler entries of `into`, paid from the funding account in the external asset at the instance's `asset_unit` (A3). It starts the operation through E3 with `StartRequest::InputsChosen(PlanInput::TopUp { from: funding.account(), amount, into })`; E1 plans one load per transaction (§6). While the funding account cannot cover a load, `prepare` waits (C2 invariant 5), until the retry policy's deadline. An account covers a load when it holds, at the best block, the load's value in the external asset. A top-up runs in steps. A step first waits for the full amount. When the account is still short after the shipped wallets' waiting time, the step loads the entries the account does cover, the largest first, and another step loads the rest if more money arrives before the deadline. A load debits the account as `Expendable`, as the shipped wallet's loads do, so it may empty the account. The loads of one funding account are built one at a time, in registration order (E2 invariant 4). `Funding::sign` is called once per attempt, when E2 assembles it. If the signer declines, the record is given up and the operation ends `Failed(GivenUp)`. After a restart the caller supplies the capability again (invariant 6).
 - **`offload`** moves `amount` out of `from` to the external account `to`, through the recycler, in the phases F3 describes. It refuses an amount that could not lift an empty destination to the external asset's minimum balance (`BelowMinimumBalance`, F3 invariant 5). Before B4 `begin`, it fails with `InsufficientFunds` when `from` cannot cover `amount`, counting held-back value and the coins that are due for recycling or at the age cutoff, which an offload may use (F3). It fails with `NeedsConfirmation` when F3's `needs_confirmation` holds, and with `NoUnloadToken` when too few tokens are free (D1 invariant 1). An offload needs one token for each unload group, and one for each denomination among the coins it has to recycle first. A refused offload stores nothing. F3 starts each phase's transactions under the operation's key, and B4 stores the offload's wait and end.
-- **`export`** fails with `NeedsConfirmation` before B4 `begin` when E3's `needs_confirmation` holds. Otherwise it starts the operation through E3 with `Request::Select { from, amount, to: Destination::Export(from), initiator: Some(initiator), confirmed }` and returns the coins and their secrets at once, with uncommitted disclosure marks (invariant 3, E3 invariant 4). Joining an export returns the same coins.
+- **`export`** starts the operation through E3 with `StartRequest::SelectInputs { from, amount, to: SpendDestination::Export, kind, held_back_confirmed: confirmed }`, whose `kind` is the initiator's, and returns the coins and their secrets at once, with uncommitted disclosure marks (invariant 3, E3 invariant 4). It fails with `NeedsConfirmation` when E3 does, and records no operation then. Joining an export returns the same coins.
 - **`commit_export`** commits the export's disclosure marks (B2) inside `within`, or in a store transaction of its own when `within` is none (invariant 3). Once that transaction is stored, the wait tag of the export is fired, so its minting is built at once (C2 invariant 5). Committing again returns `Ok`. It fails with `ExportClosed` for an export that was released or has ended, and with `NotAnExport` or `UnknownOperation` for any other key.
 - **`release_export`** gives up an export that was not committed: its uncommitted marks are deleted (B2 `delete_uncommitted_marks`, B4 `record_release`), its minting records are given up at their next build (C2 invariant 5), and the export ends `Failed(NotCommitted)`. Releasing it again returns `Ok`. After the commit it fails with `ExportClosed`; a committed export is ended by `reclaim`.
 - **`reclaim`** takes back the coins of a committed export into fresh accounts of `into`, which must be open. It fails with `ExportNotCommitted` before the commit. It takes the coins that can still come back: those that are on chain or still being minted, and that no live or successful transaction of this layer consumes. So a reclaim of a partly claimed payment takes the rest, and a second reclaim takes what the first one left. It starts the operation through E3 with `Request::Given(PlanInput::Reclaim { coins, into })`, registered with `Admission::Reclaim` (C1 invariant 4). The caller gives no retry policy, because the layer sets the five minutes itself. A coin not yet minted is waited for and then moved (C2 invariant 5). The result is judged per coin (B4): `Moved` when taken back or never minted, `TakenByOther` when the payee claimed first.
@@ -2059,7 +2076,7 @@ The property is about keys, because A2's reason for forbidding reuse applies to 
 | A record becomes spendable as time passes, and the displayed figure goes stale | G2 invariant 1 |
 | A threshold is evaluated against a stale classification | B1 invariant 3: readiness and selectability are functions of the current time, never cached |
 | A holding is counted at one block height and its spend at another | F1 invariant 5: every `BlockReads` value is read at one block, and B2 `record_observations` stores it in one store transaction |
-| A failed read resolves optimistically | B2 invariant 6: F1 reports it as `Read::Failed`, and the last stored value stands, neither the optimistic nor the pessimistic value |
+| A failed read resolves optimistically | B2 invariant 6: F1 reports it as `ReadFailed`, and the last stored value stands, neither the optimistic nor the pessimistic value |
 | A negative exponent is truncated rather than refused | A1 invariant 1: A1 `exponent` refuses it when a coin value is read, because truncating misstates the balance. An import leaves such a coin where it is (G1 `import`) |
 | Reconstruction adopts coins the layer does not solely control | Not excluded. This is P6's residual: the overstatement is toward *spendable* |
 

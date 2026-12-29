@@ -1,7 +1,10 @@
 //! Fixtures shared by the coinage layer's tests.
 
 use core::iter;
-use std::{collections::HashMap, sync::Arc};
+use std::{
+	collections::{HashMap, VecDeque},
+	sync::{Arc, Mutex},
+};
 
 use frame_metadata::{
 	RuntimeMetadata, RuntimeMetadataPrefixed,
@@ -25,7 +28,7 @@ use super::{
 	registration::{
 		Admission, RecordAssets, RegisterError, coinage_domain, register, registry_domain,
 	},
-	tokens::{MemberTokens, UnloadQuota},
+	tokens::{MemberTokens, UnloadQuota, UnloadQuotaSource},
 };
 use crate::{
 	chain::HashAndNumber,
@@ -232,6 +235,38 @@ pub fn register_records(
 	}
 }
 
+/// The time tests start operations at, in Unix seconds.
+pub const NOW: u64 = 1_000_000;
+
+/// A store the layer can start on, and helpers to hold assets in its main purse. Each
+/// asset was observed a little before [`NOW`].
+pub struct TestWallet {
+	/// The store.
+	pub db: Db,
+}
+
+impl TestWallet {
+	/// An empty wallet with the given policy.
+	pub fn new(policy: PrivacyPolicy) -> Self {
+		Self { db: store_with_policy(policy) }
+	}
+
+	/// A coin that can be spent.
+	pub fn add_coin(&self, exponent: u8) -> Asset {
+		hold_coin(&self.db, exponent, present_coin(exponent, 0, None), NOW - 100)
+	}
+
+	/// An entry in `ring`, whose root includes its key.
+	pub fn add_entry(&self, exponent: u8, ring: u32) -> Asset {
+		hold_entry(&self.db, exponent, EntryRead::Included(entry_in_ring(ring)), NOW - 100)
+	}
+
+	/// The committed state.
+	pub fn view(&self) -> Snapshot {
+		view(&self.db)
+	}
+}
+
 /// Writes the durability layer's status of `record`; a success is recorded
 /// at block 1.
 pub fn set_status(
@@ -278,6 +313,36 @@ pub fn quota_with_used(
 /// The quota in period 3 of a user that no personhood ring holds.
 pub fn quota_without_membership() -> UnloadQuota {
 	UnloadQuota::without_membership(3)
+}
+
+/// An [`UnloadQuotaSource`] that gives the scripted answers in their order, and notes
+/// the period of each read.
+pub struct ScriptedQuotaSource {
+	answers: Mutex<VecDeque<Result<UnloadQuota, ReadFailed>>>,
+	reads: Mutex<Vec<u32>>,
+}
+
+impl ScriptedQuotaSource {
+	/// A source with these answers. It panics at a read after the last one.
+	pub fn new(answers: impl IntoIterator<Item = Result<UnloadQuota, ReadFailed>>) -> Arc<Self> {
+		let answers = Mutex::new(answers.into_iter().collect());
+		Arc::new(Self { answers, reads: Mutex::default() })
+	}
+
+	/// The periods that were read, in order.
+	pub fn reads(&self) -> Vec<u32> {
+		self.reads.lock().expect("no reader panics").clone()
+	}
+}
+
+#[async_trait::async_trait]
+impl UnloadQuotaSource for ScriptedQuotaSource {
+	async fn read_quota(&self, period: u32) -> Result<UnloadQuota, ReadFailed> {
+		self.reads.lock().expect("no reader panics").push(period);
+		tokio::task::yield_now().await;
+		let mut answers = self.answers.lock().expect("no reader panics");
+		answers.pop_front().expect("no read more than scripted")
+	}
 }
 
 /// The committed state of `db`.
