@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use rquickjs::{Ctx, Exception, Function, Object, TypedArray};
+use rquickjs::{Ctx, Exception, Function, Object, Persistent, TypedArray};
 
 use crate::{GuestHost, LogLevel};
 
@@ -12,8 +12,36 @@ const ENVIRONMENT: &str = include_str!("environment.js");
 /// web. The bytes are produced outside the script's heap limit.
 const MAX_RANDOM_BYTES: usize = 65536;
 
+/// The functions the guest runs the script's handlers through. The script cannot reach
+/// them.
+///
+/// They are QuickJS values, which QuickJS must release before the runtime ends.
+pub struct Entrypoints {
+	deliver: Persistent<Function<'static>>,
+	fire_timer: Persistent<Function<'static>>,
+}
+
+impl Entrypoints {
+	/// Hand `frame` to the script's subscriber. `false` when the script has none.
+	pub fn deliver<'js>(
+		&self,
+		ctx: &Ctx<'js>,
+		frame: TypedArray<'js, u8>,
+	) -> rquickjs::Result<bool> {
+		self.deliver.clone().restore(ctx)?.call((frame,))
+	}
+
+	/// Run the callback of timer `id`, if the script has not cleared it.
+	pub fn fire_timer(&self, ctx: &Ctx<'_>, id: u32) -> rquickjs::Result<()> {
+		self.fire_timer.clone().restore(ctx)?.call((id,))
+	}
+}
+
 /// Give the script its globals. The script cannot access the bindings afterwards.
-pub fn install<H: GuestHost + 'static>(ctx: &Ctx<'_>, host: &Rc<H>) -> rquickjs::Result<()> {
+pub fn install<H: GuestHost + 'static>(
+	ctx: &Ctx<'_>,
+	host: &Rc<H>,
+) -> rquickjs::Result<Entrypoints> {
 	let bindings = Object::new(ctx.clone())?;
 
 	let frame_host = host.clone();
@@ -76,7 +104,13 @@ pub fn install<H: GuestHost + 'static>(ctx: &Ctx<'_>, host: &Rc<H>) -> rquickjs:
 	)?;
 
 	ctx.globals().set("__host", bindings)?;
-	ctx.eval(ENVIRONMENT)
+	let entrypoints: Object = ctx.eval(ENVIRONMENT)?;
+	let deliver: Function = entrypoints.get("deliver")?;
+	let fire_timer: Function = entrypoints.get("fireTimer")?;
+	Ok(Entrypoints {
+		deliver: Persistent::save(ctx, deliver),
+		fire_timer: Persistent::save(ctx, fire_timer),
+	})
 }
 
 /// Copies the bytes into QuickJS's heap, where the script's memory limit counts them.
