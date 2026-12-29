@@ -47,6 +47,9 @@
   globalThis.setInterval = (callback, delay, ...args) => schedule(callback, delay, args, true);
   globalThis.clearTimeout = cancel;
   globalThis.clearInterval = cancel;
+  // QuickJS's own `queueMicrotask` queues a plain job, and an error such a job
+  // throws is discarded. Through a promise it is reported as a rejection nobody
+  // handled.
   globalThis.queueMicrotask = (callback) => {
     if (typeof callback !== "function") throw new TypeError("queueMicrotask needs a function");
     Promise.resolve().then(callback);
@@ -59,6 +62,8 @@
     timer.callback(...timer.args);
   };
 
+  // QuickJS's own `performance.now` reads the system clock. A script must see the
+  // clock its timers fire on, which is the host's.
   globalThis.performance = Object.freeze({ now: () => host.now() });
 
   globalThis.crypto = Object.freeze({

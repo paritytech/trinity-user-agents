@@ -430,6 +430,38 @@ fn a_microtask_runs_after_its_turn_and_before_the_next_frame() {
 	assert_eq!(host.take_reports(), ["handler 0", "microtask 0", "handler 1", "microtask 1"]);
 }
 
+/// An error thrown in a microtask has no caller left to catch it. A browser reports it,
+/// and a worker whose host never hears of it fails without a trace.
+#[test]
+fn an_error_thrown_in_a_microtask_is_logged_and_the_worker_keeps_running() {
+	let (host, guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			globalThis.__HOST_API_TRANSPORT__.subscribe((frame) => {
+				if (frame[0] === 0) queueMicrotask(() => { throw new Error("lost in a microtask"); });
+				else report("handled");
+			});
+			"#,
+		),
+	]);
+
+	guest.deliver_frame(vec![0]);
+	guest.deliver_frame(vec![1]);
+
+	assert_eq!(host.take_reports(), ["handled"]);
+	let logs = host.logs.take();
+	assert!(
+		matches!(
+			logs.as_slice(),
+			[(LogLevel::Error, line)] if line.contains("lost in a microtask")
+		),
+		"the error must be the one error line, got {logs:?}"
+	);
+}
+
 /// A script that queues something it cannot call has made a mistake, and the call that
 /// made it must throw. Otherwise the error appears later, as a failed promise job.
 #[test]
