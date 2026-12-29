@@ -62,7 +62,8 @@ pub enum Retry {
 	/// that is later. The minutes do not run while the mint is open, because the
 	/// payee could take a coin that is minted late.
 	AfterMint {
-		/// When the reclaim was requested, in Unix seconds.
+		/// When the reclaim was requested, in Unix seconds. An attempt that was built stores
+		/// the start of the 5 minutes here, which can be later.
 		from: u64,
 	},
 	/// Never. An input that is not there at the first look ends the transaction.

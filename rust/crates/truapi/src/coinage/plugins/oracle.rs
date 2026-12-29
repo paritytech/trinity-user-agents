@@ -5,27 +5,23 @@
 //! chain shows. [`Judge`] holds the rules. They claim something only when the chain shows
 //! it, so a read that failed proves nothing.
 
-mod chain_reads;
+mod evidence;
+mod head_reads;
 mod judge;
 
-use std::{
-	collections::{HashMap, HashSet},
-	sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc};
 
 use self::{
-	chain_reads::ChainReads,
-	judge::{Judge, Proof, StoredEvidence},
+	evidence::StoredEvidence,
+	head_reads::HeadReads,
+	judge::{Judge, Proof},
 };
 use super::CoinageDeps;
 use crate::{
 	chain::Heads,
 	chain_runtime::RuntimeFailure,
-	coinage::{
-		Snapshot, assembly::AssetKeys, asset_reader::AssetReader, ledger, registration::RecordFacts,
-	},
-	durable::{self, CompletionOracle, DurableTxEntry, DurableTxId, HeadKind, PassScope},
-	store::Db,
+	coinage::{assembly::AssetKeys, asset_reader::AssetReader, ledger, registration::RecordFacts},
+	durable::{CompletionOracle, DurableTxEntry, DurableTxId, HeadKind, PassScope},
 };
 
 /// Proves transactions of the layer completed or not completed.
@@ -57,14 +53,9 @@ impl CompletionOracle for CoinageOracle {
 		let records: Vec<&RecordFacts> = sent.collect();
 
 		let reader_at = |at| AssetReader::new(&deps.people, at, &keys);
-		let finalized = ChainReads::read(&reader_at(heads.finalized.hash), &records, &view).await;
-		let best = ChainReads::read(&reader_at(heads.best.hash), &records, &view).await;
-		let evidence = StoredEvidence {
-			view: &view,
-			settled_mints: read_settled_mints(deps, &records, &view, heads.finalized.number).await,
-			young_records: find_young_records(deps, transactions, heads.best.number),
-			now: (deps.clock)(),
-		};
+		let finalized = HeadReads::read(&reader_at(heads.finalized.hash), &records, &view).await;
+		let best = HeadReads::read(&reader_at(heads.best.hash), &records, &view).await;
+		let evidence = StoredEvidence::collect(deps, &view, transactions, &records, heads).await;
 		let proofs = records.iter().map(|facts| {
 			let proof = |reads| Judge { facts, evidence: &evidence, reads }.proof();
 			(facts.record, HeadProofs { finalized: proof(&finalized), best: proof(&best) })
@@ -100,56 +91,4 @@ impl PassScope for ProvenRecords {
 	fn proven_not_completed(&self, tx: &DurableTxEntry, head: HeadKind) -> bool {
 		self.proof(tx, head).is_some_and(|proof| proof.not_completed)
 	}
-}
-
-/// The transactions that created an input of `records` for good. Each one succeeded
-/// finally, and its validity window is closed at the block `finalized`. One whose window
-/// cannot be read is left out.
-async fn read_settled_mints(
-	deps: &CoinageDeps,
-	records: &[&RecordFacts],
-	view: &Snapshot,
-	finalized: u64,
-) -> HashSet<DurableTxId> {
-	let inputs = records.iter().flat_map(|facts| &facts.assets.inputs);
-	let mints: HashSet<DurableTxId> = inputs
-		.filter_map(|input| view.registrations().creator(input))
-		.filter(|mint| mint.has_finally_succeeded())
-		.map(|mint| mint.record)
-		.collect();
-	read_closed_transactions(&deps.store, mints, finalized).await
-}
-
-/// Those of `transactions` whose validity window is closed at the block `finalized`.
-async fn read_closed_transactions(
-	store: &Db,
-	transactions: HashSet<DurableTxId>,
-	finalized: u64,
-) -> HashSet<DurableTxId> {
-	let read = store.read(move |conn| {
-		let is_closed = |id: &DurableTxId| match durable::entry(conn, *id) {
-			Ok(Some(sent)) => finalized > sent.window.death(),
-			Ok(None) | Err(_) => false,
-		};
-		Ok(transactions.into_iter().filter(is_closed).collect())
-	});
-	read.await.unwrap_or_default()
-}
-
-/// The records of `transactions` that were sent less than one ring lifetime before the
-/// block `best`. The chain cannot have cleaned up a ring that they loaded an entry into.
-/// Empty before the layer has started, when the lifetime is not known.
-fn find_young_records(
-	deps: &CoinageDeps,
-	transactions: &[DurableTxEntry],
-	best: u64,
-) -> HashSet<DurableTxId> {
-	let Some(layer) = deps.layer_state.current() else { return HashSet::new() };
-	let config = layer.params.config();
-	let is_young = |entry: &&DurableTxEntry| {
-		let blocks = best.saturating_sub(entry.window.birth);
-		let seconds = blocks.saturating_mul(config.block_time.as_secs());
-		seconds < config.ring_lifetime.as_secs()
-	};
-	transactions.iter().filter(is_young).map(|entry| entry.id).collect()
 }

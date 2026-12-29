@@ -2,8 +2,8 @@
 
 use crate::{
 	coinage::{
-		Asset, ledger::MarkError, namespace::InvalidEntropy, registration::RegisterError,
-		selection::SelectError,
+		Asset, ledger::MarkError, namespace::InvalidEntropy, operation::OperationError,
+		registration::RegisterError, selection::SelectError,
 	},
 	durable::RegistrationError,
 	store::DbError,
@@ -58,6 +58,10 @@ pub enum StartError {
 	/// The key names an operation with a different kind or arguments.
 	#[display("the key names an operation with different arguments")]
 	KeyReused,
+	/// Something happened to the operation since this step was planned. Another run
+	/// registered transactions, or the operation was cancelled or ended.
+	#[display("the operation went on since this step was planned")]
+	StepOutdated,
 	/// The recovery phrase's entropy gives no key for an exported coin.
 	#[from]
 	InvalidEntropy(InvalidEntropy),
@@ -67,6 +71,18 @@ pub enum StartError {
 }
 
 impl StartError {
+	/// Why [`operation::begin`](crate::coinage::operation::begin) refused an operation with
+	/// `error`.
+	pub fn from_refused_begin(error: OperationError) -> Self {
+		match error {
+			OperationError::KeyReused => Self::KeyReused,
+			OperationError::Db(error) => Self::Db(error),
+			error @ (OperationError::NotCancellable | OperationError::UnknownOperation) => {
+				unreachable!("beginning an operation cancels and reads none: {error}")
+			},
+		}
+	}
+
 	/// Whether more free unload tokens could make the start succeed.
 	pub fn is_for_too_few_tokens(&self) -> bool {
 		matches!(self, Self::NoUnloadToken)

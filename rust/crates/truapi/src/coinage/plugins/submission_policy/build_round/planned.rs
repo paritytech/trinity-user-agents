@@ -6,7 +6,7 @@ use super::WaitLimit;
 use crate::{
 	coinage::{
 		CoinSecret,
-		assembly::{Funding, TokenHolder, Transaction},
+		assembly::{TokenHolder, TopUpSigner, Transaction},
 		chain::RecyclerRing,
 		record_params::{RecordParams, UnloadToken},
 		tokens::TokenId,
@@ -33,7 +33,7 @@ pub enum Authorization {
 	/// The account that pays for a load.
 	Payer {
 		/// Signs for the account.
-		funding: Arc<dyn Funding>,
+		signer: Arc<dyn TopUpSigner>,
 		/// The account's next nonce.
 		nonce: u32,
 		/// When the top-up ends, in Unix seconds. The load must not land later.
@@ -56,7 +56,7 @@ pub struct PlannedUnload {
 	pub record: DurableTxId,
 	/// What it does.
 	pub tx: Transaction,
-	/// The parameters that it was registered with.
+	/// The parameters that are stored with the attempt, once the token is added.
 	pub params: RecordParams,
 	/// The ring that holds its entries.
 	pub ring: RecyclerRing,

@@ -6,6 +6,7 @@ use futures::{StreamExt, channel::oneshot, stream};
 
 use super::{
 	BuildRound, ask_again,
+	decision::{EndReason, end_transaction},
 	planned::{Authorization, PlannedBuild},
 };
 use crate::{
@@ -16,7 +17,7 @@ use crate::{
 		chain::RecyclerRing,
 		plugins::CoinageDeps,
 	},
-	durable::{DurableTxId, GiveUpReason, Preparation},
+	durable::{DurableTxId, Preparation},
 	runtime::membership::{MembersReadError, RingSnapshot},
 };
 
@@ -36,6 +37,16 @@ struct BatchBuilder {
 	params: ChainParams,
 	/// No build starts after this time, in Unix seconds.
 	last_start: u64,
+}
+
+/// What became of one build.
+enum BuildOutcome {
+	/// The attempt.
+	Built(Preparation),
+	/// The payer of a top-up does not want to sign.
+	PayerDeclined,
+	/// It is not built in this round.
+	NotNow,
 }
 
 /// Why a transaction could not be built now.
@@ -59,60 +70,74 @@ impl BuildRound {
 			params: self.params().clone(),
 			last_start: (self.deps.clock)().saturating_add(START_PERIOD),
 		});
-		let answers = stream::iter(builds)
+		let outcomes = stream::iter(builds)
 			.map(|planned| builder.clone().build_off_thread(planned))
 			.buffer_unordered(MAX_PARALLEL_BUILDS);
-		answers.collect().await
+		outcomes
+			.map(|(record, outcome)| (record, self.answer(record, outcome)))
+			.collect()
+			.await
+	}
+
+	fn answer(&self, record: DurableTxId, outcome: BuildOutcome) -> Preparation {
+		match outcome {
+			BuildOutcome::Built(attempt) => attempt,
+			BuildOutcome::PayerDeclined => {
+				end_transaction(record, EndReason::PayerDeclined, &self.view)
+			},
+			BuildOutcome::NotNow => ask_again(),
+		}
 	}
 }
 
 impl BatchBuilder {
-	/// The answer for `planned`, computed where it holds up no other task.
+	/// Builds `planned` where that holds up no other task.
 	async fn build_off_thread(
 		self: Arc<Self>,
 		planned: PlannedBuild,
-	) -> (DurableTxId, Preparation) {
+	) -> (DurableTxId, BuildOutcome) {
 		let record = planned.record;
 		if (self.deps.clock)() > self.last_start {
-			return (record, ask_again());
+			return (record, BuildOutcome::NotNow);
 		}
-		let (sender, answer) = oneshot::channel();
+		let (sender, outcome) = oneshot::channel();
 		let builder = self.clone();
 		self.deps.spawner.spawn_blocking(async move {
 			// The receiver is gone when the engine was dropped meanwhile.
-			let _ = sender.send(builder.answer(planned).await);
+			let _ = sender.send(builder.build(planned).await);
 		});
-		(record, answer.await.unwrap_or_else(|_| ask_again()))
+		(record, outcome.await.unwrap_or(BuildOutcome::NotNow))
 	}
 
-	async fn answer(&self, planned: PlannedBuild) -> Preparation {
-		let id = planned.record.0;
-		match self.build(&planned).await {
+	async fn build(&self, planned: PlannedBuild) -> BuildOutcome {
+		match self.assemble(&planned).await {
 			Ok(Some(extrinsic)) => {
-				Preparation::Ready { extrinsic, params: Some(planned.params.to_params()) }
+				let params = Some(planned.params.to_params());
+				BuildOutcome::Built(Preparation::Ready { extrinsic, params })
 			},
-			Ok(None) => {
-				tracing::warn!(id, "the payer of a top-up declined to sign");
-				Preparation::GiveUp(GiveUpReason::default())
-			},
+			Ok(None) => BuildOutcome::PayerDeclined,
 			Err(error) => {
+				let id = planned.record.0;
 				tracing::warn!(id, %error, "a coinage transaction is not built");
-				ask_again()
+				BuildOutcome::NotNow
 			},
 		}
 	}
 
 	/// The signed bytes of `planned`, or none when its payer declined to sign.
-	async fn build(&self, planned: &PlannedBuild) -> Result<Option<MortalExtrinsic>, BuildError> {
+	async fn assemble(
+		&self,
+		planned: &PlannedBuild,
+	) -> Result<Option<MortalExtrinsic>, BuildError> {
 		let tx = &planned.tx;
 		match &planned.authorization {
 			Authorization::Coin(secret) => {
 				let assembler = self.open_assembler(None).await?;
 				Ok(Some(assembler.assemble_coin_spend(tx, secret).await?))
 			},
-			Authorization::Payer { funding, nonce, deadline } => {
+			Authorization::Payer { signer, nonce, deadline } => {
 				let assembler = self.open_assembler(*deadline).await?;
-				Ok(assembler.assemble_load(tx, funding.clone(), *nonce).await?)
+				Ok(assembler.assemble_load(tx, signer.clone(), *nonce).await?)
 			},
 			Authorization::Token { ring, holder, token } => {
 				let origin = UnloadOrigin {

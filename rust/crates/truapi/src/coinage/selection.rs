@@ -19,7 +19,7 @@ use self::{
 	strategies::{Outcome, Pool, UnloadLimits},
 };
 use super::{
-	Asset, ChainParams, Exponent, PurseId, classification::WalletFacts,
+	Asset, ChainParams, Exponent, Initiator, PurseId, classification::WalletFacts,
 	denominations::denominations, unload_groups::UnloadTarget,
 };
 
@@ -60,6 +60,15 @@ pub enum SpendKind {
 	Product,
 	/// It moves value between two purses.
 	PurseMove,
+}
+
+impl From<Initiator> for SpendKind {
+	fn from(initiator: Initiator) -> Self {
+		match initiator {
+			Initiator::User => Self::User,
+			Initiator::Product => Self::Product,
+		}
+	}
 }
 
 /// What to select from.

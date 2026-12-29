@@ -11,14 +11,17 @@ use subxt::ext::{
 };
 
 use super::super::{
+	as_coinage_extension::{AsCoinageInfo, MembershipProof},
 	calls::{
 		CodecPreservation, LoadWithCoinArgs, SplitArgs, SplitGroup, TransferArgs, UnloadArgs,
 		UnpaidBatchArgs, UnpaidLoadInput,
 	},
-	origin::{AsCoinageInfo, MembershipProof},
 	*,
 };
-use crate::{coinage::testing::people_metadata, runtime::personhood::PersonhoodCollection};
+use crate::{
+	coinage::{testing::people_metadata, tokens::TokenId},
+	runtime::personhood::PersonhoodCollection,
+};
 
 const SPLIT: &str = "44000801081111111111111111111111111111111111111111111111111111111111111111222222222222222222222222222222222222222222222222222222222222222202043333333333333333333333333333333333333333333333333333333333333333";
 const TRANSFER: &str = "44014444444444444444444444444444444444444444444444444444444444444444";

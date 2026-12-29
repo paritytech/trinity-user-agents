@@ -34,8 +34,6 @@ pub struct ChainConfig {
 	pub ring_page_size: u32,
 	/// How long a period's free tokens stay accepted after the period ends.
 	pub token_grace: Duration,
-	/// The external asset's minimum balance (F3 invariant 5).
-	pub external_minimum_balance: u128,
 	/// The time between two blocks, to compare windows with times.
 	pub block_time: Duration,
 	/// How long before its ring expires an entry is left to the rescue sweep
@@ -78,7 +76,6 @@ impl ChainConfig {
 			ring_lifetime: ring_lifetime(people_genesis),
 			ring_page_size: 255,
 			token_grace: Duration::from_secs(3600),
-			external_minimum_balance: 1,
 			block_time: Duration::from_secs(2),
 			rescue_margin: Duration::from_secs(7 * SECONDS_PER_DAY),
 			reserve_share: 20,

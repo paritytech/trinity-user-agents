@@ -29,7 +29,6 @@ pub mod start;
 pub mod tokens;
 pub mod top_up;
 
-mod asset_reader;
 mod input_state;
 mod planned_step;
 mod queries;

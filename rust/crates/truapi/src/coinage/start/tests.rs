@@ -17,14 +17,13 @@ use crate::{
 		record_params::{Call, RecordParams},
 		selection::Selection,
 		testing::{
-			NOW, ScriptedQuotaSource, TestWallet, chain_params, entry_in_ring, hold_coin,
-			hold_entry, mint, observe_coin, peer_coin, present_coin, register_with_status, spend,
-			unbuilt_engine,
+			NOW, PERSON_RING, ScriptedQuotaSource, TestWallet, chain_params, entry_in_ring,
+			hold_coin, hold_entry, mint, observe_coin, peer_coin, present_coin,
+			register_with_status, spend, unbuilt_engine,
 		},
 		tokens::{MemberTokens, UnloadQuota, token_period_number},
 	},
 	durable::DurableTxStatus,
-	runtime::personhood::PersonhoodCollection,
 };
 
 const ENTROPY: [u8; 16] = [3; 16];
@@ -36,7 +35,7 @@ fn key(id: u8) -> OpKey {
 /// A quota of the period of [`NOW`] with `free` tokens, none of them used.
 fn quota_now(free: u32) -> UnloadQuota {
 	let period = token_period_number(NOW, &chain_params());
-	let tokens = MemberTokens::new(PersonhoodCollection::People, free, BTreeSet::new());
+	let tokens = MemberTokens::new(PERSON_RING, free, BTreeSet::new());
 	UnloadQuota::of_member(period, tokens)
 }
 

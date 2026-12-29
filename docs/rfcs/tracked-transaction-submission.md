@@ -181,9 +181,10 @@ struct RetryRules {
 // DispatchFailed is never retried.
 struct RetryableFailures {
     // The era ended and no block included the attempt. Nothing took effect
-    // and nobody paid a fee.
+    // and nobody paid a fee. This includes an attempt that the node refused
+    // after its era had ended.
     expired: bool,
-    // The node refused the attempt. The next attempt takes a fresh nonce, which
+    // The node refused the attempt while its era was open. The next attempt takes a fresh nonce, which
     // fixes a stale one. An invalid call is retried until max_retries.
     rejected: bool,
 }

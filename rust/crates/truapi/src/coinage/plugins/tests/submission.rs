@@ -454,7 +454,7 @@ fn a_record_whose_parameters_do_not_decode_ends() {
 	let (claim, _) = bench.claim(1);
 	let plan = SubmissionPlan { params: PolicyParams(vec![0xff]) };
 	let unreadable = DeferredDurableTx { plan, ..bench.waiting(claim) };
-	let policy = CoinagePolicy::new(Arc::new(bench.deps()));
+	let policy = CoinageSubmissionPolicy::new(Arc::new(bench.deps()));
 	let answers = block_on(policy.prepare(&[unreadable])).unwrap();
 
 	assert!(is_given_up(&answers[&claim]));
@@ -471,4 +471,27 @@ fn an_attempt_keeps_the_call_and_the_deadline_of_its_record() {
 	let Preparation::Ready { params, .. } = bench.answer(claim) else { panic!("built") };
 
 	assert_eq!(params, Some(until_deadline(Call::Transfer).to_params()));
+}
+
+/// The user cancels a payment that waits. It must not be sent afterwards, also when its coin
+/// is there.
+#[test]
+fn a_transaction_ends_once_the_user_asked_to_cancel_it() {
+	let bench = Bench::new();
+	let payment = OpKey { scope: b"user".to_vec(), id: [1; 32] };
+	let assets =
+		RecordAssets { inputs: vec![bench.wallet.add_coin(2)], outputs: vec![bench.fresh_coin(2)] };
+	let records = vec![(assets, until_deadline(Call::Transfer).to_params())];
+	let begun = payment.clone();
+	let begin =
+		move |tx: &rusqlite::Transaction<'_>| operation::begin(tx, &begun, OpKind::Rebalance, &[]);
+	block_on(bench.wallet.db.write_interactive(begin)).unwrap();
+	let engine = unbuilt_engine(bench.wallet.db.clone());
+	let transfer = register_records(&engine, &payment, Admission::Ordinary, records).unwrap()[0];
+	assert!(is_built(&bench.answer(transfer)));
+
+	let cancel = move |tx: &rusqlite::Transaction<'_>| operation::request_cancel(tx, &payment);
+	block_on(bench.wallet.db.write_interactive(cancel)).unwrap();
+
+	assert!(is_given_up(&bench.answer(transfer)));
 }

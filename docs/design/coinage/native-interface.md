@@ -101,7 +101,7 @@ trait NativeStatusObserver       { fn on_status(item: StatusItem); }
 trait NativeExportStatusObserver { fn on_export_status(coins: Vec<ExportedCoinStatus>); }
 trait NativeEventObserver        { fn on_event(event: Event); }
 trait NativeRecoveryObserver     { fn on_recovery(state: RecoveryState); }
-trait NativeFunding              { fn account() -> AccountId; fn sign(payload: Vec<u8>) -> Option<Signature>; }  // G1 Funding
+trait NativeFunding              { fn account() -> AccountId; fn sign(payload: Vec<u8>) -> Option<Signature>; }  // G1 TopUpSigner
 
 enum RecoveryState { NotNeeded, Scanning, Finished { found: Amount } }
 ```

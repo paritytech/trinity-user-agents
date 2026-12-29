@@ -15,6 +15,7 @@ mod spend_selection;
 mod start_error;
 
 pub use export::ExportedCoin;
+pub use prepare::check_top_up_amount;
 pub use start_error::StartError;
 
 use std::sync::Arc;
@@ -27,6 +28,7 @@ use super::{
 	ChainParams, PurseId,
 	classification::WalletFacts,
 	operation::{OpKey, OpKind, Retry},
+	planned_step::PlannedStep,
 	planning::{Destination, PlanInput},
 	selection::SpendKind,
 	tokens::UnloadQuotaTracker,
@@ -129,22 +131,26 @@ pub async fn start_new_operation(
 	now: u64,
 ) -> Result<StartOutcome, StartError> {
 	let params = context.params.clone();
-	let new_operation = Some(operation);
-	let step = OperationStep { key: key.clone(), new_operation, retry, request, now, params };
+	let origin = StepOrigin::New(operation);
+	let step = OperationStep { key: key.clone(), origin, retry, request, now, params };
 	register_step(context, step).await
 }
 
-/// Starts `request` as a further step of the operation `key`, which is recorded
-/// already. Its transactions retry by `retry`.
+/// Starts `request` as `planned`, a further step of an operation that is recorded already,
+/// and ends the stored wait of the operation. Its transactions retry by `retry`.
+///
+/// Refuses with [`StartError::StepOutdated`] when something happened to the operation since
+/// the step was planned.
 pub async fn start_next_step(
 	context: &StartContext<'_>,
-	key: &OpKey,
+	planned: &PlannedStep,
 	retry: Retry,
 	request: StartRequest,
 	now: u64,
 ) -> Result<StartedOperation, StartError> {
-	let params = context.params.clone();
-	let step = OperationStep { key: key.clone(), new_operation: None, retry, request, now, params };
+	let (key, params) = (planned.operation().clone(), context.params.clone());
+	let origin = StepOrigin::Planned(planned.clone());
+	let step = OperationStep { key, origin, retry, request, now, params };
 	match register_step(context, step).await? {
 		StartOutcome::New(started) => Ok(started),
 		StartOutcome::Existing => {
@@ -153,13 +159,21 @@ pub async fn start_next_step(
 	}
 }
 
+/// The operation that a start belongs to.
+#[derive(Clone)]
+enum StepOrigin {
+	/// The start records it.
+	New(NewOperation),
+	/// It is recorded already, and this is its next step.
+	Planned(PlannedStep),
+}
+
 /// What one start does. It owns everything, because the store transaction runs on
 /// another thread.
 #[derive(Clone)]
 struct OperationStep {
 	key: OpKey,
-	/// Set when the start also records the operation.
-	new_operation: Option<NewOperation>,
+	origin: StepOrigin,
 	retry: Retry,
 	request: StartRequest,
 	now: u64,

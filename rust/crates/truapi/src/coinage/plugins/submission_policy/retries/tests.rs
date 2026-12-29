@@ -62,11 +62,14 @@ fn reclaim_limit_after_mint(
 }
 
 fn find_waiting_reclaim_limit(wallet: &TestWallet, from: u64, reclaim: RecordAssets) -> WaitLimit {
-	let reclaim: DurableTxId =
-		register_with_status(&wallet.db, 2, reclaim, "PENDING_SUBMISSION", None);
+	let reclaim = register_waiting_reclaim(wallet, reclaim);
 	let view = wallet.view();
 	let facts = view.registrations().record(reclaim).unwrap();
 	find_wait_limit(Retry::AfterMint { from }, facts, &view, clock())
+}
+
+fn register_waiting_reclaim(wallet: &TestWallet, reclaim: RecordAssets) -> DurableTxId {
+	register_with_status(&wallet.db, 2, reclaim, "PENDING_SUBMISSION", None)
 }
 
 /// The mint can still land after the 5 minutes. If they ran meanwhile, the coin
@@ -128,10 +131,18 @@ fn the_minutes_of_a_reclaim_start_at_once_without_a_known_mint() {
 #[test]
 fn an_attempt_of_a_reclaim_stores_when_its_minutes_started() {
 	let requested = Retry::AfterMint { from: NOW - 5_000 };
-	let started = WaitLimit::Deadline(NOW - 100 + FIVE_MINUTES);
+	let stored_after_mint = |status| {
+		let wallet = TestWallet::new(PrivacyPolicy::fastest());
+		let coin = wallet.add_coin(2);
+		register_with_status(&wallet.db, 1, mint(coin), status, None);
+		let reclaim = register_waiting_reclaim(&wallet, spend(coin));
+		let view = wallet.view();
+		let facts = view.registrations().record(reclaim).unwrap();
+		retry_for_attempt(requested, facts, &view, clock())
+	};
 
-	let after_the_mint = retry_for_attempt(requested, started, NOW);
-	let while_the_mint_is_open = retry_for_attempt(requested, WaitLimit::MintOpen, NOW);
+	let after_the_mint = stored_after_mint("FINALIZED_SUCCESS");
+	let while_the_mint_is_open = stored_after_mint("PENDING_SUCCESS");
 
 	assert_eq!(after_the_mint, Retry::AfterMint { from: NOW - 100 });
 	assert_eq!(while_the_mint_is_open, Retry::AfterMint { from: NOW });

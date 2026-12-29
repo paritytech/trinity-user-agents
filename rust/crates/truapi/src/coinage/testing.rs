@@ -3,7 +3,8 @@
 mod plugin_doubles;
 
 pub use plugin_doubles::{
-	ENTROPY, FINALIZED_HASH, FakeChain, FixedSeed, LonePerson, NoPerson, people_chain, person_ring,
+	ENTROPY, FINALIZED_HASH, FakeChain, FixedSeed, LonePerson, NoPerson, PERSON_RING, people_chain,
+	person_ring,
 };
 
 use core::iter;
@@ -32,7 +33,7 @@ use super::{
 	operation::OpKey,
 	params::{InstanceRecord, validate},
 	registration::{Admission, RecordAssets, RegisterError, coinage_domain, register},
-	tokens::{MemberTokens, UnloadQuota, UnloadQuotaSource},
+	tokens::{MemberTokens, PersonhoodRing, UnloadQuota, UnloadQuotaSource},
 };
 pub use crate::durable::set_status;
 use crate::{
@@ -299,7 +300,8 @@ pub fn quota_with_used(
 	used_slots: impl IntoIterator<Item = u32>,
 ) -> UnloadQuota {
 	let used_slots = used_slots.into_iter().collect();
-	UnloadQuota::of_member(3, MemberTokens::new(collection, allowance, used_slots))
+	let ring = PersonhoodRing { collection, index: 0 };
+	UnloadQuota::of_member(3, MemberTokens::new(ring, allowance, used_slots))
 }
 
 /// The quota in period 3 of a user that no personhood ring holds.
@@ -329,7 +331,11 @@ impl ScriptedQuotaSource {
 
 #[async_trait::async_trait]
 impl UnloadQuotaSource for ScriptedQuotaSource {
-	async fn read_quota(&self, period: u32) -> Result<UnloadQuota, ReadFailed> {
+	async fn read_quota(
+		&self,
+		period: u32,
+		_: Option<HashAndNumber>,
+	) -> Result<UnloadQuota, ReadFailed> {
 		self.reads.lock().expect("no reader panics").push(period);
 		tokio::task::yield_now().await;
 		let mut answers = self.answers.lock().expect("no reader panics");

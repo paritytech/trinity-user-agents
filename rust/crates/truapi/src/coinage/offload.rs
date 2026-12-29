@@ -1,25 +1,34 @@
-//! F3 · Offload phases: moving an amount out of a purse into the external
-//! asset, planned one phase at a time.
+//! Offloads: payments to an account of the external asset.
 //!
-//! Each phase registers its transactions under the offload's own key. The next
-//! phase is planned from what a later block shows, so an offload has no
-//! dependencies between its own transactions (invariant 2). The phase is read from
-//! the offload's records, so a restart resumes where they stand (invariant 4).
+//! Only recycler entries can be unloaded into the external asset, coins cannot. So an
+//! offload runs in phases, one after the other:
+//!
+//! 1. When the entries of the purse that it may use cover the amount, they are paid out.
+//! 2. Otherwise it recycles coins into entries, the largest first, and waits until these can be
+//!    unloaded. Then it pays out.
+//! 3. When every unload has succeeded finally, it is done. If one failed, or if nothing in the
+//!    purse covers the rest, it ends short of its amount.
+//!
+//! [`OffloadPlanner`] decides the next phase from the ledger alone, so an offload goes on
+//! where it stands after a restart. [`begin`] records it, the caller runs the first phase
+//! with [`advance`], and [`resume_due`] runs the later ones at each block. An offload that
+//! waits for a known time is not planned before that.
 
 mod begin;
 mod holdings;
-mod plan;
+mod planner;
 mod progress;
 
 pub use begin::begin;
-pub use plan::{Phase, plan};
+pub use planner::{OffloadPlanner, Phase};
 pub use progress::{advance, resume_due};
 
 use parity_scale_codec::{Decode, Encode};
+use subxt::utils::AccountId32;
 
 use super::{
-	Asset, ChainParams, HeldBackSpend, Initiator, PurseId, Snapshot,
-	classification::{Selectability, classify},
+	Asset, HeldBackSpend, Initiator, PurseId, Snapshot,
+	classification::{ClassifiedAsset, Selectability, WalletFacts, classify_purse},
 	ledger::total_value,
 	operation::OpKey,
 	record_params::Call,
@@ -29,61 +38,56 @@ use super::{
 /// What one offload was asked to do, stored as its operation's arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct Offload {
-	/// The purse it offloads from.
+	/// The purse that pays.
 	pub from: PurseId,
 	/// How many cents.
 	pub amount: u64,
-	/// The external asset's account that receives them.
-	pub to: [u8; 32],
-	/// Who asked.
+	/// The account of the external asset that receives them.
+	pub to: AccountId32,
+	/// Who asked for it.
 	pub initiator: Initiator,
-	/// The user confirmed spending held-back value.
-	pub confirmed: bool,
+	/// Whether the user confirmed that it takes held-back value.
+	pub held_back_confirmed: bool,
 }
 
-/// The value the offload's offboarding transactions have delivered, on a
-/// stable verdict (B4 invariant 6): their inputs less their reloaded change.
-pub fn offboarded(view: &Snapshot, key: &OpKey) -> u64 {
-	view.registrations()
-		.operation_records(key)
-		.filter(|facts| facts.has_finally_succeeded() && offboards(facts))
-		.map(|facts| {
-			let value =
-				|assets: &[Asset]| total_value(assets.iter().filter_map(|asset| view.asset(asset)));
-			value(&facts.assets.inputs).saturating_sub(value(&facts.assets.outputs))
-		})
-		.sum()
+/// How many cents the unloads of the offload `key` have paid out for good.
+pub fn paid_out_value(view: &Snapshot, key: &OpKey) -> u64 {
+	let records = view.registrations().operation_records(key);
+	let payouts = records.filter(|facts| facts.has_finally_succeeded() && is_payout(facts));
+	payouts.map(|facts| value_of_payout(facts, view)).sum()
 }
 
-/// Whether the transaction of `facts` pays entries out to the external account.
-fn offboards(facts: &RecordFacts) -> bool {
-	facts
-		.params()
-		.is_some_and(|params| matches!(params.call, Call::UnloadToExternal(_)))
+/// Whether the transaction of `facts` pays entries out to an external account.
+fn is_payout(facts: &RecordFacts) -> bool {
+	let params = facts.params();
+	params.is_some_and(|params| matches!(params.call(), Call::UnloadToExternal(_)))
 }
 
-/// Whether the offload needs the user's confirmation before it begins: its
-/// initiator's setting is `AfterConfirmation`, it is not confirmed, and the entries
-/// of its purse that are ready do not cover its amount. Coins never spare the
-/// confirmation, because an offload offboards only entries, and coins reach it
-/// through a recycle phase whose entries are then held back.
+/// What the unload `facts` pays out: the value of its entries, less the change that it loads
+/// again.
+fn value_of_payout(facts: &RecordFacts, view: &Snapshot) -> u64 {
+	let value = |assets: &[Asset]| total_value(assets.iter().filter_map(|asset| view.asset(asset)));
+	value(&facts.assets.inputs).saturating_sub(value(&facts.assets.outputs))
+}
+
+/// Whether the user has to confirm `offload` before it begins. That is so when the entries
+/// that are ready do not cover it, the policy lets it take held-back value after a
+/// confirmation, and there is none yet.
 ///
-/// A missing unload token is no reason to ask, because no confirmation helps then.
-pub fn needs_confirmation(
-	view: &Snapshot,
-	offload: &Offload,
-	now: u64,
-	params: &ChainParams,
-) -> bool {
-	let setting = view.policy().held_back_spend(offload.initiator);
-	if offload.confirmed || setting != HeldBackSpend::AfterConfirmation {
+/// Coins never spare the confirmation. They are recycled first, and the policy holds the new
+/// entries back. A missing unload token is no reason to ask, because no confirmation helps
+/// then.
+pub fn needs_confirmation(facts: WalletFacts<'_>, offload: &Offload) -> bool {
+	let setting = facts.view.policy().held_back_spend(offload.initiator);
+	if offload.held_back_confirmed || setting != HeldBackSpend::AfterConfirmation {
 		return false;
 	}
-	let ready_entries = view.assets(offload.from).filter(|record| {
-		record.asset.is_entry() &&
-			classify(&record.asset, view, now, params).selectability == Selectability::Now
-	});
-	total_value(ready_entries) < offload.amount
+	let assets = classify_purse(facts, offload.from);
+	let is_ready_entry = |asset: &&ClassifiedAsset| {
+		asset.record().asset.is_entry() && asset.selectability() == Selectability::Now
+	};
+	let ready_entries = assets.iter().filter(is_ready_entry);
+	total_value(ready_entries.map(ClassifiedAsset::record)) < offload.amount
 }
 
 #[cfg(test)]

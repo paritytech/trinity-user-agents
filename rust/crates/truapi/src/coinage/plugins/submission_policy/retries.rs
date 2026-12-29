@@ -47,7 +47,9 @@ pub enum WaitLimit {
 }
 
 impl WaitLimit {
-	/// Whether the transaction waits no longer at `now` for a missing input.
+	/// Whether the transaction waits no longer at `now` for a missing input. Whoever asks
+	/// has ended a [`MintFailed`](Self::MintFailed) transaction before, which has nothing to
+	/// wait for.
 	pub fn has_passed(self, now: u64) -> bool {
 		match self {
 			Self::Deadline(deadline) => now > deadline,
@@ -88,55 +90,70 @@ pub fn find_wait_limit(
 	match retry {
 		Retry::Never => WaitLimit::FirstLook,
 		Retry::Until(deadline) | Retry::UntilDispatched(deadline) => WaitLimit::Deadline(deadline),
-		Retry::AfterMint { from } => find_reclaim_limit(from, facts, view, clock),
+		Retry::AfterMint { from } => match find_reclaim_start(from, facts, view, clock) {
+			ReclaimStart::At(start) => WaitLimit::Deadline(reclaim_deadline(start)),
+			ReclaimStart::MintOpen => WaitLimit::MintOpen,
+			ReclaimStart::MintFailed => WaitLimit::MintFailed,
+		},
 	}
 }
 
-/// How long a reclaim waits that was requested at `from`. Its minutes start once the
-/// coin exists, or at `from` if that is later. The coin exists since the block of its mint,
-/// or since a block showed it first.
-fn find_reclaim_limit(
-	from: u64,
+/// The retry rule that an attempt of `facts` is stored with.
+///
+/// [`is_retried`] sees only what is stored with the attempt, and not the coin. So the
+/// attempt of a reclaim stores when its minutes started. While the mint is open, they have
+/// not started before now.
+pub fn retry_for_attempt(
+	retry: Retry,
 	facts: &RecordFacts,
 	view: &Snapshot,
 	clock: ChainClock,
-) -> WaitLimit {
-	let mut start = from;
+) -> Retry {
+	let Retry::AfterMint { from } = retry else { return retry };
+	match find_reclaim_start(from, facts, view, clock) {
+		ReclaimStart::At(start) => Retry::AfterMint { from: start },
+		ReclaimStart::MintOpen | ReclaimStart::MintFailed => Retry::AfterMint { from: clock.now },
+	}
+}
+
+/// When the minutes of a reclaim start.
+enum ReclaimStart {
+	/// At this time, in Unix seconds.
+	At(u64),
+	/// Not yet, because the transaction that creates the coin is still open.
+	MintOpen,
+	/// Never. The transaction that creates the coin failed for good.
+	MintFailed,
+}
+
+/// When the minutes of the reclaim `facts` start, which was requested at `requested_at`.
+///
+/// They have to give the reclaim its full time, so they start at the latest of three times:
+/// the request, the block that created the coin, and the first block that showed it here.
+/// Before the coin existed nothing could be reclaimed.
+fn find_reclaim_start(
+	requested_at: u64,
+	facts: &RecordFacts,
+	view: &Snapshot,
+	clock: ChainClock,
+) -> ReclaimStart {
+	let mut start = requested_at;
 	for coin in &facts.assets.inputs {
 		let first_seen = view.coin_observation(coin).and_then(|coin| coin.first_seen);
 		start = first_seen.map_or(start, |seen| start.max(seen.at));
 		let Some(mint) = view.registrations().creator(coin) else { continue };
 		match mint.state.status {
-			DurableTxStatus::Failure(_) => return WaitLimit::MintFailed,
+			DurableTxStatus::Failure(_) => return ReclaimStart::MintFailed,
 			DurableTxStatus::FinalizedSuccess { at } => {
 				let minted_at = at.map(|block| clock.estimate_block_time(block.number));
 				start = minted_at.map_or(start, |minted_at| start.max(minted_at));
 			},
 			DurableTxStatus::PendingSubmission |
 			DurableTxStatus::Pending |
-			DurableTxStatus::PendingSuccess { .. } => return WaitLimit::MintOpen,
+			DurableTxStatus::PendingSuccess { .. } => return ReclaimStart::MintOpen,
 		}
 	}
-	WaitLimit::Deadline(reclaim_deadline(start))
-}
-
-/// The retry rule that an attempt built at `now` is stored with. `limit` is the one of its
-/// transaction.
-///
-/// [`is_retried`] sees only what is stored with the attempt, and not the coin. So the
-/// attempt of a reclaim stores when its minutes started. While the mint is open, they have
-/// not started before `now`.
-pub fn retry_for_attempt(retry: Retry, limit: WaitLimit, now: u64) -> Retry {
-	match (retry, limit) {
-		(Retry::AfterMint { .. }, WaitLimit::Deadline(deadline)) => {
-			Retry::AfterMint { from: deadline - RECLAIM_DURATION.as_secs() }
-		},
-		(
-			Retry::AfterMint { .. },
-			WaitLimit::MintOpen | WaitLimit::MintFailed | WaitLimit::FirstLook,
-		) => Retry::AfterMint { from: now },
-		(Retry::Until(_) | Retry::UntilDispatched(_) | Retry::Never, _) => retry,
-	}
+	ReclaimStart::At(start)
 }
 
 #[cfg(test)]

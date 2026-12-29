@@ -12,13 +12,15 @@ use zeroize::Zeroizing;
 
 use super::{
 	NewOperation, OperationStep, StartContext, StartError, StartOutcome, StartedOperation,
+	StepOrigin,
 	export::derive_exported_coins,
 	prepare::{PreparedStart, prepare_start},
 	start_error::Rollback,
 };
 use crate::{
 	coinage::{
-		operation::{self, Begun, OpKey, OperationError},
+		operation::{self, Begun, OpKey},
+		planned_step::PlannedStep,
 		registration::coinage_domain,
 		tokens::UnloadQuota,
 	},
@@ -102,8 +104,9 @@ fn build_registration_request(
 ) -> DurableRequest<Rollback> {
 	let group = step.key.group();
 	DurableRequest::deferred_in(coinage_domain(), Some(group), move |tx| {
-		if let Some(operation) = &step.new_operation {
-			record_new_operation(tx, &step.key, operation)?;
+		match &step.origin {
+			StepOrigin::New(operation) => record_new_operation(tx, &step.key, operation)?,
+			StepOrigin::Planned(planned) => continue_operation(tx, planned)?,
 		}
 		let prepared = prepare_start(tx, &step, quota.as_ref())?;
 		let submissions = prepared.submissions(step.retry);
@@ -135,10 +138,15 @@ fn record_new_operation(
 	match operation::begin(tx, key, operation.kind, &operation.arguments) {
 		Ok(Begun::New) => Ok(()),
 		Ok(Begun::Existing) => Err(Rollback::OperationExists),
-		Err(OperationError::KeyReused) => Err(StartError::KeyReused.into()),
-		Err(OperationError::Db(error)) => Err(error.into()),
-		Err(error @ (OperationError::NotCancellable | OperationError::UnknownOperation)) => {
-			unreachable!("beginning an operation cancels and reads none: {error}")
-		},
+		Err(error) => Err(StartError::from_refused_begin(error).into()),
 	}
+}
+
+/// Ends the stored wait of the operation of `planned`, or stops the start when something
+/// happened to the operation since the step was planned.
+fn continue_operation(tx: &Transaction<'_>, planned: &PlannedStep) -> Result<(), Rollback> {
+	if !planned.is_current(tx)? {
+		return Err(StartError::StepOutdated.into());
+	}
+	Ok(operation::clear_step_wait(tx, planned.operation())?)
 }

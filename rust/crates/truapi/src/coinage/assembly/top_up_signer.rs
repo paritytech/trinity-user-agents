@@ -1,4 +1,4 @@
-//! [`Funding`]: what signs a top-up.
+//! [`TopUpSigner`]: what signs a top-up.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -13,25 +13,25 @@ use crate::host_logic::product_account::SR25519_SIGNING_CONTEXT;
 
 /// Signs a top-up for the account that pays for it. The account's secrets never enter the
 /// layer.
-pub trait Funding: Send + Sync {
+pub trait TopUpSigner: Send + Sync {
 	/// The account that pays.
 	fn account(&self) -> AccountId32;
 	/// An sr25519 signature over `payload`, or none when the signer declines.
 	fn sign(&self, payload: &[u8]) -> Option<[u8; 64]>;
 }
 
-/// A funding account whose keypair is held in memory: a product account of
-/// this wallet, or a one-time account the product handed over.
-pub struct KeypairFunding(schnorrkel::Keypair);
+/// Signs with a keypair that is held in memory: the one of a product account of
+/// this wallet, or of a one-time account that the product handed over.
+pub struct KeypairTopUpSigner(schnorrkel::Keypair);
 
-impl KeypairFunding {
+impl KeypairTopUpSigner {
 	/// Signs with `keypair`, whose account pays.
 	pub fn new(keypair: schnorrkel::Keypair) -> Self {
 		Self(keypair)
 	}
 }
 
-impl Funding for KeypairFunding {
+impl TopUpSigner for KeypairTopUpSigner {
 	fn account(&self) -> AccountId32 {
 		AccountId32(self.0.public.to_bytes())
 	}
@@ -41,17 +41,17 @@ impl Funding for KeypairFunding {
 	}
 }
 
-/// A funding capability as a subxt signer. A declined signature is
-/// recorded, and the bytes built with it are discarded.
-pub struct FundingSigner {
-	funding: Arc<dyn Funding>,
+/// A [`TopUpSigner`] as a signer of subxt, which cannot decline. So a declined signature is
+/// remembered here, and the bytes built with it are discarded.
+pub struct SubxtTopUpSigner {
+	signer: Arc<dyn TopUpSigner>,
 	declined: AtomicBool,
 }
 
-impl FundingSigner {
-	/// Signs through `funding`.
-	pub fn new(funding: Arc<dyn Funding>) -> Self {
-		Self { funding, declined: AtomicBool::new(false) }
+impl SubxtTopUpSigner {
+	/// Signs through `signer`.
+	pub fn new(signer: Arc<dyn TopUpSigner>) -> Self {
+		Self { signer, declined: AtomicBool::new(false) }
 	}
 
 	/// Whether it declined a signature, so that the bytes are not signed.
@@ -60,13 +60,13 @@ impl FundingSigner {
 	}
 }
 
-impl Signer<SubstrateConfig> for FundingSigner {
+impl Signer<SubstrateConfig> for SubxtTopUpSigner {
 	fn account_id(&self) -> AccountId32 {
-		self.funding.account()
+		self.signer.account()
 	}
 
 	fn sign(&self, payload: &[u8]) -> MultiSignature {
-		match self.funding.sign(payload) {
+		match self.signer.sign(payload) {
 			Some(signature) => MultiSignature::Sr25519(signature),
 			None => {
 				self.declined.store(true, Ordering::SeqCst);

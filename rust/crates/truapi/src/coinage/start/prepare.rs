@@ -151,7 +151,9 @@ fn choose_plan_input(
 /// The plan of `input`. Refuses one that is too large, has nothing to do, or needs more
 /// unload tokens than are free.
 fn plan_within_limits(input: &PlanInput, facts: WalletFacts<'_>) -> Result<Plan, StartError> {
-	check_top_up_amount(input)?;
+	if let PlanInput::TopUp { amount, .. } = input {
+		check_top_up_amount(*amount)?;
+	}
 	let plan = plan(input, facts.view, facts.params);
 	if plan.is_empty() {
 		return Err(StartError::EmptyRequest);
@@ -160,18 +162,13 @@ fn plan_within_limits(input: &PlanInput, facts: WalletFacts<'_>) -> Result<Plan,
 	Ok(plan)
 }
 
-/// Refuses a top-up above [`LARGEST_TOP_UP_CENTS`], before it is divided into entries.
-fn check_top_up_amount(input: &PlanInput) -> Result<(), StartError> {
-	match input {
-		PlanInput::TopUp { amount, .. } if *amount > LARGEST_TOP_UP_CENTS => {
-			Err(StartError::AmountTooLarge { amount: *amount, largest: LARGEST_TOP_UP_CENTS })
-		},
-		PlanInput::TopUp { .. } |
-		PlanInput::Spend { .. } |
-		PlanInput::Import { .. } |
-		PlanInput::Reclaim { .. } |
-		PlanInput::Recycle { .. } => Ok(()),
+/// Refuses a top-up of `amount` cents above [`LARGEST_TOP_UP_CENTS`], before it is divided
+/// into entries.
+pub fn check_top_up_amount(amount: u64) -> Result<(), StartError> {
+	if amount > LARGEST_TOP_UP_CENTS {
+		return Err(StartError::AmountTooLarge { amount, largest: LARGEST_TOP_UP_CENTS });
 	}
+	Ok(())
 }
 
 /// Refuses `plan` when it needs more unload tokens than are free. While nobody knows how

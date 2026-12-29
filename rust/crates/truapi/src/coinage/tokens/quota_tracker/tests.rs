@@ -1,6 +1,6 @@
 use core::{iter, pin::pin};
 
-use futures::{FutureExt, executor::block_on, future::pending, join};
+use futures::{FutureExt, channel::oneshot, executor::block_on, future::pending, join};
 
 use super::*;
 use crate::{
@@ -25,8 +25,26 @@ struct SilentChain;
 
 #[async_trait::async_trait]
 impl UnloadQuotaSource for SilentChain {
-	async fn read_quota(&self, _: u32) -> Result<UnloadQuota, ReadFailed> {
+	async fn read_quota(
+		&self,
+		_: u32,
+		_: Option<HashAndNumber>,
+	) -> Result<UnloadQuota, ReadFailed> {
 		pending().await
+	}
+}
+
+/// A chain that answers with the quota that a test sends.
+struct GatedChain(AsyncMutex<oneshot::Receiver<UnloadQuota>>);
+
+#[async_trait::async_trait]
+impl UnloadQuotaSource for GatedChain {
+	async fn read_quota(
+		&self,
+		_: u32,
+		_: Option<HashAndNumber>,
+	) -> Result<UnloadQuota, ReadFailed> {
+		(&mut *self.0.lock().await).await.map_err(|_| ReadFailed)
 	}
 }
 
@@ -122,7 +140,7 @@ fn the_known_quota_is_answered_without_a_read_also_while_one_runs() {
 	let tracker = UnloadQuotaTracker::new(Arc::new(SilentChain));
 	let params = chain_params();
 	assert_eq!(tracker.known_quota(NOW, &params), None);
-	block_on(tracker.record_build(unused_quota(20), &[]));
+	tracker.record_build(unused_quota(20), &[]);
 	let outdated = unused_quota(20);
 	let mut running_read = pin!(tracker.read_again(&outdated));
 	assert_eq!(running_read.as_mut().now_or_never(), None, "the chain does not answer");
@@ -131,16 +149,31 @@ fn the_known_quota_is_answered_without_a_read_also_while_one_runs() {
 	assert_eq!(tracker.known_quota(4 * DAY, &params), None);
 }
 
-/// Neither a start nor a build may wait without end. The builds of a whole batch wait for
-/// the read.
+/// The start of a payment may not wait without end.
 #[test]
 fn a_read_without_an_answer_ends_at_the_time_limit() {
 	let tracker = UnloadQuotaTracker {
-		read_time_limit: Duration::ZERO,
+		start_time_limit: Duration::ZERO,
 		..UnloadQuotaTracker::new(Arc::new(SilentChain))
 	};
 	assert_eq!(ask(&tracker, NOW), None);
-	assert_eq!(block_on(tracker.read_for_build(NOW, &chain_params())), Err(ReadFailed));
+}
+
+/// The claims of a round would wait for the read of somebody else. And what the build picked
+/// is not on chain yet, so the slower read would show its tokens as free again.
+#[test]
+fn a_build_is_recorded_during_a_read_which_does_not_replace_it() {
+	let (answer, gate) = oneshot::channel();
+	let tracker = UnloadQuotaTracker::new(Arc::new(GatedChain(AsyncMutex::new(gate))));
+	let params = chain_params();
+	let mut question = pin!(tracker.current_quota(NOW, &params));
+	assert_eq!(question.as_mut().now_or_never(), None, "the chain has not answered");
+
+	tracker.record_build(quota_after_uses(5), &[]);
+	answer.send(unused_quota(20)).unwrap();
+
+	assert_eq!(block_on(question), Some(quota_after_uses(5)));
+	assert_eq!(tracker.known_quota(NOW, &params), Some(quota_after_uses(5)));
 }
 
 /// Someone who has used all tokens of a LitePerson becomes a member of People. The kept
@@ -184,7 +217,7 @@ fn what_a_build_read_answers_the_next_question() {
 	let chain = ScriptedQuotaSource::new([Ok(unused_quota(20))]);
 	let tracker = UnloadQuotaTracker::new(chain.clone());
 	ask(&tracker, NOW);
-	block_on(tracker.record_build(quota_after_uses(5), &[]));
+	tracker.record_build(quota_after_uses(5), &[]);
 	assert_eq!(ask(&tracker, NOW), Some(quota_after_uses(5)));
 	assert_eq!(chain.reads(), [3]);
 }
@@ -194,7 +227,7 @@ fn a_build_that_began_the_day_before_does_not_replace_the_quota_of_today() {
 	let chain = ScriptedQuotaSource::new([Ok(next_period_quota())]);
 	let tracker = UnloadQuotaTracker::new(chain.clone());
 	ask(&tracker, 4 * DAY);
-	block_on(tracker.record_build(unused_quota(20), &[]));
+	tracker.record_build(unused_quota(20), &[]);
 	assert_eq!(ask(&tracker, 4 * DAY), Some(next_period_quota()));
 	assert_eq!(chain.reads(), [4]);
 }
@@ -209,10 +242,10 @@ fn a_token_of_an_ended_attempt_is_not_free_until_the_next_read() {
 	let first_free = || first_free_slot(&tracker, &without_records);
 
 	let picked = unused_quota(20).free_tokens(&view(&without_records)).next().unwrap();
-	block_on(tracker.record_build(unused_quota(20), &[picked]));
+	tracker.record_build(unused_quota(20), &[picked]);
 	assert_eq!(first_free(), Some(1));
 
-	block_on(tracker.record_build(unused_quota(20), &[]));
+	tracker.record_build(unused_quota(20), &[]);
 	assert_eq!(first_free(), Some(0), "the attempt expired and never reached the chain");
 }
 

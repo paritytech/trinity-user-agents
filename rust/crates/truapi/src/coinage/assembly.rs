@@ -7,17 +7,18 @@
 //! rings and the nonce are arguments, so equal arguments give equal bytes, up to the
 //! randomness of the signatures and proofs.
 
+mod as_coinage_extension;
 mod calls;
 mod derived_keys;
-mod funding;
 mod keys;
-mod origin;
 mod token_holder;
+mod top_up_signer;
 
+pub use as_coinage_extension::UnloadOrigin;
 pub use derived_keys::DerivedKeys;
-pub use funding::{Funding, KeypairFunding};
 pub use keys::{AssetKeys, KeysUnavailable, Seed};
 pub use token_holder::TokenHolder;
+pub use top_up_signer::{KeypairTopUpSigner, TopUpSigner};
 
 use std::sync::Arc;
 
@@ -27,24 +28,23 @@ use subxt::{
 };
 
 use self::{
+	as_coinage_extension::{AsCoinageExtension, UnloadProofs},
 	calls::{
 		CodecPreservation, LoadWithCoinArgs, SplitArgs, TransferArgs, UnloadArgs, UnpaidBatchArgs,
 		UnpaidLoadInput, group_split_outputs,
 	},
-	funding::FundingSigner,
-	origin::{AsCoinageExtension, UnloadProofs},
+	top_up_signer::SubxtTopUpSigner,
 };
 use super::{
 	Asset, ChainParams, CoinSecret, Exponent, chain,
 	ledger::{AssetRecord, total_value},
 	namespace::InvalidEntropy,
 	record_params::Call,
-	tokens::TokenId,
 };
 use crate::{
 	chain::{ExtrinsicBuildError, ExtrinsicBuilder, ExtrinsicService, MortalExtrinsic, Mortality},
 	host_internal::{extrinsic::Sr25519Signer, sso_messages::RingVrfError},
-	runtime::membership::{RingSnapshot, RingVrfSignerError},
+	runtime::membership::RingVrfSignerError,
 };
 
 /// The context an unload's entry proofs are built in.
@@ -58,18 +58,6 @@ pub struct Transaction {
 	pub inputs: Vec<Asset>,
 	/// What it creates.
 	pub outputs: Vec<AssetRecord>,
-}
-
-/// What an unload presents besides its entries.
-pub struct UnloadOrigin {
-	/// The ring that holds the entries, at one block.
-	pub ring: RingSnapshot,
-	/// The denomination of the entries.
-	pub exponent: Exponent,
-	/// The person whose free token pays.
-	pub holder: TokenHolder,
-	/// The token.
-	pub token: TokenId,
 }
 
 /// Why a transaction could not be built.
@@ -90,6 +78,19 @@ pub enum AssemblyError {
 	#[display("no coin signs the call {_0:?}")]
 	#[from(skip)]
 	NotACoinCall(#[error(not(source))] Call),
+	/// Only an unload is authorized by the proofs of entries.
+	#[display("the call {_0:?} is no unload")]
+	#[from(skip)]
+	NotAnUnloadCall(#[error(not(source))] Call),
+	/// An unload cannot give back more than its entries are worth.
+	#[display("the change is worth {change} cents, and the unloaded entries only {unloaded}")]
+	#[from(skip)]
+	ChangeTooLarge {
+		/// The value of the change, in cents.
+		change: u64,
+		/// The value of the entries, in cents.
+		unloaded: u64,
+	},
 	/// Every coin spend creates something.
 	#[display("a coin spend has no output")]
 	#[from(skip)]
@@ -190,15 +191,15 @@ impl Assembler {
 		Ok(LoadWithCoinArgs { member_key, proof_of_ownership })
 	}
 
-	/// The signed bytes of a load that `funding` pays for with `nonce`. None when
-	/// `funding` declined to sign.
+	/// The signed bytes of a load that the account of `signer` pays for with `nonce`. None
+	/// when `signer` declined to sign.
 	pub async fn assemble_load(
 		&self,
 		tx: &Transaction,
-		funding: Arc<dyn Funding>,
+		signer: Arc<dyn TopUpSigner>,
 		nonce: u32,
 	) -> Result<Option<MortalExtrinsic>, AssemblyError> {
-		let signer = FundingSigner::new(funding);
+		let signer = SubxtTopUpSigner::new(signer);
 		let account = signer.account_id();
 		let items = tx.outputs.iter().map(|output| self.load_item(output, &account));
 		let args = UnpaidBatchArgs {
@@ -261,28 +262,53 @@ impl Assembler {
 		args: UnloadArgs,
 		exponent: Exponent,
 	) -> Result<ExtrinsicBuilder<'_>, AssemblyError> {
+		match tx.call {
+			Call::UnloadToCoins => {
+				let args = args.into_coins(group_split_outputs(&tx.outputs, &self.keys)?);
+				let builder = self.start_build();
+				Ok(builder.with_call_args(chain::PALLET, chain::UNLOAD_INTO_COINS, args))
+			},
+			Call::UnloadToExternal(account) => {
+				self.with_external_unload_call(tx, args, exponent, account)
+			},
+			Call::Split | Call::Transfer | Call::Recycle | Call::Load(_) => {
+				Err(AssemblyError::NotAnUnloadCall(tx.call))
+			},
+		}
+	}
+
+	/// The builder of the unload `tx`, which pays `account` what its entries are worth, less
+	/// the change. The change is loaded into fresh entries in the same transaction, and the
+	/// pallet has a call of its own for that.
+	fn with_external_unload_call(
+		&self,
+		tx: &Transaction,
+		args: UnloadArgs,
+		exponent: Exponent,
+		account: AccountId32,
+	) -> Result<ExtrinsicBuilder<'_>, AssemblyError> {
 		let builder = self.start_build();
-		let Call::UnloadToExternal(AccountId32(to)) = tx.call else {
-			let args = args.into_coins(group_split_outputs(&tx.outputs, &self.keys)?);
-			return Ok(builder.with_call_args(chain::PALLET, chain::UNLOAD_INTO_COINS, args));
-		};
 		if tx.outputs.is_empty() {
-			let args = args.into_external(to);
+			let args = args.into_external(account.0);
 			return Ok(builder.with_call_args(chain::PALLET, chain::UNLOAD_INTO_EXTERNAL, args));
 		}
 		let unloaded: u64 = tx.inputs.iter().map(|_entry| exponent.value()).sum();
-		let paid_out = unloaded.saturating_sub(total_value(&tx.outputs));
+		let change = total_value(&tx.outputs);
+		let paid_out = unloaded
+			.checked_sub(change)
+			.ok_or(AssemblyError::ChangeTooLarge { change, unloaded })?;
 		let amount = u128::from(paid_out) * self.params.instance().asset_unit;
-		let args = args.into_external_and_loaded(to, amount, self.loaded_coins(&tx.outputs)?);
+		let change_entries = self.change_entries(&tx.outputs)?;
+		let args = args.into_external_and_loaded(account.0, amount, change_entries);
 		Ok(builder.with_call_args(chain::PALLET, chain::UNLOAD_INTO_EXTERNAL_AND_LOADED, args))
 	}
 
-	/// The exponent and member key of each entry that an unload's change is loaded
+	/// The exponent and the member key of each entry that the change of an unload is loaded
 	/// into.
-	fn loaded_coins(&self, change: &[AssetRecord]) -> Result<Vec<(i8, [u8; 32])>, AssemblyError> {
-		let loaded =
+	fn change_entries(&self, change: &[AssetRecord]) -> Result<Vec<(i8, [u8; 32])>, AssemblyError> {
+		let entry =
 			|entry: &AssetRecord| Ok((entry.exponent.to_chain(), self.keys.member(&entry.asset)?));
-		change.iter().map(loaded).collect()
+		change.iter().map(entry).collect()
 	}
 
 	/// A builder of an extrinsic with the era of this assembler.

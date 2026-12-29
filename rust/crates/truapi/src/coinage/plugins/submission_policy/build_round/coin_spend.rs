@@ -2,7 +2,6 @@
 //! key signs it.
 
 use super::{
-	super::retries::retry_for_attempt,
 	BuildRound, WaitLimit,
 	decision::{Decision, EndReason},
 	inputs::decide_unusable_inputs,
@@ -19,27 +18,60 @@ use crate::coinage::{
 };
 
 impl BuildRound {
-	/// What happens to the waiting coin spend `facts`. It is built once its coin can be
-	/// spent and, for an export, the caller has committed it.
+	/// What happens to the waiting coin spend `facts`.
 	pub async fn decide_coin_spend(&self, facts: &RecordFacts, params: RecordParams) -> Decision {
-		let Some(coin) = facts.assets.inputs.first() else {
-			return Decision::End(EndReason::NoInput);
+		match self.prepare_coin_spend(facts, params).await {
+			Ok(planned) => Decision::Build(Box::new(planned)),
+			Err(decision) => decision,
+		}
+	}
+
+	/// Everything that the build of `facts` needs, or what happens to it when it cannot be
+	/// built now.
+	async fn prepare_coin_spend(
+		&self,
+		facts: &RecordFacts,
+		params: RecordParams,
+	) -> Result<PlannedBuild, Decision> {
+		let first_input = facts.assets.inputs.first();
+		let coin = first_input.ok_or(Decision::End(EndReason::NoInput))?;
+		let on_chain = self.find_spendable_coin(facts, params, coin).await?;
+		let secret = self.find_coin_secret(facts, coin).await?;
+		let outputs = match self.find_outputs(facts) {
+			Some(outputs) => outputs,
+			None => self.store_claimed_denomination(facts, coin, on_chain).await?,
 		};
+		let retry = self.retry_for_attempt(params.retry(), facts);
+		Ok(PlannedBuild {
+			record: facts.record,
+			tx: Transaction { call: params.call(), inputs: vec![*coin], outputs },
+			params: params.with_retry(retry),
+			authorization: Authorization::Coin(secret),
+		})
+	}
+
+	/// `coin` as the chain shows it, once it can be spent and, for an export, the caller has
+	/// committed it.
+	async fn find_spendable_coin(
+		&self,
+		facts: &RecordFacts,
+		params: RecordParams,
+		coin: &Asset,
+	) -> Result<CoinOnChain, Decision> {
 		let limit = self.find_wait_limit(params.retry(), facts);
 		let read = self.read_coin(coin, limit).await;
 		let state = coin_input_state(coin, read.as_ref(), self.now);
 		if let Some(decision) = decide_unusable_inputs(&[(*coin, state)], limit, self.proven_time) {
-			return decision;
+			return Err(decision);
 		}
 		if self.awaits_commit(facts) {
-			return Decision::wait_for(CoinageWaitTag::Commit(facts.operation.clone()));
+			return Err(Decision::wait_for(CoinageWaitTag::Commit(facts.operation.clone())));
 		}
-		let Some(CoinRead::Present(on_chain)) = read else { return Decision::ask_again() };
-		let params = params.with_retry(retry_for_attempt(params.retry(), limit, self.now));
-		match self.plan_coin_spend(facts, params, coin, on_chain).await {
-			Ok(planned) => Decision::Build(Box::new(planned)),
-			Err(decision) => decision,
-		}
+		let Some(CoinRead::Present(on_chain)) = read else {
+			let finding = "a coin that can be spent is not there";
+			return Err(Decision::wait_after_contradiction(facts.record, finding));
+		};
+		Ok(on_chain)
 	}
 
 	/// What the chain shows at the account of `coin`. None when no read has returned.
@@ -52,25 +84,6 @@ impl BuildRound {
 		}
 		let found = self.best_block_reader().read_coins(&[*coin]).await;
 		found.get(coin).map(|found| CoinRead::from_chain_data(*found, self.params()))
-	}
-
-	/// The build of `facts`, whose `coin` the chain shows as `on_chain`, or what happens to
-	/// it when something is missing for that.
-	async fn plan_coin_spend(
-		&self,
-		facts: &RecordFacts,
-		params: RecordParams,
-		coin: &Asset,
-		on_chain: CoinOnChain,
-	) -> Result<PlannedBuild, Decision> {
-		let secret = self.find_coin_secret(facts, coin).await?;
-		let outputs = match self.find_outputs(facts) {
-			Some(outputs) => outputs,
-			None => self.store_claimed_denomination(facts, coin, on_chain).await?,
-		};
-		let tx = Transaction { call: params.call(), inputs: vec![*coin], outputs };
-		let authorization = Authorization::Coin(secret);
-		Ok(PlannedBuild { record: facts.record, tx, params, authorization })
 	}
 
 	/// The secret that signs for `coin`. An own coin's is derived, and a peer's was stored
@@ -109,7 +122,8 @@ impl BuildRound {
 		on_chain: CoinOnChain,
 	) -> Result<Vec<AssetRecord>, Decision> {
 		let (Asset::PeerCoin(_), [output]) = (coin, &facts.assets.outputs[..]) else {
-			return Err(Decision::ask_again());
+			let finding = "an output that is not from a claim has no denomination";
+			return Err(Decision::wait_after_contradiction(facts.record, finding));
 		};
 		let output = AssetRecord { asset: *output, exponent: on_chain.exponent };
 		let stored = self

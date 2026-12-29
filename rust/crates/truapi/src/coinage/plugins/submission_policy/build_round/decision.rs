@@ -68,12 +68,22 @@ pub enum EndReason {
 	/// It may not wait, and its payer cannot sign or pay now.
 	#[display("its payer cannot pay at the first look")]
 	PayerCannotPay,
+	/// The signer of a top-up's payer does not want to sign.
+	#[display("its payer declined to sign")]
+	PayerDeclined,
 }
 
 impl Decision {
 	/// The transaction waits for nothing that anyone signals.
 	pub fn ask_again() -> Self {
 		Self::Wait(WaitCondition::AskAgain)
+	}
+
+	/// The transaction waits because the core contradicts itself: `finding` cannot be. It is
+	/// logged as an error, and the transaction is asked about again.
+	pub fn wait_after_contradiction(record: DurableTxId, finding: &'static str) -> Self {
+		tracing::error!(id = record.0, finding, "a coinage transaction cannot be decided");
+		Self::ask_again()
 	}
 
 	/// The transaction waits until `tag` is fired.

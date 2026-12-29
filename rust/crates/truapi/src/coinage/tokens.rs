@@ -11,9 +11,11 @@
 //! its own from [`UnloadQuota::free_tokens`].
 
 mod chain_quota_source;
+mod early_read;
 mod quota_tracker;
 
 pub use chain_quota_source::ChainQuotaSource;
+pub use early_read::keep_quota_known;
 pub use quota_tracker::{UnloadQuotaSource, UnloadQuotaTracker};
 
 use std::{collections::BTreeSet, sync::Weak};
@@ -98,10 +100,20 @@ pub struct UnloadQuota {
 	member_tokens: Option<MemberTokens>,
 }
 
+/// A ring of a personhood collection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PersonhoodRing {
+	/// The collection.
+	pub collection: PersonhoodCollection,
+	/// The index of the ring in it.
+	pub index: u32,
+}
+
 /// The tokens that a personhood collection gives one of its members in a period.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberTokens {
-	collection: PersonhoodCollection,
+	/// The ring that holds the member.
+	ring: PersonhoodRing,
 	/// How many tokens each member has in the period.
 	allowance: u32,
 	/// The slots whose token is used.
@@ -109,20 +121,16 @@ pub struct MemberTokens {
 }
 
 impl MemberTokens {
-	/// The `allowance` tokens that `collection` gives the user in a period, of which the
-	/// chain lists those in `used_slots` as used.
-	pub fn new(
-		collection: PersonhoodCollection,
-		allowance: u32,
-		used_slots: BTreeSet<u32>,
-	) -> Self {
-		Self { collection, allowance, used_slots }
+	/// The `allowance` tokens that the user has in a period as a member of `ring`, of which
+	/// the chain lists those in `used_slots` as used.
+	pub fn new(ring: PersonhoodRing, allowance: u32, used_slots: BTreeSet<u32>) -> Self {
+		Self { ring, allowance, used_slots }
 	}
 
 	/// The tokens of `period` that the chain does not show as used, the lowest slot
 	/// first.
 	fn unused_tokens(&self, period: u32) -> impl Iterator<Item = TokenId> {
-		let collection = self.collection;
+		let collection = self.ring.collection;
 		(0..self.allowance)
 			.filter(|slot| !self.used_slots.contains(slot))
 			.map(move |slot| TokenId { collection, period, slot })
@@ -140,10 +148,10 @@ impl UnloadQuota {
 		Self { period, member_tokens: None }
 	}
 
-	/// The collection whose key signs for the tokens. None when no personhood ring holds
-	/// the user.
-	pub fn collection(&self) -> Option<PersonhoodCollection> {
-		self.member_tokens.as_ref().map(|tokens| tokens.collection)
+	/// The ring in which the user proves to be the holder of the tokens. None when no
+	/// personhood ring holds the user.
+	pub fn ring(&self) -> Option<PersonhoodRing> {
+		self.member_tokens.as_ref().map(|tokens| tokens.ring)
 	}
 
 	/// Counts `picked`, which a build took from this quota, as used.
