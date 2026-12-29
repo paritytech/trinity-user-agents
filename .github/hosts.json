@@ -65,6 +65,13 @@
         ".github/actions/setup-android-build/",
         ".github/actions/rust-cache/"
       ]
+    },
+    "desktop": {
+      "tree": [
+        "hosts/desktop/"
+      ],
+      "full": [],
+      "ci": []
     }
   },
   "packages": {
