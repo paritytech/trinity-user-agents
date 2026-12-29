@@ -56,7 +56,7 @@ pub use bundled_chain_facts::{BundledChainFacts, ChainFactsReadError};
 pub use chain_facts::{ChainFacts, HeldAsset, Token};
 pub use fetcher::StackFetcher;
 pub use host_chain::{HostChain, StaleChainCaches, stale_chain_caches};
-pub use import::{StackImport, StackImportError, StackImportPrompt};
+pub use import::{RenewalFailure, StackImport, StackImportError, StackImportPrompt};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native_token_reads::NativeTokenReads;
 pub use payment_asset::PaymentAsset;

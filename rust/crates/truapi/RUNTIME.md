@@ -256,7 +256,7 @@ People's suffix to the `tld`. A corrected descriptor on another TLD does not
 help a running build, and the entry stays listed. A host that fetches the
 descriptor sees that copy refused in `last_refresh`. The bundled stack runs on
 the new TLD only in a new host build that bundles that descriptor. An imported
-stack needs its storage deleted, as
+stack needs new storage, as
 [Importing a stack again](#importing-a-stack-again) says.
 
 The check has three limits:
@@ -342,8 +342,8 @@ A host imports a stack before its first run:
    bundle. The core fetches the descriptor through the host, checks it and
    stores it in that stack's own storage.
 2. Show the prompt the import returns and ask the person to confirm.
-3. If they confirm, remember that they did, because importing the stack again
-   gives the same prompt.
+3. If they confirm, remember that they did. Importing the stack again gives the
+   same prompt, and the host asks again.
 4. If they decline, delete the stack's storage, where a native import has
    already created a core database. Keep it if they had confirmed the stack
    before, because it holds what they did there.
@@ -352,7 +352,8 @@ The import answers `Bundled` when there is no link or the link names the build's
 own stack, which every build runs without an import. A signed link names a stack
 by its key, an unsigned one by its URL. The host then drops the link and runs
 the bundled stack on its usual storage. On storage picked by the link, the
-person would look signed out.
+person would look signed out. A host that runs another stack asks the person
+before it switches.
 
 A refused import stores no record. `StackImportError` says why the import
 failed, and in the browser the error's `kind` does. Any text it quotes from the
@@ -376,14 +377,23 @@ Otherwise the stored copy stays and the import fails.
 
 If the newer copy is also expired or lacks a service, the error is about that
 copy. If the core got no newer copy it accepts, the error is about the stored
-one, even when the server could not be reached. An expired copy, or one that
-lacks a service, is fetched again on each try, so a host that shows `Expired`
-can offer to try again.
+one, even when the server could not be reached or gave a copy on another TLD.
 
-Trying again does not help when the publisher moved the stack to another TLD.
-Accounts derive under the TLD, so the stored copy pins it and the core refuses a
-copy on another one. To get the new copy, the host has to delete the stack's
-storage and import the stack again, which loses what the person did there.
+An expired copy is fetched again on each try. The `renewal` in `Expired` says
+whether another try can work:
+
+- `Unreachable`: the descriptor could not be fetched. Trying again later may
+  work.
+- `TldChanged`: the server gives a copy on another TLD than the stored one. The
+  publisher moved the stack, or someone else controls what the server gives.
+  Accounts derive under the TLD, so the stored copy pins it, and trying again
+  fails while the server gives that copy. To run it, the host first imports the
+  stack into empty storage, in another directory on native, because the core may
+  refuse the copy for another reason too. If that works and the person agrees,
+  the host deletes all of the stack's old storage and uses the new one, which
+  loses what the person did there.
+- `NoUsableCopy`: the publisher's own copy is expired, or the core refuses it
+  for another reason. Trying again works only once they publish a new one.
 
 ##### Running an imported stack
 

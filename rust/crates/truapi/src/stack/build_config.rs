@@ -36,8 +36,8 @@ pub struct BuildConfig {
 pub struct AppIds {
 	chains: BTreeMap<String, String>,
 	payment_asset: BTreeMap<String, u32>,
-	/// Whether a person imported the stack. [`Self::chain_id`] then gives its
-	/// chains names that are safe in a file name.
+	/// Whether the stack was imported. [`Self::chain_id`] then gives its chains
+	/// names that are safe in a file name.
 	imported: bool,
 }
 
@@ -72,7 +72,7 @@ impl AppIds {
 		Ok(Self { chains, payment_asset, imported: false })
 	}
 
-	/// These ids, for a stack a person imported.
+	/// These ids, for an imported stack.
 	///
 	/// The payment asset keeps its ids. The chains do not, because those ids
 	/// name the bundled stack's chains. [`Self::chain_id`] gives each one a
@@ -86,7 +86,7 @@ impl AppIds {
 	/// The id the apps keep the chain in `role` of the stack `stack_id` under.
 	///
 	/// It is the one [`Self::chains`] gives the role, or else
-	/// `<stack id>/<role>`. For a stack a person imported it is the
+	/// `<stack id>/<role>`. For an imported stack it is the
 	/// [`stack_storage_name`](storage_name::stack_storage_name) of the stack id,
 	/// a NUL and the role. A stack id is a key or a normalised URL and never
 	/// holds a NUL, so no two roles or imported stacks share an id.

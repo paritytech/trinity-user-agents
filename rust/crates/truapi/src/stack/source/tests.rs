@@ -451,7 +451,7 @@ fn a_record_never_replaces_a_newer_one() {
 	let record =
 		serve(&mut source, &published_test_descriptor(2, "first", TEST_STACK_PEOPLE), START)
 			.expect("a newer copy is stored");
-	let check = source.replace_check(&record);
+	let RecordWrite { check, .. } = source.record_write(record);
 
 	assert_eq!(
 		[
@@ -661,7 +661,7 @@ fn a_record_rewritten_without_its_etag_replaces_no_record_the_build_ignores() {
 	assert_eq!(
 		rewritten.map(|(record, old_build)| {
 			let record = record.expect("the copy is stored without its ETag");
-			let check = old_build.replace_check(&record);
+			let RecordWrite { check, .. } = old_build.record_write(record);
 			[check.replaces(&new_record), check.replaces(&old_record)]
 		}),
 		[[false, true], [false, true]]

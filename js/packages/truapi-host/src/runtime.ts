@@ -133,11 +133,13 @@ export interface StackImportPrompt {
 /**
  * What `importStack` resolves to.
  *
- * - `bundled`: there is no link, or it names the build's own stack. The host
- *   runs that stack with no prompt.
+ * - `bundled`: there is no link, or it names the build's own stack. Nothing was
+ *   stored. A host that runs another stack asks the person before it switches
+ *   to this one.
  * - `imported`: the stack is stored. The host runs it once the person confirms
- *   `prompt`. If they decline, the host deletes the stack's storage, unless
- *   they had confirmed that stack before.
+ *   `prompt`, also when they confirmed this stack before. If they decline, the
+ *   host deletes the stack's storage, unless they had confirmed that stack
+ *   before.
  */
 export type StackImport =
   | { kind: "bundled" }
@@ -155,10 +157,18 @@ export type StackImportErrorKind =
   | "storageUnavailable";
 
 /**
+ * Why an import got no copy to renew an expired stack with. The package README
+ * describes each case.
+ */
+export type RenewalFailure = "unreachable" | "tldChanged" | "noUsableCopy";
+
+/**
  * The `Error` `importStack` rejects with. Its message starts `importStack:`.
  */
 export interface StackImportError extends Error {
   kind: StackImportErrorKind;
+  /** Set when `kind` is `expired`. */
+  renewal?: RenewalFailure;
 }
 
 /** A fetch of the stack's descriptor for the host to make. */

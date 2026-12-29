@@ -77,7 +77,8 @@ impl StackImportPrompt {
 /// is made safe to show as [`StackImportPrompt::name`] is, and cut to 512
 /// characters.
 #[must_use]
-#[derive(Debug, PartialEq, derive_more::Display, derive_more::Error)]
+#[derive(Debug, PartialEq, derive_more::Display, derive_more::Error, strum::IntoStaticStr)]
+#[strum(serialize_all = "camelCase")]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
 pub enum StackImportError {
 	/// What the host passed is refused, such as the build config or the bundled
@@ -107,18 +108,22 @@ pub enum StackImportError {
 	/// The core or the app cannot run the stack. Its descriptor breaks a rule,
 	/// does not verify under the link's key, names a reserved value or, on
 	/// native, lacks a service the host's own features need. If a stored copy
-	/// lacks that service and the server could not be reached, trying again
-	/// later may work.
+	/// lacks that service, `reason` does not say why there is no newer copy.
+	/// Trying again later may work if the server could not be reached, but not
+	/// while it serves a copy on another TLD.
 	#[display("{reason}")]
 	Refused {
 		/// The rule the stack breaks.
 		reason: String,
 	},
 	/// The descriptor is past its `expiresAt`, and the core got no renewed copy
-	/// it accepts. If the server could not be reached, trying again later may
-	/// work.
+	/// it accepts.
 	#[display("the stack's descriptor expired")]
-	Expired,
+	Expired {
+		/// Why there is no renewed copy, which decides whether trying again can
+		/// work.
+		renewal: RenewalFailure,
+	},
 	/// The fetched copy could not be stored, or was not stored within half a
 	/// minute. If this was the stack's first import, a later start may find no
 	/// copy to open. If it was meant to renew a copy from an earlier import,
@@ -134,6 +139,29 @@ pub enum StackImportError {
 		/// The store's error, or the wait that passed.
 		reason: String,
 	},
+}
+
+/// Why an import got no copy to renew an expired one with.
+#[derive(Debug, PartialEq, strum::IntoStaticStr)]
+#[strum(serialize_all = "camelCase")]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum RenewalFailure {
+	/// The descriptor could not be fetched. Trying again later may work.
+	Unreachable,
+	/// The server gives a copy on another TLD than the stored one. The
+	/// publisher moved the stack, or someone else controls what the server
+	/// gives.
+	///
+	/// Accounts derive under the TLD, so the stored copy pins it, and trying
+	/// again fails while the server gives that copy. To run it, the host first
+	/// imports the stack into empty storage, in another directory on native,
+	/// because the core may refuse the copy for another reason too. If that
+	/// works and the person agrees, the host deletes all of the stack's old
+	/// storage and uses the new one, which loses what the person did there.
+	TldChanged,
+	/// The publisher's own copy is expired, or the core refuses it for another
+	/// reason. Trying again works only once they publish a new one.
+	NoUsableCopy,
 }
 
 impl From<StackError> for StackImportError {
@@ -167,14 +195,15 @@ impl From<StackError> for StackImportError {
 #[derive(Debug, PartialEq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum StackImport {
-	/// The link names the build's own stack, or there is no link. The host runs
-	/// that stack, with no prompt.
+	/// The link names the build's own stack, or there is no link. Nothing was
+	/// stored. A host that runs another stack asks the person before it switches
+	/// to this one.
 	Bundled,
 	/// A copy of the stack is stored. The host runs it once the person confirms
-	/// `prompt`.
+	/// `prompt`, also when they confirmed this stack before.
 	///
-	/// Importing a stack again gives the same answer, so the host remembers
-	/// which stacks the person confirmed. It deletes the storage of a stack they
+	/// The host remembers which stacks the person confirmed, because importing a
+	/// stack again gives the same answer. It deletes the storage of a stack they
 	/// decline, unless they had confirmed that stack before.
 	Imported {
 		/// What the host shows before it runs the stack.
@@ -231,11 +260,11 @@ impl BuildConfig {
 				let newer =
 					refresh::fetch_newer_copy(&mut source, fetcher, timer, &SystemClock).await;
 				// `source` reports the newer copy only once its record is stored.
-				let renewed = open(newer.as_ref().map(|(record, _)| record.as_slice()))?;
+				let renewed = open(newer.as_ref().map(|write| write.record.as_slice()))?;
 				(renewed.unwrap_or(source), newer)
 			},
 			None => {
-				let (source, record) = refresh::fetch_first_copy(
+				let (source, first) = refresh::fetch_first_copy(
 					pointer.clone(),
 					policy.clone(),
 					self.app_ids().clone(),
@@ -244,16 +273,14 @@ impl BuildConfig {
 					&SystemClock,
 				)
 				.await?;
-				let check = source.replace_check(&record);
-				(source, Some((record, check)))
+				(source, Some(first))
 			},
 		};
 		refuse_unoffered(&source)?;
-		if let Some((record, check)) = fetched {
-			let write = records.write_stack_record(&stack_id, record, check);
-			refresh::within_store_timeout(write, timer)
+		if let Some(write) = fetched {
+			refresh::store_record(records, &stack_id, write, timer)
 				.await
-				.map_err(|reason| StackImportError::NotStored { reason })?;
+				.map_err(|error| StackImportError::NotStored { reason: error.reason })?;
 		}
 		Ok(StackImportPrompt::new(&pointer, source.descriptor(), &bundled.tld))
 	}
@@ -297,7 +324,7 @@ impl BuildConfig {
 	) -> Result<StackRefresh, StackError> {
 		StackRefresh::open_imported(
 			pointer,
-			self.reserved_values().for_imports(),
+			self.reserved_values().clone(),
 			self.app_ids().clone(),
 			records,
 			Arc::new(RealTimer),
@@ -310,8 +337,8 @@ impl BuildConfig {
 /// Refuses a stack a host does not offer: one past its `expiresAt`, and on
 /// native one that lacks a service the host's own features need.
 fn refuse_unoffered(source: &StackSource) -> Result<(), StackImportError> {
-	if source.status().expired {
-		return Err(StackImportError::Expired);
+	if source.expired() {
+		return Err(StackImportError::Expired { renewal: source.renewal_failure() });
 	}
 	#[cfg(not(target_arch = "wasm32"))]
 	source.launch_services()?;

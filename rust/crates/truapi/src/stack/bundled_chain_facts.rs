@@ -148,7 +148,7 @@ impl BundledChainFacts {
 	/// asset, if it has one.
 	pub fn describes(&self, services: &StackServices) -> bool {
 		let is_paid_in = |asset| self.payment_asset.as_ref().is_some_and(|own| own.is(asset));
-		services.chains.iter().any(|chain| chain.is_of_stack(&self.stack)) &&
+		services.chains.iter().any(|chain| chain.stack_id == self.stack) &&
 			services.payment_asset.as_ref().is_none_or(is_paid_in)
 	}
 
@@ -161,7 +161,7 @@ impl BundledChainFacts {
 		let mut facts: HashMap<String, ChainFacts> = services
 			.chains
 			.iter()
-			.filter(|chain| chain.is_of_stack(&self.stack))
+			.filter(|chain| chain.stack_id == self.stack)
 			.filter_map(|chain| {
 				Some((chain.chain_id.clone(), self.chains.get(&chain.role)?.facts()))
 			})

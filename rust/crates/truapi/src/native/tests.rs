@@ -10,9 +10,9 @@ use crate::platform::{
 	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, HostChain,
 	LocaleHost, PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
 	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey,
-	ProductStorageScope, ProviderError, StackFetchAnswer, StackFetchRequest, StackImport,
-	StackImportError, StackRefreshOutcome, StackServices, StackStatus, ThemeHost, UserConfirmation,
-	UserConfirmationReview,
+	ProductStorageScope, ProviderError, RenewalFailure, StackFetchAnswer, StackFetchRequest,
+	StackImport, StackImportError, StackRefreshOutcome, StackServices, StackStatus, ThemeHost,
+	UserConfirmation, UserConfirmationReview,
 };
 use futures::stream::{BoxStream, StreamExt};
 use parity_scale_codec::Encode;
@@ -5539,8 +5539,10 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 		&runnable,
 		&crate::test_support::IMPORTED_STACK_SECRET,
 	);
-	let own_link = BuildConfig::parse(&bundled_test_stack().config)
+	let own_link = bundled_test_stack()
+		.parse()
 		.expect("the test config parses")
+		.config
 		.pointer()
 		.to_link("https://dot.li/stack");
 	let unused = tempfile::tempdir().expect("a temporary directory");
@@ -5574,7 +5576,7 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 					reason: "stack descriptor names no dub service together with a turn service"
 						.to_owned(),
 				}),
-				Err(StackImportError::Expired),
+				Err(StackImportError::Expired { renewal: RenewalFailure::NoUsableCopy }),
 				Ok(StackImport::Imported {
 					prompt: StackImportPrompt {
 						name: "Test".to_owned(),
