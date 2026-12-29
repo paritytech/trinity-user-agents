@@ -4,6 +4,10 @@
 //! An unload is authorized by proofs. They are made over the implication, which is what the
 //! runtime calls the call together with all extensions that come after this one. So nobody
 //! can use the proofs for another call.
+//!
+//! An [`UnloadOrigin`] goes in: the rings, the person and the token. [`UnloadProofs`] makes the
+//! proofs from it once the implication is known, and an [`AsCoinageInfo`] with them comes out,
+//! which is what the chain reads.
 
 use parity_scale_codec::Encode;
 use sp_crypto_hashing::blake2_256;
