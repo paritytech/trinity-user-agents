@@ -1,5 +1,6 @@
 //! Fixtures shared by the coinage layer's tests.
 
+use core::iter;
 use std::{collections::HashMap, sync::Arc};
 
 use frame_metadata::{
@@ -12,16 +13,22 @@ use scale_info::form::PortableForm;
 use subxt::{Metadata, constants::Address, utils::H256};
 
 use super::{
-	ChainConfig, ChainParams, CoinSecret, PeerCoin, PrivacyPolicy,
+	Asset, ChainConfig, ChainParams, CoinSecret, Exponent, PeerCoin, PrivacyPolicy, PurseId,
+	Snapshot,
 	chain::PALLET,
-	ledger::set_policy,
+	ledger::{
+		AssetKind, BlockReads, CoinOnChain, CoinRead, EntryOnChain, EntryRead, ReadFailed,
+		allocate, record_observations, set_policy, snapshot,
+	},
 	operation::OpKey,
 	params::{InstanceRecord, validate},
 	registration::{
 		Admission, RecordAssets, RegisterError, coinage_domain, register, registry_domain,
 	},
+	tokens::{MemberTokens, UnloadQuota},
 };
 use crate::{
+	chain::HashAndNumber,
 	durable::{
 		DeferredDurableTx, DeferredSubmission, DurableRegistry, DurableRequest, DurableTxEngine,
 		DurableTxEntry, DurableTxId, PolicyError, PolicyParams, Preparation, RegistrationError,
@@ -29,6 +36,7 @@ use crate::{
 	},
 	installation::{InstallationId, load_or_create_installation_id},
 	platform::StackRun,
+	runtime::personhood::PersonhoodCollection,
 	store::{Db, open_memory_core_db},
 	test_support::test_run,
 };
@@ -170,22 +178,47 @@ impl SubmissionPolicy for NeverBuilds {
 	}
 }
 
-/// Registers one record per entry of `rows` under `operation`, writing the rows
-/// in the registration callback, and returns their identities.
+/// Registers one record per entry of `rows` under `operation`, with empty policy
+/// parameters, and returns their identities.
 pub fn register_rows(
 	engine: &Arc<DurableTxEngine>,
 	operation: &OpKey,
 	admission: Admission,
 	rows: Vec<RecordAssets>,
 ) -> Result<Vec<DurableTxId>, RegisterError> {
-	let count = rows.len();
+	let records = rows.into_iter().map(|rows| (rows, PolicyParams(Vec::new()))).collect();
+	register_records(engine, operation, admission, records)
+}
+
+/// Registers one record with `rows` as the operation `id` and writes its
+/// `status`, and `failure` when it failed.
+pub fn register_with_status(
+	db: &Db,
+	id: u8,
+	rows: RecordAssets,
+	status: &'static str,
+	failure: Option<&'static str>,
+) -> DurableTxId {
+	let engine = unbuilt_engine(db.clone());
+	let operation = OpKey { scope: b"test".to_vec(), id: [id; 32] };
+	let record = register_rows(&engine, &operation, Admission::Ordinary, vec![rows])
+		.expect("the rows are free")[0];
+	set_status(db, record, status, failure);
+	record
+}
+
+/// Registers one record per entry of `records` under `operation`, writing the
+/// rows in the registration callback, and returns their identities.
+pub fn register_records(
+	engine: &Arc<DurableTxEngine>,
+	operation: &OpKey,
+	admission: Admission,
+	records: Vec<(RecordAssets, PolicyParams)>,
+) -> Result<Vec<DurableTxId>, RegisterError> {
+	let (rows, params): (Vec<RecordAssets>, Vec<PolicyParams>) = records.into_iter().unzip();
 	let request =
 		DurableRequest::deferred_in(coinage_domain(), Some(operation.group()), move |_| {
-			Ok(core::iter::repeat_with(|| {
-				DeferredSubmission::independent(PolicyParams(Vec::new()))
-			})
-			.take(count)
-			.collect())
+			Ok(params.into_iter().map(DeferredSubmission::independent).collect())
 		});
 	let operation = operation.clone();
 	let registered = block_on(engine.execute_with(request, move |tx, ids| {
@@ -224,4 +257,112 @@ pub fn set_status(
 		Ok(())
 	}))
 	.expect("the status is written");
+}
+
+/// The quota of a member of People with `allowance` tokens a period, none of them used.
+pub fn unused_quota(allowance: u32) -> UnloadQuota {
+	quota_with_used(PersonhoodCollection::People, allowance, iter::empty())
+}
+
+/// The quota in period 3 of a member of `collection` with `allowance` tokens, of which
+/// the chain shows those in `used_slots` as used.
+pub fn quota_with_used(
+	collection: PersonhoodCollection,
+	allowance: u32,
+	used_slots: impl IntoIterator<Item = u32>,
+) -> UnloadQuota {
+	let used_slots = used_slots.into_iter().collect();
+	UnloadQuota::of_member(3, MemberTokens::new(collection, allowance, used_slots))
+}
+
+/// The quota in period 3 of a user that no personhood ring holds.
+pub fn quota_without_membership() -> UnloadQuota {
+	UnloadQuota::without_membership(3)
+}
+
+/// The committed state of `db`.
+pub fn view(db: &Db) -> Snapshot {
+	block_on(db.read(snapshot)).expect("the store is readable")
+}
+
+/// The assets of a transaction that only consumes `input`.
+pub fn spend(input: Asset) -> RecordAssets {
+	RecordAssets { inputs: vec![input], ..RecordAssets::default() }
+}
+
+/// The assets of a transaction that only creates `output`.
+pub fn mint(output: Asset) -> RecordAssets {
+	RecordAssets { outputs: vec![output], ..RecordAssets::default() }
+}
+
+/// Allocates a coin in the main purse, and stores `read` of it as made at `now`.
+pub fn hold_coin(db: &Db, exponent: u8, read: CoinRead, now: u64) -> Asset {
+	let coin = allocate_asset(db, AssetKind::Coin, exponent);
+	observe_coin(db, coin, read, now);
+	coin
+}
+
+/// Allocates an entry in the main purse, and stores `read` of it as made at `now`.
+pub fn hold_entry(db: &Db, exponent: u8, read: EntryRead, now: u64) -> Asset {
+	let entry = allocate_asset(db, AssetKind::Entry, exponent);
+	observe_entry(db, entry, read, now);
+	entry
+}
+
+/// Allocates one asset in the main purse.
+pub fn allocate_asset(db: &Db, kind: AssetKind, exponent: u8) -> Asset {
+	let exponent = Exponent::new(exponent).expect("the exponent is legal");
+	block_on(db.write(move |tx| allocate(tx, PurseId::MAIN, kind, &[Some(exponent)])))
+		.expect("the store is writable")[0]
+}
+
+/// Stores `read` of `coin` as made at `now`.
+pub fn observe_coin(db: &Db, coin: Asset, read: CoinRead, now: u64) {
+	store_reads(db, HashMap::from([(coin, Ok(read))]), HashMap::new(), now);
+}
+
+/// Notes that the read of `coin` failed at `now`.
+pub fn observe_failed_coin_read(db: &Db, coin: Asset, now: u64) {
+	store_reads(db, HashMap::from([(coin, Err(ReadFailed))]), HashMap::new(), now);
+}
+
+/// Stores `read` of `entry` as made at `now`.
+pub fn observe_entry(db: &Db, entry: Asset, read: EntryRead, now: u64) {
+	store_reads(db, HashMap::new(), HashMap::from([(entry, Ok(read))]), now);
+}
+
+/// Stores the reads as made at `now` at the best block 1, while the genesis block is
+/// finalized.
+fn store_reads(
+	db: &Db,
+	coins: HashMap<Asset, Result<CoinRead, ReadFailed>>,
+	entries: HashMap<Asset, Result<EntryRead, ReadFailed>>,
+	now: u64,
+) {
+	let at = HashAndNumber { number: 1, hash: H256::repeat_byte(1) };
+	let reads = BlockReads { at, finalized: 0, run: stack_run(), coins, entries };
+	block_on(db.write(move |tx| record_observations(tx, &reads, now, 255)))
+		.expect("the store is writable");
+}
+
+/// A coin of `exponent` as the chain shows it.
+pub fn present_coin(exponent: u8, age: u32, locked_until: Option<u64>) -> CoinRead {
+	let exponent = Exponent::new(exponent).expect("the exponent is legal");
+	CoinRead::Present(CoinOnChain { exponent, age, locked_until })
+}
+
+/// An entry in `ring`, whose root includes its key.
+pub fn entry_in_ring(ring: u32) -> EntryOnChain {
+	EntryOnChain {
+		ring,
+		revision: 1,
+		page: 0,
+		position: 0,
+		members: 10,
+		included: 10,
+		closed: false,
+		expires_at: None,
+		locked_until: None,
+		unloaded: None,
+	}
 }

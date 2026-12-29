@@ -3,7 +3,11 @@
 use std::collections::HashMap;
 
 use super::Asset;
-use crate::{chain::HashAndNumber, coinage::Exponent, platform::StackRun};
+use crate::{
+	chain::HashAndNumber,
+	coinage::{Exponent, policy::RingOccupancy},
+	platform::StackRun,
+};
 
 /// What the chain showed, all at one block.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,12 +51,30 @@ pub enum EntryRead {
 	/// It is suspended from its ring.
 	Suspended,
 	/// It is in a ring, and the chain marks its alias as unloaded.
-	Unloaded,
+	Unloaded(EntryOnChain),
 	/// It is in a ring, and its alias is not unloaded.
 	Included(EntryOnChain),
 }
 
+impl CoinRead {
+	/// The coin, when there is one that this layer can use.
+	pub fn coin_on_chain(&self) -> Option<&CoinOnChain> {
+		match self {
+			Self::Present(coin) => Some(coin),
+			Self::Absent | Self::OtherInstance => None,
+		}
+	}
+}
+
 impl EntryRead {
+	/// The entry in its ring, unloaded or not.
+	pub fn entry_in_ring(&self) -> Option<&EntryOnChain> {
+		match self {
+			Self::Unloaded(entry) | Self::Included(entry) => Some(entry),
+			Self::Absent | Self::Onboarding | Self::Suspended => None,
+		}
+	}
+
 	/// Whether this is an entry whose key its ring's root includes.
 	pub fn shows_included_key(&self, page_size: u32) -> bool {
 		matches!(self, Self::Included(entry) if entry.key_included(page_size))
@@ -97,6 +119,11 @@ pub struct EntryOnChain {
 }
 
 impl EntryOnChain {
+	/// How full its ring is, when a full ring has `size` members.
+	pub fn occupancy(&self, size: u32) -> RingOccupancy {
+		RingOccupancy { size, included: self.included, unloaded: self.unloaded }
+	}
+
 	/// Whether the ring's root includes the entry's key: the included count
 	/// passes the key's index in the whole ring, not just in its page.
 	pub fn key_included(&self, page_size: u32) -> bool {

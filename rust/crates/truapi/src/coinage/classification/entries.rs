@@ -1,0 +1,109 @@
+//! The state of a recycler entry: what became of it, and whether it may be
+//! selected.
+
+use super::{
+	Arriving, AssetClass, AssetState, EntryClass, HeldBack, Selectability, WalletFacts,
+	usage::{Presence, Usage, presence, usage},
+};
+use crate::coinage::{Asset, ledger::EntryOnChain};
+
+/// How far an entry is from a readiness rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Readiness {
+	/// Some rule holds.
+	Ready,
+	/// No rule holds yet, and one will once the entry has waited long enough.
+	Waiting,
+	/// No rule holds, and none will by time alone.
+	BelowEveryRule,
+}
+
+/// The state of `entry`.
+pub fn entry_state(entry: &Asset, facts: WalletFacts<'_>) -> AssetState {
+	let class = entry_class(entry, facts);
+	let selectability = if matches!(class, EntryClass::Minting | EntryClass::Available) {
+		unspent_entry_selectability(entry, facts)
+	} else {
+		Selectability::Never
+	};
+	AssetState { class: AssetClass::Entry(class), selectability }
+}
+
+fn entry_class(entry: &Asset, facts: WalletFacts<'_>) -> EntryClass {
+	match usage(entry, facts.view) {
+		Usage::Void => EntryClass::Void,
+		Usage::Consumed => EntryClass::Consumed,
+		Usage::InUse(operation) => EntryClass::InUse(operation),
+		Usage::Unused => unused_entry_class(entry, facts),
+	}
+}
+
+/// The class of an entry that no transaction of this layer consumes.
+fn unused_entry_class(entry: &Asset, facts: WalletFacts<'_>) -> EntryClass {
+	let WalletFacts { view, now, .. } = facts;
+	if view.shows_unloaded_entry(entry) {
+		return EntryClass::UnloadedElsewhere;
+	}
+	let ring_expiry = view.entry_in_ring(entry).and_then(|ring| ring.expires_at);
+	if ring_expiry.is_some_and(|expiry| expiry <= now) {
+		return EntryClass::Expired;
+	}
+	let observation = view.entry_observation(entry).map(|entry| &entry.observation);
+	match presence(entry, observation, view) {
+		Presence::OnChain => EntryClass::Available,
+		Presence::Expected => EntryClass::Minting,
+		Presence::Gone => EntryClass::Expired,
+	}
+}
+
+/// Whether an entry that can still be spent may be selected now. When it may not, the
+/// first condition that fails is the reason, the arriving ones before the held-back
+/// ones.
+fn unspent_entry_selectability(entry: &Asset, facts: WalletFacts<'_>) -> Selectability {
+	let Some(observation) = facts.view.entry_observation(entry) else {
+		return Selectability::Arriving(Arriving::NeverObserved);
+	};
+	let Some(on_chain) = observation.observation.value.entry_in_ring() else {
+		return Selectability::Arriving(Arriving::Minting);
+	};
+	if let Some(arriving) = arriving_in_ring(on_chain, facts) {
+		return Selectability::Arriving(arriving);
+	}
+	match readiness(on_chain, observation.included_at, facts) {
+		Readiness::Ready => Selectability::Now,
+		Readiness::Waiting => Selectability::HeldBack(HeldBack::MinimumWait),
+		Readiness::BelowEveryRule => Selectability::HeldBack(HeldBack::RingBelowThreshold),
+	}
+}
+
+/// Why an entry in a ring cannot be spent yet whatever the policy says, if there is
+/// a reason.
+fn arriving_in_ring(entry: &EntryOnChain, facts: WalletFacts<'_>) -> Option<Arriving> {
+	let (config, now) = (facts.params.config(), facts.now);
+	let is_due_for_rescue =
+		|expiry: u64| expiry.saturating_sub(config.rescue_margin.as_secs()) <= now;
+	if entry.locked_until.is_some_and(|until| until > now) {
+		Some(Arriving::Locked)
+	} else if !entry.key_included(config.ring_page_size) {
+		Some(Arriving::NotIncluded)
+	} else if entry.expires_at.is_some_and(is_due_for_rescue) {
+		Some(Arriving::RescueMargin)
+	} else {
+		None
+	}
+}
+
+/// Compares the shortest waiting time that a rule of the policy gives with the time
+/// since `included_at`, when the entry's key was first seen included in its ring's
+/// root.
+fn readiness(entry: &EntryOnChain, included_at: Option<u64>, facts: WalletFacts<'_>) -> Readiness {
+	let ring = entry.occupancy(facts.params.ring_size());
+	let rules = facts.view.policy().values().ready_when.iter();
+	let shortest_wait = rules.filter_map(|rule| rule.waiting_time(&ring)).min();
+	let Some(wait) = shortest_wait else { return Readiness::BelowEveryRule };
+	if included_at.is_some_and(|at| at.saturating_add(wait.as_secs()) <= facts.now) {
+		Readiness::Ready
+	} else {
+		Readiness::Waiting
+	}
+}

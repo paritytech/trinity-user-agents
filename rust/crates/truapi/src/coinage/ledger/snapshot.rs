@@ -7,7 +7,7 @@ use rusqlite::Connection;
 
 use super::{
 	assets::{Asset, AssetRecord, all_assets},
-	chain_reads::CoinRead,
+	chain_reads::{CoinOnChain, CoinRead, EntryOnChain, EntryRead},
 	disclosure_marks::{Disclosure, all_disclosures},
 	installations::{KnownInstallation, known_installations},
 	observations::{EntryObservation, Observation, all_coin_observations, all_entry_observations},
@@ -97,6 +97,22 @@ impl Snapshot {
 	/// returned.
 	pub fn entry_observation(&self, entry: &Asset) -> Option<&EntryObservation> {
 		self.entry_observations.get(entry)
+	}
+
+	/// The coin that the last read shows for `coin`.
+	pub fn coin_on_chain(&self, coin: &Asset) -> Option<&CoinOnChain> {
+		self.coin_observation(coin)?.value.coin_on_chain()
+	}
+
+	/// The entry `entry` in its ring, as the last read shows it, unloaded or not.
+	pub fn entry_in_ring(&self, entry: &Asset) -> Option<&EntryOnChain> {
+		self.entry_observation(entry)?.observation.value.entry_in_ring()
+	}
+
+	/// Whether the last read marks `entry` as unloaded.
+	pub fn shows_unloaded_entry(&self, entry: &Asset) -> bool {
+		self.entry_observation(entry)
+			.is_some_and(|entry| matches!(entry.observation.value, EntryRead::Unloaded(_)))
 	}
 
 	/// The asset's disclosure mark.

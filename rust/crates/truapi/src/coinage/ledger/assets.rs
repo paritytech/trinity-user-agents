@@ -51,6 +51,11 @@ pub enum Asset {
 }
 
 impl Asset {
+	/// Whether this is a recycler entry.
+	pub fn is_entry(&self) -> bool {
+		matches!(self, Self::Entry { .. })
+	}
+
 	/// The purse a coin or entry of this layer belongs to; none for a peer's
 	/// coin.
 	pub fn purse(&self) -> Option<PurseId> {
@@ -91,6 +96,11 @@ pub struct AssetRecord {
 	pub asset: Asset,
 	/// Its denomination.
 	pub exponent: Exponent,
+}
+
+/// What `records` are worth together, in cents.
+pub fn total_value<'a>(records: impl IntoIterator<Item = &'a AssetRecord>) -> u64 {
+	records.into_iter().map(|record| record.exponent.value()).sum()
 }
 
 /// The assets that a scan found at one block, each with the value it read.

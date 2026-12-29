@@ -134,7 +134,7 @@ pub fn write_entry_observation(
 		EntryRead::Absent => ("ABSENT", None),
 		EntryRead::Onboarding => ("ONBOARDING", None),
 		EntryRead::Suspended => ("SUSPENDED", None),
-		EntryRead::Unloaded => ("UNLOADED", None),
+		EntryRead::Unloaded(in_ring) => ("UNLOADED", Some(in_ring)),
 		EntryRead::Included(in_ring) => ("INCLUDED", Some(in_ring)),
 	};
 	tx.prepare_cached(WRITE_ENTRY)?.execute(named_params! {
@@ -195,7 +195,7 @@ fn entry_read(row: &Row<'_>) -> rusqlite::Result<EntryRead> {
 		"ABSENT" => Ok(EntryRead::Absent),
 		"ONBOARDING" => Ok(EntryRead::Onboarding),
 		"SUSPENDED" => Ok(EntryRead::Suspended),
-		"UNLOADED" => Ok(EntryRead::Unloaded),
+		"UNLOADED" => entry_in_ring(row).map(EntryRead::Unloaded),
 		"INCLUDED" => entry_in_ring(row).map(EntryRead::Included),
 		other => Err(unknown_name("entry state", other)),
 	}

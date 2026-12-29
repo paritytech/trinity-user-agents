@@ -23,8 +23,11 @@ mod stored_policy;
 pub use allocation::allocate;
 pub use assets::{
 	Asset, AssetKind, AssetRecord, FoundAssets, record_found_assets, set_missing_exponent,
+	total_value,
 };
-pub use chain_reads::{BlockReads, CoinOnChain, CoinRead, EntryOnChain, EntryRead, ReadFailed};
+pub use chain_reads::{
+	AssetRead, BlockReads, CoinOnChain, CoinRead, EntryOnChain, EntryRead, ReadFailed,
+};
 pub use disclosure_marks::{
 	Disclosure, MarkError, commit_marks, delete_uncommitted_marks, mark_disclosed, read_disclosure,
 	record_final_claims, uncommitted_assets,

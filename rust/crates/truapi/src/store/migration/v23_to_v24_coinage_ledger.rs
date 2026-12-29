@@ -86,8 +86,8 @@ pub fn create_coinage_ledger() -> M<'static> {
 			included_at INTEGER,
 			first_seen_block INTEGER,
 			first_seen_at INTEGER,
-			CHECK (CASE state
-				WHEN 'INCLUDED' THEN
+			CHECK (CASE
+				WHEN state IN ('UNLOADED', 'INCLUDED') THEN
 					ring + revision + page + position + members + included + closed IS NOT NULL
 				ELSE
 					COALESCE(ring, revision, page, position, members, included, closed,

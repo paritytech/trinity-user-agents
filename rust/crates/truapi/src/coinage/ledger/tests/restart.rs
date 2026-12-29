@@ -135,7 +135,7 @@ fn an_entry_keeps_what_the_chain_showed() {
 		(entry(0), EntryRead::Absent),
 		(entry(1), EntryRead::Onboarding),
 		(entry(2), EntryRead::Suspended),
-		(entry(3), EntryRead::Unloaded),
+		(entry(3), EntryRead::Unloaded(closed_ring)),
 		(entry(4), EntryRead::Included(closed_ring)),
 		(entry(5), EntryRead::Included(open_ring)),
 	];

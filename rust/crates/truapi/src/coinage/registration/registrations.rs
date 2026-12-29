@@ -11,6 +11,8 @@ use crate::{
 		Asset,
 		operation::OpKey,
 		queries::{decode, rows},
+		record_params::{RecordParams, UnloadToken},
+		tokens::TokenId,
 	},
 	durable::{self, DomainId, DurableTxId, DurableTxState, DurableTxStatus},
 	store::DbError,
@@ -33,19 +35,38 @@ pub struct RecordFacts {
 }
 
 impl RecordFacts {
+	/// The record's policy parameters; none when they do not decode.
+	pub fn params(&self) -> Option<RecordParams> {
+		RecordParams::from_params(&self.state.plan.as_ref()?.params)
+	}
+
 	/// Whether the record's transaction succeeded finally.
 	pub fn has_finally_succeeded(&self) -> bool {
 		matches!(self.state.status, DurableTxStatus::FinalizedSuccess { .. })
 	}
+
+	/// Whether the record's transaction failed.
+	pub fn has_failed(&self) -> bool {
+		matches!(self.state.status, DurableTxStatus::Failure(_))
+	}
+
+	/// The unload token that the record's last attempt presents.
+	fn picked_token(&self) -> Option<TokenId> {
+		match self.params()?.token() {
+			UnloadToken::Picked(token) => Some(token),
+			UnloadToken::NotPicked | UnloadToken::Unknown => None,
+		}
+	}
 }
 
-/// Every record of this layer, with an index of who consumes an asset and an
-/// index of who creates it.
+/// Every record of this layer, with indexes of who consumes an asset, who
+/// creates it, and whose attempt presents a token.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Registrations {
 	records: BTreeMap<DurableTxId, RecordFacts>,
 	consumers: HashMap<Asset, Vec<DurableTxId>>,
 	creators: HashMap<Asset, DurableTxId>,
+	records_by_token: HashMap<TokenId, Vec<DurableTxId>>,
 }
 
 impl Registrations {
@@ -81,6 +102,15 @@ impl Registrations {
 		self.creators.get(asset).and_then(|record| self.records.get(record))
 	}
 
+	/// Every record whose last attempt presents `token`.
+	pub fn records_with_token(&self, token: &TokenId) -> impl Iterator<Item = &RecordFacts> {
+		self.records_by_token
+			.get(token)
+			.into_iter()
+			.flatten()
+			.filter_map(|record| self.records.get(record))
+	}
+
 	/// Whether `operation` has records and all of them reached a final success.
 	pub fn has_final_success(&self, operation: &OpKey) -> bool {
 		let mut records = self.operation_records(operation).peekable();
@@ -107,10 +137,12 @@ pub fn load(conn: &Connection) -> Result<Registrations, DbError> {
 	let inputs = read_links(conn, SELECT_INPUTS)?;
 	let outputs = read_links(conn, SELECT_OUTPUTS)?;
 	let assets = group_by_record(&inputs, &outputs);
+	let records = join_records(headers, assets, states);
 	Ok(Registrations {
-		records: join_records(headers, assets, states),
 		consumers: index_consumers(&inputs),
 		creators: outputs.into_iter().collect(),
+		records_by_token: index_records_by_token(records.values()),
+		records,
 	})
 }
 
@@ -173,6 +205,14 @@ fn group_by_record(
 /// The records that consume each asset, in registration order.
 fn index_consumers(inputs: &[(Asset, DurableTxId)]) -> HashMap<Asset, Vec<DurableTxId>> {
 	inputs.iter().copied().into_group_map()
+}
+
+/// The records whose last attempt presents a token, by token.
+fn index_records_by_token<'a>(
+	records: impl Iterator<Item = &'a RecordFacts>,
+) -> HashMap<TokenId, Vec<DurableTxId>> {
+	let tokens = records.filter_map(|facts| Some((facts.picked_token()?, facts.record)));
+	tokens.into_group_map()
 }
 
 /// The facts of every record. The durability layer never deletes a record, so it
