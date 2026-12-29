@@ -373,18 +373,20 @@ Otherwise the stored copy stays and the import fails.
 
 If the newer copy is also expired or lacks a service, the error is about that
 copy. If the core got no newer copy it accepts, the error is about the stored
-one, even when the server could not be reached.
+one, even when the server could not be reached or gave a copy on another TLD.
 
 An expired copy is fetched again on each try. The `renewal` in `Expired` says
 whether another try can work:
 
 - `Unreachable`: the descriptor could not be fetched. Trying again later may
   work.
-- `TldChanged`: the publisher moved the stack to another TLD, so trying again
-  cannot work. Accounts derive under the TLD, so the stored copy pins it and the
-  core refuses a copy on another one. To get the new copy, the host has to delete
-  the stack's storage and import the stack again, which loses what the person did
-  there.
+- `TldChanged`: the server gives a copy on another TLD than the stored one. The
+  publisher moved the stack, or someone else controls what the server gives.
+  Accounts derive under the TLD, so the stored copy pins it, and trying again
+  fails while the server gives that copy. The core may refuse that copy for
+  another reason too, so the host first tries the import with empty storage. If
+  that works and the person agrees, the host deletes the stack's storage and
+  imports the stack again, which loses what the person did there.
 - `NoUsableCopy`: the publisher's own copy is expired, or the core refuses it
   for another reason. Trying again works only once they publish a new one.
 

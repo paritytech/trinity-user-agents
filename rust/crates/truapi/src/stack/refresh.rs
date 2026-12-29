@@ -222,7 +222,7 @@ impl StackRefresh {
 				)
 				.await?;
 				let stored = store_record(records.as_ref(), &stack_id, first, timer.as_ref());
-				if let Err(reason) = stored.await {
+				if let Err(GenericError { reason }) = stored.await {
 					tracing::warn!("stack descriptor could not be stored: {reason}");
 					source.record_not_stored(reason);
 				}
@@ -523,7 +523,7 @@ impl Shared {
 		let Some(write) = write else { return };
 		match store_record(self.records.as_ref(), &stack_id, write, self.timer.as_ref()).await {
 			Ok(()) => self.source().record_stored(),
-			Err(reason) => {
+			Err(GenericError { reason }) => {
 				tracing::warn!("stack descriptor could not be stored: {reason}");
 				self.source().record_not_stored(reason);
 			},
@@ -696,7 +696,7 @@ pub async fn store_record(
 	stack_id: &str,
 	write: RecordWrite,
 	timer: &dyn Timer,
-) -> Result<(), String> {
+) -> Result<(), GenericError> {
 	let RecordWrite { record, check } = write;
 	within_store_timeout(records.write_stack_record(stack_id, record, check), timer).await
 }
@@ -705,10 +705,12 @@ pub async fn store_record(
 async fn within_store_timeout(
 	write: impl Future<Output = Result<(), GenericError>>,
 	timer: &dyn Timer,
-) -> Result<(), String> {
+) -> Result<(), GenericError> {
 	match select(core::pin::pin!(write), timer.sleep(STORE_TIMEOUT)).await {
-		Either::Left((stored, _)) => stored.map_err(|error| error.reason),
-		Either::Right(_) => Err(format!("not stored within {}s", STORE_TIMEOUT.as_secs())),
+		Either::Left((stored, _)) => stored,
+		Either::Right(_) => {
+			Err(GenericError { reason: format!("not stored within {}s", STORE_TIMEOUT.as_secs()) })
+		},
 	}
 }
 

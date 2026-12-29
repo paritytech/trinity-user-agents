@@ -104,7 +104,7 @@ fn the_prompt_shows_the_name_without_what_could_reorder_the_prompt() {
 			named("n".repeat(200)),
 			named("\u{202e} \u{202e}".to_owned()),
 			named("\u{200b}\u{feff}".to_owned()),
-			named("\u{2060}\u{200e} \u{200d}\u{3164}".to_owned()),
+			named("\u{2060}\u{200e} \u{200d}\u{3164}\u{2800}".to_owned()),
 			named("\u{202e} Padded \u{202e}".to_owned()),
 			named(format!("\u{200d}{}Hidden", " ".repeat(MAX_PROMPT_NAME_CHARS))),
 			named("\u{1f468}\u{200d}\u{1f467} Devs".to_owned()),

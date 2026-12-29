@@ -112,8 +112,9 @@ pub enum StackImportError {
 	/// The core or the app cannot run the stack. Its descriptor breaks a rule,
 	/// does not verify under the link's key, names a reserved value or, on
 	/// native, lacks a service the host's own features need. If a stored copy
-	/// lacks that service and the server could not be reached, trying again
-	/// later may work.
+	/// lacks that service, `reason` does not say why there is no newer copy.
+	/// Trying again later may work if the server could not be reached, but not
+	/// while it serves a copy on another TLD.
 	#[display("{reason}")]
 	Refused {
 		/// The rule the stack breaks.
@@ -151,15 +152,19 @@ pub enum StackImportError {
 pub enum RenewalFailure {
 	/// The descriptor could not be fetched. Trying again later may work.
 	Unreachable,
-	/// The publisher moved the stack to another TLD.
+	/// The server gives a copy on another TLD than the stored one. The
+	/// publisher moved the stack, or someone else controls what the server
+	/// gives.
 	///
-	/// Accounts derive under the TLD, so the stored copy pins it and trying
-	/// again cannot work. To run the stack on its new TLD, the host deletes the
-	/// stack's storage and imports it again, which loses what the person did
-	/// there.
+	/// Accounts derive under the TLD, so the stored copy pins it, and trying
+	/// again fails while the server gives that copy. The core may refuse that
+	/// copy for another reason too, so the host first tries the import with
+	/// empty storage. If that works and the person agrees, the host deletes the
+	/// stack's storage and imports the stack again, which loses what the person
+	/// did there.
 	TldChanged,
 	/// The publisher's own copy is expired, or the core refuses it for another
-	/// reason than its TLD. Trying again works only once they publish a new one.
+	/// reason. Trying again works only once they publish a new one.
 	NoUsableCopy,
 }
 
@@ -279,7 +284,7 @@ impl BuildConfig {
 		if let Some(write) = fetched {
 			refresh::store_record(records, &stack_id, write, timer)
 				.await
-				.map_err(|reason| StackImportError::NotStored { reason })?;
+				.map_err(|error| StackImportError::NotStored { reason: error.reason })?;
 		}
 		Ok(StackImportPrompt::new(&pointer, source.descriptor(), &bundled.tld))
 	}
