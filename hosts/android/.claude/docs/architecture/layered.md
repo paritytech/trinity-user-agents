@@ -162,6 +162,6 @@ ViewModels are **not** the place to:
 
 ## Canonical examples
 
-- **Interactor + VM + UseCase done well**: `feature/sso/impl/.../pairRequest/PairRequestInteractor.kt` + `PairRequestViewModel.kt` + `SsoHandshakeUseCase`.
+- **Interactor + VM done well**: `feature/sso/impl/.../pairRequest/PairRequestInteractor.kt` + `PairRequestViewModel.kt`.
 - **Mapper pattern**: `feature/sso/impl/data/mappers/`.
 - **Sealed domain error → UI resource**: see `code/results-and-errors.md`.

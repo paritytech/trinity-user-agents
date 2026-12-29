@@ -146,9 +146,8 @@ only applies once the page reloads.
 
 ### Local session
 
-SSO pairing is not in the core yet (truapi#334), so the core has no session of
-its own and without one it holds no keys — every account and signing call fails
-regardless of what the user approves. `TrUAPILocalSessionSource` supplies
+The core holds no keys until it has a session — every account and signing call
+fails without one, regardless of what the user approves. `TrUAPILocalSessionSource` supplies
 `HostRuntimeConfig.localSessionSecret` from the wallet's **raw BIP-39 entropy**,
 which the core derives the session's root and identity keypairs from directly;
 anything derived would give the same recovery phrase different product accounts
@@ -159,16 +158,32 @@ still load, signing still fails.
 
 ### Paired hosts
 
-`feature/sso` keeps the transport to paired hosts: pairing, session records,
-the statement store, encryption and dropping redelivered messages. The core
-answers what arrives. `SsoCommunicationSession` opens one
-`SsoAccountHolderService` per paired host through `PairedHostCore`
-(`feature/products/api`), with the statement account id and encryption public
-key the transport uses; the core refuses keys that are not the active wallet's
-own. `SsoService` gives every message to `handleSsoControl` first, so a
-`Cancel` reaches a request that still waits on the user, and answers the rest
-one at a time with `handleSsoRequest`. Do not decode SSO requests on the Kotlin
-side.
+The core pairs, serves, stores and unpairs the hosts paired with the active
+wallet. The app shows the screens and keeps what the core cannot do yet.
+`PairedHosts` (`feature/sso/api`, implemented by `TrUAPIPairedHosts`) is the
+only way in, and app code names a paired host by the generated `PairedHost`,
+`PairedSsoPeer` and `PairedHostChange`. Do not decode pairing codes or SSO
+requests on the Kotlin side, and keep no table of paired hosts.
+
+- **Pairing.** `PairDeepLinkHandler` hands the scanned or opened
+  `polkadotapp://pair` link to the pairing sheet, which calls
+  `PairedHosts.pair(deeplink, confirm)`. The core reads the code and asks
+  through `confirmUserAction(PairHost)`; `PendingHostPairing` gives that
+  question to the sheet that started the pairing, so it opens no second sheet.
+  A question no sheet waits for is declined.
+- **Slots.** The core asks for the host's statement slot through
+  `allocatePairedHostSlot` and gives it back through `releasePairedHostSlot`
+  (`TrUAPIPairedHostSlots`, over `StatementStoreSlotAllocator`). A full table
+  is `PairedHostSlotException.NoFreeSlot`, which the sheet shows as the device
+  limit.
+- **Serving.** `PairedHostsCoordinator`, started by `RootViewModel`, collects
+  `PairedHosts.serve()`, which serves the paired hosts and emits each one
+  added or removed: contacts are told of each. A host the pairing host
+  disconnects is removed by the core alone, so that flow is the only notice.
+  Collect it in one place: the core serves once.
+- **Reading.** Linked devices, the chat fan-out and device sync read
+  `PairedHosts.observe()`. Device sync forgets a removed host's checkpoints
+  (`OwnDevicesJournal`) once the engine that writes them has stopped.
 
 The confirmations those requests raise arrive at the runtime-level bridge and
 name the product asking, not the paired host. The signing sheet takes it from
