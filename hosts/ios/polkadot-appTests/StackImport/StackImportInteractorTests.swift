@@ -86,7 +86,8 @@ final class StackImportInteractorTests {
     @Test("failing to import a stack the person already used keeps its data")
     func failingToImportAKnownStack() async throws {
         try makeFiles()
-        let failing = makeInteractor(importer: StubStackImporter { throw StackImportError.Expired })
+        let importer = StubStackImporter { throw StackImportError.Expired(renewal: .unreachable) }
+        let failing = makeInteractor(importer: importer)
         failing.importStack(link: link)
         await presenter.waitForEvent()
 
@@ -96,7 +97,7 @@ final class StackImportInteractorTests {
 
     @Test("a failed first import leaves nothing behind")
     func failingToImportANewStack() async {
-        let importer = StubStackImporter { throw StackImportError.Expired }
+        let importer = StubStackImporter { throw StackImportError.Expired(renewal: .unreachable) }
         let failing = makeInteractor(importer: importer)
         failing.importStack(link: link)
         await presenter.waitForEvent()

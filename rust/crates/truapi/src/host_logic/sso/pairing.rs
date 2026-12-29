@@ -211,26 +211,19 @@ impl VersionedHandshakeProposal {
 	/// the pointer `running` was read through.
 	pub fn require_stack(&self, running: &Stack) -> Result<(), PairingStackRefusal> {
 		let Self::V2(proposal) = self;
-		let mut named = proposal
-			.metadata
-			.iter()
-			.filter_map(|v2::MetadataEntry(key, value)| {
-				matches!(key, v2::MetadataKey::Custom(key) if key == STACK_METADATA_KEY)
-					.then_some(value)
-			})
-			.peekable();
-		if named.peek().is_none() {
-			return Ok(());
+		for v2::MetadataEntry(key, stack_id) in &proposal.metadata {
+			if !matches!(key, v2::MetadataKey::Custom(key) if key == STACK_METADATA_KEY) {
+				continue;
+			}
+			let own = running.pointer().ok_or(PairingStackRefusal::NoLink)?;
+			if *stack_id != own.stack_id() {
+				return Err(PairingStackRefusal::OtherStack {
+					name: running.name().to_owned(),
+					link: own.to_link(DEFAULT_LINK_BASE),
+				});
+			}
 		}
-		let own = running.pointer().ok_or(PairingStackRefusal::NoLink)?;
-		let own_id = own.stack_id();
-		if named.all(|stack_id| *stack_id == own_id) {
-			return Ok(());
-		}
-		Err(PairingStackRefusal::OtherStack {
-			name: running.name().to_owned(),
-			link: own.to_link(DEFAULT_LINK_BASE),
-		})
+		Ok(())
 	}
 }
 

@@ -256,7 +256,7 @@ People's suffix to the `tld`. A corrected descriptor on another TLD does not
 help a running build, and the entry stays listed. A host that fetches the
 descriptor sees that copy refused in `last_refresh`. The bundled stack runs on
 the new TLD only in a new host build that bundles that descriptor. An imported
-stack needs its storage deleted, as
+stack needs new storage, as
 [Importing a stack again](#importing-a-stack-again) says.
 
 The check has three limits:
@@ -350,8 +350,8 @@ A host imports a stack before its first run:
    stores it in that stack's own storage. A native import also
    [reads the chains the app needs](#reading-the-chains-during-a-native-import).
 2. Show the prompt the import returns and ask the person to confirm.
-3. If they confirm, remember that they did, because importing the stack again
-   gives the same prompt.
+3. If they confirm, remember that they did. Importing the stack again gives the
+   same prompt, and the host asks again.
 4. If they decline, delete the stack's storage, where a native import has
    already created a core database. Keep it if they had confirmed the stack
    before, because it holds what they did there.
@@ -360,7 +360,8 @@ The import answers `Bundled` when there is no link or the link names the build's
 own stack, which every build runs without an import. A signed link names a stack
 by its key, an unsigned one by its URL. The host then drops the link and runs
 the bundled stack on its usual storage. On storage picked by the link, the
-person would look signed out.
+person would look signed out. A host that runs another stack asks the person
+before it switches.
 
 A refused import stores no record. `StackImportError` says why the import
 failed, and in the browser the error's `kind` does. Any text it quotes from the
@@ -427,14 +428,24 @@ stored copy stays and the import fails.
 
 If the newer copy is also expired or lacks a service, the error is about that
 copy. If the core got no newer copy it accepts, the error is about the stored
-one, even when the server could not be reached. An expired copy, or one that
-lacks a service, is fetched again on each try, so a host that shows `Expired`
-can offer to try again.
+one, even when the server could not be reached or gave a copy on another TLD.
 
-Trying again does not help when the publisher moved the stack to another TLD.
-Accounts derive under the TLD, so the stored copy pins it and the core refuses a
-copy on another one. To get the new copy, the host has to delete the stack's
-storage and import the stack again, which loses what the person did there.
+An expired copy is fetched again on each try. The `renewal` in `Expired` says
+whether another try can work:
+
+- `Unreachable`: the descriptor could not be fetched. Trying again later may
+  work.
+- `TldChanged`: the server gives a copy on another TLD than the stored one. The
+  publisher moved the stack, or someone else controls what the server gives.
+  Accounts derive under the TLD, so the stored copy pins it, and trying again
+  fails while the server gives that copy. To run it, the host first imports the
+  stack into empty storage, in another directory on native, because the core may
+  refuse the copy for another reason too. If that works and the person agrees,
+  the host deletes all of the stack's old storage and uses the new one, which
+  loses what the person did there. [Storage per stack](#storage-per-stack) says
+  what to delete.
+- `NoUsableCopy`: the publisher's own copy is expired, or the core refuses it
+  for another reason. Trying again works only once they publish a new one.
 
 ##### Running an imported stack
 
@@ -898,9 +909,43 @@ pairing host and scans its new code. This does not work in two cases:
   built-in network. On any other pairing host, the fix is to open the stack on
   the signing host by the link with its key.
 
-A native host can run the same check before it prompts, with
-`Stack::check_pairing_deeplink`. A refusal arrives as
-`PairingError::StackRefused`, which carries the `PairingStackRefusal`.
+A native host reaches the responder through `NativeTrUApiHostRuntime`, and a
+Rust host through the same methods on `HostRuntime<SigningHost>`. The core shows
+no prompt and tracks no accounts for a pairing, so the host does both.
+`truapi-host-cli` is a working example. To pair a device:
+
+1. Check the deeplink. A native host opens the runtime's own `BundledStack` with
+   `Stack::open_bundled`, passing the database directory if the stack is
+   imported, and calls `check_pairing_deeplink` on the result. A Rust host calls
+   `PairingProposal::answerable_on`. Both return the `PairingProposal`, or refuse
+   a deeplink this host cannot answer.
+2. Ask the person, naming the peer by the proposal's `metadata`. The core has
+   made it safe to render, but nothing signs it, so a peer can claim any name.
+3. Allocate `WalletSso`, the identity this host signs its answer with: track it
+   with `track_statement_renewal_targets`, then run `renew_statement_allowances`.
+   That call succeeds even when a target gets no slot, so check that its report
+   gives the target as `Registered` or `AlreadyAllocated`. Then call
+   `notify_pairing_allowance_allocation`, so the peer leaves its QR screen while
+   it waits.
+4. Track and allocate the proposal's `peer.statement_account_id` the same way, so
+   the peer can write to the session.
+5. Call `establish_pairing`. It does not wait for the allocation, so finish step
+   4 first.
+6. Persist the peer, then call `resume_pairing` with it to serve the session.
+   When it returns `ResponderExit::PeerDisconnected`, drop the stored peer and
+   untrack its account. After any other result the peer is still paired.
+
+If step 1 refuses the deeplink, nothing has been sent or tracked, so there is
+nothing to undo. If step 3, 4 or 5 fails, call `notify_pairing_failed` if step 3
+returned a handle, and untrack the peer's account if step 4 tracked it, unless
+the device was already paired. If a new peer cannot be persisted in step 6, it
+has already been answered, so end the pairing as described below. The handle from
+step 3 keeps a signing secret, so release it once the pairing succeeds or fails.
+
+To end a pairing, call `disconnect_paired_host`, which only sends the notice.
+Then cancel that peer's `resume_pairing` task, untrack its account and drop the
+stored peer. Dropping the stored peer alone leaves the task and the account's
+renewal running.
 
 When a device finishes pairing, the signing host reports it to the embedder's
 [`DevicePairingObserver`](src/runtime/sso_responder_service.rs), installed
@@ -908,31 +953,6 @@ once through `HostRuntime::<SigningHost>::set_device_pairing_observer`, and on a
 host to `HostCallbacks::device_paired`. It carries the `PairedSsoPeer` that
 pairing produced, which is also what `resume_pairing` and
 `disconnect_paired_host` take.
-
-A native host reaches the responder through
-`NativeTrUApiHostRuntime`: `notify_pairing_allowance_allocation` and
-`notify_pairing_failed` for the two notices a peer gets before the answer,
-`establish_pairing` for the answer itself, `resume_pairing` to serve the
-session, and `disconnect_paired_host` to end it. Answering and serving are
-separate calls rather than one `respond_to_pairing`, because the host persists
-the peer between them and it is the host's stored record that `resume_pairing`
-is called with afterwards.
-
-Two steps around those calls are the host's. The answer is signed by this
-host's own SSO statement identity, so the `WalletSso` target has to be
-allocated before `establish_pairing` runs, and the peer's device statement
-account has to be tracked and allocated too, for the peer to author into the
-session:
-`parse_pairing_deeplink` reads that account out of the deeplink, and a pairing
-that then fails untracks it again unless the device was already paired. The
-core prompts for nothing on the way, so that prompt is the host's, and the same
-call carries the `PairingProposalMetadata` it names the peer by, without the
-characters that could change how the prompt reads. Nothing signs that metadata,
-so it says what the peer calls itself and not who it is. In process the same
-decoder is `PairingProposal::from_deeplink`. And
-`disconnect_paired_host` submits the notice and nothing more, so ending a
-pairing also means cancelling that peer's `resume_pairing` task and untracking
-its renewal account. `truapi-host-cli` runs both sequences.
 
 The report fires once the handshake answer is on the Statement Store, which is
 the earliest point the peer could read it. It is not proof that the peer did:

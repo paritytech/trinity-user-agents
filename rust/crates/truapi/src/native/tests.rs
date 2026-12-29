@@ -10,9 +10,9 @@ use crate::platform::{
 	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, HostChain,
 	LocaleHost, PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
 	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey,
-	ProductStorageScope, ProviderError, StackFetchAnswer, StackFetchRequest, StackImport,
-	StackImportError, StackRefreshOutcome, StackServices, StackStatus, ThemeHost, UserConfirmation,
-	UserConfirmationReview,
+	ProductStorageScope, ProviderError, RenewalFailure, StackFetchAnswer, StackFetchRequest,
+	StackImport, StackImportError, StackRefreshOutcome, StackServices, StackStatus, ThemeHost,
+	UserConfirmation, UserConfirmationReview,
 };
 use futures::stream::{BoxStream, StreamExt};
 use parity_scale_codec::Encode;
@@ -960,6 +960,11 @@ pub fn pairing_rejection(failure: PairingError) -> String {
 	}
 }
 
+/// The stack a native host opens to check a pairing deeplink before it prompts.
+fn opened_stack() -> Arc<Stack> {
+	Stack::open_bundled(native_host_runtime_config().stack, None).unwrap()
+}
+
 /// The peer a host must register a renewal target for before it answers,
 /// and the name it prompts with. Without this entry point that account is
 /// unreachable from a native host, the answer goes out with no allowance
@@ -981,7 +986,9 @@ fn a_pairing_deeplink_yields_the_proposal_it_carries() {
 	);
 
 	assert_eq!(
-		parse_pairing_deeplink(deeplink).expect("a well-formed deeplink decodes"),
+		opened_stack()
+			.check_pairing_deeplink(deeplink)
+			.expect("a handshake that names no stack pairs on any stack"),
 		PairingProposal {
 			peer: paired_peer(),
 			metadata: PairingProposalMetadata {
@@ -991,14 +998,6 @@ fn a_pairing_deeplink_yields_the_proposal_it_carries() {
 			},
 		}
 	);
-
-	for (deeplink, expected) in UNDECODABLE_DEEPLINKS {
-		let reason = pairing_rejection(
-			parse_pairing_deeplink(deeplink.to_string())
-				.expect_err("an undecodable deeplink carries no peer"),
-		);
-		assert!(reason.contains(expected), "{deeplink} did not reach the core's decoder: {reason}");
-	}
 }
 
 /// Both deeplink entry points have to reach the core's own decoder. One
@@ -1036,11 +1035,6 @@ fn the_deeplink_entry_points_reject_what_they_cannot_decode() {
 	}
 }
 
-/// A deeplink whose handshake names each of `stack_ids` as its stack.
-fn deeplink_naming(stack_ids: &[String]) -> String {
-	crate::test_support::deeplink_naming(paired_peer(), stack_ids)
-}
-
 /// Answering a pairing host on another stack pairs two hosts that read
 /// different chains. The refusal is its own variant, so the host can tell the
 /// person to switch the other device. It comes before anything reaches that
@@ -1050,7 +1044,10 @@ fn the_deeplink_entry_points_refuse_a_pairing_host_on_another_stack() {
 	let host = native_host_runtime_no_session();
 	let own =
 		crate::test_support::test_stack_pointer(Some(&crate::test_support::TEST_STACK_SECRET));
-	let other = deeplink_naming(&[crate::test_support::test_stack_pointer(None).stack_id()]);
+	let other =
+		crate::test_support::deeplink_naming(&[
+			crate::test_support::test_stack_pointer(None).stack_id()
+		]);
 
 	let answered = futures::executor::block_on(host.establish_pairing(other.clone()))
 		.expect_err("another stack is refused");
@@ -1067,9 +1064,10 @@ fn the_deeplink_entry_points_refuse_a_pairing_host_on_another_stack() {
 
 	// The host's own stack passes the check and fails later, on the missing
 	// session.
-	let answered =
-		futures::executor::block_on(host.establish_pairing(deeplink_naming(&[own.stack_id()])))
-			.expect_err("no session means no handshake to answer");
+	let answered = futures::executor::block_on(
+		host.establish_pairing(crate::test_support::deeplink_naming(&[own.stack_id()])),
+	)
+	.expect_err("no session means no handshake to answer");
 	std::assert_matches!(answered, PairingError::Rejected { .. });
 }
 
@@ -1078,22 +1076,23 @@ fn the_deeplink_entry_points_refuse_a_pairing_host_on_another_stack() {
 /// runtime refuses.
 #[test]
 fn a_bundled_stack_checks_a_pairing_deeplink_as_the_runtime_does() {
-	let stack = Stack::open_bundled(native_host_runtime_config().stack, None).unwrap();
+	let stack = opened_stack();
 	let own = stack.pointer().unwrap();
 	let other = crate::test_support::test_stack_pointer(None).stack_id();
-	let check = |stack_ids: &[String]| stack.check_pairing_deeplink(deeplink_naming(stack_ids));
+	let check = |stack_ids: &[String]| {
+		stack.check_pairing_deeplink(crate::test_support::deeplink_naming(stack_ids))
+	};
 
-	check(&[]).expect("a handshake that names no stack pairs on any stack");
 	check(&[own.stack_id()]).expect("both hosts run the same stack");
 	std::assert_matches!(
 		check(&[other]),
 		Err(PairingError::StackRefused { refusal })
 			if refusal == crate::test_support::test_stack_refusal(own)
 	);
-	for (deeplink, _) in UNDECODABLE_DEEPLINKS {
+	for (deeplink, expected) in UNDECODABLE_DEEPLINKS {
 		std::assert_matches!(
 			stack.check_pairing_deeplink(deeplink.to_string()),
-			Err(PairingError::UndecodableDeeplink { .. })
+			Err(PairingError::UndecodableDeeplink { reason }) if reason.contains(expected)
 		);
 	}
 }
@@ -5500,8 +5499,10 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 		&runnable,
 		&crate::test_support::IMPORTED_STACK_SECRET,
 	);
-	let own_link = BuildConfig::parse(&bundled_test_stack().config)
+	let own_link = bundled_test_stack()
+		.parse()
 		.expect("the test config parses")
+		.config
 		.pointer()
 		.to_link("https://dot.li/stack");
 	let unused = tempfile::tempdir().expect("a temporary directory");
@@ -5535,7 +5536,7 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 					reason: "stack descriptor names no dub service together with a turn service"
 						.to_owned(),
 				}),
-				Err(StackImportError::Expired),
+				Err(StackImportError::Expired { renewal: RenewalFailure::NoUsableCopy }),
 				Ok(StackImport::Imported {
 					prompt: StackImportPrompt {
 						name: "Test".to_owned(),
@@ -5586,7 +5587,7 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 		.expect("the imported stack gives launch services")
 		.chains
 		.iter()
-		.all(|chain| chain.is_of_stack(&stack_id));
+		.all(|chain| chain.stack_id == stack_id);
 	let opened = Stack::open_bundled(stack.clone(), Some(database_directory))
 		.expect("the imported stack opens from its database");
 	let without_a_directory = Stack::open_bundled(stack.clone(), None).err();

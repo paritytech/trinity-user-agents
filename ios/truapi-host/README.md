@@ -393,68 +393,19 @@ cannot check are the host's to keep: send a render context only for a surface
 the product's manifest `includes`, and publish a renderer action only from the
 current tree of an open render stream.
 
-The runtime answers other devices pairing with it:
-`notifyPairingAllowanceAllocation(deeplink:)` and
-`notifyPairingFailed(announced:reason:)` are the two notices a peer gets before
-the answer, `establishPairing(deeplink:)` is the answer,
-`resumePairing(peer:)` serves the session for its whole life and belongs in its
-own task, and `disconnectPairedHost(peer:)` ends it. Only
-`.peerDisconnected` from `resumePairing` authorises dropping the stored
-pairing. The host persists the peer between answering and serving, which is why
-those are separate calls.
+The runtime answers other devices pairing with it.
+[Inter-host SSO](../../rust/crates/truapi/RUNTIME.md#inter-host-sso) lists the
+steps to pair a device, what to undo when one fails, and how to end a pairing.
+The method names there are the Rust ones, which are camelCase here. In Swift:
 
-The host does the rest of the work around these calls. To pair a device:
-
-1. Open the runtime's own `BundledStack` with
-   `Stack.openBundled(stack:databaseDirectory:)` and call
-   `checkPairingDeeplink(deeplink:)` on the result. An imported stack needs its
-   database directory here. If the check fails, there is nothing to undo.
-2. Read the peer with `parsePairingDeeplink(deeplink:)` and ask the user.
-3. Allocate `.walletSso`, the identity this host signs its answer with. Then
-   call `notifyPairingAllowanceAllocation(deeplink:)`, so the peer leaves its QR
-   screen while it waits.
-4. Track the peer's device statement account and allocate it, so the peer can
-   write to the session.
-   [Statement-store allowance renewal](#statement-store-allowance-renewal) shows
-   how to track and allocate both.
-5. Call `establishPairing(deeplink:)`. It does not wait for the allocation, so
-   finish step 4 first.
-
-If a step fails, this is what to undo:
-
-| What failed | Was the peer reached? | What to undo |
-| --- | --- | --- |
-| `.UndecodableDeeplink` | No | Nothing |
-| `.StackRefused` | No | Untrack the peer's account if it was tracked |
-| `.Rejected`, or an allocation | Maybe | Untrack the peer's account if it was tracked, and call `notifyPairingFailed` if `notifyPairingAllowanceAllocation` returned a handle |
-
-Keep the account tracked if the device was already paired.
-
-When the `refusal` of a `.StackRefused` is `.otherStack(name:link:)`, show its
-`name` and `link`. They belong to this host's stack, and the user has to open
-the link on the pairing host.
-[Inter-host SSO](../../rust/crates/truapi/RUNTIME.md#inter-host-sso) says which
-handshakes are refused, and when opening the link does not help.
-
-To end a pairing, call `disconnectPairedHost(peer:)`, which only sends the
-notice. Then cancel that peer's `resumePairing` task, untrack its account and
-drop the stored pairing. Dropping the stored pairing alone leaves the task and
-the account's renewal running.
-
-The core prompts for nothing along the way, so asking the user is the host's
-too. `parsePairingDeeplink` returns the peer's `metadata` alongside it for that
-prompt: the host name, version, icon and platform the peer put in its QR,
-trimmed, capped at 512 characters, and `nil` where nothing visible was sent. The
-core strips control characters, bidirectional overrides, line and paragraph
-separators, zero width spaces and tag characters, which could rewrite the
-prompt's own text or make two different names look the same. Safe to render is
-not verified: nothing signs that metadata, so a prompt built from it says what
-the peer calls itself, never who it is.
-
-The handle `notifyPairingAllowanceAllocation` returns holds the responder
-statement secret its notice was signed with, and nothing consumes it, so drop
-the last reference once the pairing settles rather than holding it for the life
-of the session.
+- `Stack.openBundled(stack:databaseDirectory:)` opens the stack whose
+  `checkPairingDeeplink(deeplink:)` reads the peer to prompt for.
+- When the `refusal` of a `PairingError.StackRefused` is
+  `.otherStack(name:link:)`, show its `name` and `link`.
+- `notifyPairingAllowanceAllocation(deeplink:)` returns a handle that nothing
+  consumes. Drop the last reference to it once the pairing succeeds or fails.
+- `resumePairing(peer:)` runs for the life of the session, so give it its own
+  task.
 
 `devicePaired` on the runtime bridge reports a device that finished pairing
 with this signing host, carrying the `PairedSsoPeer` the pairing produced. The

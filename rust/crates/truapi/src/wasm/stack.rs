@@ -99,22 +99,19 @@ pub async fn import_stack_from_js(
 
 /// What `importStack` rejects with: an `Error` whose message is
 /// `importStack: <reason>` and whose `kind` is the case of `error` in
-/// camelCase, such as `importsNotAccepted`.
+/// camelCase, such as `importsNotAccepted`. For `expired`, its `renewal` is the
+/// [`RenewalFailure`](crate::platform::RenewalFailure) in camelCase.
 pub fn import_error(error: &StackImportError) -> JsValue {
-	let kind = match error {
-		StackImportError::Invalid { .. } => "invalid",
-		StackImportError::InvalidLink { .. } => "invalidLink",
-		StackImportError::ImportsNotAccepted => "importsNotAccepted",
-		StackImportError::Unreachable { .. } => "unreachable",
-		StackImportError::Refused { .. } => "refused",
-		StackImportError::Expired => "expired",
-		StackImportError::NotStored { .. } => "notStored",
-		StackImportError::StorageUnavailable { .. } => "storageUnavailable",
+	let rejection = js_sys::Error::new(&format!("importStack: {error}"));
+	let set = |property: &str, value: &str| {
+		// Setting a property on a fresh Error cannot fail.
+		let _ = Reflect::set(&rejection, &JsValue::from_str(property), &JsValue::from_str(value));
 	};
-	let error = js_sys::Error::new(&format!("importStack: {error}"));
-	// Setting a property on a fresh Error cannot fail.
-	let _ = Reflect::set(&error, &JsValue::from_str("kind"), &JsValue::from_str(kind));
-	error.into()
+	set("kind", error.into());
+	if let StackImportError::Expired { renewal } = error {
+		set("renewal", renewal.into());
+	}
+	rejection.into()
 }
 
 /// The parsed `runtimeConfig.stack`: the build config, the bundled descriptor
