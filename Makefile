@@ -250,13 +250,25 @@ WABT_PREFIX ?= $(if $(filter $(WABT_VERSION),$(shell wasm2c --version 2>/dev/nul
 $(WABT_DOWNLOADS)/wabt-$(WABT_VERSION)/bin/wasm2c:
 	sh scripts/install-wabt.sh $(WABT_VERSION) $(WABT_DOWNLOADS)
 
+# The WASI SDK release whose clang and C library compile QuickJS for the module.
+# scripts/install-wasi-sdk.sh holds the checksums of that release.
+WASI_SDK_VERSION := 24.0
+WASI_SDK_DOWNLOADS := $(CURDIR)/target/wasi-sdk
+# Where the WASI SDK is installed. Unset, it is a download of the pinned release.
+# rquickjs-sys compiles with the SDK this names, and without it downloads one it does
+# not check.
+WASI_SDK ?= $(WASI_SDK_DOWNLOADS)/wasi-sdk-$(WASI_SDK_VERSION)
+
+$(WASI_SDK_DOWNLOADS)/wasi-sdk-$(WASI_SDK_VERSION)/bin/clang:
+	sh scripts/install-wasi-sdk.sh $(WASI_SDK_VERSION) $(WASI_SDK_DOWNLOADS)
+
 # The output is replaced only when it differs, so a rerun that changes nothing does not
 # make cargo compile the translation again.
-worker-module: $(WABT_PREFIX)/bin/wasm2c ## Build the worker guest as a wasm module and translate it to C for truapi-worker's sandboxed engine.
+worker-module: $(WABT_PREFIX)/bin/wasm2c $(WASI_SDK)/bin/clang ## Build the worker guest as a wasm module and translate it to C for truapi-worker's sandboxed engine.
 	@test "$$($(WABT_PREFIX)/bin/wasm2c --version)" = "$(WABT_VERSION)" || { \
 		echo "wasm2c is $$($(WABT_PREFIX)/bin/wasm2c --version), and this repository translates with $(WABT_VERSION)"; exit 1; }
 	rustup target add wasm32-wasip1
-	$(CARGO) build -p truapi-worker-module --target wasm32-wasip1 --profile worker-module
+	WASI_SDK="$(abspath $(WASI_SDK))" $(CARGO) build -p truapi-worker-module --target wasm32-wasip1 --profile worker-module
 	rm -rf $(WORKER_MODULE_NEW)
 	mkdir -p $(WORKER_MODULE_NEW)
 	$(WABT_PREFIX)/bin/wasm2c $(WORKER_MODULE_WASM) --module-name=guest -o $(WORKER_MODULE_NEW)/guest.c

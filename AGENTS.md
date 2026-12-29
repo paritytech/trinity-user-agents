@@ -207,6 +207,9 @@ scripts/worker-replay-fixtures.ts
                            sandbox at the commit the script pins
 scripts/install-wabt.sh    download the WABT release `make worker-module` translates with and
                            check it against the checksums pinned in the script
+scripts/install-wasi-sdk.sh
+                           download the WASI SDK release `make worker-module` compiles QuickJS
+                           with and check it against the checksums pinned in the script
 scripts/truapi-host-installer.sh
                            one-liner installer for the prebuilt truapi-host CLI
 scripts/build-cli-runner.ts
@@ -568,6 +571,11 @@ version, and otherwise a download that `scripts/install-wabt.sh` checks against 
 pinned checksums. Rerun it after changing `truapi-worker-guest` or
 `truapi-worker-module`. To move the version, change it in the Makefile and the
 checksums in that script.
+
+`make worker-module` compiles QuickJS with the WASI SDK the Makefile pins as
+`WASI_SDK_VERSION`. `scripts/install-wasi-sdk.sh` downloads it and checks it against
+its pinned checksums. Set `WASI_SDK` to use an installed SDK. Build
+`truapi-worker-module` for `wasm32-wasip1` only with that target.
 
 ### TypeScript client
 

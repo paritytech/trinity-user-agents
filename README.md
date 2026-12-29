@@ -216,6 +216,8 @@ scripts/worker-replay-fixtures.ts
                            Write the worker bundle that truapi-worker's replay test runs and
                            the conversation with it, recorded in Polkadot Desktop's sandbox
 scripts/install-wabt.sh    Download the pinned WABT release that `make worker-module` translates with
+scripts/install-wasi-sdk.sh
+                           Download the pinned WASI SDK release that `make worker-module` compiles QuickJS with
 scripts/bundle-size.mjs    Measure the JS and WASM the truapi-* packages ship, against a baseline
 scripts/ci-gates.py        Evaluate .github/hosts.json, what each host is built from, into the
                            ci.yml change gates
