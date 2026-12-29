@@ -1,10 +1,10 @@
 ---
-title: "Pairing handshake metadata keys"
+title: "Pairing in the core"
 owner: "@pgherveou"
 status: draft
 ---
 
-# RFC — Pairing handshake metadata keys
+# RFC — Pairing in the core
 
 ## Summary
 
@@ -29,7 +29,7 @@ A pairing code has a version, but each reader handles versions in a different wa
 
 The core gets one paired hosts service. It pairs, serves, unpairs and stores the paired hosts. It stores them in a new table of the core SQLite database.
 
-![The pairing host shows a pairing code and the app scans it. The paired hosts service in the Rust core reads the code, asks the user to accept through the app's pairing sheet, gets a statement slot from the app, saves the record, answers the pairing host and serves it.](assets/pairing-handshake-metadata-keys/pairing-flow.svg)
+![The pairing host shows a pairing code and the app scans it. The paired hosts service in the Rust core reads the code, asks the user to accept through the app's pairing sheet, gets a statement slot from the app, saves the record, answers the pairing host and serves it.](assets/pairing-in-the-core/pairing-flow.svg)
 
 The app scans the pairing code and passes its text to `pair_host`. The core runs every step after that. It calls the app twice: once to show the pairing sheet and once to ask for a statement slot (later RFC will move slot allocation into the core and remove that second call).
 
