@@ -1578,9 +1578,9 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      *
      * Answering needs this host's own statement-store allowance, so register
      * the `WalletSso` renewal target first. The peer's own device statement
-     * account is the other target, read with `parsePairingDeeplink` and
-     * tracked before [establishPairing] runs. That call does not wait for the
-     * allocation, so finish it first. The returned handle is owed a
+     * account is the other target, returned by `Stack.checkPairingDeeplink`
+     * and tracked before [establishPairing] runs. That call does not wait for
+     * the allocation, so finish it first. The returned handle is owed a
      * [notifyPairingFailed] if pairing then fails: the peer has dropped its QR
      * and waits without a deadline of its own.
      *
@@ -1609,11 +1609,10 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      *
      * Two renewal targets come first. This host's `WalletSso` target has to be
      * allocated, or the answer never reaches the Statement Store. The peer's
-     * device statement account, which `parsePairingDeeplink` reads, has to be
-     * tracked and allocated, so the peer can write its own session statements.
-     * Before tracking it, call `Stack.checkPairingDeeplink` to refuse a peer
-     * on another stack. If the pairing fails after that, untrack the account
-     * unless the device was already paired.
+     * device statement account, which `Stack.checkPairingDeeplink` returns,
+     * has to be tracked and allocated, so the peer can write its own session
+     * statements. If the pairing then fails, untrack that account unless the
+     * device was already paired.
      *
      * A device that pairs here reaches [HostBridge.devicePaired]. Persist that
      * peer and serve the session with [resumePairing].

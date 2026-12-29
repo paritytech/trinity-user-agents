@@ -1601,12 +1601,13 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     ///
     /// Answering needs this host's own statement-store allowance, so register
     /// the `WalletSso` renewal target first. The peer's own device statement
-    /// account is the other target, read with ``parsePairingDeeplink(deeplink:)``
-    /// and tracked before ``establishPairing(deeplink:)`` runs. That call does
-    /// not wait for the allocation, so finish it first. The returned handle is
-    /// owed a ``notifyPairingFailed(announced:reason:)`` if pairing then
-    /// fails: the peer has dropped its QR and waits without a deadline of its
-    /// own, and the handle holds the responder secret until it is released.
+    /// account is the other target, returned by
+    /// `Stack.checkPairingDeeplink(deeplink:)` and tracked before
+    /// ``establishPairing(deeplink:)`` runs. That call does not wait for the
+    /// allocation, so finish it first. The returned handle is owed a
+    /// ``notifyPairingFailed(announced:reason:)`` if pairing then fails: the
+    /// peer has dropped its QR and waits without a deadline of its own, and the
+    /// handle holds the responder secret until it is released.
     public func notifyPairingAllowanceAllocation(
         deeplink: String
     ) async throws -> NativeAnnouncedPairing {
@@ -1632,11 +1633,10 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     /// Two renewal targets come first. This host's `.walletSso` target has to
     /// be allocated, or the answer never reaches the Statement Store. The
     /// peer's device statement account, which
-    /// ``parsePairingDeeplink(deeplink:)`` reads, has to be tracked and
-    /// allocated, so the peer can write its own session statements. Before
-    /// tracking it, call `Stack.checkPairingDeeplink(deeplink:)` to refuse a
-    /// peer on another stack. If the pairing fails after that, untrack the
-    /// account unless the device was already paired.
+    /// `Stack.checkPairingDeeplink(deeplink:)` returns, has to be tracked and
+    /// allocated, so the peer can write its own session statements. If the
+    /// pairing then fails, untrack that account unless the device was already
+    /// paired.
     ///
     /// A device that pairs here reaches ``HostBridge/devicePaired(device:)``.
     /// Persist that peer and serve the session with ``resumePairing(peer:)``.
