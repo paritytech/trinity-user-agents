@@ -1,129 +1,150 @@
-//! [`Round`]: one set of reads at one best block, and the write that stores them.
+//! [`ObservationRound`]: the reads at one best block, and the write that stores them.
+
+mod changed_values;
+mod final_claims;
+pub mod waiting_transactions;
 
 use std::collections::HashMap;
 
+use futures::future::join;
 use subxt::utils::H256;
 
+use self::changed_values::find_changed_values;
 use super::{ObserveError, ObserverDeps};
 use crate::{
-	chain::Heads,
+	chain::{HashAndNumber, Heads},
 	coinage::{
-		Asset, ChainParams, Exponent, Snapshot,
+		Asset, ChainParams, Snapshot,
 		assembly::AssetKeys,
-		asset_reader::{AssetReader, UnloadedCounts},
+		asset_reader::AssetReader,
 		ledger::{
-			self, BlockReads, BlockRef, ReadOutcome, Subject, highest_finalized,
-			record_final_claims, record_observations, set_import_output_exponent,
+			self, AssetRecord, BlockReads, CoinRead, EntryRead, ReadFailed, change_exponent,
+			record_final_claims, record_observations,
 		},
 	},
-	store::DbError,
 };
 
-/// The state one round reads in.
+/// The state that one round reads in.
 ///
-/// The ledger is read before the heads. So the finalized block of the round is
-/// never older than a final result that the ledger holds.
-pub struct Round<'a> {
-	/// What observation runs on.
-	pub deps: &'a ObserverDeps,
-	/// The position of this read among the others, see `ReadOrder`.
-	pub position: u64,
-	/// The ledger.
-	pub view: Snapshot,
+/// The ledger is read before the heads. So the finalized block of the round is never older
+/// than a final result that the ledger holds.
+pub struct ObservationRound<'a> {
+	deps: &'a ObserverDeps,
+	/// The number of this read among all reads, see `ReadOrder`.
+	read_number: u64,
+	view: Snapshot,
 	/// The finalized block, and the best block that the round reads at.
-	pub heads: Heads,
-	/// Whether the node still syncs. Its reads count as failed then, and nothing
-	/// may be concluded from them.
-	pub is_node_behind: bool,
+	heads: Heads,
 	/// The current time, in Unix seconds.
-	pub now: u64,
-	/// The parameters of the chain.
-	pub params: &'a ChainParams,
+	now: u64,
+	params: &'a ChainParams,
 }
 
-/// What a round stores.
+/// The assets that a read asks the chain for.
+pub struct RequestedAssets {
+	/// The coins, also those of peers.
+	pub coins: Vec<Asset>,
+	/// The entries.
+	pub entries: Vec<AssetRecord>,
+}
+
+/// What the best block shows. An asset that could not be read is missing.
 #[derive(Default)]
-pub struct Findings {
-	/// The values read at the best block.
-	pub reads: Vec<(Subject, ReadOutcome)>,
-	/// The handed-out coins whose claim became final.
-	pub final_claims: Vec<Asset>,
-	/// The outputs of claims that hold another denomination than the chain shows,
-	/// with the right one.
-	pub import_outputs: Vec<(Asset, Exponent)>,
+pub struct AssetReads {
+	/// What the account of each coin holds.
+	pub coins: HashMap<Asset, CoinRead>,
+	/// Where the key of each entry stands.
+	pub entries: HashMap<Asset, EntryRead>,
 }
 
-impl<'a> Round<'a> {
-	/// Reads the ledger and chooses the block of the read at `position`.
+impl<'a> ObservationRound<'a> {
+	/// Reads the ledger and chooses the block of the read `read_number`.
 	pub async fn open(
 		deps: &'a ObserverDeps,
-		position: u64,
+		read_number: u64,
 		now: u64,
 		params: &'a ChainParams,
 	) -> Result<Self, ObserveError> {
-		let (view, highest_finalized) = read_ledger(deps).await?;
-		let heads = deps.chain.heads().await.map_err(|_| ObserveError::Heads)?;
-		let is_node_behind = ledger::is_node_behind(heads.best.number, highest_finalized);
-		Ok(Self { deps, position, view, heads, is_node_behind, now, params })
+		let view = deps.store.read(ledger::snapshot).await?;
+		let heads = deps.people.coinage.heads().await?;
+		Ok(Self { deps, read_number, view, heads, now, params })
 	}
 
-	/// What the best block shows for each of `assets`. An asset whose read failed is
-	/// missing.
-	pub async fn read_assets(
+	/// The number of this read among all reads.
+	pub fn read_number(&self) -> u64 {
+		self.read_number
+	}
+
+	/// The ledger as the round found it.
+	pub fn view(&self) -> &Snapshot {
+		&self.view
+	}
+
+	/// The block that the round reads at.
+	pub fn best_block(&self) -> HashAndNumber {
+		self.heads.best
+	}
+
+	/// Whether the node still syncs, so that nothing it shows is evidence.
+	pub fn is_node_behind(&self) -> bool {
+		self.view.is_node_behind(self.heads.best.number, &self.deps.stack_run)
+	}
+
+	/// What the best block shows for `assets`.
+	pub async fn read_assets(&self, assets: &RequestedAssets, keys: &AssetKeys) -> AssetReads {
+		let best = self.heads.best.hash;
+		let entry_reader = AssetReader::new(&self.deps.people, best, keys);
+		let (coins, entries) = join(
+			self.read_coins_at(best, &assets.coins, keys),
+			entry_reader.read_entries(&assets.entries),
+		)
+		.await;
+		let read = |(entry, found)| (entry, EntryRead::from_chain_data(found, self.params));
+		AssetReads { coins, entries: entries.into_iter().map(read).collect() }
+	}
+
+	/// What the block `at` shows for `coins`. A coin that could not be read is missing.
+	async fn read_coins_at(
 		&self,
-		assets: &[Asset],
+		at: H256,
+		coins: &[Asset],
 		keys: &AssetKeys,
-	) -> HashMap<Asset, ReadOutcome> {
-		self.reader(self.heads.best.hash, keys).read(assets, &self.view).await
+	) -> HashMap<Asset, CoinRead> {
+		let found = AssetReader::new(&self.deps.people, at, keys).read_coins(coins).await;
+		let read = |(coin, found)| (coin, CoinRead::from_chain_data(found, self.params));
+		found.into_iter().map(read).collect()
 	}
 
-	/// Reads assets at the block `at`.
-	pub fn reader<'b>(&'b self, at: H256, keys: &'b AssetKeys) -> AssetReader<'b> {
-		AssetReader {
-			chain: &*self.deps.chain,
-			members: &*self.deps.members,
-			people_genesis: self.deps.people_genesis,
-			at,
-			keys,
-			params: self.params,
-			unloaded_counts: UnloadedCounts::Read,
-		}
-	}
-
-	/// Stores `findings` in one store transaction.
-	pub async fn store(&self, findings: Findings) -> Result<(), ObserveError> {
-		let Findings { reads, final_claims, import_outputs } = findings;
-		let block_reads = self.block_reads(reads);
-		let (now, page_size) = (self.now, self.params.config().ring_page_size);
+	/// Stores what `reads` show for the `requested` assets, and that the claims of
+	/// `final_claims` are final. Changes the value of each own coin that the chain shows with
+	/// another one. All of that is one store transaction. An asset that is missing in `reads`
+	/// is stored as one whose read failed.
+	pub async fn store(
+		&self,
+		requested: &RequestedAssets,
+		reads: &AssetReads,
+		final_claims: Vec<Asset>,
+	) -> Result<(), ObserveError> {
+		let coin = |coin: &Asset| (*coin, reads.coins.get(coin).copied().ok_or(ReadFailed));
+		let entry = |entry: &AssetRecord| {
+			(entry.asset, reads.entries.get(&entry.asset).copied().ok_or(ReadFailed))
+		};
+		let block_reads = BlockReads {
+			at: self.heads.best,
+			finalized: self.heads.finalized.number,
+			run: self.deps.stack_run.clone(),
+			coins: requested.coins.iter().map(coin).collect(),
+			entries: requested.entries.iter().map(entry).collect(),
+		};
+		let changed_values = find_changed_values(&self.view, &reads.coins);
+		let (now, ring_page_size) = (self.now, self.params.config().ring_page_size);
 		let write = self.deps.store.write(move |tx| {
-			record_observations(tx, &block_reads, now, page_size)?;
-			record_final_claims(tx, &final_claims, now)?;
-			for (output, exponent) in &import_outputs {
-				set_import_output_exponent(tx, *output, *exponent)?;
+			record_observations(tx, &block_reads, now, ring_page_size)?;
+			for (coin, exponent) in &changed_values {
+				change_exponent(tx, coin, *exponent)?;
 			}
-			Ok(())
+			record_final_claims(tx, &final_claims, now)
 		});
 		Ok(write.await?)
 	}
-
-	/// `reads` as made at the best block of the round.
-	fn block_reads(&self, reads: Vec<(Subject, ReadOutcome)>) -> BlockReads {
-		let Heads { finalized, best } = self.heads;
-		BlockReads {
-			at: best.into(),
-			finalized: BlockRef::from(finalized).number,
-			run: self.deps.stack_run.clone(),
-			reads,
-		}
-	}
-}
-
-/// The ledger and the highest finalized block seen so far, in one state.
-async fn read_ledger(deps: &ObserverDeps) -> Result<(Snapshot, u32), DbError> {
-	let run = deps.stack_run.clone();
-	let read = deps.store.read(move |conn| {
-		let conn = conn.unchecked_transaction()?;
-		Ok((ledger::snapshot(&conn)?, highest_finalized(&conn, &run)?))
-	});
-	read.await
 }

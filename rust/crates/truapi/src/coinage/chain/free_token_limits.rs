@@ -26,7 +26,8 @@ pub async fn read_free_token_limits(
 
 /// The limits in `answer`, the runtime's result of the call.
 fn decode_limits(answer: &[u8]) -> anyhow::Result<FreeTokenLimits> {
-	let result = Result::<Vec<u8>, ()>::decode(&mut &*answer).context("the answer is no result")?;
+	let result = Result::<Vec<u8>, ()>::decode(&mut &*answer)
+		.with_context(|| format!("the answer is no result: {answer:?}"))?;
 	let value = result.map_err(|()| anyhow!("the runtime refused the call: {answer:?}"))?;
 	let (people, lite_people) = <(u32, u32)>::decode_all(&mut value.as_slice())
 		.with_context(|| format!("two numbers expected, got {value:?}"))?;

@@ -1,40 +1,36 @@
-use core::{pin::pin, sync::atomic::Ordering};
+use core::{
+	pin::{Pin, pin},
+	sync::atomic::Ordering,
+};
 
 use futures::{channel::oneshot, executor::block_on, poll};
 
-use super::*;
+use super::{round::waiting_transactions::find_arrived_inputs, *};
 use crate::{
 	coinage::{
 		Exponent, PeerCoin, PrivacyPolicy, PurseId,
-		chain::{AliasState, ChainCoin, FreeTokenLimits},
-		classification::{ExportStatus, classify},
+		chain::{AliasState, ChainCoin, RecyclerRing},
+		classification::{ExportStatus, export_status},
 		ledger::{
-			self, AssetKind, BlockRef, CoinOnChain, EntryOnChain, EntryRead, Mark, Observation,
+			self, AssetKind, CoinOnChain, Disclosure, EntryOnChain, EntryRead, Observation,
 			Observed, commit_marks, mark_disclosed,
 		},
 		operation::{OpKey, Retry},
 		record_params::{Call, RecordParams},
 		registration::{Admission, RecordAssets},
 		testing::{
-			BEST_HASH, FakeChain, FixedSeed, NOW, NoPerson, TestWallet, chain_params, coin_read,
-			entry_in_ring, entry_read, peer_coin, register_records, set_status, stack_run,
+			FakeChain, FixedSeed, NOW, TestWallet, allocate_asset, chain_params, entry_in_ring,
+			peer_coin, people_chain, present_coin, register_records, set_status, stack_run,
 			unbuilt_engine,
 		},
 	},
 	durable::DurableTxId,
-	runtime::{
-		membership::{
-			GENESIS, MemberInclusion, MembersChain, RingState, RingVrfSigner, signer_with_entropy,
-		},
-		personhood::{
-			CollectionCandidate, FixedPersonhoodKeys, PersonhoodCollection, PersonhoodProver,
-		},
-	},
+	runtime::membership::{GENESIS, MemberInclusion, MembersChain, RingState},
 };
 
+mod changed_values;
 mod final_claims;
 mod node_requests;
-mod token_supply;
 
 /// A wallet, its chain and the observer over both.
 struct Bench {
@@ -45,20 +41,13 @@ struct Bench {
 
 impl Bench {
 	fn new() -> Self {
-		Self::with_person(Arc::new(NoPerson))
-	}
-
-	fn with_person(personhood: Arc<dyn PersonhoodSource>) -> Self {
 		let wallet = TestWallet::new(PrivacyPolicy::fastest());
 		let chain: Arc<FakeChain> = Arc::default();
 		let observer = Observer::new(ObserverDeps {
 			store: wallet.db.clone(),
 			seed: Arc::new(FixedSeed),
-			chain: chain.clone(),
-			members: chain.clone(),
-			people_genesis: GENESIS,
+			people: people_chain(&chain),
 			stack_run: stack_run(),
-			personhood,
 			engine: unbuilt_engine(wallet.db.clone()),
 		});
 		Self { wallet, chain, observer }
@@ -68,8 +57,13 @@ impl Bench {
 		block_on(self.observer.observe(NOW, &chain_params())).unwrap();
 	}
 
-	fn observation(&self, asset: Asset) -> Observation {
-		self.wallet.view().observation(&Subject::Asset(asset)).cloned().unwrap()
+	fn coin_observation(&self, coin: Asset) -> Observation<CoinRead> {
+		*self.wallet.view().coin_observation(&coin).expect("the coin was read")
+	}
+
+	fn observed_entry(&self, entry: Asset) -> EntryRead {
+		let view = self.wallet.view();
+		view.entry_observation(&entry).expect("the entry was read").observation.value
 	}
 
 	/// Puts a coin of `exponent` at `account` in the best block.
@@ -94,22 +88,18 @@ impl Bench {
 
 	/// A coin of exponent 2 that no block has shown.
 	fn fresh_coin(&self) -> Asset {
-		let exponents = [Exponent::new(2).unwrap()];
-		let allocate = move |tx: &rusqlite::Transaction<'_>| {
-			ledger::allocate(tx, PurseId::MAIN, AssetKind::Coin, &exponents)
-		};
-		block_on(self.wallet.db.write(allocate)).unwrap()[0]
+		allocate_asset(&self.wallet.db, AssetKind::Coin, 2)
 	}
 
 	/// Registers one transaction as the operation `id`.
 	fn register(&self, id: u8, inputs: &[Asset], outputs: &[Asset]) -> DurableTxId {
 		let engine = unbuilt_engine(self.wallet.db.clone());
 		let assets = RecordAssets { inputs: inputs.to_vec(), outputs: outputs.to_vec() };
-		let is_marked = |input: &Asset| self.wallet.view().mark(input).is_some();
-		let admission = match inputs.first() {
-			Some(Asset::PeerCoin(_)) => Admission::Import,
-			Some(input) if is_marked(input) => Admission::Reclaim,
-			_ => Admission::Ordinary,
+		let was_handed_out = |input: &Asset| self.wallet.view().disclosure(input).is_some();
+		let admission = if inputs.iter().any(was_handed_out) {
+			Admission::Reclaim
+		} else {
+			Admission::Ordinary
 		};
 		let params = RecordParams::unbuilt(Call::Transfer, Retry::Until(NOW + 600)).to_params();
 		let operation = OpKey::own([id; 32]);
@@ -125,13 +115,13 @@ impl Bench {
 }
 
 fn own_keys() -> AssetKeys {
-	AssetKeys::new(FixedSeed.entropy().unwrap(), block_on(load_vrf()).unwrap())
+	block_on(AssetKeys::load(&FixedSeed)).unwrap()
 }
 
 #[test]
 fn a_coin_is_observed_at_the_best_block_with_its_exponent_age_and_lock() {
 	let bench = Bench::new();
-	let coin = bench.wallet.coin(3);
+	let coin = bench.wallet.add_coin(3);
 	let account = own_keys().coin_account(&coin).unwrap();
 	let on_chain = ChainCoin { instance: 0, value: 3, age: 2, locked_until: Some(NOW + 5) };
 	bench.chain.best_state.coins.lock().insert(account, on_chain);
@@ -139,11 +129,11 @@ fn a_coin_is_observed_at_the_best_block_with_its_exponent_age_and_lock() {
 
 	bench.observe();
 
-	let observation = bench.observation(coin);
-	assert_eq!(observation.observed, Observed::At(BlockRef { number: 12, hash: BEST_HASH.0 }));
+	let observation = bench.coin_observation(coin);
+	assert_eq!(observation.observed, Observed::UpToDate);
 	let expected =
 		CoinOnChain { exponent: Exponent::new(3).unwrap(), age: 2, locked_until: Some(NOW + 5) };
-	assert_eq!(observation.value, Some(ReadOutcome::Coin(CoinRead::Present(expected))));
+	assert_eq!(observation.value, CoinRead::Present(expected));
 }
 
 /// The claim of such a coin ends at once instead of waiting for a coin that never
@@ -157,19 +147,19 @@ fn a_coin_of_another_instance_is_recorded_as_one() {
 
 	bench.observe();
 
-	let observation = bench.observation(Asset::PeerCoin(coin.account()));
-	assert_eq!(observation.value, Some(ReadOutcome::Coin(CoinRead::OtherInstance)));
+	let observation = bench.coin_observation(Asset::PeerCoin(coin.account()));
+	assert_eq!(observation.value, CoinRead::OtherInstance);
 }
 
 #[test]
 fn a_failed_read_never_reaches_the_ledger_as_absent() {
 	let bench = Bench::new();
-	let coin = bench.wallet.coin(3);
+	let coin = bench.wallet.add_coin(3);
 	bench.chain.failing.store(true, Ordering::SeqCst);
 	bench.observe();
-	let observation = bench.observation(coin);
-	assert!(matches!(observation.observed, Observed::FailedSince(_)), "{observation:?}");
-	assert_eq!(observation.value, Some(coin_read(3)), "the last stored value stands");
+	let observation = bench.coin_observation(coin);
+	assert_eq!(observation.observed, Observed::Stale);
+	assert_eq!(observation.value, present_coin(3, 0, None), "the last stored value stands");
 }
 
 /// The connection drops before the last read of a round. Stored as unknown, the count
@@ -178,7 +168,7 @@ fn a_failed_read_never_reaches_the_ledger_as_absent() {
 #[test]
 fn a_failed_read_of_the_unloaded_counts_keeps_the_stored_count() {
 	let bench = Bench::new();
-	let entry = bench.wallet.hold(PurseId::MAIN, AssetKind::Entry, 4, entry_read(0));
+	let entry = bench.wallet.add_entry(4, 0);
 	let EntryOnChain { revision, members, included, .. } = entry_in_ring(3);
 	let ring = RingState { ring_index: 3, revision, members, included, immutable_since: None };
 	bench.put_entry(&entry, 4, ring);
@@ -189,14 +179,13 @@ fn a_failed_read_of_the_unloaded_counts_keeps_the_stored_count() {
 	bench.observe();
 
 	let counted = EntryOnChain { unloaded: Some(17), ..entry_in_ring(3) };
-	let read = ReadOutcome::Entry(EntryRead::Included(counted));
-	assert_eq!(bench.observation(entry).value, Some(read));
+	assert_eq!(bench.observed_entry(entry), EntryRead::Included(counted));
 }
 
 #[test]
 fn an_entry_is_observed_in_its_ring_with_its_expiry_and_the_unloaded_count() {
 	let bench = Bench::new();
-	let entry = bench.wallet.hold(PurseId::MAIN, AssetKind::Entry, 4, entry_read(0));
+	let entry = bench.wallet.add_entry(4, 0);
 	let member = own_keys().member(&entry).unwrap();
 	let ring = RingState {
 		ring_index: 3,
@@ -223,34 +212,31 @@ fn an_entry_is_observed_in_its_ring_with_its_expiry_and_the_unloaded_count() {
 		locked_until: None,
 		unloaded: Some(17),
 	};
-	let read = ReadOutcome::Entry(EntryRead::Included(expected));
-	assert_eq!(bench.observation(entry).value, Some(read));
+	assert_eq!(bench.observed_entry(entry), EntryRead::Included(expected));
 }
 
 /// Another device unloaded the voucher. It must not count here any more, and the
 /// coins of its unload still get their quality from its ring.
 #[test]
-fn an_unloaded_entry_keeps_its_place_in_the_ring() {
+fn an_unloaded_entry_keeps_its_position_in_the_ring() {
 	let bench = Bench::new();
-	let entry = bench.wallet.hold(PurseId::MAIN, AssetKind::Entry, 4, entry_read(0));
+	let entry = bench.wallet.add_entry(4, 0);
 	let EntryOnChain { revision, members, included, .. } = entry_in_ring(0);
 	let ring = RingState { ring_index: 0, revision, members, included, immutable_since: None };
 	let inclusion = MemberInclusion::Included { page: 0, position: 0, ring };
 	let state = &bench.chain.best_state;
 	state.members.lock().insert(own_keys().member(&entry).unwrap(), (4, inclusion));
-	state
-		.aliases
-		.lock()
-		.insert(own_keys().alias(&entry).unwrap(), AliasState::Unloaded);
+	let ring = RecyclerRing { exponent: Exponent::new(4).unwrap(), index: 0 };
+	let alias = own_keys().alias(&entry).unwrap();
+	state.aliases.lock().insert((ring, alias), AliasState::Unloaded);
 
 	bench.observe();
 
-	let read = ReadOutcome::Entry(EntryRead::Unloaded(entry_in_ring(0)));
-	assert_eq!(bench.observation(entry).value, Some(read));
+	assert_eq!(bench.observed_entry(entry), EntryRead::Unloaded(entry_in_ring(0)));
 }
 
 /// Polls `round` until it waits for the read that a test holds back.
-async fn run_until_gate<Round: Future>(round: &mut core::pin::Pin<&mut Round>, chain: &FakeChain) {
+async fn run_until_gate<Round: Future>(round: &mut Pin<&mut Round>, chain: &FakeChain) {
 	while chain.next_coin_read_gate.lock().is_some() {
 		assert!(poll!(round.as_mut()).is_pending(), "the round reads coins");
 		std::thread::yield_now();
@@ -280,7 +266,7 @@ fn an_import_reads_its_coins_during_a_round_which_does_not_replace_them() {
 		round.await.unwrap();
 	});
 
-	assert_eq!(bench.observation(peer_coin).value, Some(coin_read(5)));
+	assert_eq!(bench.coin_observation(peer_coin).value, present_coin(5, 0, None));
 }
 
 /// The same with a slow import. The round that began after it has seen the newer block.
@@ -301,24 +287,8 @@ fn a_slow_import_does_not_replace_what_a_later_round_stored() {
 		import.await.unwrap();
 	});
 
-	assert_eq!(bench.observation(Asset::PeerCoin(coin.account())).value, Some(coin_read(5)));
-}
-
-/// The first block was read before the peer's coin arrived. Its claim must not keep
-/// the denomination that the import had to assume, or the payee records a wrong
-/// amount.
-#[test]
-fn a_later_block_corrects_a_guessed_denomination() {
-	let bench = Bench::new();
-	let (_, coin, output) = bench.claim(1);
-	let exponent = || bench.wallet.view().asset(&output).unwrap().exponent.get();
-	bench.observe();
-	assert_eq!(exponent(), 2);
-
-	bench.put_coin(coin.account(), 5);
-	bench.observe();
-
-	assert_eq!(exponent(), 5);
+	let observation = bench.coin_observation(Asset::PeerCoin(coin.account()));
+	assert_eq!(observation.value, present_coin(5, 0, None));
 }
 
 /// The node still syncs, so nothing it shows is stored, and nothing may be concluded
@@ -326,7 +296,7 @@ fn a_later_block_corrects_a_guessed_denomination() {
 #[test]
 fn a_block_below_the_finalized_one_changes_nothing() {
 	let bench = Bench::new();
-	let (_, coin, output) = bench.claim(1);
+	let (_, coin, _) = bench.claim(1);
 	*bench.chain.finalized.lock() = Some(50);
 	bench.observe();
 	bench.put_coin(coin.account(), 5);
@@ -334,10 +304,9 @@ fn a_block_below_the_finalized_one_changes_nothing() {
 
 	bench.observe();
 
-	let absent = ReadOutcome::Coin(CoinRead::Absent);
-	let observation = bench.observation(Asset::PeerCoin(coin.account()));
-	assert_eq!(observation.value, Some(absent));
-	assert_eq!(bench.wallet.view().asset(&output).unwrap().exponent.get(), 2);
+	let observation = bench.coin_observation(Asset::PeerCoin(coin.account()));
+	assert_eq!(observation.value, CoinRead::Absent);
+	assert_eq!(observation.observed, Observed::Stale);
 }
 
 /// The ledger never deletes an asset, so without this every block would read each
@@ -345,22 +314,25 @@ fn a_block_below_the_finalized_one_changes_nothing() {
 #[test]
 fn an_asset_that_no_block_can_change_is_not_read_again() {
 	let bench = Bench::new();
-	let [open, spent, claimed] = [(); 3].map(|()| bench.wallet.coin(3));
+	let [open, spent, claimed] = [(); 3].map(|()| bench.wallet.add_coin(3));
 	let spend = bench.register(1, &[spent], &[]);
 	set_status(&bench.wallet.db, spend, "FINALIZED_SUCCESS", None);
 	let never_minted = bench.fresh_coin();
 	let mint = bench.register(2, &[], &[never_minted]);
 	set_status(&bench.wallet.db, mint, "FAILURE", Some("EXPIRED"));
-	block_on(bench.wallet.db.write(move |tx| {
-		mark_disclosed(tx, &[claimed])?.expect("the coin is free");
-		ledger::record_final_claims(tx, &[claimed], NOW)
-	}))
+	bench.hand_out(claimed);
+	block_on(
+		bench
+			.wallet
+			.db
+			.write(move |tx| ledger::record_final_claims(tx, &[claimed], NOW)),
+	)
 	.unwrap();
 	let (ended, _, _) = bench.claim(3);
 	set_status(&bench.wallet.db, ended, "FAILURE", Some("EXPIRED"));
 	let (_, waiting_coin, waiting_output) = bench.claim(4);
 
-	let mut observed = find_observed_assets(&bench.wallet.view());
+	let mut observed = find_changeable_assets(&bench.wallet.view()).coins;
 
 	observed.sort();
 	let mut expected = vec![open, waiting_output, Asset::PeerCoin(waiting_coin.account())];
@@ -368,8 +340,8 @@ fn an_asset_that_no_block_can_change_is_not_read_again() {
 	assert_eq!(observed, expected);
 }
 
-/// The durability layer asks about a waiting transaction only every 30 seconds, so
-/// F1 names each input that arrived.
+/// The durability layer asks about a waiting transaction only every 30 seconds, so each
+/// block names the inputs that arrived.
 #[test]
 fn an_input_that_arrived_wakes_its_waiting_transaction() {
 	let bench = Bench::new();
@@ -380,16 +352,57 @@ fn an_input_that_arrived_wakes_its_waiting_transaction() {
 	set_status(&bench.wallet.db, claims[4], "PENDING", None);
 	let locked =
 		CoinOnChain { exponent: Exponent::new(2).unwrap(), age: 0, locked_until: Some(NOW + 60) };
-	let reads = HashMap::from([
-		(coins[0], coin_read(2)),
-		(coins[1], ReadOutcome::Coin(CoinRead::Absent)),
-		(coins[2], ReadOutcome::Coin(CoinRead::OtherInstance)),
-		(coins[3], ReadOutcome::Coin(CoinRead::Present(locked))),
-		(coins[4], coin_read(2)),
+	let shown = HashMap::from([
+		(coins[0], present_coin(2, 0, None)),
+		(coins[1], CoinRead::Absent),
+		(coins[2], CoinRead::OtherInstance),
+		(coins[3], CoinRead::Present(locked)),
+		(coins[4], present_coin(2, 0, None)),
 	]);
+	let reads = AssetReads { coins: shown, entries: HashMap::new() };
 
-	let arrived =
-		wait_tags::find_arrived_inputs(&bench.wallet.view(), &reads, NOW, &chain_params());
+	let arrived = find_arrived_inputs(&bench.wallet.view(), &reads, NOW, &chain_params());
 
 	assert_eq!(arrived, [coins[0], coins[2]]);
+}
+
+/// An unload waits for the entry that cannot be spent yet. A block that shows it wakes the
+/// unload, also while its other entries were there all the time.
+#[test]
+fn an_entry_whose_ring_root_includes_it_now_wakes_its_unload() {
+	let bench = Bench::new();
+	let entries = [(); 2].map(|()| bench.wallet.add_entry(4, 0));
+	bench.register(1, &entries, &[]);
+	let arrived_with = |second: EntryRead| {
+		let shown = [(entries[0], EntryRead::Included(entry_in_ring(0))), (entries[1], second)];
+		let reads = AssetReads { coins: HashMap::new(), entries: HashMap::from(shown) };
+		find_arrived_inputs(&bench.wallet.view(), &reads, NOW, &chain_params())
+	};
+
+	let not_in_root = EntryOnChain { included: 0, ..entry_in_ring(0) };
+	assert_eq!(arrived_with(EntryRead::Included(not_in_root)), [entries[0]]);
+	assert_eq!(arrived_with(EntryRead::Included(entry_in_ring(0))), entries);
+	let in_other_ring = EntryRead::Included(entry_in_ring(1));
+	assert_eq!(arrived_with(in_other_ring), [entries[0]], "they can never be unloaded together");
+}
+
+/// The claim of a coin that nobody had seen gets its value when it is built. Until then its
+/// output cannot be on chain, so no round reads it and no round stores a value for it.
+#[test]
+fn the_output_of_a_claim_without_a_value_is_not_read() {
+	let bench = Bench::new();
+	let allocate = |tx: &rusqlite::Transaction<'_>| {
+		ledger::allocate(tx, PurseId::MAIN, AssetKind::Coin, &[None])
+	};
+	let output = block_on(bench.wallet.db.write(allocate)).unwrap()[0];
+	let coin = peer_coin(1);
+	bench.register(1, &[Asset::PeerCoin(coin.account())], &[output]);
+	bench.put_coin(coin.account(), 5);
+
+	bench.observe();
+
+	let view = bench.wallet.view();
+	assert_eq!(view.coin_observation(&output), None);
+	assert_eq!(view.asset(&output), None);
+	assert!(view.coin_on_chain(&Asset::PeerCoin(coin.account())).is_some());
 }

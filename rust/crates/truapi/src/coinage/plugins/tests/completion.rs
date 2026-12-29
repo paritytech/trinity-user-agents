@@ -1,12 +1,14 @@
-//! What the oracle proves about sent transactions (C2 invariant 2).
+//! What the oracle proves about sent transactions.
+
+use subxt::utils::{AccountId32, H256};
 
 use super::{super::oracle::CoinageOracle, *};
 use crate::{
 	coinage::{
 		chain::CoinageChain,
-		ledger::{TokenId, mark_disclosed},
-		testing::register_with_status,
-		tokens::token_period_number,
+		ledger::mark_disclosed,
+		testing::{mint, register_with_status, spend},
+		tokens::{TokenId, token_period_number},
 	},
 	durable::{CompletionOracle, DurableTxEntry, DurableTxStatus, HeadKind, Window},
 	runtime::personhood::PersonhoodCollection,
@@ -65,7 +67,7 @@ struct Transfer {
 impl Transfer {
 	fn new() -> Self {
 		let bench = Bench::new();
-		let (input, output) = (bench.wallet.coin(2), bench.fresh_coin(2));
+		let (input, output) = (bench.wallet.add_coin(2), bench.fresh_coin(2));
 		let assets = RecordAssets { inputs: vec![input], outputs: vec![output] };
 		let record = bench.register(1, assets, until_deadline(Call::Transfer));
 		Self { bench, record, input, output }
@@ -149,14 +151,87 @@ fn sent_payment_of_a_coin_with_a_mint(
 ) -> Proven {
 	let bench = Bench::new();
 	let coin = bench.fresh_coin(2);
-	let mint = RecordAssets { inputs: Vec::new(), outputs: vec![coin] };
-	register_with_status(&bench.wallet.db, 8, mint, status, failure);
+	register_with_status(&bench.wallet.db, 8, mint(coin), status, failure);
+	let payment = sent_payment(&bench, coin);
+	proven(&bench, payment)
+}
+
+/// A sent payment of `coin` to a payee, who has the key of the new coin.
+fn sent_payment(bench: &Bench, coin: Asset) -> DurableTxId {
 	let paid = bench.fresh_coin(2);
 	let payment = RecordAssets { inputs: vec![coin], outputs: vec![paid] };
 	let record = bench.register(1, payment, until_deadline(Call::Transfer));
-	let disclose = move |tx: &rusqlite::Transaction<'_>| mark_disclosed(tx, &[paid]);
-	block_on(bench.wallet.db.write(disclose)).unwrap().unwrap();
-	proven(&bench, record)
+	hand_out(bench, paid);
+	record
+}
+
+/// Marks `coin` as handed out, so somebody else may have its key.
+fn hand_out(bench: &Bench, coin: Asset) {
+	let disclose = move |tx: &rusqlite::Transaction<'_>| mark_disclosed(tx, &[coin]);
+	block_on(bench.wallet.db.write_interactive(disclose)).unwrap();
+}
+
+/// A coin whose mint succeeded finally. The mint was valid for `period` blocks from block 1.
+fn minted_coin(bench: &Bench, period: u32) -> Asset {
+	let db = &bench.wallet.db;
+	let coin = bench.fresh_coin(2);
+	let mint = register_with_status(db, 8, mint(coin), "FINALIZED_SUCCESS", None);
+	let update = "UPDATE durable_tx SET birth_number = 1, period = ?1 WHERE id = ?2";
+	let set_window = move |tx: &rusqlite::Transaction<'_>| {
+		tx.execute(update, (period, mint.0))?;
+		Ok(())
+	};
+	block_on(db.write(set_window)).unwrap();
+	coin
+}
+
+/// Nobody else has the key of the coin, so only the payment can have spent it. That holds
+/// once the coin existed for good, which is when the window of its mint is closed. The
+/// finalized block is block 10.
+#[test]
+fn a_coin_that_is_gone_proves_its_payment_once_the_window_of_its_mint_is_closed() {
+	let payment_of_coin_minted_within = |period| {
+		let bench = Bench::new();
+		let coin = minted_coin(&bench, period);
+		let payment = sent_payment(&bench, coin);
+		proven(&bench, payment)
+	};
+
+	assert_eq!(payment_of_coin_minted_within(8), Proven::Completed);
+	assert_eq!(payment_of_coin_minted_within(16), Proven::Nothing);
+}
+
+/// The payee has the key of the coin too. If it is gone, the payee may have taken it. If it
+/// is there, the payee may have taken it and sent another one to the same account.
+#[test]
+fn a_coin_that_was_handed_out_proves_nothing_about_its_reclaim() {
+	let bench = Bench::new();
+	let coin = minted_coin(&bench, 8);
+	hand_out(&bench, coin);
+	let reclaimed = bench.fresh_coin(2);
+	let assets = RecordAssets { inputs: vec![coin], outputs: vec![reclaimed] };
+	let params = until_deadline(Call::Transfer).to_params();
+	let engine = unbuilt_engine(bench.wallet.db.clone());
+	let operation = OpKey::own([1; 32]);
+	let registered =
+		register_records(&engine, &operation, Admission::Reclaim, vec![(assets, params)]);
+	let reclaim = registered.unwrap()[0];
+	// The new coin proves nothing either once a later spend uses it.
+	register_with_status(&bench.wallet.db, 9, spend(reclaimed), "PENDING", None);
+
+	assert_eq!(proven(&bench, reclaim), Proven::Nothing);
+	bench.put_coin(asset_keys().coin_account(&coin).unwrap(), chain_coin());
+	assert_eq!(proven(&bench, reclaim), Proven::Nothing);
+}
+
+/// The later spend has taken the output already, so no block shows it any more.
+#[test]
+fn a_spend_of_the_output_that_succeeded_proves_completion() {
+	let transfer = Transfer::new();
+	let db = &transfer.bench.wallet.db;
+	register_with_status(db, 2, spend(transfer.output), "FINALIZED_SUCCESS", None);
+
+	assert_eq!(proven(&transfer.bench, transfer.record), Proven::Completed);
 }
 
 /// The spend of a coin whose mint was dropped by a reorganisation and then failed
@@ -172,17 +247,16 @@ fn a_sent_spend_whose_mint_failed_has_not_completed() {
 }
 
 fn token(period: u32) -> TokenId {
-	TokenId { collection: PersonhoodCollection::People, period, slot: 0 }
+	TokenId::new(PersonhoodCollection::People, period, 0)
 }
 
 /// An unload whose entry the finalized block still shows, sent with `token`.
 fn sent_unload(token: UnloadToken) -> (Bench, DurableTxId, Asset) {
 	let bench = Bench::new();
-	let entry = bench.wallet.entry(ENTRY_EXPONENT, RING);
+	let entry = bench.wallet.add_entry(ENTRY_EXPONENT, RING);
 	bench.set_inclusion(entry, in_ring(RING, 1));
-	let assets = RecordAssets { inputs: vec![entry], outputs: Vec::new() };
-	let params = RecordParams { token, ..until_deadline(Call::UnloadToCoins) };
-	let record = bench.register(1, assets, params);
+	let params = until_deadline(Call::UnloadToCoins).with_token(token);
+	let record = bench.register(1, spend(entry), params);
 	(bench, record, entry)
 }
 
@@ -219,13 +293,8 @@ fn an_unloaded_entry_proves_that_its_unload_completed() {
 /// A sent load of a top-up, with the entry that it creates.
 fn sent_load() -> (Bench, DurableTxId, Asset) {
 	let bench = Bench::new();
-	let exponents = [Exponent::new(ENTRY_EXPONENT).unwrap()];
-	let allocate = move |tx: &rusqlite::Transaction<'_>| {
-		ledger::allocate(tx, PurseId::MAIN, AssetKind::Entry, &exponents)
-	};
-	let entry = block_on(bench.wallet.db.write(allocate)).unwrap()[0];
-	let assets = RecordAssets { inputs: Vec::new(), outputs: vec![entry] };
-	let record = bench.register(1, assets, until_deadline(Call::Load([8; 32])));
+	let entry = allocate_asset(&bench.wallet.db, AssetKind::Entry, ENTRY_EXPONENT);
+	let record = bench.register(1, mint(entry), until_deadline(Call::Load(AccountId32([8; 32]))));
 	(bench, record, entry)
 }
 
@@ -256,7 +325,7 @@ fn an_absent_entry_proves_nothing_once_its_ring_can_be_cleaned_up() {
 
 /// An onboarding entry was never in a ring, so no unload can have consumed
 /// it; a suspended one holds no ring index to read its alias under, and may
-/// have been unloaded before it left its ring (invariant 2).
+/// have been unloaded before it left its ring.
 #[test]
 fn only_an_onboarding_entry_proves_its_alias_is_not_unloaded() {
 	let proven_at = |inclusion| {
@@ -266,4 +335,77 @@ fn only_an_onboarding_entry_proves_its_alias_is_not_unloaded() {
 	};
 	assert_eq!(proven_at(MemberInclusion::Onboarding), Proven::NotCompleted);
 	assert_eq!(proven_at(MemberInclusion::Suspended), Proven::Nothing);
+}
+
+/// The lock of a failed dispatch holds the answer back only while the coin is locked. After
+/// that the coin can be spent again, so the transfer must not stay open for ever.
+#[test]
+fn a_lock_that_has_ended_holds_no_answer_back() {
+	let transfer = Transfer::new();
+	let unlocked_again = ChainCoin { locked_until: Some(NOW), ..chain_coin() };
+	assert_eq!(transfer.proven_with(transfer.input, unlocked_again), Proven::NotCompleted);
+}
+
+/// Somebody else put this coin there. The layer cannot even use it, so it does not show that
+/// our transfer landed.
+#[test]
+fn a_coin_of_another_instance_at_an_output_account_proves_nothing() {
+	let transfer = Transfer::new();
+	let foreign = ChainCoin { instance: 7, ..chain_coin() };
+	assert_eq!(transfer.proven_with(transfer.output, foreign), Proven::Nothing);
+}
+
+/// A failed dispatch leaves our own coin behind, so the lock of another coin at the account
+/// is not from it. It must not hold the answer back, or the transfer stays open for ever.
+#[test]
+fn the_lock_of_another_coin_at_an_input_account_holds_no_answer_back() {
+	for other in [ChainCoin { value: 5, ..chain_coin() }, ChainCoin { instance: 7, ..chain_coin() }]
+	{
+		let transfer = Transfer::new();
+		let locked = ChainCoin { locked_until: Some(NOW + 60), ..other };
+		assert_eq!(transfer.proven_with(transfer.input, locked), Proven::NotCompleted, "{other:?}");
+	}
+}
+
+/// A sent claim of a peer's coin. Its new coin decides, because the peer has the key of the
+/// old one too. The old one still tells when it is locked, which a failed dispatch of the
+/// claim leaves behind.
+#[test]
+fn a_sent_claim_is_judged_by_the_coin_it_creates() {
+	let bench = Bench::new();
+	let received = bench.fresh_coin(2);
+	let (claim, coin) = bench.claim_into(1, received);
+	assert_eq!(proven(&bench, claim), Proven::NotCompleted, "neither coin is there");
+
+	bench.put_coin(coin.account(), chain_coin());
+	assert_eq!(proven(&bench, claim), Proven::NotCompleted, "the peer's coin is still there");
+	let locked = ChainCoin { locked_until: Some(NOW + 60), ..chain_coin() };
+	bench.put_coin(coin.account(), locked);
+	assert_eq!(proven(&bench, claim), Proven::Nothing, "its dispatch may have failed");
+
+	bench.put_coin(asset_keys().coin_account(&received).unwrap(), chain_coin());
+	assert_eq!(proven(&bench, claim), Proven::Completed);
+}
+
+/// The entry is there, but nobody knows whether it was unloaded.
+#[test]
+fn an_unload_is_not_judged_while_the_alias_of_its_entry_cannot_be_read() {
+	let (bench, unload, _) = sent_unload(UnloadToken::Unknown);
+	assert_eq!(proven(&bench, unload), Proven::NotCompleted);
+
+	bench.chain.failing_aliases.store(true, Ordering::SeqCst);
+
+	assert_eq!(proven(&bench, unload), Proven::Nothing);
+}
+
+/// The payer knows the ownership proof of the key, and could load it into another coinage
+/// instance. That does not show that our load landed.
+#[test]
+fn an_entry_that_was_loaded_into_another_instance_proves_nothing() {
+	let (bench, load, entry) = sent_load();
+	bench.set_inclusion(entry, MemberInclusion::Onboarding);
+	let member = asset_keys().member(&entry).unwrap();
+	bench.chain.best_state.members_of_other_instance.lock().insert(member);
+
+	assert_eq!(proven(&bench, load), Proven::Nothing);
 }

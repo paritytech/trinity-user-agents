@@ -1,21 +1,19 @@
-//! The purses and their life cycle (invariant 7).
+//! The purses and their life cycle.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use parity_scale_codec::{Decode, Encode};
-use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, named_params};
 
-use super::assets::{Asset, all_assets};
 use crate::{
 	coinage::{
 		PurseId,
-		queries::{decode, rows},
+		queries::{rows, unknown_name},
 	},
 	store::DbError,
 };
 
-/// A purse's state, which only moves forward (invariant 7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+/// A purse's state, which only moves forward. A purse is never reopened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PurseState {
 	/// It holds value and receives it.
 	Open,
@@ -32,7 +30,7 @@ pub enum PurseState {
 }
 
 /// A purse's metadata and state.
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PurseRecord {
 	/// Its identifier.
 	pub id: PurseId,
@@ -44,62 +42,44 @@ pub struct PurseRecord {
 	pub tag: Vec<u8>,
 	/// Its state.
 	pub state: PurseState,
+	/// Whether [`create_purse`] made it on this store. Another installation can have had a purse
+	/// of somebody else under the same identifier then.
+	pub created_here: bool,
 }
 
-impl PurseRecord {
-	/// The main purse of a wallet that was created at `now`.
-	pub fn main(now: u64) -> Self {
-		Self {
-			id: PurseId::MAIN,
-			name: String::new(),
-			created: now,
-			tag: Vec::new(),
-			state: PurseState::Open,
-		}
-	}
-
-	/// The purse `id` as a reconstruction creates it when it finds value there and
-	/// no backup names the purse. The empty tag says that it belongs to no product.
-	fn recovered(id: PurseId, now: u64) -> Self {
-		Self {
-			id,
-			name: format!("Recovered purse {id}"),
-			created: now,
-			tag: Vec::new(),
-			state: PurseState::Open,
-		}
-	}
-}
-
-/// Why a purse deletion was refused.
+/// Why a purse deletion did not begin. Nothing was written.
 #[must_use]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum PurseDeletionError {
 	/// The main purse cannot be deleted.
-	#[display("the main purse cannot be deleted")]
+	#[error("the main purse cannot be deleted")]
 	MainPurse,
 	/// The purse already has a deletion open.
-	#[display("the purse already has a deletion open")]
+	#[error("the purse already has a deletion open")]
 	DeletionOpen,
 	/// The purse, or the purse to drain into, is not open, or they are the
 	/// same purse.
-	#[display("no such open purse")]
+	#[error("no such open purse")]
 	PurseNotFound,
+	/// The store failed.
+	#[error(transparent)]
+	Db(#[from] DbError),
 }
 
 /// Every purse ever created, closed ones included, by identifier.
 pub fn all_purses(conn: &Connection) -> Result<BTreeMap<PurseId, PurseRecord>, DbError> {
 	let query = r#"
-		SELECT record
+		SELECT id, name, created_at, tag, state, drain_target, created_here
 		FROM coinage_purse
 	"#;
-	let stored = rows(conn, query, |row| decode::<PurseRecord>(row, 0))?;
-	Ok(stored.into_iter().map(|purse| (purse.id, purse)).collect())
+	rows(conn, query, |row| {
+		let purse = purse_record(row)?;
+		Ok((purse.id, purse))
+	})
 }
 
-/// Creates a product purse, open, with the identifier one past the largest
-/// product purse identifier the layer knows of: every purse it has created,
-/// those a backup restored, and any a reconstruction found.
+/// Creates an open product purse and returns its identifier, which no purse of
+/// this store had before.
 pub fn create_purse(
 	tx: &Transaction<'_>,
 	name: String,
@@ -107,59 +87,47 @@ pub fn create_purse(
 	now: u64,
 ) -> Result<PurseId, DbError> {
 	let id = next_purse_id(tx)?;
-	let purse = PurseRecord { id, name, created: now, tag, state: PurseState::Open };
-	write_purse(tx, &purse)?;
-	mark_created_here(tx, id)?;
+	tx.execute(
+		r#"
+			INSERT INTO coinage_purse (id, name, created_at, tag, state, created_here)
+			VALUES (:id, :name, :created_at, :tag, 'OPEN', 1)
+		"#,
+		named_params! { ":id": id.0, ":name": name, ":created_at": now, ":tag": tag },
+	)?;
 	Ok(id)
 }
 
-/// Marks `purse` as one that this installation gave its identifier to.
-fn mark_created_here(tx: &Transaction<'_>, purse: PurseId) -> Result<(), DbError> {
+/// Creates the purse `id` for value that recovery found under it, unless the store has a
+/// purse with this identifier.
+///
+/// Nobody knows any more which product the purse belonged to. The empty tag says that it
+/// belongs to none.
+pub fn create_recovered_purse(tx: &Transaction<'_>, id: PurseId, now: u64) -> Result<(), DbError> {
+	let name = format!("Recovered purse {id}");
 	tx.execute(
 		r#"
-			UPDATE coinage_purse
-			SET created_here = 1
-			WHERE id = :id
+			INSERT INTO coinage_purse (id, name, created_at, tag, state)
+			VALUES (:id, :name, :created_at, x'', 'OPEN')
+			ON CONFLICT (id) DO NOTHING
 		"#,
-		named_params! { ":id": purse.0 },
+		named_params! { ":id": id.0, ":name": name, ":created_at": now },
 	)?;
 	Ok(())
 }
 
-/// The purses that [`create_purse`] made on this store. A purse of a restored
-/// backup, a recovered one and the main purse are not among them.
-pub fn purses_created_here(conn: &Connection) -> Result<BTreeSet<PurseId>, DbError> {
-	let query = r#"
-		SELECT id
-		FROM coinage_purse
-		WHERE created_here = 1
-	"#;
-	let created = rows(conn, query, |row| Ok(PurseId(row.get(0)?)))?;
-	Ok(created.into_iter().collect())
-}
-
-/// Creates `purse` for the value that a reconstruction found there, unless the
-/// store has a purse with that identifier.
-pub fn ensure_recovered_purse(
-	tx: &Transaction<'_>,
-	purse: PurseId,
-	now: u64,
-) -> Result<(), DbError> {
-	if read_purse(tx, purse)?.is_none() {
-		write_purse(tx, &PurseRecord::recovered(purse, now))?;
-	}
-	Ok(())
-}
-
-/// One past the largest product purse identifier among the stored purses and
-/// the purses of the stored assets.
+/// One past the largest product purse identifier. A closed purse keeps its row,
+/// and an asset is only stored under a purse that has a row. So no identifier
+/// that was ever used comes back.
 fn next_purse_id(conn: &Connection) -> Result<PurseId, DbError> {
-	let created = all_purses(conn)?;
-	let assets = all_assets(conn)?;
-	let found = assets.keys().filter_map(Asset::purse);
-	let product_purses =
-		created.keys().copied().chain(found).filter(|purse| *purse != PurseId::MAIN);
-	let next = product_purses.map(|purse| purse.0 + 1).max().unwrap_or(0);
+	let next = conn.query_row(
+		r#"
+			SELECT COALESCE(MAX(id) + 1, 0)
+			FROM coinage_purse
+			WHERE id != :main
+		"#,
+		named_params! { ":main": PurseId::MAIN.0 },
+		|row| row.get(0),
+	)?;
 	Ok(PurseId(next))
 }
 
@@ -169,86 +137,89 @@ pub fn begin_delete(
 	tx: &Transaction<'_>,
 	purse: PurseId,
 	drain_into: PurseId,
-) -> Result<Result<(), PurseDeletionError>, DbError> {
-	let deletable = match find_deletable_purse(tx, purse, drain_into)? {
-		Ok(deletable) => deletable,
-		Err(refusal) => return Ok(Err(refusal)),
-	};
-	let deleting = PurseRecord { state: PurseState::Deleting { drain_into }, ..deletable };
-	write_purse(tx, &deleting)?;
-	Ok(Ok(()))
+) -> Result<(), PurseDeletionError> {
+	check_deletable(tx, purse, drain_into)?;
+	tx.execute(
+		r#"
+			UPDATE coinage_purse
+			SET state = 'DELETING', drain_target = :drain_into
+			WHERE id = :id
+		"#,
+		named_params! { ":id": purse.0, ":drain_into": drain_into.0 },
+	)
+	.map_err(DbError::from)?;
+	Ok(())
 }
 
-/// The record of `purse` if it can be deleted and drained into `drain_into`:
-/// both are open, and they are not the same purse.
-fn find_deletable_purse(
+/// Checks that `purse` can be deleted and drained into `drain_into`: both are
+/// open, and they are not the same purse.
+fn check_deletable(
 	conn: &Connection,
 	purse: PurseId,
 	drain_into: PurseId,
-) -> Result<Result<PurseRecord, PurseDeletionError>, DbError> {
+) -> Result<(), PurseDeletionError> {
 	if purse == PurseId::MAIN {
-		return Ok(Err(PurseDeletionError::MainPurse));
+		return Err(PurseDeletionError::MainPurse);
 	}
-	let Some(record) = read_purse(conn, purse)? else {
-		return Ok(Err(PurseDeletionError::PurseNotFound));
-	};
-	match record.state {
-		PurseState::Deleting { .. } => return Ok(Err(PurseDeletionError::DeletionOpen)),
-		PurseState::Closed { .. } => return Ok(Err(PurseDeletionError::PurseNotFound)),
-		PurseState::Open => {},
+	match read_purse_state(conn, purse)? {
+		Some(PurseState::Open) => {},
+		Some(PurseState::Deleting { .. }) => return Err(PurseDeletionError::DeletionOpen),
+		Some(PurseState::Closed { .. }) | None => return Err(PurseDeletionError::PurseNotFound),
 	}
-	let target = read_purse(conn, drain_into)?;
-	let is_target_open = target.is_some_and(|target| target.state == PurseState::Open);
+	let is_target_open = read_purse_state(conn, drain_into)? == Some(PurseState::Open);
 	if drain_into == purse || !is_target_open {
-		return Ok(Err(PurseDeletionError::PurseNotFound));
+		return Err(PurseDeletionError::PurseNotFound);
 	}
-	Ok(Ok(record))
+	Ok(())
 }
 
 /// Moves a `Deleting` purse to `Closed`.
+///
+/// The row stays, so the identifier is not given out again, and
+/// [`Snapshot::resolve_purse`](super::Snapshot::resolve_purse) still finds the
+/// purse the value went to.
 pub fn close_purse(tx: &Transaction<'_>, purse: PurseId) -> Result<(), DbError> {
-	if let Some(mut record) = read_purse(tx, purse)? &&
-		let PurseState::Deleting { drain_into } = record.state
-	{
-		record.state = PurseState::Closed { drained_into: drain_into };
-		write_purse(tx, &record)?;
-	}
-	Ok(())
-}
-
-/// `SCALE(Vec<PurseRecord>)` of every purse ever created, closed ones
-/// included, in the order of their identifiers.
-pub fn purse_backup(conn: &Connection) -> Result<Vec<u8>, DbError> {
-	let purses: Vec<PurseRecord> = all_purses(conn)?.into_values().collect();
-	Ok(purses.encode())
-}
-
-/// The purse with the identifier `id`.
-pub fn read_purse(conn: &Connection, id: PurseId) -> Result<Option<PurseRecord>, DbError> {
-	let purse = conn
-		.query_row(
-			r#"
-				SELECT record
-				FROM coinage_purse
-				WHERE id = :id
-			"#,
-			named_params! { ":id": id.0 },
-			|row| decode(row, 0),
-		)
-		.optional()?;
-	Ok(purse)
-}
-
-/// Stores `purse` in place of any earlier record with its identifier.
-pub fn write_purse(tx: &Transaction<'_>, purse: &PurseRecord) -> Result<(), DbError> {
 	tx.execute(
 		r#"
-			INSERT INTO coinage_purse (id, record)
-			VALUES (:id, :record)
-			ON CONFLICT (id) DO UPDATE
-			SET record = excluded.record
+			UPDATE coinage_purse
+			SET state = 'CLOSED'
+			WHERE id = :id
+				AND state = 'DELETING'
 		"#,
-		named_params! { ":id": purse.id.0, ":record": purse.encode() },
+		named_params! { ":id": purse.0 },
 	)?;
 	Ok(())
+}
+
+/// The state of the purse with the identifier `id`.
+fn read_purse_state(conn: &Connection, id: PurseId) -> Result<Option<PurseState>, DbError> {
+	let query = r#"
+		SELECT state, drain_target
+		FROM coinage_purse
+		WHERE id = :id
+	"#;
+	let mut statement = conn.prepare_cached(query)?;
+	Ok(statement.query_row(named_params! { ":id": id.0 }, purse_state).optional()?)
+}
+
+fn purse_record(row: &Row<'_>) -> rusqlite::Result<PurseRecord> {
+	Ok(PurseRecord {
+		id: PurseId(row.get("id")?),
+		name: row.get("name")?,
+		created: row.get("created_at")?,
+		tag: row.get("tag")?,
+		state: purse_state(row)?,
+		created_here: row.get("created_here")?,
+	})
+}
+
+fn purse_state(row: &Row<'_>) -> rusqlite::Result<PurseState> {
+	let state: String = row.get("state")?;
+	let drain_target = || row.get("drain_target").map(PurseId);
+	match state.as_str() {
+		"OPEN" => Ok(PurseState::Open),
+		"DELETING" => Ok(PurseState::Deleting { drain_into: drain_target()? }),
+		"CLOSED" => Ok(PurseState::Closed { drained_into: drain_target()? }),
+		other => Err(unknown_name("purse state", other)),
+	}
 }

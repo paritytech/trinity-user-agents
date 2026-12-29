@@ -3,10 +3,15 @@
 mod plugin_doubles;
 
 pub use plugin_doubles::{
-	BEST_HASH, ENTROPY, FINALIZED_HASH, FakeChain, FixedSeed, LonePerson, NoPerson,
+	ENTROPY, FINALIZED_HASH, FakeChain, FixedSeed, LonePerson, NoPerson, PERSON_RING, people_chain,
+	person_ring,
 };
 
-use std::{collections::HashMap, sync::Arc};
+use core::iter;
+use std::{
+	collections::{BTreeSet, HashMap, VecDeque},
+	sync::{Arc, Mutex},
+};
 
 use frame_metadata::{
 	RuntimeMetadata, RuntimeMetadataPrefixed,
@@ -22,15 +27,20 @@ use super::{
 	Snapshot,
 	chain::PALLET,
 	ledger::{
-		self, AssetKind, BlockReads, BlockRef, CoinOnChain, CoinRead, EntryOnChain, EntryRead,
-		ReadOutcome, Subject, UnloadAllowance, allocate, initialize_on_first_start,
-		record_observations, snapshot,
+		AssetKind, BlockReads, CoinOnChain, CoinRead, EntryOnChain, EntryRead, ReadFailed,
+		allocate, record_observations, set_policy, snapshot,
 	},
 	operation::OpKey,
 	params::{InstanceRecord, validate},
 	registration::{Admission, RecordAssets, RegisterError, coinage_domain, register},
+	tokens::{
+		MemberTokens, PersonhoodRing, UnloadQuota, UnloadQuotaSource, UnloadQuotaTracker,
+		token_period_number,
+	},
 };
+pub use crate::durable::set_status;
 use crate::{
+	chain::HashAndNumber,
 	durable::{
 		DeferredDurableTx, DeferredSubmission, DurableRegistry, DurableRequest, DurableTxEngine,
 		DurableTxEntry, DurableTxId, PolicyError, PolicyParams, Preparation, RegistrationError,
@@ -39,12 +49,12 @@ use crate::{
 	installation::{InstallationId, load_or_create_installation},
 	installation_registry::{
 		store_write,
-		testing::{FakeRegistryWriter, Funds, registry_engine, registry_write, stored_writes},
+		testing::{FakeRegistryCallBuilder, Funds, registry_engine, registry_write, stored_writes},
 	},
 	nft::TestInstallation,
 	platform::StackRun,
 	runtime::personhood::PersonhoodCollection,
-	store::{Db, DbError, open_memory_core_db},
+	store::{Db, open_memory_core_db},
 	test_support::test_run,
 };
 
@@ -125,7 +135,7 @@ pub fn chain_params() -> ChainParams {
 	.expect("the People fixture serves the layer")
 }
 
-/// The installation that [`started_store`] allocates under.
+/// The installation that [`store_with_policy`] allocates under.
 pub const INSTALLATION: InstallationId = InstallationId([9; 32]);
 
 /// The run of the stack that tests observe their chain in.
@@ -140,17 +150,15 @@ pub fn peer_coin(seed: u8) -> PeerCoin {
 	PeerCoin::try_from(CoinSecret::from(key.to_bytes())).expect("an expanded key is canonical")
 }
 
-/// A store that names [`INSTALLATION`] and on which the layer has started with
-/// `policy`, at time 0.
-pub fn started_store(policy: PrivacyPolicy) -> Db {
+/// A new store that names [`INSTALLATION`] and in which the user has chosen
+/// `policy`.
+pub fn store_with_policy(policy: PrivacyPolicy) -> Db {
 	let db = open_memory_core_db();
-	let started = db.write(move |tx| {
+	let written = db.write(move |tx| {
 		load_or_create_installation(tx, INSTALLATION, 0)?;
-		initialize_on_first_start(tx, &policy, None, 0)
+		set_policy(tx, &policy)
 	});
-	block_on(started)
-		.expect("the store is writable")
-		.expect("there is no backup to decode");
+	block_on(written).expect("the store is writable");
 	db
 }
 
@@ -214,7 +222,7 @@ pub fn register_with_status(
 	record
 }
 
-/// Registers one record per entry of `records` under `operation`, writing C1's
+/// Registers one record per entry of `records` under `operation`, writing the
 /// rows in the registration callback, and returns their identities.
 pub fn register_records(
 	engine: &Arc<DurableTxEngine>,
@@ -231,7 +239,6 @@ pub fn register_records(
 	let registered = block_on(engine.execute_with(request, move |tx, ids| {
 		let records: Vec<_> = ids.iter().copied().zip(rows).collect();
 		register(tx, &coinage_domain(), &operation, admission, &records)
-			.expect("the rows are readable")
 	}));
 	match registered {
 		Ok((ids, ())) => Ok(ids),
@@ -240,107 +247,193 @@ pub fn register_records(
 	}
 }
 
-/// The time tests classify at, in Unix seconds.
+/// The time tests start operations at, in Unix seconds.
 pub const NOW: u64 = 1_000_000;
 
-/// A store the layer has started on, and helpers to hold assets in it.
+/// A store the layer can start on, and helpers to hold assets in its main purse. Each
+/// asset was observed a little before [`NOW`].
 pub struct TestWallet {
 	/// The store.
 	pub db: Db,
 }
 
 impl TestWallet {
-	/// A wallet with the given policy, whose chain allows 20 free unload
-	/// tokens a period.
+	/// An empty wallet with the given policy.
 	pub fn new(policy: PrivacyPolicy) -> Self {
-		let db = started_store(policy);
-		block_on(db.write(|tx| observe_allowance(tx, 20))).expect("the allowance is stored");
-		Self { db }
+		Self { db: store_with_policy(policy) }
 	}
 
 	/// Records that [`INSTALLATION`] is registered for good in the contract that
 	/// `installation_registry::testing` names.
 	pub fn register_installation(&self) {
 		let host = Arc::new(TestInstallation::active(INSTALLATION));
-		let writer = FakeRegistryWriter::with_funds(Funds::Unreadable);
+		let writer = FakeRegistryCallBuilder::with_funds(Funds::Unreadable);
 		let engine = registry_engine(self.db.clone(), writer, host);
 		let write = registry_write(INSTALLATION);
 		block_on(store_write(&engine, write, None)).expect("the write is stored once");
-		set_status(&self.db, stored_writes(&self.db, write)[0].0, "FINALIZED_SUCCESS", None);
+		set_status(&self.db, stored_writes(&self.db, write)[0].id, "FINALIZED_SUCCESS", None);
 	}
 
-	/// An asset allocated in `purse`, observed as `read` a little before
-	/// [`NOW`].
-	pub fn hold(&self, purse: PurseId, kind: AssetKind, exponent: u8, read: ReadOutcome) -> Asset {
-		let outputs = [Exponent::new(exponent).expect("a legal exponent")];
-		let asset = block_on(self.db.write(move |tx| allocate(tx, purse, kind, &outputs)))
-			.expect("allocated")[0];
-		let reads = reads_at_block_one(vec![(Subject::Asset(asset), read)]);
-		block_on(self.db.write(move |tx| record_observations(tx, &reads, NOW - 100, 255)))
-			.expect("observed");
-		asset
+	/// A coin that can be spent.
+	pub fn add_coin(&self, exponent: u8) -> Asset {
+		hold_coin(&self.db, exponent, present_coin(exponent, 0, None), NOW - 100)
 	}
 
-	/// A spendable coin of the main purse.
-	pub fn coin(&self, exponent: u8) -> Asset {
-		self.hold(PurseId::MAIN, AssetKind::Coin, exponent, coin_read(exponent))
+	/// An entry in `ring`, whose root includes its key.
+	pub fn add_entry(&self, exponent: u8, ring: u32) -> Asset {
+		hold_entry(&self.db, exponent, EntryRead::Included(entry_in_ring(ring)), NOW - 100)
 	}
 
-	/// A spendable entry of the main purse, in `ring`.
-	pub fn entry(&self, exponent: u8, ring: u32) -> Asset {
-		self.hold(PurseId::MAIN, AssetKind::Entry, exponent, entry_read(ring))
-	}
-
-	/// The store as committed now.
+	/// The committed state.
 	pub fn view(&self) -> Snapshot {
-		block_on(self.db.read(snapshot)).expect("a snapshot")
+		view(&self.db)
 	}
 }
 
-/// A young, unlocked coin as F1 reads it.
-pub fn coin_read(exponent: u8) -> ReadOutcome {
-	let exponent = Exponent::new(exponent).expect("a legal exponent");
-	ReadOutcome::Coin(CoinRead::Present(CoinOnChain { exponent, age: 0, locked_until: None }))
+/// The quota of a member of People with `allowance` tokens a period, none of them used.
+pub fn unused_quota(allowance: u32) -> UnloadQuota {
+	quota_with_used(PersonhoodCollection::People, allowance, iter::empty())
 }
 
-/// An entry whose key the root of `ring` includes, as F1 reads it.
-pub fn entry_read(ring: u32) -> ReadOutcome {
-	ReadOutcome::Entry(EntryRead::Included(entry_in_ring(ring)))
+/// The quota in period 3 of a member of `collection` with `allowance` tokens, of which
+/// the chain shows those in `used_slots` as used.
+pub fn quota_with_used(
+	collection: PersonhoodCollection,
+	allowance: u32,
+	used_slots: impl IntoIterator<Item = u32>,
+) -> UnloadQuota {
+	let used_slots = used_slots.into_iter().collect();
+	let ring = PersonhoodRing { collection, index: 0 };
+	UnloadQuota::of_member(3, MemberTokens::new(ring, allowance, used_slots))
 }
 
-/// Writes the durability layer's status of `record`; a success is recorded
-/// at block 1.
-pub fn set_status(
+/// The quota in period 3 of a user that no personhood ring holds.
+pub fn quota_without_membership() -> UnloadQuota {
+	UnloadQuota::without_membership(3)
+}
+
+/// The quota at `now` of a member of People who has `free` tokens and has used none.
+pub fn quota_at(now: u64, free: u32) -> UnloadQuota {
+	let period = token_period_number(now, &chain_params());
+	UnloadQuota::of_member(period, MemberTokens::new(PERSON_RING, free, BTreeSet::new()))
+}
+
+/// A tracker that knows `quota`, and then reads `answers`. A read that is not scripted
+/// panics.
+pub fn tracker_knowing(
+	quota: Option<UnloadQuota>,
+	answers: impl IntoIterator<Item = Result<UnloadQuota, ReadFailed>>,
+) -> UnloadQuotaTracker {
+	let tracker = UnloadQuotaTracker::new(ScriptedQuotaSource::new(answers));
+	if let Some(quota) = quota {
+		tracker.record_build(quota, &[]);
+	}
+	tracker
+}
+
+/// An [`UnloadQuotaSource`] that gives the scripted answers in their order, and notes
+/// the period of each read.
+pub struct ScriptedQuotaSource {
+	answers: Mutex<VecDeque<Result<UnloadQuota, ReadFailed>>>,
+	reads: Mutex<Vec<u32>>,
+}
+
+impl ScriptedQuotaSource {
+	/// A source with these answers. It panics at a read after the last one.
+	pub fn new(answers: impl IntoIterator<Item = Result<UnloadQuota, ReadFailed>>) -> Arc<Self> {
+		let answers = Mutex::new(answers.into_iter().collect());
+		Arc::new(Self { answers, reads: Mutex::default() })
+	}
+
+	/// The periods that were read, in order.
+	pub fn reads(&self) -> Vec<u32> {
+		self.reads.lock().expect("no reader panics").clone()
+	}
+}
+
+#[async_trait::async_trait]
+impl UnloadQuotaSource for ScriptedQuotaSource {
+	async fn read_quota(
+		&self,
+		period: u32,
+		_: Option<HashAndNumber>,
+	) -> Result<UnloadQuota, ReadFailed> {
+		self.reads.lock().expect("no reader panics").push(period);
+		tokio::task::yield_now().await;
+		let mut answers = self.answers.lock().expect("no reader panics");
+		answers.pop_front().expect("no read more than scripted")
+	}
+}
+
+/// The committed state of `db`.
+pub fn view(db: &Db) -> Snapshot {
+	block_on(db.read(snapshot)).expect("the store is readable")
+}
+
+/// The assets of a transaction that only consumes `input`.
+pub fn spend(input: Asset) -> RecordAssets {
+	RecordAssets { inputs: vec![input], ..RecordAssets::default() }
+}
+
+/// The assets of a transaction that only creates `output`.
+pub fn mint(output: Asset) -> RecordAssets {
+	RecordAssets { outputs: vec![output], ..RecordAssets::default() }
+}
+
+/// Allocates a coin in the main purse, and stores `read` of it as made at `now`.
+pub fn hold_coin(db: &Db, exponent: u8, read: CoinRead, now: u64) -> Asset {
+	let coin = allocate_asset(db, AssetKind::Coin, exponent);
+	observe_coin(db, coin, read, now);
+	coin
+}
+
+/// Allocates an entry in the main purse, and stores `read` of it as made at `now`.
+pub fn hold_entry(db: &Db, exponent: u8, read: EntryRead, now: u64) -> Asset {
+	let entry = allocate_asset(db, AssetKind::Entry, exponent);
+	observe_entry(db, entry, read, now);
+	entry
+}
+
+/// Allocates one asset in the main purse.
+pub fn allocate_asset(db: &Db, kind: AssetKind, exponent: u8) -> Asset {
+	let exponent = Exponent::new(exponent).expect("the exponent is legal");
+	block_on(db.write(move |tx| allocate(tx, PurseId::MAIN, kind, &[Some(exponent)])))
+		.expect("the store is writable")[0]
+}
+
+/// Stores `read` of `coin` as made at `now`.
+pub fn observe_coin(db: &Db, coin: Asset, read: CoinRead, now: u64) {
+	store_reads(db, HashMap::from([(coin, Ok(read))]), HashMap::new(), now);
+}
+
+/// Notes that the read of `coin` failed at `now`.
+pub fn observe_failed_coin_read(db: &Db, coin: Asset, now: u64) {
+	store_reads(db, HashMap::from([(coin, Err(ReadFailed))]), HashMap::new(), now);
+}
+
+/// Stores `read` of `entry` as made at `now`.
+pub fn observe_entry(db: &Db, entry: Asset, read: EntryRead, now: u64) {
+	store_reads(db, HashMap::new(), HashMap::from([(entry, Ok(read))]), now);
+}
+
+/// Stores the reads as made at `now` at the best block 1, while the genesis block is
+/// finalized.
+fn store_reads(
 	db: &Db,
-	record: DurableTxId,
-	status: &'static str,
-	failure: Option<&'static str>,
+	coins: HashMap<Asset, Result<CoinRead, ReadFailed>>,
+	entries: HashMap<Asset, Result<EntryRead, ReadFailed>>,
+	now: u64,
 ) {
-	let success = status.ends_with("SUCCESS");
-	block_on(db.write(move |tx| {
-		tx.execute(
-			"UPDATE durable_tx SET status = ?1, failure_kind = ?2, success_number = ?3, success_hash = ?4,
-			 tx_hash = ?5 WHERE id = ?6",
-			rusqlite::params![
-				status,
-				failure,
-				success.then_some(1),
-				success.then_some([1u8; 32].to_vec()),
-				[record.0 as u8; 32].to_vec(),
-				record.0,
-			],
-		)?;
-		Ok(())
-	}))
-	.expect("the status is written");
+	let at = HashAndNumber { number: 1, hash: H256::repeat_byte(1) };
+	let reads = BlockReads { at, finalized: 0, run: stack_run(), coins, entries };
+	block_on(db.write(move |tx| record_observations(tx, &reads, now, 255)))
+		.expect("the store is writable");
 }
 
-/// Stores `tokens` as the free unload tokens of one period, read at block 1,
-/// as the wallet of a member of People holds it once its chain was observed.
-pub fn observe_allowance(tx: &rusqlite::Transaction<'_>, tokens: u32) -> Result<(), DbError> {
-	let allowance = UnloadAllowance { collection: PersonhoodCollection::People, tokens };
-	let read = (Subject::UnloadAllowance, ReadOutcome::UnloadAllowance(allowance));
-	ledger::record_observations(tx, &reads_at_block_one(vec![read]), 0, 255)
+/// A coin of `exponent` as the chain shows it.
+pub fn present_coin(exponent: u8, age: u32, locked_until: Option<u64>) -> CoinRead {
+	let exponent = Exponent::new(exponent).expect("the exponent is legal");
+	CoinRead::Present(CoinOnChain { exponent, age, locked_until })
 }
 
 /// An entry in `ring`, whose root includes its key.
@@ -357,10 +450,4 @@ pub fn entry_in_ring(ring: u32) -> EntryOnChain {
 		locked_until: None,
 		unloaded: None,
 	}
-}
-
-/// `reads` as made at the best block 1 while the genesis block is finalized.
-pub fn reads_at_block_one(reads: Vec<(Subject, ReadOutcome)>) -> BlockReads {
-	let at = BlockRef { number: 1, hash: [1; 32] };
-	BlockReads { at, finalized: 0, run: stack_run(), reads }
 }

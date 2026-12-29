@@ -39,7 +39,7 @@ mod tx_validator;
 pub use crate::evm_contract::{EvmContractCaller, EvmContractError, PreparedEvmTransaction};
 pub use account_nonces::AccountNonces;
 pub use block_backend::{BlockBackend, DispatchOutcome};
-pub use block_time::timestamp_now_entry;
+pub use block_time::{TimedBlock, read_block_time, timestamp_now_entry};
 pub use extrinsic::{
 	CallDecodeError, DEFAULT_MORTALITY_PERIOD, DecodedCall, ExtensionError, ExtrinsicBuildError,
 	ExtrinsicBuilder, ExtrinsicOrigin, ExtrinsicService, ExtrinsicServiceDeps, ExtrinsicVersion,

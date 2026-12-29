@@ -32,16 +32,33 @@ pub enum MemberInclusion {
 }
 
 impl MemberInclusion {
-	/// Whether the root of the key's ring commits to the key, so that the key can
-	/// prove its membership. A page of a ring lists `page_size` keys.
+	/// Whether the root of the key's ring commits to the key, so that the key can prove its
+	/// membership. A page of a ring lists `page_size` keys.
 	pub fn is_in_root(&self, page_size: u32) -> bool {
 		match self {
 			Self::Included { page, position, ring } => {
-				let index = u64::from(*page) * u64::from(page_size) + u64::from(*position);
-				u64::from(ring.included) > index
+				PositionInRing { page: *page, position: *position }
+					.is_in_root(ring.included, page_size)
 			},
 			Self::Onboarding | Self::Suspended => false,
 		}
+	}
+}
+
+/// Where a ring lists a key.
+pub struct PositionInRing {
+	/// The page of the ring.
+	pub page: u32,
+	/// The key's position within that page.
+	pub position: u32,
+}
+
+impl PositionInRing {
+	/// Whether the root of the ring commits to the key. A root commits to the first
+	/// `included` keys of the whole ring, whose pages list `page_size` keys each.
+	pub fn is_in_root(&self, included: u32, page_size: u32) -> bool {
+		let index_in_ring = u64::from(self.page) * u64::from(page_size) + u64::from(self.position);
+		u64::from(included) > index_in_ring
 	}
 }
 

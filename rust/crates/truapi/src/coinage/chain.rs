@@ -5,10 +5,12 @@
 
 pub mod constants;
 mod free_token_limits;
+mod people_chain;
 mod storage;
 mod storage_entries;
 mod stored_values;
 
+pub use people_chain::{PeopleChain, RecyclerRing};
 pub use storage::CoinageStorage;
 
 use subxt::utils::H256;
@@ -83,15 +85,6 @@ pub fn recycler_collection(instance: u32, exponent: i8) -> RingCollectionId {
 	RingCollectionId(identifier)
 }
 
-/// A recycler ring of the layer's coinage instance.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RecyclerRing {
-	/// The exponent of its entries, signed as the pallet stores it.
-	pub exponent: i8,
-	/// Its index among the rings of that exponent.
-	pub index: u32,
-}
-
 /// A coin as the pallet stores it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChainCoin {
@@ -105,10 +98,22 @@ pub struct ChainCoin {
 	pub locked_until: Option<u64>,
 }
 
+/// An entry as the pallet lists it since it was loaded. The pallet keeps it after the entry
+/// was unloaded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadedEntry {
+	/// Its instance.
+	pub instance: u32,
+	/// Its exponent, signed as the pallet stores it.
+	pub exponent: i8,
+}
+
 /// An alias's state in a recycler ring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AliasState {
-	/// Locked by a failed dispatch until this time, in Unix seconds.
+	/// Locked by a failed dispatch until this time, in Unix seconds. Only an unload that
+	/// pays its fee from its own output locks its aliases. This layer pays with a free token,
+	/// so its own failed unloads leave no lock.
 	Locked(u64),
 	/// Consumed by a successful unload.
 	Unloaded,
@@ -142,12 +147,12 @@ pub trait CoinageChain: Send + Sync {
 		at: H256,
 		accounts: &[[u8; 32]],
 	) -> Result<Vec<Option<ChainCoin>>, StorageWatchError>;
-	/// The instance and exponent each member key was loaded under.
+	/// The entry that was loaded with each member key.
 	async fn members_at(
 		&self,
 		at: H256,
 		members: &[[u8; 32]],
-	) -> Result<Vec<Option<(u32, i8)>>, StorageWatchError>;
+	) -> Result<Vec<Option<LoadedEntry>>, StorageWatchError>;
 	/// The state of each alias in its ring, none for an alias the pallet holds
 	/// nothing for. A held value that is not an `AliasState` fails the read, so it is
 	/// never taken for a free alias.
@@ -156,13 +161,13 @@ pub trait CoinageChain: Send + Sync {
 		at: H256,
 		aliases: &[(RecyclerRing, [u8; 32])],
 	) -> Result<Vec<Option<AliasState>>, StorageWatchError>;
-	/// How many aliases an unload has marked in each of `rings`; none for all of
-	/// them when the runtime keeps no such count.
+	/// How many aliases an unload has marked in each of `rings`; none when the
+	/// runtime keeps no such count.
 	async fn unloaded_at(
 		&self,
 		at: H256,
 		rings: &[RecyclerRing],
-	) -> Result<Vec<Option<u32>>, StorageWatchError>;
+	) -> Result<Option<Vec<u32>>, StorageWatchError>;
 	/// Whether each free token identity, a period and the person's alias in
 	/// it, is recorded as consumed.
 	async fn tokens_consumed_at(

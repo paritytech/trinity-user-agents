@@ -1,75 +1,77 @@
-use futures::executor::block_on;
-
 use super::*;
 use crate::{
 	coinage::{
-		Exponent, PrivacyPolicy, PurseId,
-		ledger::{AssetKind, allocate, record_observations, snapshot},
+		PrivacyPolicy,
+		ledger::AssetKind,
 		operation::{OpKey, Retry},
 		record_params::{Call, RecordParams, UnloadToken},
 		registration::{Admission, RecordAssets},
 		testing::{
-			chain_params, observe_allowance, reads_at_block_one, register_records,
-			register_with_status, set_status, started_store, unbuilt_engine,
+			allocate_asset, chain_params, quota_with_used, register_records, register_with_status,
+			set_status, spend, store_with_policy, unbuilt_engine, unused_quota, view,
 		},
 	},
-	runtime::personhood::PersonhoodCollection,
+	durable::DurableTxId,
 	store::Db,
 };
 
-/// A time in period 3 of the fixture's one-day periods.
-const NOW: u64 = 3 * 86_400 + 100;
-
 fn ledger() -> Db {
-	let db = started_store(PrivacyPolicy::fastest());
-	block_on(db.write(|tx| observe_allowance(tx, 20))).unwrap();
-	db
+	store_with_policy(PrivacyPolicy::fastest())
 }
 
 fn token(slot: u32) -> TokenId {
 	TokenId { collection: PersonhoodCollection::People, period: 3, slot }
 }
 
-fn present(db: &Db, id: u8, slot: u32) -> crate::durable::DurableTxId {
+/// Registers an unload whose last attempt presents `token`.
+fn present(db: &Db, id: u8, token: TokenId) -> DurableTxId {
 	let engine = unbuilt_engine(db.clone());
 	let operation = OpKey { scope: b"p".to_vec(), id: [id; 32] };
-	let picked = UnloadToken::Picked(token(slot));
-	let unload = RecordParams { call: Call::UnloadToCoins, retry: Retry::Never, token: picked };
+	let unload = RecordParams::unbuilt(Call::UnloadToCoins, Retry::Never);
+	let unload = unload.with_token(UnloadToken::Picked(token));
 	let records = vec![(RecordAssets::default(), unload.to_params())];
 	register_records(&engine, &operation, Admission::Ordinary, records).unwrap()[0]
 }
 
-fn view(db: &Db) -> Snapshot {
-	block_on(db.read(snapshot)).unwrap()
+/// Registers an unload of a fresh entry that no attempt was built for.
+fn register_waiting_unload(db: &Db, id: u8) -> DurableTxId {
+	let entry = allocate_asset(db, AssetKind::Entry, 4);
+	register_with_status(db, id, spend(entry), "PENDING_SUBMISSION", None)
+}
+
+fn is_free(db: &Db, quota: &UnloadQuota, token: TokenId) -> bool {
+	quota.free_tokens(&view(db)).any(|free| free == token)
+}
+
+fn tokens_for_new_send(db: &Db) -> usize {
+	unused_quota(20).count_tokens_for_new_operation(&view(db))
 }
 
 #[test]
-fn a_token_state_follows_the_records_that_present_it() {
+fn a_token_is_free_unless_a_record_that_presents_it_may_have_used_it() {
 	let db = ledger();
-	assert_eq!(token_state(token(0), &view(&db)), TokenState::NotApplied);
-	let record = present(&db, 1, 0);
-	let state = |status, failure| {
+	let quota = unused_quota(20);
+	assert!(is_free(&db, &quota, token(0)));
+	let record = present(&db, 1, token(0));
+	let is_free_after = |status, failure| {
 		set_status(&db, record, status, failure);
-		token_state(token(0), &view(&db))
+		is_free(&db, &quota, token(0))
 	};
-	assert_eq!(state("PENDING_SUBMISSION", None), TokenState::NotApplied);
-	assert_eq!(state("PENDING", None), TokenState::Unknown);
-	assert_eq!(state("FAILURE", Some("EXPIRED")), TokenState::NotApplied);
-	assert_eq!(state("FAILURE", Some("REJECTED")), TokenState::NotApplied);
-	assert_eq!(state("FAILURE", Some("ABANDONED")), TokenState::NotApplied);
-	assert_eq!(state("FAILURE", Some("DISPATCH_FAILED")), TokenState::Applied);
-	assert_eq!(state("FINALIZED_SUCCESS", None), TokenState::Applied);
+	assert!(is_free_after("PENDING_SUBMISSION", None));
+	assert!(!is_free_after("PENDING", None));
+	assert!(is_free_after("FAILURE", Some("EXPIRED")));
+	assert!(is_free_after("FAILURE", Some("REJECTED")));
+	assert!(is_free_after("FAILURE", Some("ABANDONED")));
+	assert!(!is_free_after("FAILURE", Some("DISPATCH_FAILED")));
+	assert!(!is_free_after("PENDING_SUCCESS", None));
+	assert!(!is_free_after("FINALIZED_SUCCESS", None));
 }
 
 #[test]
-fn a_token_the_chain_shows_consumed_is_applied() {
-	let db = ledger();
-	observe_token(&db, token(2), true);
-	assert_eq!(token_state(token(2), &view(&db)), TokenState::Applied);
-}
-
-fn tokens_for_new_send(db: &Db) -> u32 {
-	count_tokens_for_new_operation(NOW, &view(db), &chain_params())
+fn a_token_the_chain_shows_as_used_is_not_free() {
+	let quota = quota_with_used(PersonhoodCollection::People, 4, [2]);
+	let free: Vec<TokenId> = quota.free_tokens(&view(&ledger())).collect();
+	assert_eq!(free, [token(0), token(1), token(3)]);
 }
 
 /// The first send was accepted because a token was free for it. Until its
@@ -78,14 +80,9 @@ fn tokens_for_new_send(db: &Db) -> u32 {
 #[test]
 fn a_waiting_unload_holds_a_token() {
 	let db = ledger();
-	let outputs = [Exponent::new(4).unwrap()];
-	let voucher =
-		block_on(db.write(move |tx| allocate(tx, PurseId::MAIN, AssetKind::Entry, &outputs)))
-			.unwrap()[0];
-	let unload = RecordAssets { inputs: vec![voucher], ..RecordAssets::default() };
 	assert_eq!(tokens_for_new_send(&db), 20);
 
-	let record = register_with_status(&db, 1, unload, "PENDING_SUBMISSION", None);
+	let record = register_waiting_unload(&db, 1);
 	assert_eq!(tokens_for_new_send(&db), 19);
 
 	set_status(&db, record, "FAILURE", Some("ABANDONED"));
@@ -98,57 +95,48 @@ fn a_waiting_unload_holds_a_token() {
 #[test]
 fn a_token_stays_used_after_the_upgrade_to_people() {
 	let db = ledger();
-	let as_lite_person = TokenId { collection: PersonhoodCollection::LitePeople, ..token(0) };
-	observe_token(&db, as_lite_person, true);
-	observe_token(&db, token(0), false);
-	assert_eq!(token_state(as_lite_person, &view(&db)), TokenState::Applied);
-	assert_eq!(token_state(token(0), &view(&db)), TokenState::NotApplied);
+	let collection = PersonhoodCollection::LitePeople;
+	let as_lite_person = TokenId { collection, ..token(0) };
+	let unload = present(&db, 1, as_lite_person);
+	set_status(&db, unload, "FINALIZED_SUCCESS", None);
+
+	let lite_quota = quota_with_used(collection, 20, []);
+	assert!(!is_free(&db, &lite_quota, as_lite_person));
+	assert!(is_free(&db, &unused_quota(20), token(0)));
 	assert_eq!(tokens_for_new_send(&db), 20);
 }
 
-fn observe_token(db: &Db, token: TokenId, consumed: bool) {
-	let reads = reads_at_block_one(vec![(Subject::Token(token), ReadOutcome::Token { consumed })]);
-	block_on(db.write(move |tx| record_observations(tx, &reads, NOW, 255))).unwrap();
-}
-
 #[test]
-fn the_supply_counts_the_slots_no_attempt_took() {
+fn unloads_since_the_last_read_are_subtracted() {
 	let db = ledger();
-	let submitted = present(&db, 1, 0);
+	let submitted = present(&db, 1, token(0));
 	set_status(&db, submitted, "PENDING", None);
-	let used = present(&db, 2, 2);
+	let used = present(&db, 2, token(2));
 	set_status(&db, used, "FINALIZED_SUCCESS", None);
-	let supply = supply(NOW, &view(&db), &chain_params());
-	assert_eq!(supply.period, 3);
-	assert_eq!(supply.reserve, 4);
-	assert_eq!(supply.free_count(), 18);
+	assert_eq!(tokens_for_new_send(&db), 18);
 }
 
 #[test]
-fn the_supply_runs_low_at_the_reserve() {
+fn the_free_tokens_run_low_at_the_reserve() {
 	let db = ledger();
-	for slot in 0..15 {
-		let record = present(&db, slot as u8 + 1, slot);
-		set_status(&db, record, "FINALIZED_SUCCESS", None);
-	}
-	let five_free = supply(NOW, &view(&db), &chain_params());
-	assert!(!is_running_low(&five_free));
-	let record = present(&db, 99, 15);
-	set_status(&db, record, "FINALIZED_SUCCESS", None);
+	assert!(!quota_with_free(5).is_running_low(&view(&db), &chain_params()));
 	assert!(
-		is_running_low(&supply(NOW, &view(&db), &chain_params())),
+		quota_with_free(4).is_running_low(&view(&db), &chain_params()),
 		"four free tokens are the reserve"
 	);
 }
 
-/// Before the chain is read, the layer cannot know which tokens exist, so it
-/// spends none; and an unknown allowance is not evidence of an exhausted one,
-/// so recycling is not held back for it.
+/// A quota of 20 tokens, of which the chain shows all but `free` as used.
+fn quota_with_free(free: u32) -> UnloadQuota {
+	quota_with_used(PersonhoodCollection::People, 20, free..20)
+}
+
+/// Only a new operation has to leave a token for each waiting unload. Whether the
+/// recycling stops depends on the free tokens alone.
 #[test]
-fn an_allowance_not_yet_read_gives_no_token_and_is_not_running_low() {
-	let db = started_store(PrivacyPolicy::fastest());
-	let unknown = supply(NOW, &view(&db), &chain_params());
-	assert_eq!(unknown.allowance, None);
-	assert_eq!(tokens_for_new_send(&db), 0);
-	assert!(!is_running_low(&unknown));
+fn a_waiting_unload_does_not_make_the_tokens_run_low() {
+	let db = ledger();
+	register_waiting_unload(&db, 1);
+	assert_eq!(quota_with_free(5).count_tokens_for_new_operation(&view(&db)), 4);
+	assert!(!quota_with_free(5).is_running_low(&view(&db), &chain_params()));
 }

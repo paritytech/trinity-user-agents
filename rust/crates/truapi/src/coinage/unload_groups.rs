@@ -1,6 +1,6 @@
-//! How a spend divides its entries into unload transactions (E1 invariants 3
-//! and 4). Selection counts the unloads and planning builds a transaction of
-//! each, and both use this one division, so their numbers always agree.
+//! How a spend divides its entries into unload transactions. Selection counts the
+//! unloads and planning builds a transaction of each, and both use this one
+//! division, so their numbers always agree.
 
 use core::cmp::Reverse;
 use std::collections::{BTreeMap, VecDeque};
@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, VecDeque};
 use super::{
 	Asset, ChainParams, Exponent, Snapshot,
 	denominations::denominations,
-	ledger::{AssetRecord, EntryOnChain, RingRevision, total_value},
+	ledger::{AssetRecord, total_value},
 };
 
 /// What an unload turns the delivered value into.
@@ -24,7 +24,7 @@ pub enum UnloadTarget {
 /// The entries of one unload transaction, and the outputs it creates.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnloadGroup {
-	/// The entries, all of one denomination and in one ring at one revision.
+	/// The entries, all of one denomination and in one ring.
 	pub entries: Vec<Asset>,
 	/// The coins that carry the delivered value; none for the external asset.
 	pub delivered: Vec<Exponent>,
@@ -89,12 +89,13 @@ pub fn divide_into_unloads(
 	unloads
 }
 
-/// Names the entries whose proofs verify together. They have one denomination and
-/// are in one ring at one revision. The largest denomination comes first.
+/// Names the entries that one unload can prove. They have one denomination and are in one
+/// ring. The build reads the ring once and proves all of them against that one revision,
+/// so the revisions of the last reads do not matter. The largest denomination comes first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct RingKey {
 	exponent: Reverse<Exponent>,
-	ring: Option<RingRevision>,
+	ring: Option<u32>,
 }
 
 /// `entries` by their ring, the largest denomination first, cut at the cap on
@@ -106,7 +107,7 @@ fn group_by_ring(
 ) -> Vec<Vec<AssetRecord>> {
 	let mut rings: BTreeMap<RingKey, Vec<AssetRecord>> = BTreeMap::new();
 	for entry in entries {
-		let ring = view.entry_in_ring(&entry.asset).map(EntryOnChain::ring_revision);
+		let ring = view.entry_in_ring(&entry.asset).map(|on_chain| on_chain.ring);
 		let key = RingKey { exponent: Reverse(entry.exponent), ring };
 		rings.entry(key).or_default().push(*entry);
 	}

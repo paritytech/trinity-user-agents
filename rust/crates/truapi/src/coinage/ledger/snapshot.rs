@@ -1,18 +1,19 @@
 //! [`Snapshot`]: the whole ledger, read in one state.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::Connection;
 
 use super::{
 	assets::{Asset, AssetRecord, all_assets},
-	disclosure_marks::{Disclosure, Mark, all_disclosures},
-	installations::{ScanProgress, learned_installations},
+	chain_reads::{CoinOnChain, CoinRead, EntryOnChain, EntryRead},
+	disclosure_marks::{Disclosure, all_disclosures},
+	installations::{KnownInstallation, known_installations},
 	observations::{
-		CoinOnChain, EntryOnChain, Observation, ReadOutcome, Subject, UnloadAllowance,
-		all_observations, finalized_since_first_head,
+		EntryObservation, FinalizedBlock, Observation, all_coin_observations,
+		all_entry_observations, highest_finalized_block,
 	},
-	purses::{PurseRecord, PurseState, all_purses, purses_created_here},
+	purses::{PurseRecord, PurseState, all_purses},
 	stored_policy::read_policy,
 };
 use crate::{
@@ -22,23 +23,24 @@ use crate::{
 		registration::{self, Registrations},
 	},
 	installation::{InstallationId, stored_installation_id},
+	platform::StackRun,
 	store::DbError,
 };
 
 /// One committed state of the ledger, read in one read transaction. Every
 /// read here comes from that state, so no two reads fall on both sides of a
-/// commit (invariant 3).
+/// commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
 	purses: BTreeMap<PurseId, PurseRecord>,
-	purses_created_here: BTreeSet<PurseId>,
 	assets: BTreeMap<Asset, AssetRecord>,
-	observations: HashMap<Subject, Observation>,
+	coin_observations: HashMap<Asset, Observation<CoinRead>>,
+	entry_observations: HashMap<Asset, EntryObservation>,
+	highest_finalized: Option<FinalizedBlock>,
 	disclosures: HashMap<Asset, Disclosure>,
 	policy: PrivacyPolicy,
-	installations: Vec<(InstallationId, ScanProgress)>,
+	known_installations: Vec<KnownInstallation>,
 	current_installation: Option<InstallationId>,
-	finalized_since_first_head: Option<u32>,
 	operations: BTreeMap<OpKey, OperationRecord>,
 	registrations: Registrations,
 }
@@ -55,7 +57,7 @@ impl Snapshot {
 	}
 
 	/// The purse itself while it is open; otherwise the open purse its
-	/// deletion drains into, followed to the end (invariant 7).
+	/// deletion drains into, followed to the end.
 	pub fn resolve_purse(&self, id: PurseId) -> PurseId {
 		let mut current = id;
 		for _ in 0..=self.purses.len() {
@@ -68,87 +70,93 @@ impl Snapshot {
 		current
 	}
 
-	/// One asset's identity.
+	/// One asset's identity and exponent; none while its exponent is not known.
 	pub fn asset(&self, asset: &Asset) -> Option<&AssetRecord> {
 		self.assets.get(asset)
 	}
 
-	/// The purse that holds `asset`: the one it is derived for, except for some
-	/// assets of earlier installations (invariant 5). None for a peer's coin.
-	pub fn holding_purse(&self, asset: &Asset) -> Option<PurseId> {
-		let purse = asset.purse()?;
-		let is_current = asset.installation() == self.current_installation;
-		Some(if is_current { purse } else { self.find_purse_for_recovered(purse) })
-	}
-
-	/// The purse that holds what an earlier installation left in the purse `id`.
-	///
-	/// A purse that this installation created can belong to another caller than the
-	/// earlier one with its identifier, so the main purse holds the value then. The
-	/// value of a closed purse is in the purse it was drained into.
-	fn find_purse_for_recovered(&self, id: PurseId) -> PurseId {
-		if self.purses_created_here.contains(&id) {
-			return PurseId::MAIN;
-		}
-		match self.purses.get(&id).map(|purse| purse.state) {
-			Some(PurseState::Open | PurseState::Deleting { .. }) => id,
-			Some(PurseState::Closed { .. }) => self.resolve_purse(id),
-			None => PurseId::MAIN,
-		}
-	}
-
-	/// The assets a purse holds.
+	/// The assets a purse holds, under the current installation and under the others.
 	pub fn assets(&self, purse: PurseId) -> impl Iterator<Item = &AssetRecord> {
 		self.assets
 			.values()
 			.filter(move |record| self.holding_purse(&record.asset) == Some(purse))
 	}
 
-	/// Every coin and entry the layer knows.
+	/// The purse that holds `asset`. It is the one that the asset is derived for, except for
+	/// some assets of another installation. None for a peer's coin.
+	fn holding_purse(&self, asset: &Asset) -> Option<PurseId> {
+		let purse = asset.purse()?;
+		let is_current = asset.installation() == self.current_installation;
+		Some(if is_current { purse } else { self.find_purse_for_recovered(purse) })
+	}
+
+	/// The purse that holds what another installation left in its purse `id`.
+	///
+	/// A purse that this installation created can belong to somebody else than the one of the
+	/// other installation, and its owner must not see the money. The main purse holds it
+	/// then. The value of a closed purse is in the purse that it was drained into.
+	fn find_purse_for_recovered(&self, id: PurseId) -> PurseId {
+		let Some(purse) = self.purses.get(&id).filter(|purse| !purse.created_here) else {
+			return PurseId::MAIN;
+		};
+		match purse.state {
+			PurseState::Open | PurseState::Deleting { .. } => id,
+			PurseState::Closed { .. } => self.resolve_purse(id),
+		}
+	}
+
+	/// Every coin and entry the layer knows whose exponent is known.
 	pub fn all_assets(&self) -> impl Iterator<Item = &AssetRecord> {
 		self.assets.values()
 	}
 
-	/// What the chain last showed for `subject`.
-	pub fn observation(&self, subject: &Subject) -> Option<&Observation> {
-		self.observations.get(subject)
+	/// What the chain last showed for `coin`, which can be a peer's; none before
+	/// the first read that returned.
+	pub fn coin_observation(&self, coin: &Asset) -> Option<&Observation<CoinRead>> {
+		self.coin_observations.get(coin)
 	}
 
-	/// Whether the last block read marks the entry `asset` as unloaded.
-	pub fn shows_unloaded_entry(&self, asset: &Asset) -> bool {
-		self.observation(&Subject::Asset(*asset))
-			.is_some_and(Observation::shows_unloaded_entry)
+	/// What the chain last showed for `entry`; none before the first read that
+	/// returned.
+	pub fn entry_observation(&self, entry: &Asset) -> Option<&EntryObservation> {
+		self.entry_observations.get(entry)
 	}
 
-	/// The coin that the last block read shows for `asset`.
-	pub fn coin_on_chain(&self, asset: &Asset) -> Option<&CoinOnChain> {
-		self.observation(&Subject::Asset(*asset))?.coin_on_chain()
+	/// The coin that the last read shows for `coin`.
+	pub fn coin_on_chain(&self, coin: &Asset) -> Option<&CoinOnChain> {
+		self.coin_observation(coin)?.value.coin_on_chain()
 	}
 
-	/// The entry `asset` in its ring, as the last block read shows it, unloaded or
-	/// not.
-	pub fn entry_in_ring(&self, asset: &Asset) -> Option<&EntryOnChain> {
-		self.observation(&Subject::Asset(*asset))?.entry_in_ring()
+	/// The entry `entry` in its ring, as the last read shows it, unloaded or not.
+	pub fn entry_in_ring(&self, entry: &Asset) -> Option<&EntryOnChain> {
+		self.entry_observation(entry)?.observation.value.entry_in_ring()
 	}
 
-	/// The free unload tokens of one period, as F1 last read them; none
-	/// before the first read.
-	pub fn unload_allowance(&self) -> Option<UnloadAllowance> {
-		match self.observation(&Subject::UnloadAllowance)?.value {
-			Some(ReadOutcome::UnloadAllowance(allowance)) => Some(allowance),
-			_ => None,
-		}
+	/// Whether the last read marks `entry` as unloaded.
+	pub fn shows_unloaded_entry(&self, entry: &Asset) -> bool {
+		self.entry_observation(entry)
+			.is_some_and(|entry| matches!(entry.observation.value, EntryRead::Unloaded(_)))
+	}
+
+	/// Whether a node whose best block has the number `best` is behind in `run`: a higher
+	/// block was finalized already. The node still syncs then, and nothing that it shows as
+	/// absent is evidence.
+	pub fn is_node_behind(&self, best: u64, run: &StackRun) -> bool {
+		self.highest_finalized.as_ref().is_some_and(|block| block.is_ahead_of(best, run))
 	}
 
 	/// The asset's disclosure mark.
-	pub fn mark(&self, asset: &Asset) -> Option<Mark> {
-		self.disclosures.get(asset).map(|disclosure| disclosure.mark)
+	pub fn disclosure(&self, asset: &Asset) -> Option<Disclosure> {
+		self.disclosures.get(asset).copied()
 	}
 
 	/// When the claim of a handed-out coin became final, in Unix seconds;
 	/// none while it is not.
 	pub fn claimed_at(&self, coin: &Asset) -> Option<u64> {
-		self.disclosures.get(coin)?.claimed_at
+		match self.disclosure(coin)? {
+			Disclosure::Committed { claimed_at } => claimed_at,
+			Disclosure::Uncommitted => None,
+		}
 	}
 
 	/// The stored privacy policy.
@@ -161,29 +169,29 @@ impl Snapshot {
 		self.current_installation
 	}
 
-	/// How many blocks were finalized after the first best block that F1 observed
-	/// on this store. None before the first observation.
-	pub fn finalized_since_first_head(&self) -> Option<u32> {
-		self.finalized_since_first_head
+	/// Every other installation of this seed that recovery knows.
+	pub fn known_installations(&self) -> &[KnownInstallation] {
+		&self.known_installations
 	}
 
-	/// Every earlier installation of the seed that the registry listed, in the
-	/// order they were learned, with its scan progress.
-	pub fn installations(&self) -> &[(InstallationId, ScanProgress)] {
-		&self.installations
+	/// The known installations whose first scan has not finished. Recovery is complete once
+	/// there is none, provided that the list of installations was read.
+	pub fn unscanned_installations(&self) -> Vec<InstallationId> {
+		let unscanned = self.known_installations.iter().filter(|known| !known.first_scan_done);
+		unscanned.map(|known| known.id).collect()
 	}
 
-	/// One operation as B4 stores it.
+	/// One operation as it is stored.
 	pub fn operation(&self, key: &OpKey) -> Option<&OperationRecord> {
 		self.operations.get(key)
 	}
 
-	/// Every operation B4 stores.
+	/// Every stored operation.
 	pub fn operations(&self) -> impl Iterator<Item = &OperationRecord> {
 		self.operations.values()
 	}
 
-	/// C1's rows of every record, with the durability layer's state of each.
+	/// The assets of every record, with the durability layer's state of each.
 	pub fn registrations(&self) -> &Registrations {
 		&self.registrations
 	}
@@ -205,23 +213,15 @@ pub fn snapshot(conn: &Connection) -> Result<Snapshot, DbError> {
 fn load(conn: &Connection) -> Result<Snapshot, DbError> {
 	Ok(Snapshot {
 		purses: all_purses(conn)?,
-		purses_created_here: purses_created_here(conn)?,
 		assets: all_assets(conn)?,
-		observations: all_observations(conn)?,
+		coin_observations: all_coin_observations(conn)?,
+		entry_observations: all_entry_observations(conn)?,
+		highest_finalized: highest_finalized_block(conn)?,
 		disclosures: all_disclosures(conn)?,
 		policy: read_policy(conn)?,
-		installations: learned_installations(conn)?,
+		known_installations: known_installations(conn)?,
 		current_installation: stored_installation_id(conn)?,
-		finalized_since_first_head: finalized_since_first_head(conn)?,
-		operations: operations_by_key(conn)?,
+		operations: operation::all(conn)?,
 		registrations: registration::load(conn)?,
 	})
-}
-
-fn operations_by_key(conn: &Connection) -> Result<BTreeMap<OpKey, OperationRecord>, DbError> {
-	let operations = operation::all(conn)?;
-	Ok(operations
-		.into_iter()
-		.map(|operation| (operation.key.clone(), operation))
-		.collect())
 }

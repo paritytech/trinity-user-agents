@@ -1,13 +1,12 @@
 //! The coinage layer: a wallet of coins and recycler entries over the coinage
 //! pallet, built from the design in `docs/design/coinage/`.
 //!
-//! Each public submodule is one component of `coinage-layer-components.md`
-//! and names it in its documentation. The layer serves exactly one coinage
-//! instance on the People chain and reaches the chain only through the
-//! interfaces the design's section 1 lists.
+//! Each public submodule is one component of `coinage-layer-components.md`.
+//! The layer serves exactly one coinage instance on the People chain and
+//! reaches the chain only through the interfaces the design's section 1 lists.
 
 pub mod assembly;
-pub mod asset_reads;
+pub mod asset_reader;
 pub mod balance;
 pub mod chain;
 pub mod classification;
@@ -31,10 +30,9 @@ pub mod start;
 pub mod tokens;
 pub mod top_up;
 
-mod asset_reader;
 mod input_state;
-mod planned_step;
 mod queries;
+mod step_runner;
 mod unload_groups;
 
 #[cfg(test)]

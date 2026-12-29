@@ -26,9 +26,6 @@ impl Decode for Exponent {
 }
 
 impl Exponent {
-	/// The exponent of a coin worth one cent, the smallest one the layer uses.
-	pub const SMALLEST: Self = Self(0);
-
 	/// The exponent `raw`, or none if `2^raw` cents does not fit a `u64`.
 	pub const fn new(raw: u8) -> Option<Self> {
 		if raw < 64 { Some(Self(raw)) } else { None }
@@ -52,6 +49,11 @@ impl Exponent {
 		let raw = u8::try_from(chain_value).ok()?;
 		let exponent = Self::new(raw)?;
 		(exponent <= params.largest_exponent()).then_some(exponent)
+	}
+
+	/// The exponent as the chain stores it.
+	pub fn to_chain(self) -> i8 {
+		i8::try_from(self.0).expect("every exponent is below 64")
 	}
 }
 

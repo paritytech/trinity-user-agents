@@ -1,43 +1,35 @@
-//! [`ReadOrder`]: which of two overlapping reads of a subject is newer.
+//! [`ReadOrder`]: which of two reads of a coin that overlap is the newer one.
 
 use std::collections::HashMap;
 
-use crate::coinage::ledger::{ReadOutcome, Subject};
+use crate::coinage::Asset;
 
-/// Keeps the reads that overlap in the order in which they chose their blocks.
+/// Numbers the reads in the order in which they chose their blocks.
 ///
 /// An import reads its coins while a round may still run at an older block. What the
 /// import stored must not be replaced by what the round read before.
 #[derive(Default)]
 pub struct ReadOrder {
-	/// How many reads have chosen their block.
-	opened: u64,
-	/// The position of the read that stored each subject last.
-	stored_by: HashMap<Subject, u64>,
+	/// The number of the read that began last.
+	last_begun: u64,
+	/// The number of the read that stored each coin last.
+	stored_by: HashMap<Asset, u64>,
 }
 
 impl ReadOrder {
-	/// The position of a read that chooses its block now, after every earlier one.
-	pub fn open_next(&mut self) -> u64 {
-		self.opened += 1;
-		self.opened
+	/// The number of a read that chooses its block now, after every earlier one.
+	pub fn begin_read(&mut self) -> u64 {
+		self.last_begun += 1;
+		self.last_begun
 	}
 
-	/// The part of `reads` that no read after `position` has stored already.
-	pub fn drop_outdated(
-		&self,
-		position: u64,
-		mut reads: Vec<(Subject, ReadOutcome)>,
-	) -> Vec<(Subject, ReadOutcome)> {
-		reads.retain(|(subject, _)| {
-			let last = self.stored_by.get(subject);
-			last.is_none_or(|last| *last <= position)
-		});
-		reads
+	/// Whether a read that began after the read `read_number` has stored `coin` already.
+	pub fn has_newer_read(&self, coin: &Asset, read_number: u64) -> bool {
+		self.stored_by.get(coin).is_some_and(|stored_by| *stored_by > read_number)
 	}
 
-	/// Remembers that the read at `position` stored `subjects`.
-	pub fn record_stored(&mut self, position: u64, subjects: impl IntoIterator<Item = Subject>) {
-		self.stored_by.extend(subjects.into_iter().map(|subject| (subject, position)));
+	/// Remembers that the read `read_number` stored `coins`.
+	pub fn record_stored(&mut self, read_number: u64, coins: Vec<Asset>) {
+		self.stored_by.extend(coins.into_iter().map(|coin| (coin, read_number)));
 	}
 }

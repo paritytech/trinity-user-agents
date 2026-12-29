@@ -10,7 +10,7 @@ use subxt::{
 };
 
 use super::{
-	AliasState, ChainCoin, CoinageChain, FreeTokenLimits, RecyclerRing,
+	AliasState, ChainCoin, CoinageChain, FreeTokenLimits, LoadedEntry, RecyclerRing,
 	free_token_limits::read_free_token_limits,
 	storage_entries::{
 		account_entry, alias_state_entry, asset_account_entry, coin_entry, coin_lock_entry,
@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
 	chain::{
-		ChainHeads, HashAndNumber, Heads, StorageWatchError, WatchedStorage, timestamp_now_entry,
+		ChainHeads, HashAndNumber, Heads, StorageWatchError, WatchedStorage, read_block_time,
 	},
 	chain_runtime::RuntimeFailure,
 };
@@ -87,13 +87,7 @@ impl CoinageChain for CoinageStorage {
 	}
 
 	async fn time_at(&self, at: H256) -> Result<u64, StorageWatchError> {
-		let milliseconds = self.read_value(at, timestamp_now_entry(), ()).await?;
-		let milliseconds = milliseconds.ok_or_else(|| {
-			let reason =
-				format!("Timestamp::Now is absent at {at:?}, expected the time of the block");
-			RuntimeFailure::host_failure("coinage_block_time", reason)
-		})?;
-		Ok(milliseconds / 1000)
+		read_block_time(&*self.storage, self.genesis, at).await
 	}
 
 	async fn coins_at(
@@ -116,9 +110,11 @@ impl CoinageChain for CoinageStorage {
 		&self,
 		at: H256,
 		members: &[[u8; 32]],
-	) -> Result<Vec<Option<(u32, i8)>>, StorageWatchError> {
+	) -> Result<Vec<Option<LoadedEntry>>, StorageWatchError> {
 		let keys: Vec<([u8; 32],)> = members.iter().map(|member| (*member,)).collect();
-		self.read_values(at, loaded_member_entry(), &keys).await
+		let loaded = self.read_values(at, loaded_member_entry(), &keys).await?;
+		let entry = |(instance, exponent)| LoadedEntry { instance, exponent };
+		Ok(loaded.into_iter().map(|loaded| loaded.map(entry)).collect())
 	}
 
 	async fn aliases_at(
@@ -128,7 +124,7 @@ impl CoinageChain for CoinageStorage {
 	) -> Result<Vec<Option<AliasState>>, StorageWatchError> {
 		let keys: Vec<(u32, i8, u32, [u8; 32])> = aliases
 			.iter()
-			.map(|(ring, alias)| (self.instance, ring.exponent, ring.index, *alias))
+			.map(|(ring, alias)| (self.instance, ring.exponent.to_chain(), ring.index, *alias))
 			.collect();
 		let states = self.read_values(at, alias_state_entry(), &keys).await?;
 		Ok(states.into_iter().map(|state| state.map(AliasState::from)).collect())
@@ -138,12 +134,12 @@ impl CoinageChain for CoinageStorage {
 		&self,
 		at: H256,
 		rings: &[RecyclerRing],
-	) -> Result<Vec<Option<u32>>, StorageWatchError> {
-		let key = |ring: &RecyclerRing| ((self.instance, ring.exponent, ring.index),);
+	) -> Result<Option<Vec<u32>>, StorageWatchError> {
+		let key = |ring: &RecyclerRing| ((self.instance, ring.exponent.to_chain(), ring.index),);
 		let keys: Vec<((u32, i8, u32),)> = rings.iter().map(key).collect();
 		match self.read_values(at, unloaded_count_entry(), &keys).await {
-			Ok(counts) => Ok(counts.into_iter().map(|count| Some(count.unwrap_or(0))).collect()),
-			Err(StorageWatchError::Incompatible { .. }) => Ok(vec![None; rings.len()]),
+			Ok(counts) => Ok(Some(counts.into_iter().map(Option::unwrap_or_default).collect())),
+			Err(StorageWatchError::Incompatible { .. }) => Ok(None),
 			Err(error) => Err(error),
 		}
 	}
@@ -177,7 +173,7 @@ impl CoinageChain for CoinageStorage {
 		let client = self.storage.client_at(self.genesis, at).await?;
 		let limits = read_free_token_limits(&client).await;
 		Ok(limits.map_err(|reason| {
-			RuntimeFailure::host_failure("coinage_free_token_limits", reason.to_string())
+			RuntimeFailure::host_failure("coinage_free_token_limits", format!("{reason:#}"))
 		})?)
 	}
 }

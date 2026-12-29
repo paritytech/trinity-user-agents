@@ -1,46 +1,51 @@
-//! B2 · The ledger: what only this layer knows about its purses and assets.
+//! The ledger: what only this layer knows about its purses and assets.
 //!
-//! It stores no asset status (invariant 1): whether an asset is in use or
-//! spent comes from the durability layer's records and C1's rows, and B1
-//! computes it from a [`Snapshot`]. Every write takes the caller's store
-//! transaction, so it commits with whatever else the caller writes.
+//! It stores no asset status. Whether an asset is in use or spent comes from
+//! the durability layer's records and the rows of [`registration`], and it is
+//! computed from a [`Snapshot`] each time it is read. Every write takes the
+//! caller's store transaction, so it commits with whatever else the caller
+//! writes.
+//!
+//! [`registration`]: super::registration
 
 mod allocation;
 mod assets;
+mod chain_reads;
 mod disclosure_marks;
-mod first_start;
 mod installations;
 mod observations;
 mod peer_secrets;
 mod purses;
+mod scan_progress;
 mod settings;
 mod snapshot;
 mod stored_policy;
 
 pub use allocation::allocate;
 pub use assets::{
-	Asset, AssetKind, AssetRecord, record_found_assets, set_import_output_exponent, total_value,
+	Asset, AssetKind, AssetRecord, FoundAssets, change_exponent, record_found_assets,
+	set_missing_exponent, total_value,
+};
+pub use chain_reads::{
+	AssetRead, BlockReads, CoinOnChain, CoinRead, EntryOnChain, EntryRead, ReadFailed,
 };
 pub use disclosure_marks::{
-	Mark, commit_marks, delete_uncommitted_marks, mark_disclosed, read_mark, record_final_claims,
-	uncommitted_assets,
+	Disclosure, MarkError, commit_marks, delete_uncommitted_marks, mark_disclosed, read_disclosure,
+	record_final_claims, uncommitted_assets,
 };
-pub use first_start::{UndecodableBackup, has_started, initialize_on_first_start};
-pub use installations::{
-	ScanProgress, add_installations, mark_first_scan_done, read_scan_position, save_scan_position,
-};
+pub use installations::{KnownInstallation, add_installations};
 pub use observations::{
-	BlockReads, BlockRef, CoinOnChain, CoinRead, EntryOnChain, EntryRead, FirstSeen, Observation,
-	Observed, ReadOutcome, RingRevision, Subject, TokenId, UnloadAllowance, first_observed_at,
-	highest_finalized, is_node_behind, record_observations,
+	EntryObservation, FirstSeen, Observation, Observed, highest_finalized_block,
+	record_observations,
 };
 pub use peer_secrets::{
 	delete_peer_secrets, read_peer_secret, store_peer_secrets, stored_peer_claims,
 };
 pub use purses::{
 	PurseDeletionError, PurseRecord, PurseState, begin_delete, close_purse, create_purse,
-	purse_backup,
+	create_recovered_purse,
 };
+pub use scan_progress::{finish_scans, read_scan_progress, save_scan_position};
 pub use snapshot::{Snapshot, snapshot};
 pub use stored_policy::set_policy;
 
@@ -53,7 +58,7 @@ use crate::store::DbError;
 /// layer's own operations.
 const OWN_OPERATIONS: &str = "own_operations";
 
-/// The next id for one of the layer's own operations (F2 invariant 3).
+/// The next id for one of the layer's own operations. No id is given out twice.
 pub fn next_operation_id(tx: &Transaction<'_>) -> Result<[u8; 32], DbError> {
 	let counter = read_setting(tx, OWN_OPERATIONS)?.map_or(0, |last: u64| last + 1);
 	write_setting(tx, OWN_OPERATIONS, &counter)?;

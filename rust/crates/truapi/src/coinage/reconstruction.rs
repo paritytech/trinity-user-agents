@@ -1,36 +1,44 @@
-//! F4 · Wallet reconstruction: finds the coins and entries that the store does not
-//! know, from the seed and the installation registry.
+//! Recovery: finds the coins and entries that other installations of the seed left on chain.
 //!
-//! F4 reconstructs assets, not operations (invariant 2). It adopts what the
-//! finalized chain shows under the earlier installations of the seed, never advances
-//! a counter, and lets a found entry wait out its dwell from the moment it is found
-//! (invariant 3). The core's purse scanner in `gap_scan` walks the purses, and the
-//! registry lists the installations (invariant 4).
+//! A reinstalled app has an empty store, but its seed still controls what the earlier
+//! installation holds. [`Reconstructor`] finds it in two steps. The registry lists the ids of all
+//! installations of the seed. A scan then derives the keys of each of them in order, reads them at
+//! a finalized block, and records what they hold.
+//!
+//! There are two scans, and only one runs at a time:
+//!
+//! * The first scan of an installation runs by itself. It covers all its purses, also those that
+//!   the store does not know.
+//! * The deep search is started by the user. It reads further, and covers the purses that the store
+//!   knows.
+//!
+//! A scan that stops, for example because the app is closed, goes on later where it stopped. Once
+//! it has finished, the next one starts at the first key again.
+//!
+//! A scan finds assets, not operations. How long an entry was in its ring before is lost, so its
+//! waiting time starts when it is found.
 
 mod asset_lookup;
 mod index_keys;
 mod recovered_assets;
+mod scan_block;
 
-use core::{iter, num::NonZeroU32};
+use core::{iter, num::NonZeroU32, time::Duration};
 use std::sync::Arc;
 
-use parity_scale_codec::{Decode, Encode};
-use rusqlite::Connection;
-use subxt::utils::H256;
+use futures::lock::Mutex;
 
-use self::{asset_lookup::AssetsAtBlock, recovered_assets::RecoveredAssets};
+use self::{
+	asset_lookup::AssetLookup, recovered_assets::RecoveredAssets, scan_block::check_is_recent,
+};
 use super::{
 	ChainParams, PurseId, Snapshot,
-	assembly::AssetKeys,
-	chain::CoinageChain,
-	ledger::{
-		self, add_installations, first_observed_at, highest_finalized, is_node_behind,
-		mark_first_scan_done,
-	},
-	plugins::Seed,
+	assembly::{AssetKeys, KeysUnavailable, Seed},
+	chain::PeopleChain,
+	ledger::{self, add_installations, finish_scans},
 };
 use crate::{
-	chain::{HashAndNumber, StorageWatchError},
+	chain::StorageWatchError,
 	gap_scan::{
 		GapScanConfig, IndexScan, ListedPurseIds, PurseScanError, PurseScanPass, PurseScanner,
 		SequentialPurseIds,
@@ -38,88 +46,42 @@ use crate::{
 	installation::InstallationId,
 	installation_registry::{RegisteredInstallations, RegistryReadError},
 	platform::StackRun,
-	runtime::{load_vrf, membership::MembersReader},
 	store::{Db, DbError},
 };
 
 /// How far the scans read.
 #[derive(Clone, Copy)]
 pub struct ScanConfig {
-	/// The scan of one purse under one installation with [`ScanDepth::Default`].
-	pub recovery: IndexScan,
-	/// The same with [`ScanDepth::Deep`]. It goes on where the last scan stopped.
-	pub deep: IndexScan,
-	/// The empty purses in a row that end the walk over purse identifiers.
+	/// When the first scan of a purse ends, and how many keys one batch of any scan has.
+	pub key_gap: GapScanConfig,
+	/// How many batches the deep search reads past the end of the scans before it.
+	pub deep_search_batches: NonZeroU32,
+	/// How many empty purses in a row end the search for unknown purses.
 	pub purse_gap: NonZeroU32,
 }
 
-/// The indices read in one request, as in both apps.
-const INDICES_PER_READ: NonZeroU32 = NonZeroU32::new(500).expect("500 is not zero");
-
 impl ScanConfig {
-	/// The scans the core runs. The default one ends after more than 2,000 empty
-	/// indices in a row, and a deep one reads 5,000 more.
+	/// The scans the core runs. The numbers of keys are those of both apps.
 	pub const SHIPPED: Self = Self {
-		recovery: IndexScan::UntilGap(GapScanConfig {
+		key_gap: GapScanConfig {
 			gap_size: 2000,
-			batch_size: INDICES_PER_READ,
-		}),
-		deep: IndexScan::Batches {
-			count: NonZeroU32::new(10).expect("10 is not zero"),
-			batch_size: INDICES_PER_READ,
+			batch_size: NonZeroU32::new(500).expect("500 is not zero"),
 		},
+		deep_search_batches: NonZeroU32::new(10).expect("10 is not zero"),
 		purse_gap: NonZeroU32::new(10).expect("10 is not zero"),
 	};
 }
 
-/// Which purses a reconstruction scans. The main purse is always the first.
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
-pub enum Purses {
-	/// The main purse and those the store knows, as in a deep search that the user starts.
-	Known,
-	/// The main purse and these.
-	These(Vec<PurseId>),
-	/// The purses of [`Self::Known`], and then the identifiers from zero
-	/// upwards until [`ScanConfig::purse_gap`] purses in a row are empty.
-	Walk,
-}
-
-/// How far a reconstruction reads the indices of each purse.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
-pub enum ScanDepth {
-	/// Until a gap. What an earlier scan read is not read again.
-	Default,
-	/// A fixed number of indices past where the last scan stopped.
-	Deep,
-}
-
-/// What a reconstruction scans. B4 stores it as the arguments of the operation.
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
-pub struct ReconstructionScope {
-	/// The purses.
-	pub purses: Purses,
-	/// How far each is read.
-	pub depth: ScanDepth,
-}
-
-impl ReconstructionScope {
-	/// What the first scan of an installation covers (invariant 5).
-	pub const FIRST_SCAN: Self = Self { purses: Purses::Walk, depth: ScanDepth::Default };
-}
-
-/// What a reconstruction reads and writes.
+/// What recovery reads and writes.
 pub struct ReconstructionDeps {
 	/// The shared store.
 	pub store: Db,
 	/// The recovery phrase's entropy, which derives the keys that are read.
 	pub seed: Arc<dyn Seed>,
-	/// Reads of the coinage pallet, which the People chain runs.
-	pub chain: Arc<dyn CoinageChain>,
-	/// Reads of the members pallet of the People chain, which holds the recycler
-	/// rings.
-	pub members: Arc<dyn MembersReader>,
-	/// The People chain's genesis.
-	pub people_genesis: H256,
+	/// The current time, in Unix seconds.
+	pub clock: Arc<dyn Fn() -> u64 + Send + Sync>,
+	/// The People chain, which runs the coinage pallet.
+	pub people: PeopleChain,
 	/// The run of the stack that the People chain belongs to.
 	pub stack_run: StackRun,
 	/// The installations that the seed registered. None when the stack names no
@@ -129,38 +91,34 @@ pub struct ReconstructionDeps {
 	pub scan_config: ScanConfig,
 }
 
-/// Why a reconstruction stopped. The next one goes on where it stopped.
+/// Why recovery stopped. After each of these the caller tries again later.
 #[must_use]
 #[derive(Debug, derive_more::Display, derive_more::Error, derive_more::From)]
 pub enum ReconstructError {
-	/// The seed or the ring-VRF operations are unavailable.
-	#[display("the keys are unavailable")]
-	Keys,
+	/// The keys of the seed cannot be derived now.
+	Keys(KeysUnavailable),
 	/// The registry could not be read.
 	#[display("the installations of the seed could not be read: {_0}")]
 	Registry(RegistryReadError),
-	/// The chain's heads, or the time of the finalized one, could not be read.
-	#[display("the chain's heads could not be read: {_0}")]
-	Heads(StorageWatchError),
-	/// The node's finalized block is below one that observation has seen. The node
-	/// still syncs, and a key that it shows as empty can hold value.
-	#[display("the node's finalized block {finalized} is below block {highest_seen} seen before")]
+	/// The finalized block of the People chain, or its time, could not be read.
+	#[display("the finalized block could not be read: {_0}")]
+	FinalizedBlock(StorageWatchError),
+	/// The node still syncs, because a higher block was finalized already. It shows
+	/// newer coins as absent.
+	#[display("the node still syncs, a block above its finalized block {finalized} was seen")]
 	#[from(skip)]
 	NodeBehind {
-		/// The node's finalized block.
+		/// The number of the node's finalized block.
 		finalized: u64,
-		/// The highest finalized block that observation has seen.
-		highest_seen: u32,
 	},
-	/// The node's finalized block is too old. The node still syncs, or a transaction from
-	/// before a reinstall can still land.
-	#[display("the finalized block is from {block_time}, and a scan needs one from {needed}")]
+	/// The node still syncs, because its finalized block is old by the clock.
+	#[display("the finalized block is {age:?} old, expected at most {limit:?}")]
 	#[from(skip)]
 	BlockTooOld {
-		/// The time of the finalized block, in Unix seconds.
-		block_time: u64,
-		/// The time that the finalized block has to reach, in Unix seconds.
-		needed: u64,
+		/// The age of the block.
+		age: Duration,
+		/// The age that it may have.
+		limit: Duration,
 	},
 	/// A purse could not be scanned.
 	Scan(PurseScanError),
@@ -168,184 +126,146 @@ pub enum ReconstructError {
 	Store(DbError),
 }
 
-/// Reads which installations the seed registered and adds those that B2 does not
-/// know. Without a contract that lists them there is nothing to add.
-pub async fn learn_installations(deps: &ReconstructionDeps) -> Result<(), ReconstructError> {
-	let Some(registered) = &deps.registered else { return Ok(()) };
-	let listed = registered.read_finalized_installations().await?;
-	let listed: Vec<InstallationId> = listed.into_iter().collect();
-	deps.store.write(move |tx| add_installations(tx, &listed)).await?;
-	Ok(())
+/// Which keys a scan reads.
+#[derive(Clone, Copy, Debug)]
+enum ScanKind {
+	/// All purses, each until a gap.
+	First,
+	/// The purses that the store knows, each further than any scan before.
+	Deep,
 }
 
-/// Scans `scope` under every earlier installation, those registered since the last
-/// read of the registry included, and records what it finds in B2.
-///
-/// When the registry cannot be read, the installations that B2 knows are still
-/// scanned.
-pub async fn reconstruct(
-	deps: &ReconstructionDeps,
-	scope: &ReconstructionScope,
-	params: &ChainParams,
-	now: u64,
-) -> Result<(), ReconstructError> {
-	if let Err(error) = learn_installations(deps).await {
-		tracing::warn!(%error, "a coinage reconstruction scans only the installations already known");
+/// Recovers what the other installations of the seed hold.
+pub struct Reconstructor {
+	deps: Arc<ReconstructionDeps>,
+	/// Held for a whole scan. Two scans would replace each other's saved positions.
+	running_scan: Mutex<()>,
+}
+
+impl Reconstructor {
+	/// A reconstructor over `deps`. The layer keeps one, so that only one scan runs.
+	pub fn new(deps: ReconstructionDeps) -> Self {
+		Self { deps: Arc::new(deps), running_scan: Mutex::default() }
 	}
-	let view = deps.store.read(ledger::snapshot).await?;
-	let known = view.installations().iter().map(|(installation, _)| *installation).collect();
-	Reconstruction { deps, view, params, now }.scan(scope, known).await
-}
 
-/// The default reconstruction (invariant 5): gives every earlier installation that
-/// B2 knows its first scan, unless it had one. [`learn_installations`] tells B2 about
-/// them, and `maintenance::time_until_default_reconstruction` says when the scan may
-/// start.
-pub async fn reconstruct_default(
-	deps: &ReconstructionDeps,
-	params: &ChainParams,
-	now: u64,
-) -> Result<(), ReconstructError> {
-	let view = deps.store.read(ledger::snapshot).await?;
-	let not_scanned = view
-		.installations()
-		.iter()
-		.filter(|(_, progress)| !progress.first_scan_done)
-		.map(|(installation, _)| *installation)
-		.collect();
-	let scope = ReconstructionScope::FIRST_SCAN;
-	Reconstruction { deps, view, params, now }.scan(&scope, not_scanned).await
-}
-
-/// One reconstruction, at the finalized block of its start.
-struct Reconstruction<'a> {
-	deps: &'a ReconstructionDeps,
-	view: Snapshot,
-	params: &'a ChainParams,
-	now: u64,
-}
-
-impl Reconstruction<'_> {
-	/// Scans `scope` under all of `installations`.
+	/// Reads which installations the seed registered, and adds the unknown ones to the store.
 	///
-	/// All installations number their purses in one shared sequence. A purse therefore
-	/// counts as empty only when it is empty under every one of them. A failure stops
-	/// the scan of all, and the positions in B2 keep what it covered.
-	async fn scan(
-		&self,
-		scope: &ReconstructionScope,
-		installations: Vec<InstallationId>,
-	) -> Result<(), ReconstructError> {
-		if installations.is_empty() {
-			return Ok(());
-		}
-		let scanner = self.open_scanner(scope.depth, installations.clone()).await?;
-		tracing::info!(installations = installations.len(), ?scope, "coinage reconstruction scans");
-		scanner.scan_purse_passes(&self.scan_passes(&scope.purses)).await?;
-		if scope.purses == Purses::Walk {
-			mark_first_scans_done(&self.deps.store, installations).await?;
-		}
-		tracing::info!("coinage reconstruction finished");
+	/// The layer calls it at each start, until it succeeds once. Without a contract that lists
+	/// installations there is nothing to add.
+	pub async fn add_registered_installations(&self) -> Result<(), ReconstructError> {
+		let Some(registered) = &self.deps.registered else { return Ok(()) };
+		let block = registered.read_finalized_block().await?;
+		check_is_recent(block.time, (self.deps.clock)())?;
+		let listed = registered.read_installations(block.hash).await?;
+		let listed: Vec<InstallationId> = listed.into_iter().collect();
+		self.deps.store.write(move |tx| add_installations(tx, &listed)).await?;
 		Ok(())
 	}
 
-	/// A scanner of `installations` at the finalized block of this moment.
-	async fn open_scanner(
-		&self,
-		depth: ScanDepth,
-		installations: Vec<InstallationId>,
-	) -> Result<PurseScanner<AssetKeys, AssetsAtBlock, RecoveredAssets>, ReconstructError> {
-		let Self { deps, params, now, .. } = *self;
-		let block = choose_block(deps, params, now).await?;
-		let keys = load_keys(deps).await?;
-		let lookup = AssetsAtBlock::new(deps, block.hash, keys.clone(), params.clone());
-		let page_size = params.config().ring_page_size;
-		let store = RecoveredAssets::new(deps.store.clone(), block.into(), now, page_size);
-		let scan = match depth {
-			ScanDepth::Default => deps.scan_config.recovery,
-			ScanDepth::Deep => deps.scan_config.deep,
-		};
-		Ok(PurseScanner::new(Arc::new(keys), Arc::new(lookup), installations, store, scan))
+	/// Gives every known installation its first scan, unless it had one. Waits while
+	/// another scan runs.
+	pub async fn run_first_scans(&self, params: &ChainParams) -> Result<(), ReconstructError> {
+		let _running = self.running_scan.lock().await;
+		self.scan_unscanned_installations(params).await
 	}
 
-	/// The passes over `purses`: the main purse and those with a known identifier, and
-	/// then the walk. The scanner skips a purse that an earlier pass scanned.
-	fn scan_passes(&self, purses: &Purses) -> Vec<PurseScanPass<PurseId>> {
-		let named = match purses {
-			Purses::These(listed) => listed.clone(),
-			Purses::Known | Purses::Walk => self.view.purses().map(|purse| purse.id).collect(),
+	/// Runs the deep search of every known installation, those registered since the last
+	/// read of the registry included. Waits while another scan runs.
+	///
+	/// An installation gets its first scan before that, because only the first scan finds unknown
+	/// purses. When the registry cannot be read, the installations that the store knows are
+	/// still searched. Fails when it knows none, because nothing was searched then.
+	pub async fn run_deep_search(&self, params: &ChainParams) -> Result<(), ReconstructError> {
+		let _running = self.running_scan.lock().await;
+		let registry_read = self.add_registered_installations().await;
+		self.scan_unscanned_installations(params).await?;
+		let view = self.deps.store.read(ledger::snapshot).await?;
+		let known: Vec<InstallationId> =
+			view.known_installations().iter().map(|known| known.id).collect();
+		if known.is_empty() {
+			return registry_read;
+		}
+		if let Err(error) = registry_read {
+			tracing::warn!(%error, "the deep search covers only the installations already known");
+		}
+		self.scan(ScanKind::Deep, known, &view, params).await
+	}
+
+	async fn scan_unscanned_installations(
+		&self,
+		params: &ChainParams,
+	) -> Result<(), ReconstructError> {
+		let view = self.deps.store.read(ledger::snapshot).await?;
+		let unscanned = view.unscanned_installations();
+		if unscanned.is_empty() {
+			return Ok(());
+		}
+		self.scan(ScanKind::First, unscanned, &view, params).await
+	}
+
+	/// Runs one scan of `installations` to its end and records that it has finished.
+	///
+	/// All installations number their purses in one shared sequence. So a purse counts as empty
+	/// only when it is empty under every one of them. A failure stops the scan of all, and the
+	/// next one goes on from the saved positions.
+	async fn scan(
+		&self,
+		kind: ScanKind,
+		installations: Vec<InstallationId>,
+		view: &Snapshot,
+		params: &ChainParams,
+	) -> Result<(), ReconstructError> {
+		// Every batch chooses its block again. This one is only a question, so that no key is
+		// derived while the node still syncs.
+		self.deps.choose_block().await?;
+		tracing::info!(?kind, installations = installations.len(), "coinage recovery scans");
+		let scanner = self.open_scanner(kind, installations.clone(), params).await?;
+		scanner.scan_purse_passes(&self.scan_passes(kind, view)).await?;
+		self.deps.store.write(move |tx| finish_scans(tx, &installations)).await?;
+		tracing::info!(?kind, "coinage recovery finished a scan");
+		Ok(())
+	}
+
+	async fn open_scanner(
+		&self,
+		kind: ScanKind,
+		installations: Vec<InstallationId>,
+		params: &ChainParams,
+	) -> Result<PurseScanner<AssetKeys, AssetLookup, RecoveredAssets>, ReconstructError> {
+		let keys = AssetKeys::load(&*self.deps.seed).await?;
+		let lookup = AssetLookup::new(self.deps.clone(), keys.clone(), params.clone());
+		let assets = RecoveredAssets::new(self.deps.clone(), params.config().ring_page_size);
+		let ScanConfig { key_gap, deep_search_batches, .. } = self.deps.scan_config;
+		let scan = match kind {
+			ScanKind::First => IndexScan::UntilGap(key_gap),
+			ScanKind::Deep => IndexScan::PastFinishedScans {
+				batches: deep_search_batches,
+				batch_size: key_gap.batch_size,
+			},
 		};
-		let main_first = iter::once(PurseId::MAIN).chain(named).collect();
-		let named_pass = PurseScanPass {
+		let scanner =
+			PurseScanner::new(Arc::new(keys), Arc::new(lookup), installations, assets, scan);
+		Ok(scanner.with_saved_progress(self.deps.clone()))
+	}
+
+	/// The main purse and the other known ones. The first scan then counts up from purse 0 until
+	/// a gap. It skips a purse that is known and starts to count empty purses again there.
+	fn scan_passes(&self, kind: ScanKind, view: &Snapshot) -> Vec<PurseScanPass<PurseId>> {
+		let product_purses = view.purses().map(|purse| purse.id);
+		let main_first = iter::once(PurseId::MAIN).chain(product_purses).collect();
+		let known = PurseScanPass {
 			purse_ids: Arc::new(ListedPurseIds::new(main_first)),
 			stop_after_gap: None,
 		};
-		let walk = PurseScanPass {
+		let unknown = PurseScanPass {
 			purse_ids: Arc::new(SequentialPurseIds::new(0..PurseId::MAIN.0)),
 			stop_after_gap: Some(self.deps.scan_config.purse_gap),
 		};
-		if *purses == Purses::Walk { vec![named_pass, walk] } else { vec![named_pass] }
+		match kind {
+			ScanKind::First => vec![known, unknown],
+			ScanKind::Deep => vec![known],
+		}
 	}
-}
-
-/// The finalized block to scan at. Fails on a node that observation has seen a higher
-/// finalized block than, and on one whose finalized block is too old.
-async fn choose_block(
-	deps: &ReconstructionDeps,
-	params: &ChainParams,
-	now: u64,
-) -> Result<HashAndNumber, ReconstructError> {
-	let run = deps.stack_run.clone();
-	let read = move |conn: &Connection| {
-		Ok((highest_finalized(conn, &run)?, first_observed_at(conn, &run)?))
-	};
-	let (highest_seen, first_observed_at) = deps.store.read(read).await?;
-	let block = deps.chain.heads().await?.finalized;
-	if is_node_behind(block.number, highest_seen) {
-		return Err(ReconstructError::NodeBehind { finalized: block.number, highest_seen });
-	}
-	let needed = find_earliest_block_time(first_observed_at, now, params);
-	let block_time = deps.chain.time_at(block.hash).await?;
-	if block_time < needed {
-		return Err(ReconstructError::BlockTooOld { block_time, needed });
-	}
-	Ok(block)
-}
-
-/// The time that a finalized block has to reach before a scan reads at it, in Unix
-/// seconds. No later scan reads the same keys again, so what an older block does not show
-/// yet would be lost.
-///
-/// The block may lag behind the clock by the longest validity of a transaction, which is
-/// much more than finality takes. A node that still syncs lags more. The block also has to
-/// be that much newer than the first observation of this store, because until then a
-/// transaction from before a reinstall can land. The number of blocks since then does not
-/// tell when the first one came from a node that was far behind.
-fn find_earliest_block_time(first_observed_at: Option<u64>, now: u64, params: &ChainParams) -> u64 {
-	let longest_validity = params.config().longest_validity().as_secs();
-	let oldest_recent = now.saturating_sub(longest_validity);
-	let after_old_transactions = first_observed_at.map_or(0, |at| at + longest_validity);
-	oldest_recent.max(after_old_transactions)
-}
-
-async fn load_keys(deps: &ReconstructionDeps) -> Result<AssetKeys, ReconstructError> {
-	let entropy = deps.seed.entropy().ok_or(ReconstructError::Keys)?;
-	let vrf = load_vrf().await.map_err(|_| ReconstructError::Keys)?;
-	Ok(AssetKeys::new(entropy, vrf))
-}
-
-/// Records that the first scan of each of `installations` has completed.
-async fn mark_first_scans_done(
-	store: &Db,
-	installations: Vec<InstallationId>,
-) -> Result<(), DbError> {
-	store
-		.write(move |tx| {
-			installations
-				.iter()
-				.try_for_each(|installation| mark_first_scan_done(tx, *installation))
-		})
-		.await
 }
 
 #[cfg(test)]

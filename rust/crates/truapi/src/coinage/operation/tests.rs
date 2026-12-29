@@ -16,11 +16,11 @@ fn begin_on(
 	kind: OpKind,
 	arguments: &'static [u8],
 ) -> Result<Begun, OperationError> {
-	block_on(db.write(move |tx| begin(tx, &key, kind, arguments))).unwrap()
+	block_on(db.write_interactive(move |tx| begin(tx, &key, kind, arguments)))
 }
 
 fn cancel_on(db: &Db, key: OpKey) -> Result<(), OperationError> {
-	block_on(db.write(move |tx| request_cancel(tx, &key))).unwrap()
+	block_on(db.write_interactive(move |tx| request_cancel(tx, &key)))
 }
 
 fn stored(db: &Db, key: &OpKey) -> OperationRecord {
@@ -30,25 +30,31 @@ fn stored(db: &Db, key: &OpKey) -> OperationRecord {
 #[test]
 fn a_repeated_begin_joins_and_a_different_one_is_refused() {
 	let db = open_memory_core_db();
-	assert_eq!(begin_on(&db, key(1), OpKind::Rebalance, b"args"), Ok(Begun::New));
-	assert_eq!(begin_on(&db, key(1), OpKind::Rebalance, b"args"), Ok(Begun::Existing));
-	assert_eq!(begin_on(&db, key(1), OpKind::Rebalance, b"other"), Err(OperationError::KeyReused));
-	assert_eq!(begin_on(&db, key(1), OpKind::Offload, b"args"), Err(OperationError::KeyReused));
+	std::assert_matches!(begin_on(&db, key(1), OpKind::Rebalance, b"args"), Ok(Begun::New));
+	std::assert_matches!(begin_on(&db, key(1), OpKind::Rebalance, b"args"), Ok(Begun::Existing));
+	std::assert_matches!(
+		begin_on(&db, key(1), OpKind::Rebalance, b"other"),
+		Err(OperationError::KeyReused)
+	);
+	std::assert_matches!(
+		begin_on(&db, key(1), OpKind::Offload, b"args"),
+		Err(OperationError::KeyReused)
+	);
 	let other_scope = OpKey { scope: b"another".to_vec(), id: [1; 32] };
-	assert_eq!(begin_on(&db, other_scope, OpKind::Offload, b"args"), Ok(Begun::New));
+	std::assert_matches!(begin_on(&db, other_scope, OpKind::Offload, b"args"), Ok(Begun::New));
 }
 
 #[test]
 fn cancellation_is_refused_for_an_export_and_the_layers_own_operations() {
 	let db = open_memory_core_db();
-	assert_eq!(cancel_on(&db, key(1)), Err(OperationError::UnknownOperation));
+	std::assert_matches!(cancel_on(&db, key(1)), Err(OperationError::UnknownOperation));
 	begin_on(&db, key(1), OpKind::Offload, b"").unwrap();
 	begin_on(&db, key(2), OpKind::Export, b"").unwrap();
 	begin_on(&db, OpKey::own([3; 32]), OpKind::Rescue, b"").unwrap();
-	assert_eq!(cancel_on(&db, key(1)), Ok(()));
+	std::assert_matches!(cancel_on(&db, key(1)), Ok(()));
 	assert!(stored(&db, &key(1)).cancel_requested);
-	assert_eq!(cancel_on(&db, key(2)), Err(OperationError::NotCancellable));
-	assert_eq!(cancel_on(&db, OpKey::own([3; 32])), Err(OperationError::NotCancellable));
+	std::assert_matches!(cancel_on(&db, key(2)), Err(OperationError::NotCancellable));
+	std::assert_matches!(cancel_on(&db, OpKey::own([3; 32])), Err(OperationError::NotCancellable));
 }
 
 /// The deadline of a repeated top-up lies later. As an argument it would make the

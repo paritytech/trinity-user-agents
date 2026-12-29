@@ -6,14 +6,21 @@
 //! and stops where its [`IndexScan`] says. It scans many purses under every installation in a
 //! list of [`PurseScanPass`]es: each pass takes purse ids from its own [`PurseScanIdGenerator`]
 //! and may stop after a run of empty purses, a purse an earlier pass scanned is skipped, and
-//! what each purse holds goes to a [`ScannedPursesStore`]. A store that saves the
-//! [`ScanPosition`] of each index space lets a later scan go on from there.
+//! what each purse holds goes to a [`ScannedPursesStore`].
+//!
+//! With a [`ScanProgressStore`], a scan that was interrupted goes on where it stopped.
+
+mod index_scan;
+
+pub use index_scan::{GapScanConfig, IndexScan, IndexSpaceProgress, ScanPosition};
 
 use core::{fmt::Display, num::NonZeroU32, ops::Range};
 use std::{collections::HashSet, hash::Hash, mem, sync::Arc};
 
-use futures::{StreamExt, stream::BoxStream};
-use parity_scale_codec::{Decode, Encode};
+use futures::{
+	StreamExt, TryStreamExt,
+	stream::{self, BoxStream},
+};
 
 use crate::{installation::InstallationId, store::DbError};
 
@@ -48,58 +55,8 @@ pub trait HoldingLookup: Send + Sync {
 	-> anyhow::Result<Vec<Option<Self::Holding>>>;
 }
 
-/// How a scan of one index space reads its keys and when it ends.
-#[derive(Clone, Copy)]
-pub struct GapScanConfig {
-	/// The scan ends once more than this many keys in a row have held nothing.
-	pub gap_size: u32,
-	/// The number of keys derived and read in one batch.
-	pub batch_size: NonZeroU32,
-}
-
-/// When a scan of one index space ends.
-#[derive(Clone, Copy)]
-pub enum IndexScan {
-	/// After a run of keys that hold nothing.
-	UntilGap(GapScanConfig),
-	/// After a number of batches, whatever they hold.
-	Batches {
-		/// The number of batches.
-		count: NonZeroU32,
-		/// The number of keys derived and read in one batch.
-		batch_size: NonZeroU32,
-	},
-}
-
-impl IndexScan {
-	/// The number of keys derived and read in one batch.
-	fn batch_size(&self) -> NonZeroU32 {
-		match self {
-			Self::UntilGap(config) => config.batch_size,
-			Self::Batches { batch_size, .. } => *batch_size,
-		}
-	}
-
-	/// The indices of the batch at `position`, after `batches_read` batches. `None` once the scan
-	/// ends or no index is left.
-	fn next_batch_indices(&self, position: &ScanPosition, batches_read: u32) -> Option<Range<u32>> {
-		let has_ended = match self {
-			Self::UntilGap(config) => position.empty_run > config.gap_size,
-			Self::Batches { count, .. } => batches_read >= count.get(),
-		};
-		if has_ended || position.next_index == u32::MAX {
-			return None;
-		}
-		let end = position.next_index.saturating_add(self.batch_size().get());
-		Some(position.next_index..end)
-	}
-}
-
-impl From<GapScanConfig> for IndexScan {
-	fn from(config: GapScanConfig) -> Self {
-		Self::UntilGap(config)
-	}
-}
+/// How many installations of one purse are scanned at the same time.
+const PARALLEL_INSTALLATIONS: usize = 4;
 
 /// A key that holds something, with its index.
 pub struct FoundKey<Key, Holding> {
@@ -133,33 +90,6 @@ enum GapScanError {
 /// The keys found in one index space, in index order.
 type FoundKeys<Keys, Lookup> =
 	Vec<FoundKey<<Keys as KeyRange>::Key, <Lookup as HoldingLookup>::Holding>>;
-
-/// How far the scans of one index space have come. The default is the start.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode)]
-pub struct ScanPosition {
-	/// The next index to read.
-	pub next_index: u32,
-	/// The keys in a row that held nothing, up to `next_index`.
-	pub empty_run: u32,
-	/// Whether any key before `next_index` held something.
-	pub held_anything: bool,
-}
-
-impl ScanPosition {
-	/// The position after reading `scanned_indices`, in which `last_hit` is the highest index
-	/// that held something, if any did.
-	fn advance_for_scan_result(&self, scanned_indices: Range<u32>, last_hit: Option<u32>) -> Self {
-		let empty_run = match last_hit {
-			Some(hit) => scanned_indices.end - hit - 1,
-			None => self.empty_run.saturating_add(scanned_indices.end - scanned_indices.start),
-		};
-		Self {
-			next_index: scanned_indices.end,
-			empty_run,
-			held_anything: self.held_anything || last_hit.is_some(),
-		}
-	}
-}
 
 /// Derives the keys of `purse` under `installation` at `indices`, reads them, and returns those
 /// that hold something, in index order.
@@ -249,58 +179,53 @@ enum PurseScanOutcome {
 	Skipped,
 }
 
-/// Keeps what a purse scan finds, and how far it came if the store saves positions.
+/// Keeps what a purse scan finds.
 #[async_trait::async_trait]
 pub trait ScannedPursesStore<PurseId: Sync, Key: Sync, Holding: Sync>: Send + Sync {
 	/// Records `purse` and the keys in `found`, all of `purse` under `installation`, keeping
 	/// what is already recorded.
 	///
-	/// A store that saves no positions gets all keys of the index space at once, after its scan.
-	/// One that does gets the keys of each batch before the position after that batch, so a scan
-	/// that stops in between reads the batch again.
+	/// This is called once with all keys of an index space. A scanner that saves its progress
+	/// calls it for each batch.
 	async fn record_recovered_keys(
 		&self,
 		purse: &PurseId,
 		installation: InstallationId,
 		found: &[FoundKey<Key, Holding>],
 	) -> Result<(), DbError>;
+}
 
-	/// Whether the store saves positions. By default it does not, and every scan starts at index 0.
-	fn saves_positions(&self) -> bool {
-		false
-	}
-
-	/// The position that was saved last for `purse` under `installation`, or `None` when none was.
-	async fn saved_position(
+/// Keeps how far the scan of each index space has come.
+#[async_trait::async_trait]
+pub trait ScanProgressStore<PurseId: Sync>: Send + Sync {
+	/// The saved progress of `purse` under `installation`, the default when none is saved.
+	async fn read_progress(
 		&self,
-		_purse: &PurseId,
-		_installation: InstallationId,
-	) -> Result<Option<ScanPosition>, DbError> {
-		Ok(None)
-	}
+		purse: &PurseId,
+		installation: InstallationId,
+	) -> Result<IndexSpaceProgress, DbError>;
 
-	/// Saves `position` for `purse` under `installation`. Called after each batch if the store
-	/// saves positions.
+	/// Saves that the scan of `purse` under `installation` has come to `position`.
 	async fn save_position(
 		&self,
-		_purse: &PurseId,
-		_installation: InstallationId,
-		_position: ScanPosition,
-	) -> Result<(), DbError> {
-		Ok(())
-	}
+		purse: &PurseId,
+		installation: InstallationId,
+		position: ScanPosition,
+	) -> Result<(), DbError>;
 }
 
 /// Scans purses under every installation and keeps what it finds.
-pub struct PurseScanner<Keys: ?Sized, Lookup: ?Sized, Store> {
+pub struct PurseScanner<Keys: KeyRange + ?Sized, Lookup: ?Sized, Store> {
 	keys: Arc<Keys>,
 	holdings: Arc<Lookup>,
 	installations: Vec<InstallationId>,
 	store: Store,
 	scan: IndexScan,
+	/// Without it every scan starts at index 0.
+	progress: Option<Arc<dyn ScanProgressStore<Keys::PurseId>>>,
 }
 
-impl<Keys: ?Sized, Lookup: ?Sized, Store> PurseScanner<Keys, Lookup, Store> {
+impl<Keys: KeyRange + ?Sized, Lookup: ?Sized, Store> PurseScanner<Keys, Lookup, Store> {
 	/// Scans each purse under every one of `installations`, deriving its keys through `keys`,
 	/// reading them through `holdings` as `scan` sets, and keeping what it finds in `store`.
 	/// A purse is empty only when it is empty under all of `installations`.
@@ -311,7 +236,16 @@ impl<Keys: ?Sized, Lookup: ?Sized, Store> PurseScanner<Keys, Lookup, Store> {
 		store: Store,
 		scan: impl Into<IndexScan>,
 	) -> Self {
-		Self { keys, holdings, installations, store, scan: scan.into() }
+		Self { keys, holdings, installations, store, scan: scan.into(), progress: None }
+	}
+
+	/// The same scanner, which goes on from the progress in `progress` and saves its position
+	/// there after each batch.
+	pub fn with_saved_progress(
+		self,
+		progress: Arc<dyn ScanProgressStore<Keys::PurseId>>,
+	) -> Self {
+		Self { progress: Some(progress), ..self }
 	}
 }
 
@@ -373,45 +307,57 @@ where
 	}
 
 	/// Scans `purse` under each installation, records what it holds, and says whether it held
-	/// anything under any of them, now or before its saved position.
+	/// anything under any of them. This includes what an interrupted scan has found there.
 	async fn scan_purse(&self, purse: &Keys::PurseId) -> Result<PurseScanOutcome, PurseScanError> {
-		let mut outcome = PurseScanOutcome::Empty;
-		for installation in &self.installations {
-			let position = self.scan_index_space(purse, *installation).await?;
-			if position.held_anything {
-				outcome = PurseScanOutcome::Held;
-			}
-		}
-		Ok(outcome)
+		let scans: Vec<_> = self
+			.installations
+			.iter()
+			.map(|installation| self.scan_index_space(purse, *installation))
+			.collect();
+		let ends: Vec<ScanPosition> =
+			stream::iter(scans).buffered(PARALLEL_INSTALLATIONS).try_collect().await?;
+		let held_anything = ends.iter().any(|end| end.held_anything);
+		Ok(if held_anything { PurseScanOutcome::Held } else { PurseScanOutcome::Empty })
 	}
 
-	/// Scans the keys of `purse` under `installation` in whole batches, from the saved position or
-	/// index 0, records those that hold something, and returns the position it ends at.
+	/// Scans the keys of `purse` under `installation` in whole batches, records those that hold
+	/// something, and returns the position it ends at.
 	///
-	/// A batch is always read whole, and what it finds past a gap is kept. Fails at the first batch
-	/// that cannot be derived, read or recorded.
+	/// A batch is always read whole, and what it finds past a gap is kept. Fails at the first
+	/// batch that cannot be derived, read or recorded.
 	async fn scan_index_space(
 		&self,
 		purse: &Keys::PurseId,
 		installation: InstallationId,
 	) -> Result<ScanPosition, PurseScanError> {
-		let saved = self.store.saved_position(purse, installation).await?;
-		let mut position = saved.unwrap_or_default();
+		let mut progress = self.read_progress(purse, installation).await?;
 		let mut unrecorded = Vec::new();
-		let mut batches_read = 0;
-		while let Some(indices) = self.scan.next_batch_indices(&position, batches_read) {
+		while let Some(indices) = self.scan.next_batch_indices(&progress) {
 			let hits = self.find_held_keys(purse, installation, indices.clone()).await?;
-			position = position.advance_for_scan_result(indices, hits.last().map(|hit| hit.index));
-			batches_read += 1;
+			let last_hit = hits.last().map(|hit| hit.index);
+			progress.position = progress.position.advance_for_scan_result(indices, last_hit);
 			unrecorded.extend(hits);
-			if self.store.saves_positions() {
-				let batch = mem::take(&mut unrecorded);
-				self.record_found_keys(purse, installation, batch).await?;
-				self.store.save_position(purse, installation, position).await?;
+			if let Some(store) = &self.progress {
+				// The keys are recorded before the position. A scan that stops in between reads
+				// the batch again and loses nothing.
+				self.record_found_keys(purse, installation, mem::take(&mut unrecorded)).await?;
+				store.save_position(purse, installation, progress.position).await?;
 			}
 		}
 		self.record_found_keys(purse, installation, unrecorded).await?;
-		Ok(position)
+		Ok(progress.position)
+	}
+
+	/// Where the scan of `purse` under `installation` starts.
+	async fn read_progress(
+		&self,
+		purse: &Keys::PurseId,
+		installation: InstallationId,
+	) -> Result<IndexSpaceProgress, DbError> {
+		match &self.progress {
+			Some(store) => store.read_progress(purse, installation).await,
+			None => Ok(IndexSpaceProgress::default()),
+		}
 	}
 
 	/// Records the keys in `found`, if there are any.

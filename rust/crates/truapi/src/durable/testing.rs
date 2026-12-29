@@ -3,6 +3,7 @@
 mod harness;
 mod live;
 mod policy;
+mod status;
 
 pub use harness::{DeferredTxHarness, cascading_dependency, other_domain, test_domain};
 pub use live::live_engine;
@@ -11,6 +12,7 @@ pub use policy::{
 	extrinsic_for_index, first_build_gated, first_builds, insert_retryable, test_plan,
 	test_submission, without_plan,
 };
+pub use status::set_status;
 
 use std::{
 	collections::{HashMap, HashSet, VecDeque},
@@ -498,7 +500,15 @@ pub fn insert_with_plan(
 /// An engine over `db` serving the domains of `registry`, on a chain that
 /// never moves and with time that only the test moves.
 pub fn engine_on(db: Db, registry: DurableRegistry) -> Arc<DurableTxEngine> {
-	let chain = FakeChain::new(130, 140);
+	engine_on_chain(FakeChain::new(130, 140), db, registry)
+}
+
+/// [`engine_on`], over the chain that the test scripts.
+pub fn engine_on_chain(
+	chain: Arc<FakeChain>,
+	db: Db,
+	registry: DurableRegistry,
+) -> Arc<DurableTxEngine> {
 	DurableTxEngine::new(DurableDeps {
 		db,
 		registry,

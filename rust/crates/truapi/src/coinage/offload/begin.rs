@@ -3,48 +3,64 @@
 use parity_scale_codec::Encode;
 use rusqlite::Transaction;
 
-use super::{Offload, plan::PlannedOffload};
+use super::{Offload, OffloadPlanner};
 use crate::{
 	coinage::{
-		ChainParams, ledger,
+		ChainParams,
+		classification::WalletFacts,
+		ledger,
 		operation::{self, Begun, OpKey, OpKind},
-		start::{StartError, refuse_operation},
+		start::{StartContext, StartError},
+		tokens::UnloadQuota,
 	},
-	store::{Db, DbError},
+	store::Db,
 };
 
 /// Records the offload `key`, or finds it when `key` already names the same one.
 ///
-/// Refuses a new one that needs more unloads than free tokens are left. It would
-/// recycle its coins first and then wait for tokens, for ever if it needs more than
-/// one token period has.
+/// Refuses a new one that needs more unloads than unload tokens are free. It would recycle
+/// its coins first and then wait for tokens, for ever if it needs more than one period has.
+/// While nobody knows how many tokens are free, it is accepted, like every other payment.
+/// A known number that is too small is read once more before the refusal.
 pub async fn begin(
+	context: &StartContext<'_>,
 	store: &Db,
 	key: &OpKey,
 	offload: Offload,
 	now: u64,
+) -> Result<Begun, StartError> {
+	let StartContext { quota_tracker, params, .. } = context;
+	let known_quota = quota_tracker.known_quota(now, params);
+	let begun = begin_with_quota(store, key, offload, known_quota.clone(), now, params).await;
+	match (known_quota, begun) {
+		(Some(outdated), Err(StartError::NoUnloadToken)) => {
+			let new_quota = quota_tracker.read_again(&outdated).await;
+			begin_with_quota(store, key, offload, Some(new_quota), now, params).await
+		},
+		(_, begun) => begun,
+	}
+}
+
+async fn begin_with_quota(
+	store: &Db,
+	key: &OpKey,
+	offload: Offload,
+	quota: Option<UnloadQuota>,
+	now: u64,
 	params: &ChainParams,
 ) -> Result<Begun, StartError> {
 	let (key, params) = (key.clone(), params.clone());
-	let begun = store.write(move |tx| {
-		if operation::read(tx, &key)?.is_none() &&
-			!has_enough_tokens(tx, &key, &offload, now, &params)?
-		{
-			return Ok(Err(StartError::NoUnloadToken));
+	let begin = move |tx: &Transaction<'_>| {
+		if operation::read(tx, &key)?.is_none() {
+			let view = ledger::snapshot(tx)?;
+			let facts = WalletFacts { view: &view, quota: quota.as_ref(), now, params: &params };
+			let planner = OffloadPlanner { facts, key: &key, offload: &offload };
+			if !planner.has_enough_tokens() {
+				return Err(StartError::NoUnloadToken);
+			}
 		}
-		let begun = operation::begin(tx, &key, OpKind::Offload, &offload.encode())?;
-		Ok(begun.map_err(refuse_operation))
-	});
-	begun.await?
-}
-
-fn has_enough_tokens(
-	tx: &Transaction<'_>,
-	key: &OpKey,
-	offload: &Offload,
-	now: u64,
-	params: &ChainParams,
-) -> Result<bool, DbError> {
-	let view = ledger::snapshot(tx)?;
-	Ok(PlannedOffload { view: &view, key, offload, now, params }.has_enough_tokens())
+		operation::begin(tx, &key, OpKind::Offload, &offload.encode())
+			.map_err(StartError::from_refused_begin)
+	};
+	store.write_interactive(begin).await
 }

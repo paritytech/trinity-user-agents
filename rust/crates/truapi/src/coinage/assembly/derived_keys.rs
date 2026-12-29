@@ -1,67 +1,55 @@
-//! [`DerivedKeys`]: the public keys of the layer's coins, entries and tokens, once derived.
+//! [`DerivedKeys`]: remembers the public keys of the layer's coins and entries.
 
+use core::hash::Hash;
 use std::collections::HashMap;
 
 use parking_lot::Mutex;
 use schnorrkel::PublicKey;
 
 use crate::{
-	coinage::{Asset, PurseId, ledger::TokenId, namespace::InvalidEntropy},
+	coinage::{Asset, PurseId},
 	installation::InstallationId,
 };
 
-/// Names one public key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum PublicKeyName {
-	/// The account of a coin.
-	CoinAccount(Asset),
-	/// The key that a ring lists an entry by.
-	Member(Asset),
-	/// The alias that the chain marks once an entry is unloaded.
-	UnloadAlias(Asset),
-	/// The alias that the chain lists once a free unload token is used.
-	TokenAlias(TokenId),
-}
-
-/// Remembers the public keys that were derived. It holds no secret, so it may outlive
-/// the recovery phrase in memory.
+/// The public keys that were derived so far. It holds no secret, so it may stay in memory
+/// longer than the recovery phrase.
 ///
-/// A key never changes, and deriving the keys of a thousand entries takes much of the
-/// time between two blocks.
+/// Every block is read with the keys of all assets, and deriving those of a thousand
+/// entries takes much of the time between two blocks. A key never changes.
 #[derive(Default)]
 pub struct DerivedKeys {
-	coin_parents: Mutex<HashMap<(PurseId, InstallationId), PublicKey>>,
-	keys: Mutex<HashMap<PublicKeyName, [u8; 32]>>,
+	/// The key above the coins of a purse under an installation.
+	pub coin_parents: KeyCache<(PurseId, InstallationId), PublicKey>,
+	/// The account of each coin.
+	pub coin_accounts: KeyCache<Asset, [u8; 32]>,
+	/// The key that a ring lists each entry by.
+	pub members: KeyCache<Asset, [u8; 32]>,
+	/// The alias that the chain marks once an entry is unloaded.
+	pub unload_aliases: KeyCache<Asset, [u8; 32]>,
 }
 
-impl DerivedKeys {
-	/// The key above the coins of `purse` under `installation`, from `derive` the first
-	/// time.
-	pub fn coin_parent(
-		&self,
-		purse: PurseId,
-		installation: InstallationId,
-		derive: impl FnOnce() -> Result<PublicKey, InvalidEntropy>,
-	) -> Result<PublicKey, InvalidEntropy> {
-		if let Some(parent) = self.coin_parents.lock().get(&(purse, installation)) {
-			return Ok(*parent);
-		}
-		let parent = derive()?;
-		self.coin_parents.lock().insert((purse, installation), parent);
-		Ok(parent)
-	}
+/// Derives each key once.
+pub struct KeyCache<Name, Key>(Mutex<HashMap<Name, Key>>);
 
-	/// The key `name`, from `derive` the first time.
-	pub fn key<DeriveError>(
+impl<Name, Key> Default for KeyCache<Name, Key> {
+	fn default() -> Self {
+		Self(Mutex::default())
+	}
+}
+
+impl<Name: Eq + Hash, Key: Copy> KeyCache<Name, Key> {
+	/// The key called `name`. It comes from `derive` the first time, and a failure is not
+	/// remembered.
+	pub fn get_or_derive<DeriveError>(
 		&self,
-		name: PublicKeyName,
-		derive: impl FnOnce() -> Result<[u8; 32], DeriveError>,
-	) -> Result<[u8; 32], DeriveError> {
-		if let Some(key) = self.keys.lock().get(&name) {
+		name: Name,
+		derive: impl FnOnce() -> Result<Key, DeriveError>,
+	) -> Result<Key, DeriveError> {
+		if let Some(key) = self.0.lock().get(&name) {
 			return Ok(*key);
 		}
 		let key = derive()?;
-		self.keys.lock().insert(name, key);
+		self.0.lock().insert(name, key);
 		Ok(key)
 	}
 }

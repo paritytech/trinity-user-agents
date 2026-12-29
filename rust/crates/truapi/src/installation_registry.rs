@@ -6,18 +6,18 @@
 //! seed's encrypted records and decrypts them through [`DataStoreKeys`],
 //! which keeps the seed in the signing host.
 //!
-//! The core writes a record through the durable engine.
-//! [`with_installation_registry`] adds the domain of these writes, which
-//! [`ContractRegistryWriter`] builds, and [`is_registered`] tells whether one
-//! succeeded.
+//! The core writes a record through the durable engine. [`store_write`] stores the
+//! write of one installation, [`ContractRegistryCallBuilder`] builds its contract call,
+//! and [`is_registered`] and [`observe_registered`] tell whether it succeeded. The engine
+//! serves these writes once [`with_installation_registry`] added their domain.
 
-mod writer;
-mod writes;
+mod call_builder;
+mod durable_writes;
 
-pub use writer::{ContractRegistryWriter, RegistryWriter};
-pub use writes::{
-	RegistryDomainDeps, RegistryWrite, StoreWriteError, is_registered, is_write_stored,
-	observe_registered, store_write, with_installation_registry,
+pub use call_builder::{ContractRegistryCallBuilder, RegistryCallBuilder};
+pub use durable_writes::{
+	RegistryDomainDeps, RegistryWrite, StoreWriteError, has_open_or_successful_write,
+	is_registered, observe_registered, store_write, with_installation_registry,
 };
 
 use std::{
@@ -29,7 +29,10 @@ use alloy_sol_types::SolCall;
 use subxt::utils::H256;
 
 use crate::{
-	chain::{ChainHeads, EvmContractCaller, EvmContractError, RpcClientAtBlock, RuntimeApiCaller},
+	chain::{
+		ChainHeads, EvmContractCaller, EvmContractError, RpcClientAtBlock, RuntimeApiCaller,
+		StorageWatchError, TimedBlock, read_block_time,
+	},
 	chain_runtime::{ChainAccess, RuntimeFailure},
 	host_internal::extrinsic::Sr25519Signer,
 	installation::InstallationId,
@@ -75,6 +78,9 @@ pub enum RegistryReadError {
 	/// The chain could not be reached.
 	#[error(transparent)]
 	Connection(#[from] RuntimeFailure),
+	/// The time of the finalized block could not be read.
+	#[error(transparent)]
+	BlockTime(#[from] StorageWatchError),
 	/// The contract read failed.
 	#[error("reading the installation registry failed: {0}")]
 	Read(#[from] EvmContractError),
@@ -103,13 +109,12 @@ impl RegisteredInstallations {
 		self.contract
 	}
 
-	/// Every installation registered for the session's seed as of the finalized
-	/// block of this moment. Fails like [`Self::read_installations`].
-	pub async fn read_finalized_installations(
-		&self,
-	) -> Result<HashSet<InstallationId>, RegistryReadError> {
-		let finalized = self.chain.runtime.finalized_block(self.chain.genesis).await?;
-		self.read_installations(finalized.hash).await
+	/// The finalized block of this moment. Its time tells whether the node is up to date.
+	pub async fn read_finalized_block(&self) -> Result<TimedBlock, RegistryReadError> {
+		let ChainAccess { runtime, genesis } = &self.chain;
+		let hash = runtime.finalized_block(*genesis).await?.hash;
+		let time = read_block_time(runtime, *genesis, hash).await?;
+		Ok(TimedBlock { hash, time })
 	}
 
 	/// Every installation registered for the session's seed as of the block

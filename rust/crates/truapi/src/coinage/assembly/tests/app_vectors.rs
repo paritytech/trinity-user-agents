@@ -11,14 +11,17 @@ use subxt::ext::{
 };
 
 use super::super::{
+	as_coinage_extension::{AsCoinageInfo, MembershipProof},
 	calls::{
 		CodecPreservation, LoadWithCoinArgs, SplitArgs, SplitGroup, TransferArgs, UnloadArgs,
 		UnpaidBatchArgs, UnpaidLoadInput,
 	},
-	origin::{AsCoinageInfo, MembershipProof},
 	*,
 };
-use crate::{coinage::testing::people_metadata, runtime::personhood::PersonhoodCollection};
+use crate::{
+	coinage::{testing::people_metadata, tokens::TokenId},
+	runtime::personhood::PersonhoodCollection,
+};
 
 const SPLIT: &str = "44000801081111111111111111111111111111111111111111111111111111111111111111222222222222222222222222222222222222222222222222222222222222222202043333333333333333333333333333333333333333333333333333333333333333";
 const TRANSFER: &str = "44014444444444444444444444444444444444444444444444444444444444444444";
@@ -122,10 +125,8 @@ fn an_unload_that_reloads_its_surplus_encodes_as_the_wallet_does() {
 
 #[test]
 fn the_coin_and_unpaid_origins_encode_as_the_wallet_does() {
-	assert_eq!(
-		[origin(AsCoinageInfo::AsCoin), origin(AsCoinageInfo::InfallibleUnpaidSigned { nonce: 5 })],
-		[AS_COIN, UNPAID]
-	);
+	assert_eq!(origin(AsCoinageInfo::AsCoin), AS_COIN);
+	assert_eq!(origin(AsCoinageInfo::InfallibleUnpaidSigned { nonce: 5 }), UNPAID);
 }
 
 #[test]
@@ -144,18 +145,13 @@ fn the_token_origins_encode_as_the_wallet_does() {
 		counter: 7,
 		alias_proofs: alias_proofs(),
 	};
-	assert_eq!([origin(people), origin(lite_people)], [TOKEN_PEOPLE, TOKEN_LITE_PEOPLE]);
+	assert_eq!(origin(people), TOKEN_PEOPLE);
+	assert_eq!(origin(lite_people), TOKEN_LITE_PEOPLE);
 }
 
 #[test]
 fn the_proof_contexts_are_the_wallets() {
-	let free_token = free_token_context(TokenId {
-		collection: PersonhoodCollection::People,
-		period: 0x0102_0304,
-		slot: 7,
-	});
-	assert_eq!(
-		[hex::encode(UNLOADING_RECYCLER_CONTEXT), hex::encode(free_token)],
-		[RECYCLER_CONTEXT, FREE_TOKEN_CONTEXT]
-	);
+	let free_token = TokenId::new(PersonhoodCollection::People, 0x0102_0304, 7).context();
+	assert_eq!(hex::encode(UNLOADING_RECYCLER_CONTEXT), RECYCLER_CONTEXT);
+	assert_eq!(hex::encode(free_token), FREE_TOKEN_CONTEXT);
 }

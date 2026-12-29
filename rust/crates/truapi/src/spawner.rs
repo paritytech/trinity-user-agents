@@ -59,6 +59,9 @@ impl Spawner {
 
 	/// Schedule `task` where it may compute for a long time without holding up other
 	/// tasks, such as for a ring proof.
+	///
+	/// The task keeps a thread until it ends, also while it waits for a read. Nothing can
+	/// stop it.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn spawn_blocking(&self, task: impl Future<Output = ()> + Send + 'static) {
 		match &self.0 {

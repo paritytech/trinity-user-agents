@@ -262,7 +262,7 @@ The `Done` and `Failed` statuses of a rebalance, a deletion, a refund or a cance
 | Export status | Counted as |
 |---|---|
 | `NotYetMinted` | `minting` |
-| `AwaitingPayee`, `Claimed { stable: false }`, `Reclaiming`, `Reclaimed { stable: false }`, `ReclaimFailed` | `claimable` |
+| `AwaitingPayee`, `Claimed { stable: false }`, `Reclaimed { stable: false }` | `claimable` |
 | `Claimed { stable: true }` | `claimed` |
 | `Reclaimed { stable: true }`, `NeverMinted` | `returned` |
 
@@ -405,7 +405,7 @@ The secrets J2 holds are receivable secrets, which protect no value on their own
 3. **Records are never deleted**, just as layer 1's records are not (layer 1, C1 invariant 1). So a cheque can be reclaimed, a refund counted and an invoice recognised as paid, however long ago the payment happened.
 4. **A deleted purse resolves to the purse its value went to, as layer 1 resolves it** (layer 1, B2 `resolve_purse`). J2 keeps no record of its own for deleted purses. Anything that would land in, or leave from, a deleted purse, or a purse with an open deletion, uses the purse layer 1 resolves it to.
 5. **A receivable's purse is recorded with the receivable and never changes.** Everything deposited under the receivable goes to that purse, or to the purse it resolves to (invariant 4).
-6. **The key that pays for a top-up is kept until the whole top-up has ended.** A top-up from a private key goes on after a restart, so the host stores the key in its encrypted storage, under the operation's key, and `payer` says that it is there. A top-up from a product account needs no stored key, because the core derives it. Layer 2 uses `payer` after a restart to supply layer 1's `Funding` capability again (layer 1, G1 invariant 6). One key can sign several loads, so it is deleted only when no load is open and none is still to start. `run_due` deletes the key first and clears `payer` second, so a crash in between only repeats the deletion.
+6. **The key that pays for a top-up is kept until the whole top-up has ended.** A top-up from a private key goes on after a restart, so the host stores the key in its encrypted storage, under the operation's key, and `payer` says that it is there. A top-up from a product account needs no stored key, because the core derives it. Layer 2 uses `payer` after a restart to supply layer 1's `TopUpSigner` capability again (layer 1, G1 invariant 6). One key can sign several loads, so it is deleted only when no load is open and none is still to start. `run_due` deletes the key first and clears `payer` second, so a crash in between only repeats the deletion.
 
 ---
 
@@ -772,7 +772,7 @@ Layer 1's own properties are assumed here; layer 1's composition section argues 
 | A product names another product's payment | N2 invariant 3: payment ids live in the product's own scope, so another product's id is answered as unknown (`PaymentNotFound`, `TopUpNotFound`) |
 | A product deposits a cheque meant for someone else's receivable, to learn how it went | N1 invariant 3 |
 | A product reaches a purse through a deleted purse's identifier | N1 invariant 5: access is checked on the purse the deleted purse resolves to (layer 1, B2 `resolve_purse`) |
-| A product presents a purse identifier from before a reinstall | Layer 1, B2 invariant 5, and J1 invariant 1: with a backup, the purse comes back with its creator and the value found under it; without one, the purse belongs to the user agent itself, so the product has no access to it by default (RFC deviations, gap 6) |
+| A product presents a purse identifier from before a reinstall | Layer 1, B2 invariant 5, and J1 invariant 1: the purse comes back with the value found under it and belongs to the user agent itself, so the product has no access to it by default (RFC deviations, gap 6) |
 | A product lists purses to discover another product's purses | N1 invariant 4 |
 | A purse identifier reused after a reinstall hands a new product an old product's value | Layer 1, G1 `create_purse` and B2 invariant 5: a new purse gets an identifier above every one found, and value found later under an identifier that a new purse has goes to the main purse |
 | A product reaches the main purse | J1 invariant 1: no product has access to it by default |

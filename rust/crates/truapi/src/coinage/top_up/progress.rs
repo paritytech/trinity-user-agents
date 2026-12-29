@@ -1,6 +1,8 @@
 //! Begins top-ups and runs the steps of those that are open.
 
 use parity_scale_codec::Encode;
+use rusqlite::Transaction;
+use subxt::utils::AccountId32;
 
 use super::{
 	TopUp, TopUpLoads,
@@ -9,50 +11,36 @@ use super::{
 use crate::{
 	chain::StorageWatchError,
 	coinage::{
-		ChainParams, Snapshot,
+		ChainParams,
 		chain::CoinageChain,
 		ledger,
-		operation::{self, Begun, OpKey, OpKind, OperationEnd, OperationRecord, Retry, StepWait},
-		planned_step::PlannedStep,
+		operation::{self, Begun, OpKey, OpKind, OperationEnd, OperationRecord, StepWait},
 		planning::PlanInput,
-		start::{Request, StartContext, StartError, check_load_amount, refuse_operation, start},
+		start::{StartContext, StartError, check_top_up_amount},
+		step_runner::StepRunner,
 	},
 	store::{Db, DbError},
 };
 
-/// Records the top-up `key`, which starts no step after `deadline`, in Unix seconds.
-/// Finds it when `key` already names the same one. That one keeps its own deadline.
+/// Records the top-up `key`, which starts no step after `deadline`, in Unix seconds. Finds it
+/// when `key` already names the same one. That one keeps its own deadline.
 pub async fn begin(
 	store: &Db,
 	key: &OpKey,
 	top_up: &TopUp,
 	deadline: u64,
 ) -> Result<Begun, StartError> {
-	check_load_amount(top_up.amount)?;
+	check_top_up_amount(top_up.amount)?;
 	let (key, arguments) = (key.clone(), top_up.encode());
-	let begun = store.write(move |tx| {
-		let begun = operation::begin(tx, &key, OpKind::TopUp, &arguments)?;
-		if begun == Ok(Begun::New) {
+	let begin = move |tx: &Transaction<'_>| {
+		let begun = operation::begin(tx, &key, OpKind::TopUp, &arguments)
+			.map_err(StartError::from_refused_begin)?;
+		if begun == Begun::New {
 			operation::record_deadline(tx, &key, deadline)?;
 		}
 		Ok(begun)
-	});
-	begun.await?.map_err(refuse_operation)
-}
-
-/// Runs the next step of every open top-up.
-pub async fn resume_due(
-	context: &StartContext<'_>,
-	store: &Db,
-	chain: &dyn CoinageChain,
-	now: u64,
-) -> Result<(), DbError> {
-	let view = store.read(ledger::snapshot).await?;
-	let top_ups = view.operations().filter(|operation| operation.kind == OpKind::TopUp);
-	for operation in top_ups.filter(|operation| operation.end.is_none()) {
-		advance(context, store, chain, &operation.key, now).await?;
-	}
-	Ok(())
+	};
+	store.write_interactive(begin).await
 }
 
 /// Runs the next step of the top-up `key`. Its caller runs the first one right after
@@ -65,89 +53,71 @@ pub async fn advance(
 	now: u64,
 ) -> Result<(), DbError> {
 	let view = store.read(ledger::snapshot).await?;
-	let operation = view.operation(key).filter(|operation| operation.end.is_none());
-	let Some(operation) = operation else { return Ok(()) };
-	let step = PlannedStep::new(&view, key);
-	TopUpRun { context, store, chain, operation, view: &view, step, now }
-		.advance()
-		.await
+	let Some(operation) = view.operation(key) else { return Ok(()) };
+	run_next_step(&StepRunner { context, store, view: &view, now }, chain, operation).await
 }
 
-/// One run of an open top-up.
-struct TopUpRun<'a> {
-	context: &'a StartContext<'a>,
-	store: &'a Db,
-	chain: &'a dyn CoinageChain,
-	operation: &'a OperationRecord,
-	view: &'a Snapshot,
-	step: PlannedStep,
-	now: u64,
+/// Runs the next step of every open top-up. `chain` is read for the accounts that pay.
+pub async fn resume_due(runner: &StepRunner<'_>, chain: &dyn CoinageChain) -> Result<(), DbError> {
+	for operation in runner.view.operations() {
+		run_next_step(runner, chain, operation).await?;
+	}
+	Ok(())
 }
 
-impl TopUpRun<'_> {
-	/// Ends the top-up or runs its next step. Nothing happens while a load is open,
-	/// and while the account cannot be read.
-	async fn advance(&self) -> Result<(), DbError> {
-		let Some(top_up) = self.operation.arguments_as::<TopUp>() else { return Ok(()) };
-		let loads = TopUpLoads::read(self.view, &self.operation.key);
-		if loads.is_one_open {
-			return Ok(());
-		}
-		if let Some(end) = find_end(self.operation, &top_up, loads, self.now) {
-			return self.step.store_end(self.store, end).await;
-		}
-		let params = self.context.params;
-		let Ok(funds) = read_funds(self.chain, top_up.from, params).await else { return Ok(()) };
-		let waiting_until = self.waiting_until();
-		match plan_step(top_up.amount, loads, funds, waiting_until, self.now, params) {
-			TopUpStep::Load(value) => self.load(&top_up, value).await,
-			TopUpStep::WaitForFunds(until) => {
-				self.step.store_wait(self.store, StepWait::Until(until)).await
-			},
-			TopUpStep::KeepWaiting => Ok(()),
-		}
-	}
-
-	/// The end of the wait that an earlier step stored.
-	fn waiting_until(&self) -> Option<u64> {
-		match self.operation.step_wait? {
-			StepWait::Until(until) => Some(until),
-			StepWait::NextRun => None,
-		}
-	}
-
-	/// Registers the loads of `value` cents, which are retried until the top-up's
-	/// deadline.
-	async fn load(&self, top_up: &TopUp, value: u64) -> Result<(), DbError> {
-		let into = self.view.resolve_purse(top_up.into);
-		let request = Request::Given(PlanInput::Load { from: top_up.from, amount: value, into });
-		let retry = Retry::Until(self.operation.deadline.unwrap_or(self.now));
-		match start(self.context, &self.step, retry, request, self.now).await {
-			Ok(_) | Err(StartError::StepOutdated) => Ok(()),
-			Err(StartError::Db(error)) => Err(error),
-			Err(refusal) => {
-				tracing::warn!(%refusal, "a load of a top-up did not start");
-				Ok(())
-			},
-		}
-	}
-}
-
-/// How the top-up ended, once no load of it is open; none while another step can
-/// follow. After the deadline no step starts, so that the account does not pay for a
-/// top-up that its caller has written off.
-fn find_end(
+/// Ends the top-up `operation` or runs its next step. Does nothing while a load is open or
+/// the account cannot be read, after the end, and for another operation.
+async fn run_next_step(
+	runner: &StepRunner<'_>,
+	chain: &dyn CoinageChain,
 	operation: &OperationRecord,
+) -> Result<(), DbError> {
+	if operation.kind != OpKind::TopUp || operation.end.is_some() {
+		return Ok(());
+	}
+	// `begin` stores both with every top-up.
+	let (Some(top_up), Some(deadline)) = (operation.arguments_as::<TopUp>(), operation.deadline)
+	else {
+		tracing::warn!(key = ?operation.key, "a top-up has no deadline, or its arguments do not decode");
+		return Ok(());
+	};
+	let (now, params) = (runner.now, runner.context.params);
+	let loads = TopUpLoads::from_records(runner.view, &operation.key);
+	if loads.is_one_open {
+		return Ok(());
+	}
+	if let Some(end) = find_end(&top_up, loads, operation, now > deadline) {
+		return runner.store_end(operation, end).await;
+	}
+	let Ok(funds) = read_funds(chain, &top_up.from, params).await else { return Ok(()) };
+	let missing = top_up.amount.saturating_sub(loads.registered);
+	match plan_step(missing, funds, operation.waits_until(), now, params) {
+		TopUpStep::Load(amount) => {
+			let into = runner.view.resolve_purse(top_up.into);
+			let input = PlanInput::TopUp { from: top_up.from, amount, into };
+			runner.start_transactions(operation, input, deadline).await
+		},
+		TopUpStep::WaitForFunds(until) => {
+			runner.store_wait(operation, StepWait::Until(until)).await
+		},
+	}
+}
+
+/// How the top-up ended, once no load of it is open. None while another step can follow.
+///
+/// No step starts after the deadline, so that the account does not pay for a top-up that its
+/// caller has written off.
+fn find_end(
 	top_up: &TopUp,
 	loads: TopUpLoads,
-	now: u64,
+	operation: &OperationRecord,
+	is_past_deadline: bool,
 ) -> Option<OperationEnd> {
-	let is_late = operation.deadline.is_none_or(|deadline| now > deadline);
 	if loads.loaded >= top_up.amount {
 		Some(OperationEnd::Done)
 	} else if operation.cancel_requested {
 		Some(OperationEnd::Cancelled)
-	} else if loads.registered >= top_up.amount || is_late {
+	} else if loads.registered >= top_up.amount || is_past_deadline {
 		Some(OperationEnd::Failed)
 	} else {
 		None
@@ -157,11 +127,11 @@ fn find_end(
 /// What `account` holds of the external asset at the best block, in whole cents.
 async fn read_funds(
 	chain: &dyn CoinageChain,
-	account: [u8; 32],
+	account: &AccountId32,
 	params: &ChainParams,
 ) -> Result<u64, StorageWatchError> {
 	let best = chain.heads().await?.best;
-	let funds = chain.funds_at(best.hash, account).await?;
+	let funds = chain.funds_at(best.hash, account.0).await?;
 	let cents = funds.checked_div(params.instance().asset_unit).unwrap_or(0);
 	Ok(u64::try_from(cents).unwrap_or(u64::MAX))
 }

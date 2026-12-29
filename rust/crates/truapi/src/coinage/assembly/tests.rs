@@ -1,10 +1,13 @@
 use futures::executor::block_on;
 use parity_scale_codec::{DecodeAll, Encode};
 use sp_crypto_hashing::blake2_256;
-use subxt::{ext::frame_decode::extrinsics::decode_extrinsic, utils::H256};
-use zeroize::Zeroizing;
+use subxt::{
+	ext::frame_decode::extrinsics::decode_extrinsic,
+	utils::{AccountId32, H256},
+};
+use verifiable::{GenerateVerifiable, ring::bandersnatch::BandersnatchVrfVerifiable};
 
-use super::{origin::AsCoinageInfo, *};
+use super::{as_coinage_extension::AsCoinageInfo, derived_keys::KeyCache, *};
 use crate::{
 	chain::{
 		ExtrinsicVersion, HashAndNumber, InheritedImplication, TransactionExtension,
@@ -13,20 +16,21 @@ use crate::{
 	coinage::{
 		PurseId,
 		namespace::{coin_key, entry_key},
-		testing::{PEOPLE_METADATA_BYTES, chain_params, people_metadata},
+		testing::{ENTROPY, FixedSeed, PEOPLE_METADATA_BYTES, chain_params, people_metadata},
+		tokens::TokenId,
 	},
 	installation::InstallationId,
 	runtime::{
 		load_vrf,
 		membership::{
-			RingExponent, RingVrfPublicKey, RingVrfSigner, signer_with_entropy, verified_alias,
+			RingExponent, RingSnapshot, RingVrfPublicKey, RingVrfSigner, signer_with_entropy,
+			verified_alias,
 		},
-		personhood::{CollectionCandidate, PersonhoodCollection, fixed_prover},
+		personhood::{CollectionCandidate, PersonhoodCollection, PersonhoodProver, fixed_prover},
 	},
 };
 
 const GENESIS: H256 = H256([0xab; 32]);
-const ENTROPY: [u8; 16] = [3; 16];
 const INSTALLATION: InstallationId = InstallationId([9; 32]);
 
 fn coin(index: u32) -> Asset {
@@ -46,7 +50,7 @@ fn output(asset: Asset, raw: u8) -> AssetRecord {
 }
 
 fn keys() -> AssetKeys {
-	AssetKeys::new(Zeroizing::new(ENTROPY.to_vec()), block_on(load_vrf()).unwrap())
+	block_on(AssetKeys::load(&FixedSeed)).unwrap()
 }
 
 /// An assembler over a scripted node that serves the People fixture, which
@@ -55,8 +59,7 @@ fn assembler() -> Assembler {
 	let service = extrinsic_service_serving(PEOPLE_METADATA_BYTES, 0);
 	let birth = HashAndNumber { hash: H256([4; 32]), number: 4 };
 	let mortality = Mortality::new(birth, 32).unwrap();
-	block_on(Assembler::with_mortality(mortality, &service, GENESIS, keys(), chain_params()))
-		.unwrap()
+	block_on(Assembler::new(mortality, &service, GENESIS, keys(), chain_params())).unwrap()
 }
 
 /// `tx`, signed by the coin at index 0.
@@ -123,16 +126,18 @@ fn a_recycle_loads_the_entry_key_and_proves_the_coin_owns_it() {
 	let (_, call, args, _) = decoded(&extrinsic);
 	let vrf = block_on(load_vrf()).unwrap();
 	let (_, member) = entry_key(&ENTROPY, PurseId::MAIN, INSTALLATION, 0, &vrf).unwrap();
+	let (_, account) = coin_key(&ENTROPY, PurseId::MAIN, INSTALLATION, 0).unwrap();
+	let ownership_proof: [u8; 64] = args[32..].try_into().unwrap();
 	assert_eq!(call, "load_recycler_with_coin");
 	assert_eq!(args[..32], member);
-	assert_eq!(args.len(), 32 + 64);
+	assert!(BandersnatchVrfVerifiable::verify_signature(&ownership_proof, &account, &member));
 }
 
 struct Declining;
 
-impl Funding for Declining {
-	fn account(&self) -> [u8; 32] {
-		[5; 32]
+impl TopUpSigner for Declining {
+	fn account(&self) -> AccountId32 {
+		AccountId32([5; 32])
 	}
 
 	fn sign(&self, _: &[u8]) -> Option<[u8; 64]> {
@@ -141,9 +146,9 @@ impl Funding for Declining {
 }
 
 #[test]
-fn a_load_its_funding_signer_declines_builds_nothing() {
+fn a_load_that_its_signer_declines_is_not_built() {
 	let tx = Transaction {
-		call: Call::Load([5; 32]),
+		call: Call::Load(AccountId32([5; 32])),
 		inputs: Vec::new(),
 		outputs: vec![output(entry(0), 4)],
 	};
@@ -165,8 +170,11 @@ fn person_in_collection(collection: PersonhoodCollection) -> TokenHolder {
 		members: vec![member],
 		at: H256::zero(),
 	};
-	let prover = fixed_prover(&[CollectionCandidate { collection, entropy: PERSON_ENTROPY }]);
-	TokenHolder::in_ring(Arc::new(prover), collection, ring)
+	TokenHolder::in_ring(prover_in(collection), ring)
+}
+
+fn prover_in(collection: PersonhoodCollection) -> PersonhoodProver<'static> {
+	fixed_prover(&[CollectionCandidate { collection, entropy: PERSON_ENTROPY }])
 }
 
 /// Ring 5 of the entries of exponent 4 at revision 6. It lists the entry at
@@ -191,7 +199,7 @@ fn unload_presented(collection: PersonhoodCollection) -> UnloadOrigin {
 		ring: entry_ring(),
 		exponent: exponent(4),
 		holder: person_in_collection(collection),
-		token: TokenId { collection, period: 9, slot: 2 },
+		token: TokenId::new(collection, 9, 2),
 	}
 }
 
@@ -214,7 +222,7 @@ fn an_unload_proof_verifies_against_the_ring_of_its_block() {
 	let entry_message = implication.hash();
 	let token_message = blake2_256(&[alias_proofs.encode().as_slice(), b"call"].concat());
 	let (ring, person_ring) = (&presented.ring, presented.holder.ring());
-	let context = free_token_context(presented.token);
+	let context = presented.token.context();
 	let verified_entry = |members: &[RingVrfPublicKey]| {
 		verified_alias(members, &UNLOADING_RECYCLER_CONTEXT, &entry_message, &alias_proofs[0])
 	};
@@ -222,7 +230,7 @@ fn an_unload_proof_verifies_against_the_ring_of_its_block() {
 	assert_eq!(verified_entry(&ring.members[..2]), None);
 	assert_eq!(
 		verified_alias(&person_ring.members, &context, &token_message, &proof.proof),
-		Some(presented.holder.token_alias(presented.token).unwrap())
+		Some(presented.token.alias(&prover_in(PersonhoodCollection::People)).unwrap())
 	);
 }
 
@@ -297,7 +305,7 @@ fn an_unload_names_the_ring_and_revision_of_its_entries() {
 #[test]
 fn an_unload_to_an_external_account_pays_out_what_is_not_change() {
 	let tx = Transaction {
-		call: Call::UnloadToExternal([0x88; 32]),
+		call: Call::UnloadToExternal(AccountId32([0x88; 32])),
 		inputs: vec![entry(0)],
 		outputs: vec![output(entry(1), 2)],
 	};
@@ -311,13 +319,89 @@ fn an_unload_to_an_external_account_pays_out_what_is_not_change() {
 	assert!(args.ends_with(&([0x88u8; 32], paid_out, loaded, 0u128).encode()));
 }
 
+/// Without change the pallet pays out everything, and there is another call for that.
+#[test]
+fn an_unload_without_change_pays_everything_to_the_external_account() {
+	let account = AccountId32([0x88; 32]);
+	let tx = Transaction {
+		call: Call::UnloadToExternal(account),
+		inputs: vec![entry(0)],
+		outputs: Vec::new(),
+	};
+	let presented = unload_presented(PersonhoodCollection::People);
+	let unload = block_on(assembler().assemble_unload(&tx, &presented)).unwrap();
+
+	let (_, call, args, _) = decoded(&unload);
+	let aliases = vec![keys().alias(&entry(0)).unwrap()];
+	let (instance, ring, revision, max_fee) = (0u32, 5u32, 6u32, 0u128);
+	assert_eq!(call, "unload_recycler_into_external_asset");
+	assert_eq!(args, (instance, aliases, 4i8, ring, revision, account, max_fee).encode());
+}
+
+/// Such an unload was planned wrongly. Paying out nothing instead of the difference would hide
+/// that, and the external account would get less than it is owed.
+#[test]
+fn an_unload_whose_change_is_worth_more_than_its_entries_is_not_built() {
+	let tx = Transaction {
+		call: Call::UnloadToExternal(AccountId32([0x88; 32])),
+		inputs: vec![entry(0)],
+		outputs: vec![output(entry(1), 5)],
+	};
+	let presented = unload_presented(PersonhoodCollection::People);
+	let refused = block_on(assembler().assemble_unload(&tx, &presented));
+
+	let expected = AssemblyError::ChangeTooLarge { change: 32, unloaded: 16 };
+	assert_eq!(refused.err().unwrap().to_string(), expected.to_string());
+}
+
+/// An unload has proofs of its entries, and no signature. A call that needs a signature would
+/// be refused by the chain with them.
+#[test]
+fn a_call_that_is_no_unload_is_not_built_with_the_proofs_of_entries() {
+	let tx = Transaction {
+		call: Call::Transfer,
+		inputs: vec![entry(0)],
+		outputs: vec![output(coin(1), 4)],
+	};
+	let presented = unload_presented(PersonhoodCollection::People);
+
+	let refused = block_on(assembler().assemble_unload(&tx, &presented));
+
+	assert!(matches!(refused, Err(AssemblyError::NotAnUnloadCall(Call::Transfer))));
+}
+
+/// The key decides who can spend the money of a load, and the proof ties it to the account
+/// that pays. With a wrong value the ledger and the chain would disagree.
+#[test]
+fn a_load_names_the_value_the_key_and_the_ownership_proof_of_each_entry() {
+	let seed = schnorrkel::MiniSecretKey::from_bytes(&[8; 32]).unwrap();
+	let keypair = seed.expand_to_keypair(schnorrkel::ExpansionMode::Ed25519);
+	let signer = KeypairTopUpSigner::new(keypair);
+	let payer = signer.account();
+	let tx = Transaction {
+		call: Call::Load(payer),
+		inputs: Vec::new(),
+		outputs: vec![output(entry(0), 4), output(entry(1), 2)],
+	};
+	let load = block_on(assembler().assemble_load(&tx, Arc::new(signer), 3)).unwrap().unwrap();
+
+	let (_, call, args, _) = decoded(&load);
+	type Item = (u8, i8, [u8; 32], [u8; 64]);
+	let (instance, items) = <(u32, Vec<Item>)>::decode_all(&mut args.as_slice()).unwrap();
+	assert_eq!(call, "load_recycler_with_external_asset_unpaid_batch");
+	assert_eq!(instance, 0);
+	let named: Vec<(i8, [u8; 32])> = items.iter().map(|item| (item.1, item.2)).collect();
+	let member = |index| keys().member(&entry(index)).unwrap();
+	assert_eq!(named, [(4, member(0)), (2, member(1))]);
+	for (_, _, member, proof) in &items {
+		assert!(BandersnatchVrfVerifiable::verify_signature(proof, &payer.0, member));
+	}
+}
+
 #[test]
 fn a_free_token_context_is_the_prefix_the_period_and_the_counter() {
-	let context = free_token_context(TokenId {
-		collection: PersonhoodCollection::People,
-		period: 0x0102_0304,
-		slot: 7,
-	});
+	let collection = PersonhoodCollection::People;
+	let context = TokenId::new(collection, 0x0102_0304, 7).context();
 	assert_eq!(&context[..24], b"pop:polkadot.net/coinftk");
 	assert_eq!(context[24..28], [4, 3, 2, 1]);
 	assert_eq!(context[28..], [7, 0, 0, 0]);
@@ -325,8 +409,8 @@ fn a_free_token_context_is_the_prefix_the_period_and_the_counter() {
 
 mod app_vectors;
 
-/// F1 reads the account that a short cut below a remembered key gives, and a coin is
-/// spent with its secret. If the two differed, the wallet would look at empty accounts.
+/// The wallet looks for a coin at an account that it derives without the secret, and
+/// spends the coin with the secret. If the two differed, it would look at empty accounts.
 #[test]
 fn the_account_of_a_coin_is_the_one_that_its_secret_controls() {
 	let keys = keys();
@@ -340,14 +424,13 @@ fn the_account_of_a_coin_is_the_one_that_its_secret_controls() {
 /// A wallet of a thousand vouchers would otherwise derive two thousand keys at each block.
 #[test]
 fn a_public_key_is_derived_once() {
-	let derived = DerivedKeys::default();
-	let name = PublicKeyName::Member(entry(1));
+	let members: KeyCache<Asset, [u8; 32]> = KeyCache::default();
 	let derive_first = || Ok::<_, AssemblyError>([4; 32]);
-	assert_eq!(derived.key(name, derive_first).unwrap(), [4; 32]);
+	assert_eq!(members.get_or_derive(entry(1), derive_first).unwrap(), [4; 32]);
 
 	let derive_again = || -> Result<_, AssemblyError> { panic!("the key is remembered") };
 
-	assert_eq!(derived.key(name, derive_again).unwrap(), [4; 32]);
-	let other = PublicKeyName::UnloadAlias(entry(1));
-	assert_eq!(derived.key(other, || Ok::<_, AssemblyError>([5; 32])).unwrap(), [5; 32]);
+	assert_eq!(members.get_or_derive(entry(1), derive_again).unwrap(), [4; 32]);
+	let derive_other = || Ok::<_, AssemblyError>([5; 32]);
+	assert_eq!(members.get_or_derive(entry(2), derive_other).unwrap(), [5; 32]);
 }

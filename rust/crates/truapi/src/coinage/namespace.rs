@@ -1,4 +1,4 @@
-//! A2 · Namespace: the derivation paths of coin and entry keys, and the keys
+//! The derivation paths of coin and entry keys, and the keys
 //! computed from them.
 //!
 //! ```text

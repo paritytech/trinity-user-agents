@@ -1,192 +1,197 @@
-//! [`AssetReader`]: what one block shows of coins and entries. F1 reads every
-//! asset with it, C2 the inputs of a transaction it is about to decide, and F4
-//! the entries a scan found.
+//! [`AssetReader`]: what one block of the People chain shows for coins and entries.
 //!
-//! The number of reads does not depend on the number of assets, denominations or
-//! rings. Each kind of value is one read of many keys, and the reads that do not need
-//! each other's answers run side by side.
+//! The reader returns what the chain stores. `CoinRead::from_chain_data` and
+//! `EntryRead::from_chain_data` say what that is to the layer.
+//!
+//! The number of requests does not depend on how many denominations and rings the assets are
+//! in. Each kind of value is one read of many keys, which is divided only when there are
+//! hundreds of them. Reads that do not need each other's answers run at the same time.
 
-use std::collections::{BTreeSet, HashMap};
+mod from_chain_data;
 
-use futures::future::{join, try_join};
+use std::collections::HashMap;
+
+use futures::future::try_join;
+use itertools::Itertools;
 use subxt::utils::H256;
 
 use super::{
-	Asset, ChainParams, Snapshot,
-	assembly::{AssetKeys, chain_exponent},
-	asset_reads::RingReads,
-	chain::{AliasState, CoinageChain, RecyclerRing, recycler_collection},
-	ledger::{AssetRecord, CoinRead, EntryRead, ReadOutcome},
+	Asset, Exponent,
+	assembly::AssetKeys,
+	chain::{AliasState, ChainCoin, LoadedEntry, PeopleChain, RecyclerRing},
+	ledger::AssetRecord,
 };
 use crate::{
 	chain::StorageWatchError,
-	runtime::membership::{CollectionMember, MemberInclusion, MembersReader, RingVrfPublicKey},
+	runtime::membership::{MemberInclusion, RingVrfPublicKey},
 };
-
-/// Whether to read how many aliases of each ring are unloaded. Only the
-/// readiness of an entry needs that count.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UnloadedCounts {
-	/// Read them.
-	Read,
-	/// Leave them unknown.
-	Skip,
-}
 
 /// Reads coins and entries at one block.
 pub struct AssetReader<'a> {
-	/// Reads the coinage pallet of the People chain.
-	pub chain: &'a dyn CoinageChain,
-	/// Reads the members pallet of the People chain, which holds the recycler
-	/// rings.
-	pub members: &'a dyn MembersReader,
-	/// The People chain's genesis.
-	pub people_genesis: H256,
-	/// The block.
-	pub at: H256,
-	/// The keys of the layer's own assets.
-	pub keys: &'a AssetKeys,
-	/// The parameters of the chain.
-	pub params: &'a ChainParams,
-	/// Whether to read the unloaded counts of the entries' rings.
-	pub unloaded_counts: UnloadedCounts,
+	people: &'a PeopleChain,
+	at: H256,
+	keys: &'a AssetKeys,
+}
+
+/// What the chain stores about the key of an entry.
+///
+/// Two pallets know it. The members pallet knows whether and where the key is in a ring. The
+/// coinage pallet knows by the alias whether the entry was unloaded or is locked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChainEntry {
+	/// Whether and where the key is in a ring. None when the chain does not list it.
+	pub inclusion: Option<MemberInclusion>,
+	/// The state of the entry's alias in its ring. None for a free alias, and for a key
+	/// that is in no ring.
+	pub alias: Option<AliasState>,
+	/// How many aliases of the ring are unloaded. None for a key that is in no ring, and on
+	/// a runtime that keeps no such count.
+	pub unloaded_in_ring: Option<u32>,
 }
 
 /// An entry that is read, with the keys the chain knows it by.
 struct EntryKeys {
 	asset: Asset,
-	/// Its exponent as the chain stores it.
-	exponent: i8,
+	exponent: Exponent,
 	member: [u8; 32],
 	alias: [u8; 32],
 }
 
-/// An entry with the place of its key.
-type PlacedEntry = (EntryKeys, Option<MemberInclusion>);
+/// An entry that is read, and whether and where the chain lists its key in a ring.
+struct LocatedEntry {
+	keys: EntryKeys,
+	inclusion: Option<MemberInclusion>,
+}
 
-impl AssetReader<'_> {
-	/// What the block shows for each of `assets`, whose entries `view` knows the
-	/// denominations of. An asset whose read failed is missing.
-	pub async fn read(&self, assets: &[Asset], view: &Snapshot) -> HashMap<Asset, ReadOutcome> {
-		let (entries, coins): (Vec<Asset>, Vec<Asset>) =
-			assets.iter().copied().partition(Asset::is_entry);
-		let entries: Vec<AssetRecord> =
-			entries.iter().filter_map(|entry| view.asset(entry)).copied().collect();
-		let (coins, entries) = join(self.read_coins(&coins), self.read_entries(&entries)).await;
-		let log = |error: &StorageWatchError| {
-			tracing::debug!(%error, "coinage assets could not be read");
-		};
-		let coins = coins.inspect_err(log).unwrap_or_default();
-		let entries = entries.inspect_err(log).unwrap_or_default();
-		coins.into_iter().chain(entries).collect()
+impl<'a> AssetReader<'a> {
+	/// A reader of `people` at the block `at`. `keys` name the layer's own assets.
+	pub fn new(people: &'a PeopleChain, at: H256, keys: &'a AssetKeys) -> Self {
+		Self { people, at, keys }
 	}
 
-	/// What the block shows at the account of each of `coins`. A coin without a key is
-	/// missing.
-	async fn read_coins(
-		&self,
-		coins: &[Asset],
-	) -> Result<Vec<(Asset, ReadOutcome)>, StorageWatchError> {
-		let account = |coin: &Asset| match coin {
-			Asset::PeerCoin(account) => Some((*coin, *account)),
-			Asset::Coin { .. } | Asset::Entry { .. } => {
-				Some((*coin, self.keys.coin_account(coin).ok()?))
-			},
-		};
+	/// The coin at the account of each of `coins`, or none where the account holds none.
+	/// A coin that could not be read has no item in the map.
+	pub async fn read_coins(&self, coins: &[Asset]) -> HashMap<Asset, Option<ChainCoin>> {
+		let account = |coin: &Asset| Some((*coin, self.coin_account(coin)?));
 		let (coins, accounts): (Vec<Asset>, Vec<[u8; 32]>) =
 			coins.iter().filter_map(account).unzip();
-		let found = self.chain.coins_at(self.at, &accounts).await?;
-		let reads = found
-			.into_iter()
-			.map(|coin| ReadOutcome::Coin(CoinRead::from_chain_data(coin, self.params)));
-		Ok(coins.into_iter().zip(reads).collect())
+		match self.people.coinage.coins_at(self.at, &accounts).await {
+			Ok(found) => coins.into_iter().zip(found).collect(),
+			Err(error) => {
+				tracing::debug!(%error, "coins could not be read");
+				HashMap::new()
+			},
+		}
 	}
 
-	/// What the block shows for each of `entries`. An entry without a key is missing.
-	pub async fn read_entries(
-		&self,
-		entries: &[AssetRecord],
-	) -> Result<Vec<(Asset, ReadOutcome)>, StorageWatchError> {
-		let keys = entries.iter().filter_map(|entry| self.derive_entry_keys(entry)).collect();
-		let placed = self.read_places(keys).await?;
-		let (aliases, unloaded) =
-			try_join(self.read_aliases(&placed), self.read_unloaded_counts(&placed)).await?;
-		let read = |(entry, inclusion): &PlacedEntry| {
-			let ring = RingReads {
-				alias: aliases.get(&entry.alias).copied(),
-				unloaded: entry
-					.ring(*inclusion)
-					.and_then(|ring| unloaded.get(&ring).copied().flatten()),
-			};
-			let read = EntryRead::from_chain_data(*inclusion, ring, self.params);
-			(entry.asset, ReadOutcome::Entry(read))
-		};
-		Ok(placed.iter().map(read).collect())
-	}
-
-	fn derive_entry_keys(&self, entry: &AssetRecord) -> Option<EntryKeys> {
-		Some(EntryKeys {
-			asset: entry.asset,
-			exponent: chain_exponent(entry.exponent),
-			member: self.keys.member(&entry.asset).ok()?,
-			alias: self.keys.alias(&entry.asset).ok()?,
+	/// What the chain stores about each of `entries`. An entry that could not be read has no
+	/// item in the map.
+	pub async fn read_entries(&self, entries: &[AssetRecord]) -> HashMap<Asset, ChainEntry> {
+		let entries = entries.iter().filter_map(|entry| self.entry_keys(entry)).collect();
+		self.read_entries_with_keys(entries).await.unwrap_or_else(|error| {
+			tracing::debug!(%error, "entries could not be read");
+			HashMap::new()
 		})
 	}
 
-	/// Whether and where the key of each of `entries` is in a ring.
-	async fn read_places(
+	/// What was loaded with the key of each of `entries`, or none for a key that the chain does
+	/// not list as loaded. An entry that could not be read has no item in the map.
+	pub async fn read_loaded_entries(
 		&self,
-		entries: Vec<EntryKeys>,
-	) -> Result<Vec<PlacedEntry>, StorageWatchError> {
-		let instance = self.params.config().instance;
-		let member = |entry: &EntryKeys| CollectionMember {
-			collection: recycler_collection(instance, entry.exponent),
-			key: RingVrfPublicKey(entry.member),
-		};
-		let members: Vec<CollectionMember> = entries.iter().map(member).collect();
-		let inclusions =
-			self.members.member_inclusions(self.people_genesis, self.at, &members).await?;
-		Ok(entries.into_iter().zip(inclusions).collect())
+		entries: &[AssetRecord],
+	) -> HashMap<Asset, Option<LoadedEntry>> {
+		let member =
+			|entry: &AssetRecord| Some((entry.asset, self.keys.member(&entry.asset).ok()?));
+		let (entries, members): (Vec<Asset>, Vec<[u8; 32]>) =
+			entries.iter().filter_map(member).unzip();
+		match self.people.coinage.members_at(self.at, &members).await {
+			Ok(loaded) => entries.into_iter().zip(loaded).collect(),
+			Err(error) => {
+				tracing::debug!(%error, "the loaded entries could not be read");
+				HashMap::new()
+			},
+		}
 	}
 
-	/// The state of the alias of each of `entries` that is in a ring. A free alias is
-	/// missing.
+	/// The account of `coin`, or none when its key cannot be derived. A peer's coin is
+	/// named by its account.
+	fn coin_account(&self, coin: &Asset) -> Option<[u8; 32]> {
+		match coin {
+			Asset::PeerCoin(account) => Some(*account),
+			Asset::Coin { .. } | Asset::Entry { .. } => self.keys.coin_account(coin).ok(),
+		}
+	}
+
+	fn entry_keys(&self, entry: &AssetRecord) -> Option<EntryKeys> {
+		let member = self.keys.member(&entry.asset).ok()?;
+		let alias = self.keys.alias(&entry.asset).ok()?;
+		Some(EntryKeys { asset: entry.asset, exponent: entry.exponent, member, alias })
+	}
+
+	/// Reads first in which rings the entries are, because the aliases and the counts are
+	/// stored by ring.
+	async fn read_entries_with_keys(
+		&self,
+		entries: Vec<EntryKeys>,
+	) -> Result<HashMap<Asset, ChainEntry>, StorageWatchError> {
+		let entries = self.locate_entries(entries).await?;
+		let (aliases, unloaded_counts) =
+			try_join(self.read_aliases(&entries), self.read_unloaded_counts(&entries)).await?;
+		let read = |entry: &LocatedEntry| {
+			let LocatedEntry { keys, inclusion } = entry;
+			let alias = aliases.get(&keys.alias).copied();
+			let unloaded_in_ring =
+				entry.ring().and_then(|ring| unloaded_counts.get(&ring).copied());
+			(keys.asset, ChainEntry { inclusion: *inclusion, alias, unloaded_in_ring })
+		};
+		Ok(entries.iter().map(read).collect())
+	}
+
+	async fn locate_entries(
+		&self,
+		entries: Vec<EntryKeys>,
+	) -> Result<Vec<LocatedEntry>, StorageWatchError> {
+		let member = |entry: &EntryKeys| (entry.exponent, RingVrfPublicKey(entry.member));
+		let members: Vec<(Exponent, RingVrfPublicKey)> = entries.iter().map(member).collect();
+		let inclusions = self.people.recycler_inclusions(self.at, &members).await?;
+		let located = entries.into_iter().zip(inclusions);
+		Ok(located.map(|(keys, inclusion)| LocatedEntry { keys, inclusion }).collect())
+	}
+
+	/// The state of the alias of each of `entries` that is in a ring, by alias. A free
+	/// alias has no item in the map.
 	async fn read_aliases(
 		&self,
-		entries: &[PlacedEntry],
+		entries: &[LocatedEntry],
 	) -> Result<HashMap<[u8; 32], AliasState>, StorageWatchError> {
 		let aliases: Vec<(RecyclerRing, [u8; 32])> = entries
 			.iter()
-			.filter_map(|(entry, inclusion)| Some((entry.ring(*inclusion)?, entry.alias)))
+			.filter_map(|entry| Some((entry.ring()?, entry.keys.alias)))
 			.collect();
-		let states = self.chain.aliases_at(self.at, &aliases).await?;
-		let held = aliases.into_iter().zip(states);
-		Ok(held.filter_map(|((_, alias), state)| Some((alias, state?))).collect())
+		let states = self.people.coinage.aliases_at(self.at, &aliases).await?;
+		let states = aliases.into_iter().zip(states);
+		Ok(states.filter_map(|((_, alias), state)| Some((alias, state?))).collect())
 	}
 
-	/// How many aliases of each ring of `entries` are unloaded; none when the runtime
-	/// keeps no count. Empty when the counts are not asked for.
+	/// How many aliases of each ring of `entries` are unloaded. Empty when the runtime keeps no
+	/// such count.
 	async fn read_unloaded_counts(
 		&self,
-		entries: &[PlacedEntry],
-	) -> Result<HashMap<RecyclerRing, Option<u32>>, StorageWatchError> {
-		if self.unloaded_counts == UnloadedCounts::Skip {
-			return Ok(HashMap::new());
-		}
-		let rings: BTreeSet<RecyclerRing> =
-			entries.iter().filter_map(|(entry, inclusion)| entry.ring(*inclusion)).collect();
-		let rings: Vec<RecyclerRing> = rings.into_iter().collect();
-		let counts = self.chain.unloaded_at(self.at, &rings).await?;
-		Ok(rings.into_iter().zip(counts).collect())
+		entries: &[LocatedEntry],
+	) -> Result<HashMap<RecyclerRing, u32>, StorageWatchError> {
+		let rings: Vec<RecyclerRing> =
+			entries.iter().filter_map(LocatedEntry::ring).unique().collect();
+		let counts = self.people.coinage.unloaded_at(self.at, &rings).await?;
+		Ok(rings.into_iter().zip(counts.unwrap_or_default()).collect())
 	}
 }
 
-impl EntryKeys {
-	/// The ring that lists the key of the entry, whose place is `inclusion`.
-	fn ring(&self, inclusion: Option<MemberInclusion>) -> Option<RecyclerRing> {
-		match inclusion? {
+impl LocatedEntry {
+	/// The ring that lists the key. None for a key in no ring.
+	fn ring(&self) -> Option<RecyclerRing> {
+		match self.inclusion? {
 			MemberInclusion::Included { ring, .. } => {
-				Some(RecyclerRing { exponent: self.exponent, index: ring.ring_index })
+				Some(RecyclerRing { exponent: self.keys.exponent, index: ring.ring_index })
 			},
 			MemberInclusion::Onboarding | MemberInclusion::Suspended => None,
 		}

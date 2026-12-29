@@ -1,18 +1,17 @@
-//! The keys a scan reads: at each index of a purse, one of a coin and one of an entry.
+//! [`IndexKeys`]: the keys that a scan reads at one index of a purse.
 
 use core::ops::Range;
 
+use itertools::izip;
+
 use crate::{
-	coinage::{
-		Asset, PurseId,
-		assembly::{AssemblyError, AssetKeys},
-	},
+	coinage::{Asset, PurseId, assembly::AssetKeys},
 	gap_scan::KeyRange,
 	installation::InstallationId,
 };
 
-/// The coin and the entry at one index of a purse under one installation, with the keys
-/// the chain knows them by. Both are read together, so one position covers both.
+/// The coin and the entry at one index of a purse, with the keys that the chain knows them by.
+/// Both are read together, so one position covers both.
 pub struct IndexKeys {
 	/// The coin.
 	pub coin: Asset,
@@ -36,11 +35,13 @@ impl KeyRange for AssetKeys {
 	) -> anyhow::Result<Vec<IndexKeys>> {
 		let purse = *purse;
 		let accounts = self.coin_accounts(purse, installation, indices.clone())?;
-		let keys = |(index, account)| {
-			let coin = Asset::Coin { purse, installation, index };
-			let entry = Asset::Entry { purse, installation, index };
-			Ok(IndexKeys { coin, account, entry, member: self.member(&entry)? })
-		};
-		Ok(indices.zip(accounts).map(keys).collect::<Result<_, AssemblyError>>()?)
+		let members = self.members(purse, installation, indices.clone())?;
+		let keys = izip!(indices, accounts, members).map(|(index, account, member)| IndexKeys {
+			coin: Asset::Coin { purse, installation, index },
+			account,
+			entry: Asset::Entry { purse, installation, index },
+			member,
+		});
+		Ok(keys.collect())
 	}
 }
