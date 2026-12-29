@@ -2,19 +2,25 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
+use futures::future::{try_join, try_join_all};
 use subxt::utils::H256;
 
-use super::{MemberTokens, PersonhoodSource, TokenId, UnloadQuota, UnloadQuotaSource};
+use super::{
+	MemberTokens, PersonhoodRing, PersonhoodSource, TokenId, UnloadQuota, UnloadQuotaSource,
+};
 use crate::{
-	chain::StorageWatchError,
-	coinage::{chain::PeopleChain, ledger::ReadFailed},
+	chain::{HashAndNumber, StorageWatchError},
+	coinage::{
+		chain::{FreeTokenLimits, PeopleChain},
+		ledger::ReadFailed,
+	},
 	runtime::{
-		membership::RingVrfSignerError,
+		membership::{MemberInclusion, RingVrfSignerError},
 		personhood::{PersonhoodCollection, PersonhoodProofError, PersonhoodProver},
 	},
 };
 
-/// Reads the quota at the best block.
+/// Reads the quota of the person whose tokens pay for unloads.
 pub struct ChainQuotaSource {
 	people: PeopleChain,
 	personhood: Arc<dyn PersonhoodSource>,
@@ -49,42 +55,66 @@ impl ChainQuotaSource {
 		Self { people, personhood, ring_page_size }
 	}
 
-	async fn read_at_best_block(&self, period: u32) -> Result<UnloadQuota, QuotaReadError> {
+	/// The quota of `period` at `block`. Requests that do not need each other's answers run
+	/// side by side, because on a slow connection each one after the other counts.
+	async fn read_quota_from_block(
+		&self,
+		block: HashAndNumber,
+		period: u32,
+	) -> Result<UnloadQuota, QuotaReadError> {
 		let prover = self.personhood.prover().await.ok_or(QuotaReadError::KeysUnavailable)?;
-		let best = self.people.coinage.heads().await?.best;
-		let Some(collection) = self.find_collection(&prover, best.hash).await? else {
-			return Ok(UnloadQuota::without_membership(period));
-		};
-		let limits = self.people.coinage.free_token_limits_at(best).await?;
-		let allowance = match collection {
+		let (ring, limits) =
+			try_join(self.find_ring(&prover, block.hash), self.read_limits(block)).await?;
+		let Some(ring) = ring else { return Ok(UnloadQuota::without_membership(period)) };
+		let allowance = match ring.collection {
 			PersonhoodCollection::People => limits.people,
 			PersonhoodCollection::LitePeople => limits.lite_people,
 		};
-		let tokens = (0..allowance).map(|slot| TokenId::new(collection, period, slot)).collect();
-		let used_slots = self.read_used_slots(&prover, best.hash, tokens).await?;
-		let tokens = MemberTokens::new(collection, allowance, used_slots);
+		let token = |slot| TokenId::new(ring.collection, period, slot);
+		let tokens = (0..allowance).map(token).collect();
+		let used_slots = self.read_used_slots(&prover, block.hash, tokens).await?;
+		let tokens = MemberTokens::new(ring, allowance, used_slots);
 		Ok(UnloadQuota::of_member(period, tokens))
 	}
 
-	/// The strongest personhood collection with a ring that proves the user a member at
-	/// the block `at`. None when no ring does.
-	async fn find_collection(
+	async fn read_limits(&self, block: HashAndNumber) -> Result<FreeTokenLimits, QuotaReadError> {
+		Ok(self.people.coinage.free_token_limits_at(block).await?)
+	}
+
+	/// The ring that proves the user a member at the block `at`, in the strongest personhood
+	/// collection that has one. None when no ring does.
+	async fn find_ring(
 		&self,
 		prover: &PersonhoodProver<'_>,
 		at: H256,
-	) -> Result<Option<PersonhoodCollection>, QuotaReadError> {
-		for collection in PersonhoodCollection::ALL {
-			// The user has no key for a collection that they never joined.
-			let Ok(signer) = prover.signer(collection) else { continue };
-			let key = [signer.member_key()?];
-			let (people, rings) = (self.people.genesis, collection.ring_collection());
-			let found = self.people.members.member_inclusions(people, at, rings, &key).await?;
-			let inclusion = found.into_iter().flatten().next();
-			if inclusion.is_some_and(|inclusion| inclusion.is_in_root(self.ring_page_size)) {
-				return Ok(Some(collection));
-			}
-		}
-		Ok(None)
+	) -> Result<Option<PersonhoodRing>, QuotaReadError> {
+		let strongest_first = PersonhoodCollection::ALL;
+		let rings =
+			strongest_first.map(|collection| self.find_ring_in_collection(collection, prover, at));
+		let found = try_join_all(rings).await?;
+		Ok(found.into_iter().flatten().next())
+	}
+
+	/// The same in `collection` alone.
+	async fn find_ring_in_collection(
+		&self,
+		collection: PersonhoodCollection,
+		prover: &PersonhoodProver<'_>,
+		at: H256,
+	) -> Result<Option<PersonhoodRing>, QuotaReadError> {
+		// The user has no key for a collection that they never joined.
+		let Ok(signer) = prover.signer(collection) else { return Ok(None) };
+		let key = [signer.member_key()?];
+		let people = self.people.genesis;
+		let rings = collection.ring_collection();
+		let inclusions = self.people.members.member_inclusions(people, at, rings, &key).await?;
+		let inclusion = inclusions.into_iter().flatten().next();
+		Ok(match inclusion.filter(|inclusion| inclusion.is_in_root(self.ring_page_size)) {
+			Some(MemberInclusion::Included { ring, .. }) => {
+				Some(PersonhoodRing { collection, index: ring.ring_index })
+			},
+			Some(MemberInclusion::Onboarding | MemberInclusion::Suspended) | None => None,
+		})
 	}
 
 	/// The slots of those `tokens` that the block `at` lists as used.
@@ -105,8 +135,19 @@ impl ChainQuotaSource {
 
 #[async_trait::async_trait]
 impl UnloadQuotaSource for ChainQuotaSource {
-	async fn read_quota(&self, period: u32) -> Result<UnloadQuota, ReadFailed> {
-		self.read_at_best_block(period).await.map_err(|error| {
+	async fn read_quota(
+		&self,
+		period: u32,
+		block: Option<HashAndNumber>,
+	) -> Result<UnloadQuota, ReadFailed> {
+		let read = async {
+			let block = match block {
+				Some(block) => block,
+				None => self.people.coinage.heads().await?.best,
+			};
+			self.read_quota_from_block(block, period).await
+		};
+		read.await.map_err(|error| {
 			tracing::warn!(%error, "the unload quota could not be read");
 			ReadFailed
 		})

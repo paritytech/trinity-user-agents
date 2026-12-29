@@ -1,12 +1,14 @@
 use core::sync::atomic::Ordering;
 
-use futures::executor::block_on;
+use futures::{FutureExt, executor::block_on};
 
 use super::*;
 use crate::{
 	coinage::{
 		chain::FreeTokenLimits,
-		testing::{FakeChain, LonePerson, NoPerson, people_chain, person_ring},
+		testing::{
+			FINALIZED_HASH, FakeChain, LonePerson, NoPerson, PERSON_RING, people_chain, person_ring,
+		},
 	},
 	runtime::membership::MemberInclusion,
 };
@@ -30,13 +32,13 @@ fn read_quota(
 	personhood: Arc<dyn PersonhoodSource>,
 ) -> Result<UnloadQuota, ReadFailed> {
 	let source = ChainQuotaSource::new(people_chain(chain), personhood, PAGE_SIZE);
-	block_on(source.read_quota(PERIOD))
+	block_on(source.read_quota(PERIOD, None))
 }
 
 /// A token of another period has another alias, so it does not count as used now.
 #[test]
 fn the_quota_has_the_allowance_of_the_collection_and_the_used_slots_of_the_period() {
-	let person = Arc::new(LonePerson::default());
+	let person = Arc::new(LonePerson);
 	let chain = chain_with_person(&person);
 	let collection = PersonhoodCollection::People;
 	let used = [(PERIOD, 1), (PERIOD, 3), (PERIOD - 1, 0)];
@@ -47,7 +49,7 @@ fn the_quota_has_the_allowance_of_the_collection_and_the_used_slots_of_the_perio
 
 	let quota = read_quota(&chain, person).unwrap();
 
-	let tokens = MemberTokens::new(collection, 5, [1, 3].into());
+	let tokens = MemberTokens::new(PERSON_RING, 5, [1, 3].into());
 	assert_eq!(quota, UnloadQuota::of_member(PERIOD, tokens));
 }
 
@@ -55,7 +57,7 @@ fn the_quota_has_the_allowance_of_the_collection_and_the_used_slots_of_the_perio
 /// wait for a token until its deadline.
 #[test]
 fn a_person_whom_no_ring_can_prove_has_no_tokens() {
-	let person = Arc::new(LonePerson::default());
+	let person = Arc::new(LonePerson);
 	let chain = chain_with_person(&person);
 	let without_tokens = Ok(UnloadQuota::without_membership(PERIOD));
 
@@ -72,10 +74,47 @@ fn a_person_whom_no_ring_can_prove_has_no_tokens() {
 /// some.
 #[test]
 fn a_failed_read_is_not_a_person_without_tokens() {
-	let person = Arc::new(LonePerson::default());
+	let person = Arc::new(LonePerson);
 	let chain = chain_with_person(&person);
 
 	assert_eq!(read_quota(&chain, Arc::new(NoPerson)), Err(ReadFailed), "no keys");
 	chain.failing.store(true, Ordering::SeqCst);
 	assert_eq!(read_quota(&chain, person), Err(ReadFailed), "no connection");
+}
+
+/// A build decides everything at one block. Read at another one, of a node that is behind,
+/// the person could be missing, and the unload would end without a token.
+#[test]
+fn a_build_gets_the_quota_of_the_block_that_it_names() {
+	let person = Arc::new(LonePerson);
+	let chain = chain_with_person(&person);
+	chain.split_finalized_state();
+	let source = ChainQuotaSource::new(people_chain(&chain), person, PAGE_SIZE);
+	let heads = block_on(source.people.coinage.heads()).unwrap();
+	assert_eq!(heads.finalized.hash, FINALIZED_HASH);
+
+	let at_finalized = block_on(source.read_quota(PERIOD, Some(heads.finalized)));
+	let at_best = block_on(source.read_quota(PERIOD, Some(heads.best)));
+
+	assert_eq!(at_finalized, Ok(UnloadQuota::without_membership(PERIOD)));
+	let tokens = MemberTokens::new(PERSON_RING, 5, BTreeSet::new());
+	assert_eq!(at_best, Ok(UnloadQuota::of_member(PERIOD, tokens)));
+}
+
+/// Each step is several requests to a node. With 300 milliseconds a request, reads that wait
+/// for each other without need took so long that no unload was ever built.
+#[test]
+fn the_quota_is_read_in_two_steps_at_a_block_that_is_known() {
+	let person = Arc::new(LonePerson);
+	let chain = chain_with_person(&person);
+	let source = ChainQuotaSource::new(people_chain(&chain), person, PAGE_SIZE);
+	let best = block_on(source.people.coinage.heads()).unwrap().best;
+
+	let mut read = source.read_quota(PERIOD, Some(best));
+	let mut steps = 0;
+	while read.as_mut().now_or_never().is_none() {
+		steps += 1;
+	}
+
+	assert_eq!(steps, 2, "the rings and the allowance, then the used tokens");
 }

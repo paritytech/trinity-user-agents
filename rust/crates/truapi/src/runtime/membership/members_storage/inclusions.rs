@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use futures::future::try_join;
 use itertools::Itertools;
 use subxt::utils::H256;
 
@@ -70,8 +71,10 @@ impl MembersStorage {
 		let CollectionAtBlock { chain, at, collection } = source;
 		let keys: Vec<([u8; 32], u32)> =
 			ring_indices.iter().map(|ring_index| (collection.0, *ring_index)).collect();
-		let statuses = self.storage.read_entries_at(chain, at, &ring_status_entry(), &keys).await?;
-		let roots = self.storage.read_entries_at(chain, at, &ring_root_entry(), &keys).await?;
+		let (status_entry, root_entry) = (ring_status_entry(), ring_root_entry());
+		let read_statuses = self.storage.read_entries_at(chain, at, &status_entry, &keys);
+		let read_roots = self.storage.read_entries_at(chain, at, &root_entry, &keys);
+		let (statuses, roots) = try_join(read_statuses, read_roots).await?;
 		let rings = ring_indices.iter().zip(statuses).zip(roots);
 		rings
 			.map(|((ring_index, status), root)| {

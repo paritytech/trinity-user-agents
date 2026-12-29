@@ -7,7 +7,7 @@ use subxt::utils::H256;
 use super::{AliasState, CoinageChain, recycler_collection};
 use crate::{
 	chain::StorageWatchError,
-	coinage::Exponent,
+	coinage::{Exponent, tokens::PersonhoodRing},
 	runtime::membership::{
 		MemberInclusion, MembersReadError, MembersReader, RingSnapshot, RingVrfPublicKey,
 	},
@@ -25,7 +25,9 @@ pub struct PeopleChain {
 	pub members: Arc<dyn MembersReader>,
 	/// The chain's genesis.
 	pub genesis: H256,
-	/// The coinage instance that the layer serves.
+	/// The coinage instance that the layer serves. It comes from the stack descriptor, as
+	/// the one in the layer's parameters does. The oracle reads the chain before the layer
+	/// has started, and has no parameters then.
 	pub instance: u32,
 }
 
@@ -67,6 +69,16 @@ impl PeopleChain {
 		ring: RecyclerRing,
 	) -> Result<RingSnapshot, MembersReadError> {
 		let collection = recycler_collection(self.instance, ring.exponent.to_chain());
+		self.members.read_ring_snapshot(self.genesis, at, collection, ring.index).await
+	}
+
+	/// The keys and the revision of the personhood ring `ring` at `at`.
+	pub async fn read_personhood_ring(
+		&self,
+		at: H256,
+		ring: PersonhoodRing,
+	) -> Result<RingSnapshot, MembersReadError> {
+		let collection = ring.collection.ring_collection();
 		self.members.read_ring_snapshot(self.genesis, at, collection, ring.index).await
 	}
 }
