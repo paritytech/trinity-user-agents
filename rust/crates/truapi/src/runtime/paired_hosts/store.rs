@@ -1,23 +1,29 @@
 //! The paired hosts in the core database, one row for each wallet and
 //! statement account.
 
+use const_format::concatcp;
 use rusqlite::{Connection, OptionalExtension, Row, named_params};
 
 use super::paired_host::PairedHost;
 use crate::platform::{PairedSsoPeer, PairingProposalMetadata};
 
-const LIST: &str = r"
+const SELECT: &str = r"
 	SELECT statement_account_id, encryption_public_key, host_name, host_version,
 		platform_type, platform_version, stack, paired_at
-	FROM paired_host
-	WHERE wallet = :wallet
-	ORDER BY paired_at, statement_account_id";
+	FROM paired_host";
 
-const GET: &str = r"
-	SELECT statement_account_id, encryption_public_key, host_name, host_version,
-		platform_type, platform_version, stack, paired_at
-	FROM paired_host
-	WHERE wallet = :wallet AND statement_account_id = :statement_account_id";
+const LIST: &str = concatcp!(
+	SELECT,
+	r"
+	WHERE wallet = :wallet
+	ORDER BY paired_at, statement_account_id"
+);
+
+const GET: &str = concatcp!(
+	SELECT,
+	r"
+	WHERE wallet = :wallet AND statement_account_id = :statement_account_id"
+);
 
 const SAVE: &str = r"
 	INSERT OR REPLACE INTO paired_host (wallet, statement_account_id, encryption_public_key,

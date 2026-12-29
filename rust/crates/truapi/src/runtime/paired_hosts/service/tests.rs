@@ -1,4 +1,8 @@
-use futures::future::{BoxFuture, Either};
+use futures::{
+	FutureExt,
+	channel::oneshot,
+	future::{BoxFuture, Either},
+};
 use parity_scale_codec::Encode;
 use truapi::versioned::IntoLatest;
 
@@ -38,6 +42,8 @@ struct RecordingSlots {
 	refusal: Option<PairedHostSlotError>,
 	/// Awaited once, inside the next allocation.
 	during_allocation: Mutex<Option<BoxFuture<'static, ()>>>,
+	/// Awaited once, inside the next release.
+	during_release: Mutex<Option<BoxFuture<'static, ()>>>,
 	sent_rpc: Arc<Mutex<Vec<String>>>,
 }
 
@@ -60,6 +66,10 @@ impl PairedHostSlots for RecordingSlots {
 
 	async fn release(&self, peer: PairedSsoPeer) {
 		self.calls.lock().unwrap().push(SlotCall::Release(peer));
+		let during_release = self.during_release.lock().unwrap().take();
+		if let Some(during_release) = during_release {
+			during_release.await;
+		}
 	}
 }
 
@@ -103,6 +113,7 @@ impl Fixture {
 			calls: Mutex::new(Vec::new()),
 			refusal,
 			during_allocation: Mutex::new(None),
+			during_release: Mutex::new(None),
 			sent_rpc: platform.sent_rpc.clone(),
 		});
 		assert!(
@@ -216,7 +227,8 @@ impl Fixture {
 			.collect()
 	}
 
-	/// Stores a host for the wallet from `entropy` without pairing it.
+	/// Stores a host for the wallet from `entropy` without pairing it, under
+	/// another name than its pairing code carries.
 	async fn store_host(
 		&self,
 		entropy: [u8; 16],
@@ -224,7 +236,11 @@ impl Fixture {
 		paired_at: u64,
 	) -> PairedHost {
 		let wallet = RootEntropy::new(entropy).derive_root_keypair().unwrap().public.to_bytes();
-		let host = PairedHost { peer, metadata: Fixture::metadata(), paired_at };
+		let metadata = PairingProposalMetadata {
+			host_name: Some("Polkadot Web, as first paired".to_string()),
+			..PairingProposalMetadata::default()
+		};
+		let host = PairedHost { peer, metadata, paired_at };
 		let stored = host.clone();
 		let db = self.hosts().services.core_db().unwrap();
 		db.write(move |tx| Ok(store::save(tx, &wallet, &stored)?))
@@ -745,6 +761,82 @@ fn a_host_that_disconnects_is_forgotten() {
 			vec![SlotCall::Release(other_peer())],
 		)
 	);
+}
+
+/// Waits until `peer` is stored for the active wallet.
+async fn stored(fixture: &Fixture, peer: PairedSsoPeer) {
+	while !fixture.hosts().list().await.unwrap().iter().any(|host| host.peer == peer) {
+		futures_timer::Delay::new(Duration::from_millis(5)).await;
+	}
+}
+
+/// A host is stored before it is answered, so the caller that serves can pick
+/// it up while its answer is on the way. A host whose answer is lost is not
+/// paired, and a host that is not paired must get no signatures.
+#[test]
+fn a_host_whose_answer_never_landed_is_not_left_served() {
+	let fixture = Fixture::accepting(&["new", "ignored", "new"]);
+	let (send_answer, answer_held) = oneshot::channel();
+	let answer_gate = fixture.platform.rpc_method_responses_gate.clone();
+	*fixture.slots.during_allocation.lock().unwrap() =
+		Some(async move { *answer_gate.lock().unwrap() = Some(answer_held) }.boxed());
+	let (events, mut serving) = mpsc::unbounded();
+
+	let served = while_serving(&fixture, reporting_server(events, None), async {
+		let deeplink = fixture.deeplink();
+		let pairing = fixture.hosts().pair(fixture.responder(), &deeplink);
+		let served = async {
+			stored(&fixture, fixture.peer()).await;
+			// The serving caller lists the hosts again, as it does when another host changes.
+			fixture.hosts().stored_hosts_changed();
+			let started = serving.next().await;
+			let _ = send_answer.send(());
+			[started, serving.next().await]
+		};
+		futures::join!(pairing, served).1
+	});
+
+	assert_eq!(
+		served,
+		[Some(Serving::Started(fixture.peer())), Some(Serving::Stopped(fixture.peer()))]
+	);
+}
+
+/// Taking a slot back is the host's own work and can take as long as a call
+/// to a chain. The hosts that stay paired are served while it runs.
+#[test]
+fn a_slot_taken_back_slowly_does_not_pause_serving() {
+	let fixture = Fixture::accepting(&["new", "new"]);
+	futures::executor::block_on(fixture.store_host(ENTROPY, other_peer(), 10));
+	let (release_started, mut release_starts) = mpsc::unbounded();
+	*fixture.slots.during_release.lock().unwrap() = Some(
+		async move {
+			let _ = release_started.unbounded_send(());
+			futures::future::pending().await
+		}
+		.boxed(),
+	);
+	let (events, mut serving) = mpsc::unbounded();
+	let reports = reporting_server(events, None);
+	let serve_host = move |peer| {
+		if peer == other_peer() {
+			futures::future::ready(ServingEnd::PeerDisconnected).boxed()
+		} else {
+			reports(peer)
+		}
+	};
+
+	let served = while_serving(&fixture, serve_host, async {
+		release_starts.next().await;
+		fixture
+			.hosts()
+			.pair(fixture.responder(), &fixture.deeplink())
+			.await
+			.expect("the host pairs");
+		serving.next().await
+	});
+
+	assert_eq!(served, Some(Serving::Started(fixture.peer())));
 }
 
 /// A session that cannot be served under this wallet says nothing about what

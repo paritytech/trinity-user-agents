@@ -4,7 +4,6 @@ use core::future::Future;
 use std::collections::HashMap;
 
 use futures::{
-	FutureExt, StreamExt,
 	future::{AbortHandle, Abortable, BoxFuture},
 	stream::FuturesUnordered,
 };
@@ -23,19 +22,21 @@ pub enum ServingEnd {
 
 /// The hosts being served, each until its serving ends or it is stopped.
 #[derive(Default)]
-pub struct ServedHosts<'a> {
-	hosts: FuturesUnordered<Abortable<BoxFuture<'a, (PairedSsoPeer, ServingEnd)>>>,
+pub struct ServedHosts<'serving> {
+	hosts: FuturesUnordered<Abortable<BoxFuture<'serving, (PairedSsoPeer, ServingEnd)>>>,
 	stops: HashMap<PairedSsoPeer, AbortHandle>,
 }
 
-impl<'a> ServedHosts<'a> {
+impl<'serving> ServedHosts<'serving> {
 	/// Serve `peer` with `serve_host`, unless it is served already.
 	///
 	/// A host whose serving ended is not served again while it stays paired.
 	pub fn start<Served>(&mut self, peer: PairedSsoPeer, serve_host: impl Fn(PairedSsoPeer) -> Served)
 	where
-		Served: Future<Output = ServingEnd> + Send + 'a,
+		Served: Future<Output = ServingEnd> + Send + 'serving,
 	{
+		use futures::FutureExt;
+
 		self.stops.entry(peer).or_insert_with(|| {
 			let (stop, registration) = AbortHandle::new_pair();
 			let serving = serve_host(peer).map(move |end| (peer, end));
@@ -59,6 +60,8 @@ impl<'a> ServedHosts<'a> {
 	///
 	/// Waits for as long as no serving ends.
 	pub async fn next_ended(&mut self) -> (PairedSsoPeer, ServingEnd) {
+		use futures::StreamExt;
+
 		loop {
 			match self.hosts.next().await {
 				Some(Ok(ended)) => return ended,

@@ -397,8 +397,10 @@ Statement slots stay with the host. `allocatePairedHostSlot(peer:)` on the
 runtime bridge gives an approved peer its slot. It is called for every
 approved pairing, also of a host that is already paired, so allocating twice
 has to leave the peer one slot; throw `PairedHostSlotError.NoFreeSlot` when
-none is free. `releasePairedHostSlot(peer:)` takes the slot back once the peer
-is unpaired or disconnects. The answer is signed by the wallet's own SSO
+none is free. The slot belongs to the peer's statement account: a host that
+pairs on that account under another encryption key keeps it, and no release is
+asked for the old key. `releasePairedHostSlot(peer:)` takes the slot back once
+the peer is unpaired or disconnects. The answer is signed by the wallet's own SSO
 statement account, which needs a statement slot of its own before `pairHost`
 runs. The defaults refuse to allocate and release nothing, for a host that
 pairs with no other host.

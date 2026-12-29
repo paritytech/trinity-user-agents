@@ -20,7 +20,7 @@ use schnorrkel::{ExpansionMode, MiniSecretKey, SignatureError};
 use thiserror::Error;
 use truapi::{
 	latest::X25519PublicKey,
-	versioned::{FromLatest, IntoLatest, Versioned},
+	versioned::{FromLatest, IntoLatest},
 };
 
 use crate::host_logic::{
@@ -199,6 +199,8 @@ pub enum SsoStatementData {
 pub fn decode_pairing_deeplink(
 	deeplink: &str,
 ) -> Result<VersionedHandshakeProposal, PairingDeeplinkDecodeError> {
+	use truapi::versioned::Versioned;
+
 	let hex_payload = match deeplink.split_once("?handshake=") {
 		Some((_, hex_payload)) => hex_payload,
 		None => deeplink,

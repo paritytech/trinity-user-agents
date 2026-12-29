@@ -249,6 +249,8 @@ fn v2_proposal_upgrades_to_v3_without_its_icon_and_custom_keys() {
 /// follows the version of the code and not the newest one.
 #[test]
 fn an_answer_is_written_in_the_version_of_its_proposal() {
+	use truapi::versioned::Versioned;
+
 	let sealed = v2::Response { encrypted_message: vec![0xde, 0xad], public_key: [0x0a; 32] };
 	let answers = [2, 3].map(|version| {
 		let answer = VersionedHandshakeResponse::from_latest(sealed.clone(), version);

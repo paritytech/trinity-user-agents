@@ -736,7 +736,9 @@ The core does not allocate statement slots. The embedder installs a
 [`PairedHostSlots`](src/runtime/paired_hosts.rs) once through
 `HostRuntime::<SigningHost>::set_paired_host_slots`, and a native host answers
 `HostCallbacks::allocate_paired_host_slot` and `release_paired_host_slot`.
-The answer is signed by the wallet's own SSO statement account, which needs a
+The slot belongs to the peer's statement account: a host that pairs on that
+account under another encryption key keeps it, and no release is asked for the
+old key. The answer is signed by the wallet's own SSO statement account, which needs a
 statement slot of its own before `pair_host` runs: the `WalletSso` renewal
 target, for a host that keeps the core's renewal ledger.
 

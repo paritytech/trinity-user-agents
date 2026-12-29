@@ -2729,10 +2729,8 @@ async fn unpair_host(
 
 /// What the operator reads about a paired device that was removed without
 /// hearing of it.
-const UNNOTIFIED_REMOVAL_WARNING: (&str, &str) = (
-	"Paired device removed without notification",
-	"The remote host could not be told. It may still show stale connected state, but it cannot reach a responder on this signing host.",
-);
+const UNNOTIFIED_REMOVAL_TITLE: &str = "Paired device removed without notification";
+const UNNOTIFIED_REMOVAL_DETAIL: &str = "The remote host could not be told. It may still show stale connected state, but it cannot reach a responder on this signing host.";
 
 /// What a clear of `target` removes, with a name resolved as session selection
 /// resolves it, and whether that includes the running session, which the host
@@ -3440,8 +3438,10 @@ async fn signing_interactive_loop(
 				match ui.drive(input, unpair_host(session, &statement_account_id)).await? {
 					DriveResult::Complete(Ok((paired_host, unpaired))) => {
 						if unpaired == Unpaired::Unnotified {
-							let (title, detail) = UNNOTIFIED_REMOVAL_WARNING;
-							ui.warning(title, Some(detail.to_string()));
+							ui.warning(
+								UNNOTIFIED_REMOVAL_TITLE,
+								Some(UNNOTIFIED_REMOVAL_DETAIL.to_string()),
+							);
 						}
 						ui.success(
 							"Paired device removed",
@@ -3774,8 +3774,10 @@ async fn execute_non_interactive_command(
 				.clone();
 			let (_, unpaired) = unpair_host(session, &statement_account_id).await?;
 			if unpaired == Unpaired::Unnotified {
-				let (title, detail) = UNNOTIFIED_REMOVAL_WARNING;
-				terminal_ui::output_warning(title, Some(detail.to_string()));
+				terminal_ui::output_warning(
+					UNNOTIFIED_REMOVAL_TITLE,
+					Some(UNNOTIFIED_REMOVAL_DETAIL.to_string()),
+				);
 			}
 			println!(
 				"Removed paired device 0x{} from session {}",

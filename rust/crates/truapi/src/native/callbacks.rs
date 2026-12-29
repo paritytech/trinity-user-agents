@@ -181,9 +181,11 @@ pub trait HostCallbacks: Send + Sync {
 	/// Give `peer`, a host the user approved pairing with, a statement slot.
 	///
 	/// Called for every pairing the user approves, also of a host that is
-	/// already paired, so allocating twice leaves `peer` one slot.
-	/// [`PairedHostSlotError::NoFreeSlot`] is what the host shows its device
-	/// limit for.
+	/// already paired, so allocating twice leaves `peer` one slot. The slot
+	/// belongs to the statement account of `peer`: a host that pairs on that
+	/// account under another encryption key keeps it, and no release is
+	/// asked for the old key. [`PairedHostSlotError::NoFreeSlot`] is what the
+	/// host shows its device limit for.
 	///
 	/// Runtime-wide, so invoked only on the callbacks the runtime was built
 	/// with.

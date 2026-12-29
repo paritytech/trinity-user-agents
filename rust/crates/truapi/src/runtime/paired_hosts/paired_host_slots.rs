@@ -4,7 +4,9 @@ use crate::platform::PairedSsoPeer;
 
 /// The statement slots a host gives its paired hosts.
 ///
-/// A paired host posts its requests under one.
+/// A paired host posts its requests under one. The slot belongs to its
+/// statement account: a host that pairs on that account under another
+/// encryption key keeps it, and no release is asked for the old key.
 #[async_trait::async_trait]
 pub trait PairedHostSlots: Send + Sync {
 	/// Give `peer` a statement slot.

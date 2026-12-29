@@ -3,7 +3,12 @@
 use core::{convert::Infallible, future::Future, ops::ControlFlow, time::Duration};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use futures::{FutureExt, StreamExt, channel::mpsc, select, stream::BoxStream};
+use futures::{
+	StreamExt,
+	channel::mpsc,
+	select,
+	stream::{BoxStream, FuturesUnordered},
+};
 use tracing::{debug, warn};
 
 use super::{
@@ -158,7 +163,9 @@ impl From<DbError> for PairHostError {
 	}
 }
 
-/// How an unpairing ended. Either way the host is no longer paired here.
+/// How an unpairing ended.
+///
+/// Either way the host is no longer paired here.
 #[derive(Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum Unpaired {
 	/// The paired host was told.
@@ -221,7 +228,8 @@ pub struct PairedHosts {
 	wallet: Arc<WalletAccountHolder>,
 	slots: OnceLock<Arc<dyn PairedHostSlots>>,
 	subscribers: Mutex<Vec<mpsc::UnboundedSender<PairedHostChange>>>,
-	serving: futures::lock::Mutex<()>,
+	/// Tells the caller that serves that the stored hosts changed.
+	serving: Mutex<Option<mpsc::UnboundedSender<()>>>,
 }
 
 impl PairedHosts {
@@ -232,7 +240,7 @@ impl PairedHosts {
 			wallet,
 			slots: OnceLock::new(),
 			subscribers: Mutex::new(Vec::new()),
-			serving: futures::lock::Mutex::new(()),
+			serving: Mutex::new(None),
 		}
 	}
 
@@ -332,6 +340,7 @@ impl PairedHosts {
 			if let Err(error) = removed {
 				warn!(%error, "record of a host that did not pair was not removed");
 			}
+			self.stored_hosts_changed();
 			slots.release(peer).await;
 		}
 		// Told once the records are final, since serving follows what is stored.
@@ -355,8 +364,8 @@ impl PairedHosts {
 	/// record can disconnect. The wallet is read here, after the slot is
 	/// allocated, because a host may activate another wallet to find a free
 	/// slot. Returns that wallet, the record, and the host its statement
-	/// account held until now. A host that is stored again keeps the time it
-	/// first paired at.
+	/// account held until now. A host that is stored already keeps its
+	/// record.
 	async fn save(
 		&self,
 		db: &Db,
@@ -368,11 +377,10 @@ impl PairedHosts {
 		let (host, previous) = db
 			.write(move |tx| {
 				let previous = store::get(tx, &wallet, &peer.statement_account_id)?;
-				let paired_at = previous
-					.as_ref()
-					.filter(|previous| previous.peer == peer)
-					.map_or_else(current_unix_secs, |previous| previous.paired_at);
-				let host = PairedHost { peer, metadata, paired_at };
+				if let Some(stored) = previous.as_ref().filter(|stored| stored.peer == peer) {
+					return Ok((stored.clone(), previous));
+				}
+				let host = PairedHost { peer, metadata, paired_at: current_unix_secs() };
 				store::save(tx, &wallet, &host)?;
 				Ok((host, previous))
 			})
@@ -459,6 +467,13 @@ impl PairedHosts {
 			.lock()
 			.expect("paired host subscribers mutex poisoned")
 			.retain(|subscriber| subscriber.unbounded_send(change.clone()).is_ok());
+		self.stored_hosts_changed();
+	}
+
+	fn stored_hosts_changed(&self) {
+		if let Some(serving) = &*self.serving.lock().expect("paired host serving mutex poisoned") {
+			let _ = serving.unbounded_send(());
+		}
 	}
 
 	/// Serve the paired hosts of the active wallet through `responder`, until
@@ -483,13 +498,22 @@ impl PairedHosts {
 	where
 		Served: Future<Output = ServingEnd> + Send + 'a,
 	{
-		let _serving = self.serving.try_lock().ok_or(ServePairedHostsError::AlreadyServing)?;
-		let db = self.services.core_db()?;
+		use futures::FutureExt;
+
 		// Followed before the hosts are first listed, so a host that pairs
 		// meanwhile is not missed.
-		let mut changes = self.observe().fuse();
+		let (stored_hosts_changed, mut stored_hosts_changes) = mpsc::unbounded();
+		{
+			let mut serving = self.serving.lock().expect("paired host serving mutex poisoned");
+			if serving.as_ref().is_some_and(|serving| !serving.is_closed()) {
+				return Err(ServePairedHostsError::AlreadyServing);
+			}
+			*serving = Some(stored_hosts_changed);
+		}
+		let db = self.services.core_db()?;
 		let mut wallet_changes = self.wallet.session_state().subscribe().fuse();
 		let mut served = ServedHosts::default();
+		let mut removals = FuturesUnordered::new();
 		let mut served_activation = None;
 		loop {
 			let wallet_session = self.wallet.current_session();
@@ -509,10 +533,13 @@ impl PairedHosts {
 			}
 			select! {
 				_ = wallet_changes.next() => {},
-				_ = changes.next() => {},
+				_ = stored_hosts_changes.next() => {},
+				removed = removals.select_next_some() => removed?,
 				ended = served.next_ended().fuse() => {
 					if let ((peer, ServingEnd::PeerDisconnected), Some(wallet)) = (ended, wallet) {
-						self.forget(&db, wallet, peer, PairedHostRemoval::PeerDisconnected).await?;
+						// Beside the hosts served, which a slow slot release must not pause.
+						let removal = PairedHostRemoval::PeerDisconnected;
+						removals.push(self.forget(&db, wallet, peer, removal));
 					}
 				},
 			}
