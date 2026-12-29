@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 
 use super::{
-	super::retries::retry_for_attempt,
 	BuildRound, WaitLimit,
 	decision::{Decision, EndReason},
 	inputs::{InputState, decide_unusable_inputs, entry_input_state},
@@ -22,7 +21,8 @@ use crate::coinage::{
 	registration::RecordFacts,
 };
 
-/// What the chain shows for the entries of an unload. An entry without a read is missing.
+/// What the chain shows for the entries of an unload. An entry that could not be read has no
+/// item in the map.
 type EntryReads = HashMap<Asset, EntryRead>;
 
 impl BuildRound {
@@ -44,9 +44,15 @@ impl BuildRound {
 		if self.awaits_commit(facts) {
 			return Decision::wait_for(CoinageWaitTag::Commit(facts.operation.clone()));
 		}
-		let Some(ring) = self.find_ring(first, &reads) else { return Decision::ask_again() };
-		let Some(outputs) = self.find_outputs(facts) else { return Decision::ask_again() };
-		let retry = retry_for_attempt(params.retry(), limit, self.now);
+		let Some(ring) = self.find_ring(first, &reads) else {
+			let finding = "an entry that can be spent is in no ring";
+			return Decision::wait_after_contradiction(facts.record, finding);
+		};
+		let Some(outputs) = self.find_outputs(facts) else {
+			let finding = "an output of an unload has no denomination";
+			return Decision::wait_after_contradiction(facts.record, finding);
+		};
+		let retry = self.retry_for_attempt(params.retry(), facts);
 		Decision::Unload(Box::new(PlannedUnload {
 			record: facts.record,
 			tx: Transaction { call: params.call(), inputs: entries.clone(), outputs },

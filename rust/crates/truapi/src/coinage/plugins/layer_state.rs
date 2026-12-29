@@ -4,7 +4,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use parking_lot::RwLock;
 
-use crate::coinage::{ChainParams, assembly::Funding, operation::OpKey};
+use crate::coinage::{ChainParams, assembly::TopUpSigner, operation::OpKey};
 
 /// The state of the running layer, which the layer writes and the plug-ins read.
 ///
@@ -21,7 +21,7 @@ pub struct LayerState {
 	/// Whether the latest runtime check failed. Nothing is built then.
 	pub check_failed: bool,
 	/// What signs for the payer of each top-up that has not ended.
-	pub funding: HashMap<OpKey, Arc<dyn Funding>>,
+	pub top_up_signers: HashMap<OpKey, Arc<dyn TopUpSigner>>,
 }
 
 impl SharedLayerState {

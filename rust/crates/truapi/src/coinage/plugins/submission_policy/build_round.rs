@@ -16,7 +16,7 @@ use std::{collections::HashMap, sync::Arc};
 use self::decision::{EndReason, end_transaction, is_cancelled};
 use super::{
 	ask_again, policy_error,
-	retries::{ChainClock, WaitLimit, find_wait_limit},
+	retries::{ChainClock, WaitLimit, find_wait_limit, retry_for_attempt},
 };
 use crate::{
 	chain::Heads,
@@ -39,8 +39,8 @@ pub struct BuildRound {
 	deps: Arc<CoinageDeps>,
 	/// The ledger.
 	view: Snapshot,
-	/// The finalized and the best block. They are not older than any final result that
-	/// `view` holds, because the ledger is read first.
+	/// The finalized and the best block. Everything that the round reads from the chain is
+	/// read at the best one.
 	heads: Heads,
 	/// What the running layer shares.
 	layer: LayerState,
@@ -68,6 +68,8 @@ impl BuildRound {
 		let view = read_ledger_once_registered(deps).await.map_err(policy_error)?;
 		let Some(view) = view else { return Ok(None) };
 
+		// The heads are read after the ledger. So the finalized block is not older than any
+		// final result in `view`, and what it shows cannot contradict that result.
 		let heads = deps.people.coinage.heads().await.map_err(policy_error)?;
 		if view.is_node_behind(heads.best.number, &deps.stack_run) {
 			let best = heads.best.number;
@@ -130,12 +132,20 @@ impl BuildRound {
 
 	/// How long the waiting transaction `facts` may wait for a missing input.
 	fn find_wait_limit(&self, retry: Retry, facts: &RecordFacts) -> WaitLimit {
-		let clock = ChainClock {
+		find_wait_limit(retry, facts, &self.view, self.chain_clock())
+	}
+
+	/// The retry rule that an attempt of `facts` is stored with.
+	fn retry_for_attempt(&self, retry: Retry, facts: &RecordFacts) -> Retry {
+		retry_for_attempt(retry, facts, &self.view, self.chain_clock())
+	}
+
+	fn chain_clock(&self) -> ChainClock {
+		ChainClock {
 			now: self.now,
 			finalized: self.heads.finalized.number,
 			block_time: self.params().config().block_time,
-		};
-		find_wait_limit(retry, facts, &self.view, clock)
+		}
 	}
 
 	/// The outputs of `facts` with their denominations. None when one has none, which is

@@ -7,7 +7,7 @@
 
 mod layer_state;
 mod oracle;
-mod policy;
+mod submission_policy;
 mod wait_tag;
 
 pub use layer_state::{LayerState, SharedLayerState};
@@ -15,7 +15,7 @@ pub use wait_tag::CoinageWaitTag;
 
 use std::sync::Arc;
 
-use self::{oracle::CoinageOracle, policy::CoinagePolicy};
+use self::{oracle::CoinageOracle, submission_policy::CoinageSubmissionPolicy};
 use super::{
 	assembly::Seed,
 	chain::PeopleChain,
@@ -57,7 +57,7 @@ pub struct CoinageDeps {
 pub fn with_coinage(registry: DurableRegistry, deps: CoinageDeps) -> DurableRegistry {
 	let deps = Arc::new(deps);
 	let oracle = Arc::new(CoinageOracle::new(deps.clone()));
-	let policy = Arc::new(CoinagePolicy::new(deps.clone()));
+	let policy = Arc::new(CoinageSubmissionPolicy::new(deps.clone()));
 	registry.with_domain(coinage_domain(), deps.people.genesis, oracle, policy)
 }
 

@@ -4,7 +4,7 @@
 use subxt::utils::{AccountId32, H256};
 
 use super::{
-	BuildRound, WaitLimit,
+	BuildRound,
 	decision::{Decision, EndReason},
 	planned::{Authorization, PlannedBuild},
 };
@@ -13,6 +13,7 @@ use crate::{
 		Snapshot,
 		assembly::Transaction,
 		ledger::total_value,
+		operation::Retry,
 		record_params::{Call, RecordParams},
 		registration::RecordFacts,
 	},
@@ -29,20 +30,18 @@ impl BuildRound {
 		params: RecordParams,
 		payer: AccountId32,
 	) -> Decision {
-		let limit = self.find_wait_limit(params.retry(), facts);
-		// A load that may not wait has no deadline, and is built if that is possible now.
-		let may_not_wait = limit == WaitLimit::FirstLook;
+		let deadline = find_deadline(params.retry());
 		// Only the clock counts here, and not the time of the best block. Otherwise a node that
 		// shows an old block could let the payer be charged after the top-up has ended.
-		if !may_not_wait && limit.has_passed(self.now) {
+		if deadline.is_some_and(|deadline| self.now > deadline) {
 			return Decision::End(EndReason::TopUpEnded);
 		}
 		if is_earlier_load_open(&self.view, facts.record, payer) {
 			return Decision::ask_again();
 		}
-		match self.plan_load(facts, params, limit, payer).await {
+		match self.plan_load(facts, params, deadline, payer).await {
 			Some(planned) => Decision::Build(Box::new(planned)),
-			None if may_not_wait => Decision::End(EndReason::PayerCannotPay),
+			None if deadline.is_none() => Decision::End(EndReason::PayerCannotPay),
 			None => Decision::ask_again(),
 		}
 	}
@@ -52,23 +51,19 @@ impl BuildRound {
 		&self,
 		facts: &RecordFacts,
 		params: RecordParams,
-		limit: WaitLimit,
+		deadline: Option<u64>,
 		payer: AccountId32,
 	) -> Option<PlannedBuild> {
-		let funding = self.layer.funding.get(&facts.operation)?.clone();
+		let signer = self.layer.top_up_signers.get(&facts.operation)?.clone();
 		let outputs = self.find_outputs(facts)?;
 		let asset_unit = self.params().instance().asset_unit;
 		let cost = u128::from(total_value(&outputs)).saturating_mul(asset_unit);
 		let nonce = self.read_nonce_when_funded(payer, cost).await?;
-		let deadline = match limit {
-			WaitLimit::Deadline(deadline) => Some(deadline),
-			WaitLimit::FirstLook | WaitLimit::MintOpen | WaitLimit::MintFailed => None,
-		};
 		Some(PlannedBuild {
 			record: facts.record,
 			tx: Transaction { call: params.call(), inputs: Vec::new(), outputs },
 			params,
-			authorization: Authorization::Payer { funding, nonce, deadline },
+			authorization: Authorization::Payer { signer, nonce, deadline },
 		})
 	}
 
@@ -81,6 +76,16 @@ impl BuildRound {
 			return None;
 		}
 		chain.nonce_at(at, payer.0).await.ok()
+	}
+}
+
+/// When the top-up of a load ends, in Unix seconds. None for a load that may not wait, which
+/// is built or ends at the first look.
+fn find_deadline(retry: Retry) -> Option<u64> {
+	match retry {
+		Retry::Until(deadline) | Retry::UntilDispatched(deadline) => Some(deadline),
+		// Only a reclaim retries after a mint.
+		Retry::Never | Retry::AfterMint { .. } => None,
 	}
 }
 

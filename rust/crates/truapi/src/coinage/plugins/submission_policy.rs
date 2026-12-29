@@ -30,9 +30,9 @@ use crate::{
 };
 
 /// Builds the layer's transactions.
-pub struct CoinagePolicy(Arc<CoinageDeps>);
+pub struct CoinageSubmissionPolicy(Arc<CoinageDeps>);
 
-impl CoinagePolicy {
+impl CoinageSubmissionPolicy {
 	/// A policy over `deps`.
 	pub fn new(deps: Arc<CoinageDeps>) -> Self {
 		Self(deps)
@@ -40,7 +40,7 @@ impl CoinagePolicy {
 }
 
 #[async_trait::async_trait]
-impl SubmissionPolicy for CoinagePolicy {
+impl SubmissionPolicy for CoinageSubmissionPolicy {
 	fn can_retry(
 		&self,
 		_: &DurableTxEntry,

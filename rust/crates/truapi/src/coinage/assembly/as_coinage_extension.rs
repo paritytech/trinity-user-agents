@@ -1,18 +1,35 @@
-//! The pallet's `AsCoinage` extension, one construction path per origin.
+//! [`AsCoinageExtension`]: the pallet's `AsCoinage` transaction extension, which says who
+//! authorizes a coinage transaction.
+//!
+//! An unload is authorized by proofs. They are made over the implication, which is what the
+//! runtime calls the call together with all extensions that come after this one. So nobody
+//! can use the proofs for another call.
 
 use parity_scale_codec::Encode;
 use sp_crypto_hashing::blake2_256;
 use subxt::ext::scale_encode::EncodeAsType;
 
-use super::{AssemblyError, UNLOADING_RECYCLER_CONTEXT, UnloadOrigin};
+use super::{AssemblyError, TokenHolder, UNLOADING_RECYCLER_CONTEXT};
 use crate::{
 	chain::{ExtensionError, InheritedImplication, TransactionExtension},
-	coinage::chain::EXTENSION,
+	coinage::{Exponent, chain::EXTENSION, tokens::TokenId},
 	runtime::{
-		membership::{EntropyRingVrfSigner, MembershipProofError, RingVrfSigner},
+		membership::{EntropyRingVrfSigner, MembershipProofError, RingSnapshot, RingVrfSigner},
 		personhood::{PersonhoodCollection, PersonhoodProofError},
 	},
 };
+
+/// What an unload presents besides its entries.
+pub struct UnloadOrigin {
+	/// The ring that holds the entries, at one block.
+	pub ring: RingSnapshot,
+	/// The denomination of the entries.
+	pub exponent: Exponent,
+	/// The person whose free token pays.
+	pub holder: TokenHolder,
+	/// The token.
+	pub token: TokenId,
+}
 
 /// Who authorizes a coinage transaction.
 pub enum AsCoinageExtension<'a> {
@@ -86,9 +103,9 @@ impl TransactionExtension for AsCoinageExtension<'_> {
 	}
 }
 
-/// What an unload's origin proves: each entry's alias over the
-/// implication's hash, and the person's free token over the entry proofs and
-/// the implication.
+/// Makes the proofs of an unload. Each entry proves its alias over the hash of the
+/// implication, and the person proves the free token over the proofs of the entries and the
+/// implication.
 pub struct UnloadProofs<'a> {
 	/// The rings and the token to prove with.
 	pub origin: &'a UnloadOrigin,

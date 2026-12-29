@@ -7,6 +7,7 @@ use crate::{
 	chain::HashAndNumber,
 	coinage::{Exponent, policy::RingOccupancy},
 	platform::StackRun,
+	runtime::membership::PositionInRing,
 };
 
 /// What the chain showed, all at one block.
@@ -124,11 +125,10 @@ impl EntryOnChain {
 		RingOccupancy { size, included: self.included, unloaded: self.unloaded }
 	}
 
-	/// Whether the ring's root includes the entry's key: the included count
-	/// passes the key's index in the whole ring, not just in its page.
+	/// Whether the ring's root includes the entry's key.
 	pub fn key_included(&self, page_size: u32) -> bool {
-		let index = u64::from(self.page) * u64::from(page_size) + u64::from(self.position);
-		u64::from(self.included) > index
+		let key = PositionInRing { page: self.page, position: self.position };
+		key.is_in_root(self.included, page_size)
 	}
 }
 

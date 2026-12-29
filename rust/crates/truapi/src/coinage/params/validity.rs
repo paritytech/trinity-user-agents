@@ -7,13 +7,13 @@ use crate::chain::Heads;
 const SHORTEST_WINDOW: u32 = 4;
 
 /// The longest validity window an era encodes exactly, in blocks. A longer one
-/// can only start at some block numbers, so a transaction could not start at
-/// the block its inputs were read at.
+/// can only start at some block numbers, so a transaction could not be born at
+/// the finalized block.
 const LONGEST_WINDOW: u32 = 4_096;
 
 /// Blocks added to each window, because the chain moves on while a transaction
 /// is built and sent.
-const FINALITY_BUFFER: u64 = 5;
+const BUILD_AND_SEND_BUFFER: u64 = 5;
 
 impl ChainParams {
 	/// The validity window of a transaction that is born at the finalized block of
@@ -26,7 +26,7 @@ impl ChainParams {
 		let config = &self.config;
 		let finality_lag = heads.best.number.saturating_sub(heads.finalized.number);
 		let validity = config.validity.as_secs().div_ceil(config.block_time.as_secs().max(1));
-		let needed = validity + finality_lag + FINALITY_BUFFER;
+		let needed = validity + finality_lag + BUILD_AND_SEND_BUFFER;
 		let needed = u32::try_from(needed).unwrap_or(u32::MAX);
 		needed.min(config.longest_window).next_power_of_two()
 	}
