@@ -13,6 +13,7 @@ mod wait_tag;
 pub use layer_state::{LayerState, SharedLayerState};
 pub use wait_tag::CoinageWaitTag;
 
+use core::time::Duration;
 use std::sync::Arc;
 
 use self::{oracle::CoinageOracle, submission_policy::CoinageSubmissionPolicy};
@@ -25,6 +26,11 @@ use super::{
 use crate::{
 	Spawner, chain::ExtrinsicService, durable::DurableRegistry, platform::StackRun, store::Db,
 };
+
+/// How long a round of builds waits for everything that it reads about its unload tokens. An
+/// unload cannot be built without the answer, so a slow connection has to be able to give it.
+/// The other transactions of the round wait that long too.
+const TOKEN_READ_LIMIT: Duration = Duration::from_secs(30);
 
 /// What the plug-ins run on: only what exists before the layer starts.
 pub struct CoinageDeps {
@@ -57,7 +63,7 @@ pub struct CoinageDeps {
 pub fn with_coinage(registry: DurableRegistry, deps: CoinageDeps) -> DurableRegistry {
 	let deps = Arc::new(deps);
 	let oracle = Arc::new(CoinageOracle::new(deps.clone()));
-	let policy = Arc::new(CoinageSubmissionPolicy::new(deps.clone()));
+	let policy = Arc::new(CoinageSubmissionPolicy::new(deps.clone(), TOKEN_READ_LIMIT));
 	registry.with_domain(coinage_domain(), deps.people.genesis, oracle, policy)
 }
 

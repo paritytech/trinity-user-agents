@@ -158,6 +158,12 @@ pub struct FakeChain {
 	/// When set, the next read of an account's funds takes it, and answers only once it
 	/// fires, with what the block shows now.
 	pub next_funds_read_gate: Mutex<Option<oneshot::Receiver<()>>>,
+	/// Whether the keys of rings are never answered.
+	pub silent_ring_keys: AtomicBool,
+	/// Whether there is a new best block each time that the heads are read.
+	pub grows_with_each_look: AtomicBool,
+	/// The number of the block of each read of the free tokens, in order.
+	pub free_token_reads: Mutex<Vec<u64>>,
 }
 
 /// What a block of a [`FakeChain`] shows.
@@ -282,6 +288,9 @@ impl CoinageChain for FakeChain {
 		yield_now().await;
 		let finalized = self.finalized.lock().unwrap_or(FIRST_FINALIZED);
 		let best = self.best.lock().unwrap_or(finalized + FINALITY_LAG);
+		if self.grows_with_each_look.load(Ordering::SeqCst) {
+			*self.best.lock() = Some(best + 1);
+		}
 		Ok(Heads {
 			finalized: HashAndNumber { hash: FINALIZED_HASH, number: finalized },
 			best: HashAndNumber { hash: BEST_HASH, number: best },
@@ -358,8 +367,9 @@ impl CoinageChain for FakeChain {
 
 	async fn free_token_limits_at(
 		&self,
-		_: HashAndNumber,
+		at: HashAndNumber,
 	) -> Result<FreeTokenLimits, StorageWatchError> {
+		self.free_token_reads.lock().push(at.number);
 		yield_now().await;
 		self.check()?;
 		if self.silent_free_tokens.load(Ordering::SeqCst) {
@@ -407,6 +417,9 @@ impl MembersReader for FakeChain {
 	) -> Result<RingSnapshot, MembersReadError> {
 		yield_now().await;
 		fail_if(&self.failing_ring_keys)?;
+		if self.silent_ring_keys.load(Ordering::SeqCst) {
+			pending::<()>().await;
+		}
 		let (state, members) = self
 			.state_at(at)?
 			.ring_members(collection, ring_index)

@@ -31,6 +31,7 @@ impl BuildRound {
 		payer: AccountId32,
 	) -> Decision {
 		let deadline = find_deadline(params.retry());
+		let may_not_wait = deadline.is_none();
 		// Only the clock counts here, and not the time of the best block. Otherwise a node that
 		// shows an old block could let the payer be charged after the top-up has ended.
 		if deadline.is_some_and(|deadline| self.now > deadline) {
@@ -41,7 +42,7 @@ impl BuildRound {
 		}
 		match self.plan_load(facts, params, deadline, payer).await {
 			Some(planned) => Decision::Build(Box::new(planned)),
-			None if deadline.is_none() => Decision::End(EndReason::PayerCannotPay),
+			None if may_not_wait => Decision::End(EndReason::PayerCannotPay),
 			None => Decision::ask_again(),
 		}
 	}

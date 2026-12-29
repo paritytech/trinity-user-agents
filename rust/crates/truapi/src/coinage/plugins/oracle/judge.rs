@@ -11,7 +11,8 @@ use crate::{
 pub struct Proof {
 	/// The transaction took effect.
 	pub completed: bool,
-	/// The transaction did not take effect.
+	/// The transaction did not take effect until this head. It can still do so in a later
+	/// block. The durability layer ends it only when its validity window has closed as well.
 	pub not_completed: bool,
 }
 
@@ -117,12 +118,14 @@ impl Judge<'_> {
 	}
 
 	fn may_be_locked(&self, coin: &Asset) -> bool {
-		// Nobody knows what is at an account that could not be read.
-		let Some(on_chain) = self.reads.coins.get(coin) else { return true };
-		let locked_until = on_chain.and_then(|coin| coin.locked_until);
-		// A failed dispatch leaves the coin that it wanted to spend, and not another one.
-		self.shown(coin) != Shown::Other &&
-			locked_until.is_some_and(|until| until > self.evidence.now)
+		match self.reads.coins.get(coin) {
+			// Nobody knows what is at the account.
+			None => true,
+			Some(None) => false,
+			// A failed dispatch leaves the coin that it wanted to spend, and not another one.
+			Some(Some(_)) if self.shown(coin) == Shown::Other => false,
+			Some(Some(found)) => found.locked_until.is_some_and(|until| until > self.evidence.now),
+		}
 	}
 
 	/// Whether the coin `input` existed for good and is gone. This transaction has spent
@@ -185,7 +188,8 @@ impl Judge<'_> {
 	}
 
 	/// Whether something of `exponent` in `instance`, which the chain holds under the key of
-	/// `asset`, is that asset.
+	/// `asset`, is that asset. The ledger knows the denomination of the layer's own assets
+	/// only, so for a peer's coin this is always unknown.
 	fn compare(&self, asset: &Asset, instance: u32, exponent: i8) -> Shown {
 		if instance != self.evidence.instance {
 			return Shown::Other;

@@ -17,6 +17,7 @@
 mod build_round;
 mod retries;
 
+use core::time::Duration;
 use std::{collections::HashMap, sync::Arc};
 
 use self::{build_round::BuildRound, retries::is_retried};
@@ -30,12 +31,15 @@ use crate::{
 };
 
 /// Builds the layer's transactions.
-pub struct CoinageSubmissionPolicy(Arc<CoinageDeps>);
+pub struct CoinageSubmissionPolicy {
+	deps: Arc<CoinageDeps>,
+	token_read_limit: Duration,
+}
 
 impl CoinageSubmissionPolicy {
-	/// A policy over `deps`.
-	pub fn new(deps: Arc<CoinageDeps>) -> Self {
-		Self(deps)
+	/// A policy over `deps`, whose rounds wait `token_read_limit` for their unload tokens.
+	pub fn new(deps: Arc<CoinageDeps>, token_read_limit: Duration) -> Self {
+		Self { deps, token_read_limit }
 	}
 }
 
@@ -47,7 +51,7 @@ impl SubmissionPolicy for CoinageSubmissionPolicy {
 		params: &PolicyParams,
 		failure: VerdictFailureKind,
 	) -> bool {
-		let now = (self.0.clock)();
+		let now = (self.deps.clock)();
 		RecordParams::from_params(params)
 			.is_some_and(|params| is_retried(params.retry(), failure, now))
 	}
@@ -56,7 +60,7 @@ impl SubmissionPolicy for CoinageSubmissionPolicy {
 		&self,
 		batch: &[DeferredDurableTx],
 	) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
-		let Some(round) = BuildRound::open(&self.0).await? else {
+		let Some(round) = BuildRound::open(&self.deps, self.token_read_limit).await? else {
 			return Ok(batch.iter().map(|waiting| (waiting.id, ask_again())).collect());
 		};
 		let answers = round.prepare_batch(batch).await?;

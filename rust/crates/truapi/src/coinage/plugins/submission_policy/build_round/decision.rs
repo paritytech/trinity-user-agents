@@ -71,6 +71,10 @@ pub enum EndReason {
 	/// The signer of a top-up's payer does not want to sign.
 	#[display("its payer declined to sign")]
 	PayerDeclined,
+	/// Its call does not fit its inputs and outputs. No later build can change that, and it
+	/// would hold its inputs for ever.
+	#[display("it was planned wrongly")]
+	WronglyPlanned,
 }
 
 impl Decision {

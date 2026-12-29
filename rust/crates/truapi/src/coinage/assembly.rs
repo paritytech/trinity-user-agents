@@ -115,6 +115,26 @@ pub enum AssemblyError {
 	Build(ExtrinsicBuildError),
 }
 
+impl AssemblyError {
+	/// Whether the call does not fit the inputs and outputs of the transaction, so that it can
+	/// never be built.
+	pub fn is_from_wrong_plan(&self) -> bool {
+		match self {
+			Self::NotACoinCall(_) |
+			Self::NotAnUnloadCall(_) |
+			Self::ChangeTooLarge { .. } |
+			Self::NoOutput |
+			Self::NotAnOwnCoin |
+			Self::NotAnEntry => true,
+			Self::Entropy(_) |
+			Self::Vrf(_) |
+			Self::CoinSecret(_) |
+			Self::SignatureLength { .. } |
+			Self::Build(_) => false,
+		}
+	}
+}
+
 /// Assembles transactions that all have one era.
 pub struct Assembler {
 	extrinsics: ExtrinsicService,

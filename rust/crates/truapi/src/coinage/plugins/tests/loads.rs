@@ -186,3 +186,23 @@ fn a_load_is_built_once_the_earlier_one_of_its_payer_has_failed() {
 
 	assert!(is_built(&bench.answer(loads[1])));
 }
+
+/// The proofs of other transactions can take until after the deadline. A load that is sent
+/// then could still charge the account for a top-up that has ended.
+#[test]
+fn a_load_is_not_built_once_its_deadline_has_passed_during_the_round() {
+	let bench = Bench::new();
+	bench.chain.best_state.funds.lock().insert(payer().account().0, u128::MAX);
+	let load = load(&bench, 1);
+	fund(&bench, 1);
+	bench.set_clock(DEADLINE);
+	assert!(is_built(&bench.answer(load)));
+	let clock = bench.clock.clone();
+	let second_passes = move || {
+		clock.fetch_add(1, Ordering::SeqCst);
+	};
+	let deps = CoinageDeps { spawner: spawner_calling(second_passes), ..bench.deps() };
+
+	assert_eq!(bench.answers_with_deps(deps, &[load]), [asks_again()]);
+	assert!(is_given_up(&bench.answer(load)), "the next round ends it");
+}

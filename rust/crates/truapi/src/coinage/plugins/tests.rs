@@ -194,8 +194,15 @@ impl Bench {
 	}
 
 	fn answers_with_deps(&self, deps: CoinageDeps, records: &[DurableTxId]) -> Vec<Preparation> {
+		self.answers_of(&CoinageSubmissionPolicy::new(Arc::new(deps), TOKEN_READ_LIMIT), records)
+	}
+
+	fn answers_of(
+		&self,
+		policy: &CoinageSubmissionPolicy,
+		records: &[DurableTxId],
+	) -> Vec<Preparation> {
 		let batch: Vec<_> = records.iter().map(|record| self.waiting(*record)).collect();
-		let policy = CoinageSubmissionPolicy::new(Arc::new(deps));
 		let mut answers = block_on(policy.prepare(&batch)).unwrap();
 		let answer = |record| answers.remove(record).expect("every record gets an answer");
 		records.iter().map(answer).collect()
@@ -273,4 +280,18 @@ fn waits_for(tag: CoinageWaitTag) -> Preparation {
 
 fn asks_again() -> Preparation {
 	Preparation::Wait(WaitCondition::AskAgain)
+}
+
+/// A spawner that runs one build after the other, and calls `before_build` before
+/// each.
+fn spawner_calling(before_build: impl Fn() + Send + Sync + 'static) -> Spawner {
+	let before_build = Arc::new(before_build);
+	Spawner::with_test_scheduler(move |task| {
+		let before_build = before_build.clone();
+		let build = std::thread::spawn(move || {
+			before_build();
+			block_on(task);
+		});
+		build.join().expect("the build does not panic");
+	})
 }

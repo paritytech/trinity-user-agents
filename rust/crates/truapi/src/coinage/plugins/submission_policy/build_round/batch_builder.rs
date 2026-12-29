@@ -45,6 +45,8 @@ enum BuildOutcome {
 	Built(Preparation),
 	/// The payer of a top-up does not want to sign.
 	PayerDeclined,
+	/// It can never be built, because it was planned wrongly.
+	WronglyPlanned,
 	/// It is not built in this round.
 	NotNow,
 }
@@ -85,6 +87,9 @@ impl BuildRound {
 			BuildOutcome::PayerDeclined => {
 				end_transaction(record, EndReason::PayerDeclined, &self.view)
 			},
+			BuildOutcome::WronglyPlanned => {
+				end_transaction(record, EndReason::WronglyPlanned, &self.view)
+			},
 			BuildOutcome::NotNow => ask_again(),
 		}
 	}
@@ -110,44 +115,46 @@ impl BatchBuilder {
 	}
 
 	async fn build(&self, planned: PlannedBuild) -> BuildOutcome {
-		match self.assemble(&planned).await {
-			Ok(Some(extrinsic)) => {
-				let params = Some(planned.params.to_params());
-				BuildOutcome::Built(Preparation::Ready { extrinsic, params })
+		let id = planned.record.0;
+		match self.assemble(planned).await {
+			Ok(outcome) => outcome,
+			Err(BuildError::Assembly(error)) if error.is_from_wrong_plan() => {
+				tracing::error!(id, %error, "a coinage transaction can never be built");
+				BuildOutcome::WronglyPlanned
 			},
-			Ok(None) => BuildOutcome::PayerDeclined,
 			Err(error) => {
-				let id = planned.record.0;
 				tracing::warn!(id, %error, "a coinage transaction is not built");
 				BuildOutcome::NotNow
 			},
 		}
 	}
 
-	/// The signed bytes of `planned`, or none when its payer declined to sign.
-	async fn assemble(
-		&self,
-		planned: &PlannedBuild,
-	) -> Result<Option<MortalExtrinsic>, BuildError> {
-		let tx = &planned.tx;
-		match &planned.authorization {
+	/// Assembles `planned` with the method of [`Assembler`] for its authorization.
+	async fn assemble(&self, planned: PlannedBuild) -> Result<BuildOutcome, BuildError> {
+		let PlannedBuild { tx, params, authorization, .. } = planned;
+		let built = |extrinsic: MortalExtrinsic| {
+			BuildOutcome::Built(Preparation::Ready { extrinsic, params: Some(params.to_params()) })
+		};
+		match authorization {
 			Authorization::Coin(secret) => {
 				let assembler = self.open_assembler(None).await?;
-				Ok(Some(assembler.assemble_coin_spend(tx, secret).await?))
+				Ok(built(assembler.assemble_coin_spend(&tx, &secret).await?))
 			},
 			Authorization::Payer { signer, nonce, deadline } => {
-				let assembler = self.open_assembler(*deadline).await?;
-				Ok(assembler.assemble_load(tx, signer.clone(), *nonce).await?)
+				// The round can have taken long. The next one ends the load.
+				if deadline.is_some_and(|deadline| (self.deps.clock)() > deadline) {
+					return Ok(BuildOutcome::NotNow);
+				}
+				let assembler = self.open_assembler(deadline).await?;
+				let signed = assembler.assemble_load(&tx, signer, nonce).await?;
+				Ok(signed.map_or(BuildOutcome::PayerDeclined, built))
 			},
 			Authorization::Token { ring, holder, token } => {
-				let origin = UnloadOrigin {
-					ring: self.read_ring(*ring).await?,
-					exponent: ring.exponent,
-					holder: holder.clone(),
-					token: *token,
-				};
+				let exponent = ring.exponent;
+				let ring = self.read_ring(ring).await?;
+				let origin = UnloadOrigin { ring, exponent, holder, token };
 				let assembler = self.open_assembler(None).await?;
-				Ok(Some(assembler.assemble_unload(tx, &origin).await?))
+				Ok(built(assembler.assemble_unload(&tx, &origin).await?))
 			},
 		}
 	}
