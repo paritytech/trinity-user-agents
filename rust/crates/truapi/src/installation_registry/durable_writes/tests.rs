@@ -1,3 +1,5 @@
+use core::sync::atomic::Ordering;
+
 use futures::executor::block_on;
 use subxt::utils::H256;
 
@@ -5,18 +7,16 @@ use super::{oracle::ContractListOracle, policy::RegistryWritePolicy, *};
 use crate::{
 	chain::{HashAndNumber, Heads},
 	durable::{
-		CompletionOracle, DeferredDurableTx, DependencyStatus, DependencyStatusRecord,
-		DurableTxEntry, GiveUpReason, HeadKind, Preparation, SubmissionPlan, SubmissionPolicy,
-		VerdictFailureKind, WaitCondition, Window, set_status,
+		CompletionOracle, DeferredDurableTx, DurableTxEntry, HeadKind, Preparation, SubmissionPlan,
+		SubmissionPolicy, VerdictFailureKind, WaitCondition, Window, set_status,
 	},
 	installation::InstallationStatus,
 	installation_registry::testing::{
-		FakeRegistryCallBuilder, Funds, PAYER, registered_installations,
-		registered_installations_by_block, registry_engine, registry_write, stored_writes,
+		FakeRegistryCallBuilder, registered_installations, registered_installations_by_block,
+		registry_engine, registry_write, store_write_with_claim, stored_writes,
 	},
 	nft::TestInstallation,
-	pgas_claims::{PgasClaimRetryLimit, PgasClaims},
-	store::open_memory_core_db,
+	store::{Db, open_memory_core_db},
 	test_support::next,
 };
 
@@ -40,25 +40,27 @@ fn sent(write: RegistryWrite) -> DurableTxEntry {
 	}
 }
 
-/// A write that waits to be built, released by `claims`.
-fn waiting(attempts: u32, claims: &[DurableTxId]) -> DeferredDurableTx {
-	let released = |claim: &DurableTxId| DependencyStatusRecord {
-		id: *claim,
-		status: DependencyStatus::Success,
-	};
+/// A write that waits to be built.
+fn waiting(attempts: u32) -> DeferredDurableTx {
 	DeferredDurableTx {
 		id: DurableTxId(1),
 		domain: registry_domain(),
 		group: None,
 		plan: plan(registry_write(INSTALLATION)),
 		attempts,
-		dependencies: claims.iter().map(released).collect(),
+		dependencies: Vec::new(),
 	}
 }
 
-/// A policy over a payer with `funds`, on the installation `host`.
-fn policy(db: Db, funds: Funds, host: TestInstallation) -> RegistryWritePolicy {
-	RegistryWritePolicy::new(db, FakeRegistryCallBuilder::with_funds(funds), Arc::new(host))
+/// A policy on the installation `host`.
+fn policy(host: TestInstallation) -> RegistryWritePolicy {
+	RegistryWritePolicy::new(Arc::new(FakeRegistryCallBuilder::default()), Arc::new(host))
+}
+
+/// An engine over `db` that serves the writes.
+fn engine(db: &Db) -> Arc<DurableTxEngine> {
+	let call_builder = Arc::new(FakeRegistryCallBuilder::default());
+	registry_engine(db.clone(), call_builder, Arc::new(active()))
 }
 
 fn active() -> TestInstallation {
@@ -129,22 +131,21 @@ fn a_registration_that_only_the_best_block_lists_is_not_final() {
 /// would count as registered.
 #[test]
 fn a_write_is_built_for_the_installation_and_the_contract_it_names() {
-	let call_builder = FakeRegistryCallBuilder::with_funds(Funds::Enough);
-	let policy =
-		RegistryWritePolicy::new(open_memory_core_db(), call_builder.clone(), Arc::new(active()));
+	let call_builder = Arc::new(FakeRegistryCallBuilder::default());
+	let policy = RegistryWritePolicy::new(call_builder.clone(), Arc::new(active()));
 	let write = RegistryWrite { installation: InstallationId([7; 32]), contract: [0x59; 20] };
 
-	let built = answer(&policy, DeferredDurableTx { plan: plan(write), ..waiting(0, &[]) });
+	let built = answer(&policy, DeferredDurableTx { plan: plan(write), ..waiting(0) });
 
 	assert!(matches!(built, Preparation::Ready { .. }), "{built:?}");
-	assert_eq!(call_builder.asked_writes(), [write, write]);
+	assert_eq!(call_builder.asked_writes(), [write]);
 }
 
 /// Every coin transaction waits for the registration, so a write that failed
 /// once must not stay failed until the app starts again.
 #[test]
 fn a_write_with_a_failed_dispatch_is_built_again_by_its_policy() {
-	let policy = policy(open_memory_core_db(), Funds::Enough, active());
+	let policy = policy(active());
 	let (write, params) =
 		(sent(registry_write(INSTALLATION)), plan(registry_write(INSTALLATION)).params);
 	let is_retried = |failure| policy.can_retry(&write, &params, failure);
@@ -152,51 +153,19 @@ fn a_write_with_a_failed_dispatch_is_built_again_by_its_policy() {
 	assert!(is_retried(VerdictFailureKind::DispatchFailed));
 	assert!(is_retried(VerdictFailureKind::Rejected));
 	assert!(is_retried(VerdictFailureKind::Expired));
-	let rebuilt = answer(&policy, waiting(50, &[]));
+	let rebuilt = answer(&policy, waiting(50));
 	assert!(matches!(rebuilt, Preparation::Ready { .. }), "no number of attempts ends the write");
 }
 
-/// The claim of PGAS releases the write as soon as a best block holds it. When a
-/// reorganisation drops that block, the account is empty again, and the claim
-/// is sent again. A write that gave up then would leave the wallet unregistered
-/// until the next app start.
+/// The node may not show the claimed PGAS yet, or the phone has no connection. A write that
+/// gave up then would keep every coin transaction waiting until the next app start.
 #[test]
-fn an_unpaid_write_ends_only_once_its_claim_is_final() {
-	let db = open_memory_core_db();
-	let call_builder = FakeRegistryCallBuilder::with_funds(Funds::TooLittle);
-	let engine = registry_engine(db.clone(), call_builder, Arc::new(active()));
-	let claims = PgasClaims::new(engine);
-	let claim = block_on(claims.claim(PAYER, PgasClaimRetryLimit::Indefinite)).unwrap();
-	let policy = policy(db.clone(), Funds::TooLittle, active());
+fn a_write_that_cannot_be_built_waits() {
+	let call_builder = Arc::new(FakeRegistryCallBuilder::default());
+	call_builder.failing.store(true, Ordering::SeqCst);
+	let policy = RegistryWritePolicy::new(call_builder, Arc::new(active()));
 
-	set_status(&db, claim, "PENDING_SUCCESS", None);
-	let in_a_best_block = answer(&policy, waiting(0, &[claim]));
-	set_status(&db, claim, "FINALIZED_SUCCESS", None);
-	let finalized = answer(&policy, waiting(0, &[claim]));
-
-	assert_eq!(in_a_best_block, still_waiting());
-	assert_eq!(finalized, Preparation::GiveUp(GiveUpReason::default()));
-}
-
-/// The app closed after the claim was final, and opens on a node that still syncs.
-/// The balance from before the claim must not end the write, because nothing is
-/// built without it until the next app start.
-#[test]
-fn an_unpaid_write_waits_until_the_node_shows_the_block_of_its_claim() {
-	let db = open_memory_core_db();
-	let call_builder = FakeRegistryCallBuilder::with_funds(Funds::TooLittle);
-	let engine = registry_engine(db.clone(), call_builder.clone(), Arc::new(active()));
-	let claims = PgasClaims::new(engine);
-	let claim = block_on(claims.claim(PAYER, PgasClaimRetryLimit::Indefinite)).unwrap();
-	set_status(&db, claim, "FINALIZED_SUCCESS", None);
-	let policy = RegistryWritePolicy::new(db, call_builder.clone(), Arc::new(active()));
-
-	let block_of_claim = 1;
-	call_builder.set_block(block_of_claim - 1);
-	assert_eq!(answer(&policy, waiting(0, &[claim])), still_waiting());
-	call_builder.set_block(block_of_claim);
-	let given_up = Preparation::GiveUp(GiveUpReason::default());
-	assert_eq!(answer(&policy, waiting(0, &[claim])), given_up);
+	assert_eq!(answer(&policy, waiting(50)), still_waiting());
 }
 
 /// A reorganisation can still drop a write that only a best block holds. Coins
@@ -204,10 +173,9 @@ fn an_unpaid_write_waits_until_the_node_shows_the_block_of_its_claim() {
 #[test]
 fn a_write_in_a_best_block_is_not_a_registration_yet() {
 	let db = open_memory_core_db();
-	let call_builder = FakeRegistryCallBuilder::with_funds(Funds::Unreadable);
-	let engine = registry_engine(db.clone(), call_builder, Arc::new(active()));
+	let engine = engine(&db);
 	let write = registry_write(INSTALLATION);
-	block_on(store_write(&engine, write, None)).unwrap();
+	store_write_with_claim(&engine, write);
 	let registered_with_status = |status| {
 		set_status(&db, stored_writes(&db, write)[0].id, status, None);
 		is_registered(&engine, write)
@@ -223,9 +191,9 @@ fn a_write_in_a_best_block_is_not_a_registration_yet() {
 fn a_write_waits_while_another_installation_is_the_active_one() {
 	let host = active();
 	host.report(InstallationStatus::Inactive { active: None });
-	let policy = policy(open_memory_core_db(), Funds::Enough, host);
+	let policy = policy(host);
 
-	assert_eq!(answer(&policy, waiting(0, &[])), still_waiting());
+	assert_eq!(answer(&policy, waiting(0)), still_waiting());
 }
 
 /// The new contract does not know the installations of the old one, so without a
@@ -233,15 +201,14 @@ fn a_write_waits_while_another_installation_is_the_active_one() {
 #[test]
 fn a_new_contract_address_registers_again() {
 	let db = open_memory_core_db();
-	let call_builder = FakeRegistryCallBuilder::with_funds(Funds::Unreadable);
-	let engine = registry_engine(db.clone(), call_builder, Arc::new(active()));
+	let engine = engine(&db);
 	let old = registry_write(INSTALLATION);
 	let new = RegistryWrite { contract: [0x59; 20], ..old };
-	block_on(store_write(&engine, old, None)).unwrap();
+	store_write_with_claim(&engine, old);
 	set_status(&db, stored_writes(&db, old)[0].id, "FINALIZED_SUCCESS", None);
 
 	assert!(is_registered(&engine, old));
 	assert!(!is_registered(&engine, new));
-	block_on(store_write(&engine, new, None)).unwrap();
+	store_write_with_claim(&engine, new);
 	assert_eq!(stored_writes(&db, new).len(), 1);
 }

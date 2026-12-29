@@ -171,7 +171,7 @@ fn an_export_hands_out_its_coins_with_their_secrets_and_marks_them() {
 	assert_eq!(view.disclosure(&two), Some(Disclosure::Uncommitted));
 	for coin in &registered.exported {
 		let secret = schnorrkel::SecretKey::from_bytes(coin.secret.as_bytes()).unwrap();
-		assert_eq!(secret.to_public().to_bytes(), coin.account);
+		assert_eq!(secret.to_public().to_bytes(), coin.account.0);
 	}
 }
 
@@ -483,7 +483,7 @@ fn value_of(assets: &[Asset], view: &Snapshot) -> u64 {
 }
 
 fn accounts_of(coins: &[ExportedCoin]) -> Vec<[u8; 32]> {
-	coins.iter().map(|coin| coin.account).collect()
+	coins.iter().map(|coin| coin.account.0).collect()
 }
 
 /// The payee gets the key of each coin that the payment creates for them. Without a key
@@ -598,7 +598,7 @@ fn a_coin_that_this_wallet_handed_out_can_be_claimed_in_the_same_wallet() {
 	let exported = start_step(&wallet, &key(1), export).unwrap().exported;
 	block_on(wallet.db.write(move |tx| ledger::commit_marks(tx, &[own_coin]))).unwrap();
 	let handed_out = PeerCoin::try_from(exported[0].secret.clone()).unwrap();
-	let as_peer_coin = Asset::PeerCoin(exported[0].account);
+	let as_peer_coin = Asset::PeerCoin(exported[0].account.0);
 	observe_coin(&wallet.db, as_peer_coin, present_coin(2, 0, None), NOW);
 
 	let import = PlanInput::Import { coins: vec![handed_out], into: PurseId::MAIN };
