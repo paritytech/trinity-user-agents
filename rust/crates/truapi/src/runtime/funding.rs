@@ -2648,7 +2648,7 @@ impl RuntimeServices {
 	/// sessions `provider_id` serves: `top_ups` and `withdrawals` are the
 	/// values its product storage held under
 	/// [`getcash_jobs::TOP_UPS_KEY`] and [`getcash_jobs::WITHDRAWALS_KEY`],
-	/// read as [`getcash_jobs::read`] describes. Nothing is adopted when
+	/// read as [`getcash_jobs::pending`] describes. Nothing is adopted when
 	/// either value is not a map of jobs. Returns the intents adopted.
 	pub async fn adopt_getcash_funding(
 		&self,
@@ -2656,9 +2656,32 @@ impl RuntimeServices {
 		top_ups: Option<&[u8]>,
 		withdrawals: Option<&[u8]>,
 	) -> Result<Vec<String>, GenericError> {
-		let funding = getcash_jobs::read(top_ups, withdrawals)
+		let funding = getcash_jobs::pending(top_ups, withdrawals)
 			.map_err(|error| GenericError { reason: error.to_string() })?;
 		Ok(self.adopt_funding_sessions(provider_id, funding).await?)
+	}
+
+	/// Take what the host recorded for getcash as `provider_id`'s history:
+	/// the top-ups it settled and the payments it made, read as
+	/// [`getcash_jobs::history`] describes. `top_up_jobs` and
+	/// `withdrawal_jobs` are the values getcash's product storage holds under
+	/// [`getcash_jobs::TOP_UPS_KEY`] and [`getcash_jobs::WITHDRAWALS_KEY`]; a
+	/// record of a job the core holds, as a session or in history, is left
+	/// out. Nothing is taken when either value is not a map of jobs.
+	pub async fn adopt_getcash_history(
+		&self,
+		provider_id: &ProductId,
+		top_up_jobs: Option<&[u8]>,
+		withdrawal_jobs: Option<&[u8]>,
+		top_ups: Vec<getcash_jobs::SettledTopUp>,
+		payments: Vec<getcash_jobs::SettledPayment>,
+	) -> Result<(), GenericError> {
+		let registry = self.funding();
+		let held = |intent: &str| registry.get(intent).is_some() || registry.summary(intent).is_some();
+		let funding = getcash_jobs::history(top_up_jobs, withdrawal_jobs, top_ups, payments, held)
+			.map_err(|error| GenericError { reason: error.to_string() })?;
+		self.adopt_funding_sessions(provider_id, funding).await?;
+		Ok(())
 	}
 
 	/// Hand open session `intent` to the provider the user chose, on the

@@ -263,6 +263,16 @@ pub enum AdoptedProgress {
 	},
 }
 
+/// Why funding in `direction` failed when its top-ups credited nothing or its
+/// payment did not leave the balance.
+fn nothing_moved(direction: FundingDirection) -> FundingFailure {
+	let (code, message) = match direction {
+		FundingDirection::In => ("not_claimed", "Nothing reached your balance"),
+		FundingDirection::Out => ("payment_failed", "Your payment did not go through"),
+	};
+	FundingFailure::Other { code: code.to_string(), message: message.to_string() }
+}
+
 impl AdoptedProgress {
 	/// Whether the funding ended before the core took it over, so it is kept
 	/// as history and never handed to a provider.
@@ -1905,19 +1915,8 @@ impl FundingSession {
 			return false;
 		}
 		self.stage = match (moved, self.direction) {
-			(0, FundingDirection::In) => FundingStage::Failed {
-				reason: FundingFailure::Other {
-					code: "not_claimed".to_string(),
-					message: "Nothing reached your balance".to_string(),
-				},
-				settled_at_ms: now_ms,
-			},
-			(0, FundingDirection::Out) => FundingStage::Failed {
-				reason: FundingFailure::Other {
-					code: "payment_failed".to_string(),
-					message: "Your payment did not go through".to_string(),
-				},
-				settled_at_ms: now_ms,
+			(0, direction) => {
+				FundingStage::Failed { reason: nothing_moved(direction), settled_at_ms: now_ms }
 			},
 			(credited, FundingDirection::In) => {
 				FundingStage::Delivered { credited, settled_at_ms: now_ms }

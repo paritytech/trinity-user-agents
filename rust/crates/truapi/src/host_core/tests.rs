@@ -2738,6 +2738,120 @@ fn getcash_values_a_host_does_not_keep_fail_the_adoption() {
 	assert_eq!((result.is_err(), runtime.funding_session("dot:1").is_none()), (true, true));
 }
 
+/// What the host recorded for getcash becomes its history: a top-up for what
+/// it credited, a payment for what left the balance, and either as failed
+/// when nothing moved. The payment sent to the key of a withdrawal the core
+/// holds as a session is that session's, so it is left out and the session
+/// stands for it. A repeat changes nothing, and nobody signed in is refused.
+#[test]
+fn what_the_host_recorded_for_getcash_becomes_its_history() {
+	use crate::{
+		host_logic::funding::{
+			FundingStage,
+			getcash_jobs::{SettledPayment, SettledTopUp, WITHDRAWALS_KEY},
+		},
+		platform::ProductValue,
+	};
+
+	const CREATED: u64 = 1_700_000_000_000;
+	let platform = Arc::new(StubPlatform::default());
+	let runtime = activated_signing_runtime(platform);
+	runtime.set_core_db(crate::store::open_memory_core_db());
+	let getcash = ProductId::for_test("getcash.testnet");
+	let withdrawals = serde_json::json!({
+		"usdt:1": {
+			"v": 1,
+			"sessionId": "usdt:1",
+			"amount": "4000000",
+			"phase": "await-rail",
+			"createdAt": CREATED,
+			"keyPublicKeyHex": format!("0x{}", "11".repeat(32)),
+			"state": { "fundsSeenAt": CREATED + 60_000 },
+		}
+	})
+	.to_string()
+	.into_bytes();
+	futures::executor::block_on(runtime.adopt_getcash_funding(
+		&getcash,
+		vec![ProductValue { key: WITHDRAWALS_KEY.to_string(), value: withdrawals }],
+	))
+	.expect("adopted");
+	let top_ups = || {
+		vec![
+			SettledTopUp {
+				id: "0a".repeat(32),
+				amount: 2_500_000,
+				started_at_ms: CREATED,
+				credited: 2_400_000,
+			},
+			SettledTopUp { id: "0b".repeat(32), amount: 100, started_at_ms: CREATED, credited: 0 },
+		]
+	};
+	let payment = |id: &str, destination: u8, paid| SettledPayment {
+		id: id.to_string(),
+		amount: 4_000_000,
+		destination: vec![destination; 32],
+		created_at_ms: CREATED,
+		settled_at_ms: CREATED + 9,
+		paid,
+	};
+	let payments = || {
+		vec![
+			payment("in-flight", 0x11, 4_000_000),
+			payment("paid", 0x22, 3_900_000),
+			payment("failed", 0x33, 0),
+		]
+	};
+
+	let taken = futures::executor::block_on(runtime.adopt_getcash_history(
+		&getcash,
+		top_ups(),
+		payments(),
+	));
+	let again = futures::executor::block_on(runtime.adopt_getcash_history(
+		&getcash,
+		top_ups(),
+		payments(),
+	));
+	let mut history: Vec<_> = runtime
+		.funding_history()
+		.into_iter()
+		.map(|summary| (summary.intent, summary.provider_id == Some(getcash.clone()), summary.stage))
+		.collect();
+	history.sort_by(|a, b| a.0.cmp(&b.0));
+	runtime.role.session_state().clear_session();
+	let signed_out =
+		futures::executor::block_on(runtime.adopt_getcash_history(&getcash, top_ups(), payments()));
+
+	let failed = |stage: &FundingStage| matches!(stage, FundingStage::Failed { .. });
+	assert_eq!(
+		(
+			taken,
+			again,
+			signed_out.is_err(),
+			runtime.funding_session("usdt:1").is_some(),
+			history.iter().map(|row| (row.0.as_str(), row.1, failed(&row.2))).collect::<Vec<_>>(),
+			history.iter().find(|row| row.0 == "payment:paid").map(|row| row.2.clone()),
+			history.iter().find(|row| row.0.ends_with(&"0a".repeat(32))).map(|row| row.2.clone()),
+		),
+		(
+			Ok(()),
+			Ok(()),
+			true,
+			true,
+			vec![
+				("payment:failed", true, true),
+				("payment:paid", true, false),
+				(format!("top-up:{}", "0a".repeat(32)).as_str(), true, false),
+				(format!("top-up:{}", "0b".repeat(32)).as_str(), true, true),
+				("usdt:1", true, false),
+			],
+			Some(FundingStage::Released { debited: 3_900_000, settled_at_ms: CREATED + 9 }),
+			Some(FundingStage::Delivered { credited: 2_400_000, settled_at_ms: CREATED }),
+		)
+	);
+}
+
 /// With nobody signed in there is no wallet to store the values for, so
 /// nothing is stored and nothing adopted.
 #[test]

@@ -897,8 +897,9 @@ for raw bytes signed inside the `<Bytes>` watermark.
   Native hosts reach this through `NativeTrUApiHostRuntime`:
   `set_funding_callbacks` (the overlay), `open_funding`,
   `set_funding_providers`, `get_funding_quote`, `select_funding_options`, `select_funding_provider`, `cancel_funding`,
-  `confirm_funding_cancel`, `acknowledge_funding_session` and
-  `adopt_funding_sessions` and `adopt_getcash_funding`. Each of these
+  `confirm_funding_cancel`, `acknowledge_funding_session`,
+  `adopt_funding_sessions`, `adopt_getcash_funding` and
+  `adopt_getcash_history`. Each of these
   reports something the user did or the host owns. The core tells the host
   what changed with `funding_changed(intent, kind)` (`Session`, `Options`,
   `Quotes` or `Providers`), and the host reads it back:
@@ -1082,24 +1083,35 @@ for raw bytes signed inside the `<Bytes>` watermark.
   value that wallet already holds under the same key, so getcash's worker
   finds its records where it reads them. It then reads the job records that
   storage holds under `getsome.funding.jobs` and `getsome.withdraw.jobs`, and
-  adopts each job: one that still owes the user something as a session, and
-  one that ended as history. A withdrawal's own way home and a record of
-  another version or shape are passed over. At most 64 jobs of each kind are
-  read as sessions, those whose money moved before the newest of the rest,
-  and at most 256 of each kind as history, the newest.
+  adopts each job that still owes the user something: a finished job, a
+  failed one with nothing on its key, a withdrawal's own way home, and a
+  record of another version or shape are passed over, and at most 64 jobs of
+  each kind are read, those whose money moved before the newest of the rest.
   A top-up is read as not started, payment received once its deposit was
-  seen, crediting once its claim is registered with the host, or delivered
-  for what the host minted once claimed; a withdrawal as not started,
-  released once its payment was seen, refunding once its whole payment goes
-  home on a claim registered with the host, or paid out once done. A job that
-  failed with nothing on its key is failed: `expired` and `channel-expired`
-  as `Expired`, `cancelled` as `Cancelled`, `timeout` as `ProviderTimeout`,
-  `too-small` as `BelowMinimum`, and any other as `Other` under the worker's
-  name with its last error as the text. The call
+  seen, or crediting once its claim is registered with the host; a
+  withdrawal as not started, released once its payment was seen, or
+  refunding once its whole payment goes home on a claim registered with the
+  host. The call
   fails with nothing adopted when no wallet is signed in, when a value cannot
   be stored or read back, or when a job store is not a map of jobs, and it
   can be repeated: a host removes its own copy of the values only after it
   succeeds.
+  `adopt_getcash_history(provider_id, top_ups, payments)` takes what the host
+  itself recorded for getcash as that provider's history. Each `SettledTopUp`
+  (its id, amount, when the host began following it and what it credited)
+  becomes a top-up delivered for what it credited, or failed as `not_claimed`
+  when it credited nothing. Each `SettledPayment` (its id, amount,
+  destination, when it was requested and settled, and what left the balance)
+  becomes a withdrawal paid out for what left the balance, or failed as
+  `payment_failed` when nothing did. They are kept under the ids
+  `top-up:<id>` and `payment:<id>`, at most 256 of each, the newest. A record
+  of a job the core holds, as a session or in history, is that job's and is
+  left out: the top-up its claim is registered under, the top-up carrying a
+  held withdrawal's key home, and the payment sent to a held withdrawal's
+  key. The core tells them from the jobs the provider's product storage
+  holds for the wallet signed in, so a host calls it after
+  `adopt_getcash_funding`. It fails with nothing taken when no wallet is
+  signed in or a job store is not a map of jobs, and it can be repeated.
   `funding_progress(intent)` gives the session's progress: the milestones it draws, each with when it was reached: in, `Started`, `Received` (the
   provider saw the payment) and `Added`; out, `Started`, `Received` (released
   to the provider) and `Sent` (paid out). A milestone the provider skipped

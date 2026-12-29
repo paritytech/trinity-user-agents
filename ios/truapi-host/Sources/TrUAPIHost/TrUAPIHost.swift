@@ -1506,6 +1506,19 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         try await inner.adoptGetcashFunding(providerId: providerId, values: values)
     }
 
+    /// Take what the host recorded for getcash as provider `providerId`'s
+    /// funding history: each top-up it settled and each payment it made from
+    /// the user's balance. A record of a job the core holds as a session is
+    /// left out, so call it after `adoptGetcashFunding`. Throws with nothing
+    /// taken when no wallet is signed in, and can be called again.
+    public func adoptGetcashHistory(
+        providerId: ProductId,
+        topUps: [SettledTopUp],
+        payments: [SettledPayment]
+    ) async throws {
+        try await inner.adoptGetcashHistory(providerId: providerId, topUps: topUps, payments: payments)
+    }
+
     /// Install the host's top-up engine. Set-once; answers whether this call
     /// installed it. Call it before opening any product execution.
     @discardableResult
