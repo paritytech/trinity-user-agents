@@ -3,9 +3,9 @@
 //! The reader returns what the chain stores. `CoinRead::from_chain_data` and
 //! `EntryRead::from_chain_data` say what that is to the layer.
 //!
-//! A read of many assets sends as many requests as a read of one, however many
-//! denominations and rings they are in. Each kind of value is one request for many keys,
-//! and requests that do not need each other's answers run at the same time.
+//! The number of requests does not depend on how many denominations and rings the assets are
+//! in. Each kind of value is one read of many keys, which is divided only when there are
+//! hundreds of them. Reads that do not need each other's answers run at the same time.
 
 mod from_chain_data;
 
@@ -140,7 +140,8 @@ impl<'a> AssetReader<'a> {
 		let read = |entry: &LocatedEntry| {
 			let LocatedEntry { keys, inclusion } = entry;
 			let alias = aliases.get(&keys.alias).copied();
-			let unloaded_in_ring = entry.ring().and_then(|ring| *unloaded_counts.get(&ring)?);
+			let unloaded_in_ring =
+				entry.ring().and_then(|ring| unloaded_counts.get(&ring).copied());
 			(keys.asset, ChainEntry { inclusion: *inclusion, alias, unloaded_in_ring })
 		};
 		Ok(entries.iter().map(read).collect())
@@ -172,16 +173,16 @@ impl<'a> AssetReader<'a> {
 		Ok(states.filter_map(|((_, alias), state)| Some((alias, state?))).collect())
 	}
 
-	/// How many aliases of each ring of `entries` are unloaded, or none for every ring when
-	/// the runtime keeps no such count.
+	/// How many aliases of each ring of `entries` are unloaded. Empty when the runtime keeps no
+	/// such count.
 	async fn read_unloaded_counts(
 		&self,
 		entries: &[LocatedEntry],
-	) -> Result<HashMap<RecyclerRing, Option<u32>>, StorageWatchError> {
+	) -> Result<HashMap<RecyclerRing, u32>, StorageWatchError> {
 		let rings: Vec<RecyclerRing> =
 			entries.iter().filter_map(LocatedEntry::ring).unique().collect();
 		let counts = self.people.coinage.unloaded_at(self.at, &rings).await?;
-		Ok(rings.into_iter().zip(counts).collect())
+		Ok(rings.into_iter().zip(counts.unwrap_or_default()).collect())
 	}
 }
 

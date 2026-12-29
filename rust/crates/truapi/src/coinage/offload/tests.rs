@@ -11,9 +11,9 @@ use crate::{
 		ChainParams, PolicyValues, PrivacyPolicy, ReadyRule, RecycleAge,
 		ledger::{AssetKind, EntryOnChain, EntryRead, ReadFailed},
 		operation::{self, Begun, OperationEnd, Retry, StepWait},
-		planned_step::StepRunner,
 		record_params::RecordParams,
 		start::{StartContext, StartError},
+		step_runner::StepRunner,
 		testing::{
 			ENTROPY, NOW, PERSON_RING, TestWallet, allocate_asset, chain_params, entry_in_ring,
 			hold_coin, hold_entry, observe_entry, present_coin, quota_at, register_with_status,

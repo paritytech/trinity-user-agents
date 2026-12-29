@@ -123,7 +123,7 @@ pub enum OperationEnd {
 pub enum StepWait {
 	/// This time, in Unix seconds.
 	Until(u64),
-	/// The next block.
+	/// The next run of the maintenance, which comes with the next block.
 	NextRun,
 }
 
@@ -209,6 +209,15 @@ pub struct ReclaimArguments {
 }
 
 impl OperationRecord {
+	/// The time before which no next step is planned, in Unix seconds. None when the
+	/// operation waits for no time.
+	pub fn waits_until(&self) -> Option<u64> {
+		match self.step_wait? {
+			StepWait::Until(until) => Some(until),
+			StepWait::NextRun => None,
+		}
+	}
+
 	/// The arguments the operation was started with, when they decode as a
 	/// `T`.
 	pub fn arguments_as<T: Decode>(&self) -> Option<T> {

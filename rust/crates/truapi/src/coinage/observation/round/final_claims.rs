@@ -24,25 +24,29 @@ impl ObservationRound<'_> {
 		best_reads: &HashMap<Asset, CoinRead>,
 		keys: &AssetKeys,
 	) -> Vec<Asset> {
-		let finalized = self.heads.finalized;
-		let gone = best_reads.iter().filter(|(_, read)| read.coin_on_chain().is_none());
-		let mut claimed: Vec<Asset> = gone
-			.map(|(coin, _)| *coin)
-			.filter(|coin| awaits_final_claim(coin, &self.view))
-			.filter(|coin| {
-				let created_in = find_creation_block(coin, &self.view);
-				created_in.is_some_and(|block| block <= finalized.number)
-			})
-			.collect();
+		let mut claimed = self.find_claim_candidates(best_reads);
 		if claimed.is_empty() {
 			return claimed;
 		}
-		let finalized_reads = self.read_coins_at(finalized.hash, &claimed, keys).await;
+		let finalized_reads = self.read_coins_at(self.heads.finalized.hash, &claimed, keys).await;
 		claimed.retain(|coin| {
 			let read = finalized_reads.get(coin);
 			read.is_some_and(|read| read.coin_on_chain().is_none())
 		});
 		claimed
+	}
+
+	/// The handed-out coins that are gone in the best block and not newer than the finalized
+	/// one. They are claimed for good if the finalized block shows the same.
+	fn find_claim_candidates(&self, best_reads: &HashMap<Asset, CoinRead>) -> Vec<Asset> {
+		let gone = best_reads.iter().filter(|(_, read)| read.coin_on_chain().is_none());
+		gone.map(|(coin, _)| *coin)
+			.filter(|coin| awaits_final_claim(coin, &self.view))
+			.filter(|coin| {
+				let created_in = find_creation_block(coin, &self.view);
+				created_in.is_some_and(|block| block <= self.heads.finalized.number)
+			})
+			.collect()
 	}
 }
 

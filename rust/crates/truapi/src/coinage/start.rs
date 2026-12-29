@@ -28,9 +28,9 @@ use super::{
 	ChainParams, PurseId,
 	classification::WalletFacts,
 	operation::{OpKey, OpKind, Retry},
-	planned_step::PlannedStep,
 	planning::{Destination, PlanInput},
 	selection::SpendKind,
+	step_runner::OperationProgress,
 	tokens::UnloadQuotaTracker,
 };
 use crate::durable::{DurableTxEngine, DurableTxId};
@@ -131,26 +131,27 @@ pub async fn start_new_operation(
 	now: u64,
 ) -> Result<StartOutcome, StartError> {
 	let params = context.params.clone();
-	let origin = StepOrigin::New(operation);
-	let step = OperationStep { key: key.clone(), origin, retry, request, now, params };
+	let origin = StepOrigin::New { key: key.clone(), operation };
+	let step = OperationStep { origin, retry, request, now, params };
 	register_step(context, step).await
 }
 
-/// Starts `request` as `planned`, a further step of an operation that is recorded already,
-/// and ends the stored wait of the operation. Its transactions retry by `retry`.
+/// Starts `request` as the next step of an operation that is recorded already, and ends the
+/// stored wait of the operation. `planned_on` says how far the operation had got when the step
+/// was planned. Its transactions retry by `retry`.
 ///
 /// Refuses with [`StartError::StepOutdated`] when something happened to the operation since
 /// the step was planned.
 pub async fn start_next_step(
 	context: &StartContext<'_>,
-	planned: &PlannedStep,
+	planned_on: &OperationProgress,
 	retry: Retry,
 	request: StartRequest,
 	now: u64,
 ) -> Result<StartedOperation, StartError> {
-	let (key, params) = (planned.operation().clone(), context.params.clone());
-	let origin = StepOrigin::Planned(planned.clone());
-	let step = OperationStep { key, origin, retry, request, now, params };
+	let params = context.params.clone();
+	let origin = StepOrigin::Next(planned_on.clone());
+	let step = OperationStep { origin, retry, request, now, params };
 	match register_step(context, step).await? {
 		StartOutcome::New(started) => Ok(started),
 		StartOutcome::Existing => {
@@ -163,16 +164,24 @@ pub async fn start_next_step(
 #[derive(Clone)]
 enum StepOrigin {
 	/// The start records it.
-	New(NewOperation),
-	/// It is recorded already, and this is its next step.
-	Planned(PlannedStep),
+	New { key: OpKey, operation: NewOperation },
+	/// It is recorded already. The step was planned when it had got this far.
+	Next(OperationProgress),
+}
+
+impl StepOrigin {
+	fn key(&self) -> &OpKey {
+		match self {
+			Self::New { key, .. } => key,
+			Self::Next(planned_on) => planned_on.operation(),
+		}
+	}
 }
 
 /// What one start does. It owns everything, because the store transaction runs on
 /// another thread.
 #[derive(Clone)]
 struct OperationStep {
-	key: OpKey,
 	origin: StepOrigin,
 	retry: Retry,
 	request: StartRequest,

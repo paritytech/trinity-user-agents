@@ -88,10 +88,7 @@ impl MembersStorage {
 }
 
 /// The ring of `collection` that lists the key at `position`. None for a key in no ring.
-fn find_ring(
-	collection: RingCollectionId,
-	position: &MemberPosition,
-) -> Option<RingInCollection> {
+fn find_ring(collection: RingCollectionId, position: &MemberPosition) -> Option<RingInCollection> {
 	let ring_index = position.included_ring_index()?;
 	Some(RingInCollection { collection, ring_index })
 }

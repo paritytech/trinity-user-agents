@@ -77,25 +77,25 @@ impl OffloadPlanner<'_> {
 		if records().any(RecordFacts::has_failed) {
 			return Phase::Failed;
 		}
-		self.cover(remaining)
+		self.plan_remaining(remaining)
 	}
 
 	/// The phase that brings the offload closer to the `remaining` cents. The order is that of
 	/// both apps: the entries that are ready, then all entries, then coins.
-	fn cover(&self, remaining: u64) -> Phase {
+	fn plan_remaining(&self, remaining: u64) -> Phase {
 		let holdings = self.holdings();
 		if total_value(&holdings.usable_entries) >= remaining {
-			return self.pay_out(remaining);
+			return self.plan_payout(remaining);
 		}
 		let deficit = remaining.saturating_sub(total_value(&holdings.all_entries()));
 		if deficit == 0 {
 			return Phase::Wait(wait_for_entries(&holdings));
 		}
-		recycle_or_wait(&holdings, deficit)
+		plan_recycling(&holdings, deficit)
 	}
 
 	/// The unload of `remaining` cents, for which the usable entries are enough.
-	fn pay_out(&self, remaining: u64) -> Phase {
+	fn plan_payout(&self, remaining: u64) -> Phase {
 		match self.select_entries(remaining) {
 			Ok(selection) => Phase::PayOut(selection),
 			Err(SelectError::NoUnloadToken) => Phase::AwaitToken,
@@ -146,12 +146,12 @@ fn is_open_unload(facts: &RecordFacts) -> bool {
 /// The wait for entries that cover the amount once they are usable. An arriving entry can
 /// become usable in any block, so there is a time only when all of them wait for one.
 fn wait_for_entries(holdings: &Holdings) -> StepWait {
-	let first_ready_at = holdings.first_ready_at.filter(|_| holdings.arriving_entries.is_empty());
+	let first_ready_at = holdings.first_ready_at().filter(|_| holdings.arriving_entries.is_empty());
 	first_ready_at.map_or(StepWait::NextRun, StepWait::Until)
 }
 
 /// The recycling that makes up a `deficit` of cents, or the wait for coins that would.
-fn recycle_or_wait(holdings: &Holdings, deficit: u64) -> Phase {
+fn plan_recycling(holdings: &Holdings, deficit: u64) -> Phase {
 	let recyclable = total_value(&holdings.recyclable_coins);
 	if recyclable >= deficit {
 		let coins = pick_largest(&holdings.recyclable_coins, deficit);

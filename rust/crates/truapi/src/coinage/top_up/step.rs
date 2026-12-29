@@ -2,7 +2,6 @@
 
 use core::time::Duration;
 
-use super::TopUpLoads;
 use crate::coinage::{ChainParams, denominations::denominations};
 
 /// How long a step waits for the whole amount before it loads what the account covers, as in
@@ -18,18 +17,15 @@ pub enum TopUpStep {
 	WaitForFunds(u64),
 }
 
-/// The next step of a top-up of `amount` cents whose account holds `funds` cents.
-/// `waiting_until` is the end of the wait that an earlier step stored. None of `loads` may be
-/// open.
+/// The next step of a top-up that still has to load `missing` cents and whose account holds
+/// `funds` cents. `waiting_until` is the end of the wait that an earlier step stored.
 pub fn plan_step(
-	amount: u64,
-	loads: TopUpLoads,
+	missing: u64,
 	funds: u64,
 	waiting_until: Option<u64>,
 	now: u64,
 	params: &ChainParams,
 ) -> TopUpStep {
-	let missing = amount.saturating_sub(loads.registered);
 	if funds >= missing {
 		return TopUpStep::Load(missing);
 	}

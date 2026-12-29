@@ -16,10 +16,8 @@ use crate::coinage::{
 pub struct Holdings {
 	/// The entries that can be unloaded now.
 	pub usable_entries: Vec<AssetRecord>,
-	/// The entries that become usable at a known time.
-	pub waiting_entries: Vec<AssetRecord>,
-	/// The earliest of these times, in Unix seconds.
-	pub first_ready_at: Option<u64>,
+	/// The entries that become usable at a known time, in Unix seconds, each with that time.
+	waiting_entries: Vec<(AssetRecord, u64)>,
 	/// The entries that become usable at a time that nobody knows, for example because no
 	/// block shows them yet.
 	pub arriving_entries: Vec<AssetRecord>,
@@ -40,17 +38,19 @@ enum EntryUse {
 impl Holdings {
 	/// Every entry that is there or will be, the usable ones first.
 	pub fn all_entries(&self) -> Vec<AssetRecord> {
-		[&self.usable_entries[..], &self.waiting_entries, &self.arriving_entries].concat()
+		let waiting = self.waiting_entries.iter().map(|(entry, _)| *entry).collect();
+		[self.usable_entries.clone(), waiting, self.arriving_entries.clone()].concat()
+	}
+
+	/// When the first of the entries that wait for a known time is usable, in Unix seconds.
+	pub fn first_ready_at(&self) -> Option<u64> {
+		self.waiting_entries.iter().map(|(_, ready_at)| *ready_at).min()
 	}
 
 	fn add_entry(&mut self, entry: AssetRecord, usable: EntryUse) {
 		match usable {
 			EntryUse::Now => self.usable_entries.push(entry),
-			EntryUse::At(ready_at) => {
-				self.waiting_entries.push(entry);
-				let first = self.first_ready_at.map_or(ready_at, |first| first.min(ready_at));
-				self.first_ready_at = Some(first);
-			},
+			EntryUse::At(ready_at) => self.waiting_entries.push((entry, ready_at)),
 			EntryUse::Later => self.arriving_entries.push(entry),
 			EntryUse::Never => {},
 		}

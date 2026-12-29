@@ -126,7 +126,7 @@ pub fn prepare_start(
 	};
 	mark_exported(tx, &exported)?;
 	if let PlanInput::Import { coins, .. } = &input {
-		ledger::store_peer_secrets(tx, &step.key, coins)?;
+		ledger::store_peer_secrets(tx, step.origin.key(), coins)?;
 	}
 	Ok(PreparedStart { transactions, admission: required_admission(&input), exported })
 }

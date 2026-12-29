@@ -161,13 +161,13 @@ pub trait CoinageChain: Send + Sync {
 		at: H256,
 		aliases: &[(RecyclerRing, [u8; 32])],
 	) -> Result<Vec<Option<AliasState>>, StorageWatchError>;
-	/// How many aliases an unload has marked in each of `rings`; none for all of
-	/// them when the runtime keeps no such count.
+	/// How many aliases an unload has marked in each of `rings`; none when the
+	/// runtime keeps no such count.
 	async fn unloaded_at(
 		&self,
 		at: H256,
 		rings: &[RecyclerRing],
-	) -> Result<Vec<Option<u32>>, StorageWatchError>;
+	) -> Result<Option<Vec<u32>>, StorageWatchError>;
 	/// Whether each free token identity, a period and the person's alias in
 	/// it, is recorded as consumed.
 	async fn tokens_consumed_at(

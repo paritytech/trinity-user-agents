@@ -83,7 +83,9 @@ impl AssetKeys {
 		let parent = self.derived.coin_parents.get_or_derive((purse, installation), || {
 			coins_parent(&self.entropy, purse, installation).map(|parent| parent.public)
 		})?;
-		self.derived.coin_accounts.get_or_derive(*asset, || Ok(coin_account(&parent, index)))
+		self.derived
+			.coin_accounts
+			.get_or_derive(*asset, || Ok(coin_account(&parent, index)))
 	}
 
 	/// The seed of the entry `asset`.

@@ -9,8 +9,8 @@
 //! 3. When every unload has succeeded finally, it is done. If one failed, or if nothing in the
 //!    purse covers the rest, it ends short of its amount.
 //!
-//! [`OffloadPlanner`] decides the next phase from the ledger alone, so an offload goes on
-//! where it stands after a restart. [`begin`] records it, the caller runs the first phase
+//! [`OffloadPlanner`] decides the next phase from what is stored, so an offload goes on where
+//! it stands after a restart. [`begin`] records it, the caller runs the first phase
 //! with [`advance`], and [`resume_due`] runs the later ones at each block. An offload that
 //! waits for a known time is not planned before that.
 

@@ -12,7 +12,7 @@ use crate::{
 
 /// How many aliases `chain` counts as unloaded in ring 3 of exponent 2, at the
 /// block `at`.
-fn count_unloaded(chain: ChainRuntime, at: H256) -> Result<Vec<Option<u32>>, StorageWatchError> {
+fn count_unloaded(chain: ChainRuntime, at: H256) -> Result<Option<Vec<u32>>, StorageWatchError> {
 	let chain = Arc::new(chain);
 	let coinage = CoinageStorage::new(chain.clone(), chain, GENESIS, 0);
 	let exponent = Exponent::new(2).expect("the exponent is legal");
@@ -58,7 +58,7 @@ fn a_ring_that_nothing_was_unloaded_from_counts_zero() {
 
 	let unloaded = count_unloaded(people.runtime(), people.block_hash(BEST_BLOCK));
 
-	assert_eq!(unloaded.expect("the runtime keeps the count"), [Some(0)]);
+	assert_eq!(unloaded.expect("the runtime keeps the count"), Some(vec![0]));
 }
 
 /// Without the count nobody knows how many members can still hide an entry, so it
@@ -71,5 +71,5 @@ fn a_runtime_without_the_unloaded_count_gives_none() {
 
 	let unloaded = count_unloaded(chain, at);
 
-	assert_eq!(unloaded.expect("a missing count is no failed read"), [None]);
+	assert_eq!(unloaded.expect("a missing count is no failed read"), None);
 }

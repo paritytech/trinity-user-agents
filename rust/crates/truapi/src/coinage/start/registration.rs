@@ -20,8 +20,8 @@ use super::{
 use crate::{
 	coinage::{
 		operation::{self, Begun, OpKey},
-		planned_step::PlannedStep,
 		registration::coinage_domain,
+		step_runner::OperationProgress,
 		tokens::UnloadQuota,
 	},
 	durable::DurableRequest,
@@ -78,7 +78,7 @@ async fn register_with_quota(
 	step: OperationStep,
 	quota: Option<UnloadQuota>,
 ) -> Result<StartOutcome, StartError> {
-	let key = step.key.clone();
+	let key = step.origin.key().clone();
 	let entropy = Zeroizing::new(context.entropy.to_vec());
 	let handover = PreparedStartHandover::default();
 	let request = build_registration_request(step, quota, handover.clone());
@@ -102,11 +102,11 @@ fn build_registration_request(
 	quota: Option<UnloadQuota>,
 	handover: PreparedStartHandover,
 ) -> DurableRequest<Rollback> {
-	let group = step.key.group();
+	let group = step.origin.key().group();
 	DurableRequest::deferred_in(coinage_domain(), Some(group), move |tx| {
 		match &step.origin {
-			StepOrigin::New(operation) => record_new_operation(tx, &step.key, operation)?,
-			StepOrigin::Planned(planned) => continue_operation(tx, planned)?,
+			StepOrigin::New { key, operation } => record_new_operation(tx, key, operation)?,
+			StepOrigin::Next(planned_on) => continue_operation(tx, planned_on)?,
 		}
 		let prepared = prepare_start(tx, &step, quota.as_ref())?;
 		let submissions = prepared.submissions(step.retry);
@@ -142,11 +142,14 @@ fn record_new_operation(
 	}
 }
 
-/// Ends the stored wait of the operation of `planned`, or stops the start when something
-/// happened to the operation since the step was planned.
-fn continue_operation(tx: &Transaction<'_>, planned: &PlannedStep) -> Result<(), Rollback> {
-	if !planned.is_current(tx)? {
+/// Ends the stored wait of the operation, or stops the start when something happened to it
+/// since the step was planned.
+fn continue_operation(
+	tx: &Transaction<'_>,
+	planned_on: &OperationProgress,
+) -> Result<(), Rollback> {
+	if !planned_on.is_current(tx)? {
 		return Err(StartError::StepOutdated.into());
 	}
-	Ok(operation::clear_step_wait(tx, planned.operation())?)
+	Ok(operation::clear_step_wait(tx, planned_on.operation())?)
 }

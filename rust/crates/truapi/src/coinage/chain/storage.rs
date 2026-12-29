@@ -140,12 +140,12 @@ impl CoinageChain for CoinageStorage {
 		&self,
 		at: H256,
 		rings: &[RecyclerRing],
-	) -> Result<Vec<Option<u32>>, StorageWatchError> {
+	) -> Result<Option<Vec<u32>>, StorageWatchError> {
 		let key = |ring: &RecyclerRing| ((self.instance, ring.exponent.to_chain(), ring.index),);
 		let keys: Vec<((u32, i8, u32),)> = rings.iter().map(key).collect();
 		match self.read_values(at, unloaded_count_entry(), &keys).await {
-			Ok(counts) => Ok(counts.into_iter().map(|count| Some(count.unwrap_or(0))).collect()),
-			Err(StorageWatchError::Incompatible { .. }) => Ok(vec![None; rings.len()]),
+			Ok(counts) => Ok(Some(counts.into_iter().map(Option::unwrap_or_default).collect())),
+			Err(StorageWatchError::Incompatible { .. }) => Ok(None),
 			Err(error) => Err(error),
 		}
 	}
@@ -179,7 +179,7 @@ impl CoinageChain for CoinageStorage {
 		let client = self.storage.client_at(self.genesis, at).await?;
 		let limits = read_free_token_limits(&client).await;
 		Ok(limits.map_err(|reason| {
-			RuntimeFailure::host_failure("coinage_free_token_limits", reason.to_string())
+			RuntimeFailure::host_failure("coinage_free_token_limits", format!("{reason:#}"))
 		})?)
 	}
 }

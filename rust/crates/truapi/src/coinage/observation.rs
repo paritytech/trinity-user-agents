@@ -71,7 +71,7 @@ pub enum ObserveError {
 
 /// Reads the chain for the ledger, one round at a time.
 ///
-/// An import does not wait for the round that runs. [`ReadOrder`] keeps a slow round from
+/// An import does not wait for the round that runs. A number for each read keeps a slow round from
 /// replacing what the import read at a newer block.
 pub struct Observer {
 	deps: ObserverDeps,

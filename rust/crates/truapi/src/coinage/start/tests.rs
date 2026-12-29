@@ -13,6 +13,7 @@ use crate::{
 			self, AssetRecord, CoinRead, Disclosure, EntryOnChain, EntryRead, ReadFailed,
 			total_value,
 		},
+		operation::{self, OpKind},
 		planning::LARGEST_TOP_UP_CENTS,
 		record_params::{Call, RecordParams},
 		selection::Selection,
@@ -63,6 +64,18 @@ fn with_context<Output>(
 	block_on(run(&context))
 }
 
+/// Records the operation `key`, unless it is recorded already, and returns how far it has got.
+fn record_operation(wallet: &TestWallet, key: &OpKey) -> OperationProgress {
+	let recorded = key.clone();
+	let begin = wallet.db.write(move |tx| {
+		operation::begin(tx, &recorded, OpKind::Export, &[]).expect("the key is new");
+		Ok(())
+	});
+	block_on(begin).unwrap();
+	let view = wallet.view();
+	OperationProgress::in_view(view.operation(key).unwrap(), &view)
+}
+
 /// Starts `request` as a step of the operation `key`, while 20 unload tokens are free.
 fn start_step(
 	wallet: &TestWallet,
@@ -70,9 +83,9 @@ fn start_step(
 	request: StartRequest,
 ) -> Result<StartedOperation, StartError> {
 	let tracker = tracker_after_first_read([Ok(quota_now(20))]);
-	let step = PlannedStep::new(&wallet.view(), key);
+	let planned_on = record_operation(wallet, key);
 	with_context(wallet, tracker, async |context| {
-		start_next_step(context, &step, Retry::Until(NOW + 60), request, NOW).await
+		start_next_step(context, &planned_on, Retry::Until(NOW + 60), request, NOW).await
 	})
 }
 
@@ -341,14 +354,14 @@ fn a_top_up_above_the_largest_one_is_refused_and_writes_nothing() {
 fn an_export_whose_keys_cannot_be_derived_writes_nothing() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	wallet.add_coin(2);
+	let planned_on = record_operation(&wallet, &key(1));
 	let before = wallet.view();
 
 	let export = pay(4, SpendDestination::Export);
 	let tracker = tracker_after_first_read([Ok(quota_now(20))]);
-	let step = PlannedStep::new(&wallet.view(), &key(1));
 	let refused = with_context(&wallet, tracker, async |context| {
 		let no_phrase = StartContext { entropy: &[3; 15], ..*context };
-		start_next_step(&no_phrase, &step, Retry::Never, export, NOW).await
+		start_next_step(&no_phrase, &planned_on, Retry::Never, export, NOW).await
 	});
 
 	assert!(matches!(refused, Err(StartError::InvalidEntropy(_))), "{refused:?}");

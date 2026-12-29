@@ -182,7 +182,7 @@ pub struct FakeState {
 	/// The state of each alias that has one, by its ring.
 	pub aliases: Mutex<HashMap<(RecyclerRing, [u8; 32]), AliasState>>,
 	/// The unloaded count of each ring, by exponent and ring. A ring that is
-	/// not listed reads as one of a runtime that keeps no count.
+	/// not listed makes the chain one whose runtime keeps no counts.
 	pub unloaded: Mutex<HashMap<(i8, u32), u32>>,
 	/// The free tokens the chain lists as consumed, by period and alias.
 	pub consumed_tokens: Mutex<HashSet<(u32, [u8; 32])>>,
@@ -347,12 +347,13 @@ impl CoinageChain for FakeChain {
 		&self,
 		at: H256,
 		rings: &[RecyclerRing],
-	) -> Result<Vec<Option<u32>>, StorageWatchError> {
+	) -> Result<Option<Vec<u32>>, StorageWatchError> {
 		yield_now().await;
 		fail_if(&self.failing_unloaded_counts)?;
 		let counts = self.state_at(at)?.unloaded.lock();
-		let count = |ring: &RecyclerRing| counts.get(&(ring.exponent.to_chain(), ring.index));
-		Ok(rings.iter().map(|ring| count(ring).copied()).collect())
+		let count =
+			|ring: &RecyclerRing| counts.get(&(ring.exponent.to_chain(), ring.index)).copied();
+		Ok(rings.iter().map(count).collect())
 	}
 
 	async fn tokens_consumed_at(

@@ -15,9 +15,9 @@ use crate::{
 		chain::CoinageChain,
 		ledger,
 		operation::{self, Begun, OpKey, OpKind, OperationEnd, OperationRecord, StepWait},
-		planned_step::StepRunner,
 		planning::PlanInput,
 		start::{StartContext, StartError, check_top_up_amount},
+		step_runner::StepRunner,
 	},
 	store::{Db, DbError},
 };
@@ -78,25 +78,28 @@ async fn run_next_step(
 	// `begin` stores both with every top-up.
 	let (Some(top_up), Some(deadline)) = (operation.arguments_as::<TopUp>(), operation.deadline)
 	else {
+		tracing::warn!(key = ?operation.key, "a top-up has no deadline, or its arguments do not decode");
 		return Ok(());
 	};
-	let (key, now, params) = (&operation.key, runner.now, runner.context.params);
-	let loads = TopUpLoads::from_records(runner.view, key);
+	let (now, params) = (runner.now, runner.context.params);
+	let loads = TopUpLoads::from_records(runner.view, &operation.key);
 	if loads.is_one_open {
 		return Ok(());
 	}
-	if let Some(end) = find_end(&top_up, loads, operation.cancel_requested, now > deadline) {
-		return runner.store_end(key, end).await;
+	if let Some(end) = find_end(&top_up, loads, operation, now > deadline) {
+		return runner.store_end(operation, end).await;
 	}
 	let Ok(funds) = read_funds(chain, &top_up.from, params).await else { return Ok(()) };
-	let waiting_until = find_end_of_wait(operation);
-	match plan_step(top_up.amount, loads, funds, waiting_until, now, params) {
+	let missing = top_up.amount.saturating_sub(loads.registered);
+	match plan_step(missing, funds, operation.waits_until(), now, params) {
 		TopUpStep::Load(amount) => {
 			let into = runner.view.resolve_purse(top_up.into);
 			let input = PlanInput::TopUp { from: top_up.from, amount, into };
-			runner.start_transactions(key, input, deadline).await
+			runner.start_transactions(operation, input, deadline).await
 		},
-		TopUpStep::WaitForFunds(until) => runner.store_wait(key, StepWait::Until(until)).await,
+		TopUpStep::WaitForFunds(until) => {
+			runner.store_wait(operation, StepWait::Until(until)).await
+		},
 	}
 }
 
@@ -107,25 +110,17 @@ async fn run_next_step(
 fn find_end(
 	top_up: &TopUp,
 	loads: TopUpLoads,
-	is_cancelled: bool,
+	operation: &OperationRecord,
 	is_past_deadline: bool,
 ) -> Option<OperationEnd> {
 	if loads.loaded >= top_up.amount {
 		Some(OperationEnd::Done)
-	} else if is_cancelled {
+	} else if operation.cancel_requested {
 		Some(OperationEnd::Cancelled)
 	} else if loads.registered >= top_up.amount || is_past_deadline {
 		Some(OperationEnd::Failed)
 	} else {
 		None
-	}
-}
-
-/// The end of the wait that an earlier step stored, in Unix seconds.
-fn find_end_of_wait(operation: &OperationRecord) -> Option<u64> {
-	match operation.step_wait? {
-		StepWait::Until(until) => Some(until),
-		StepWait::NextRun => None,
 	}
 }
 

@@ -9,8 +9,8 @@
 //! 3. runs the next phase of every open external payment, and the next step of every open top-up.
 //! 4. deletes the secrets of peer coins whose claim has ended.
 //!
-//! What is due depends only on the ledger and the time, so it is safe to call [`run_due`] at
-//! any moment and any number of times. It never waits for a transaction.
+//! Nothing about earlier calls is remembered, so it is safe to call [`run_due`] at any moment
+//! and any number of times. It never waits for a transaction.
 
 mod due_time;
 mod recycling;
@@ -28,9 +28,9 @@ use super::{
 	ledger::{self, Observed, stored_peer_claims},
 	offload,
 	operation::OpKey,
-	planned_step::StepRunner,
 	registration::RecordFacts,
 	start::StartContext,
+	step_runner::StepRunner,
 	top_up,
 };
 use crate::store::{Db, DbError};
@@ -55,8 +55,9 @@ pub struct MaintenanceReport {
 /// Everything is planned on one state of the ledger. When two of the operations want the same
 /// asset, the second one is refused and is planned again at the next block.
 ///
-/// The unload quota is not read here. This runs at each block, so it would read the chain
-/// each time while no quota is known.
+/// The sweeps use the unload quota only when it is known. This runs at each block, so it
+/// would otherwise read the chain each time. An external payment reads the quota once more
+/// before it waits for the next token period.
 pub async fn run_due(
 	context: &StartContext<'_>,
 	store: &Db,

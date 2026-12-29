@@ -4,7 +4,7 @@ use super::rescue::awaits_next_rescue;
 use crate::coinage::{
 	ChainParams, Snapshot,
 	classification::{WalletFacts, is_settled},
-	operation::StepWait,
+	operation::OperationRecord,
 	tokens::next_period_start,
 };
 
@@ -34,8 +34,5 @@ fn rescue_times(view: &Snapshot, params: &ChainParams) -> impl Iterator<Item = u
 /// When the stored wait of each open operation ends.
 fn ends_of_waits(view: &Snapshot) -> impl Iterator<Item = u64> {
 	let open = view.operations().filter(|operation| operation.end.is_none());
-	open.filter_map(|operation| match operation.step_wait? {
-		StepWait::Until(at) => Some(at),
-		StepWait::NextRun => None,
-	})
+	open.filter_map(OperationRecord::waits_until)
 }

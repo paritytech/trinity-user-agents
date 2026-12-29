@@ -8,10 +8,10 @@ use crate::{
 	coinage::{
 		ChainParams, PrivacyPolicy, ledger,
 		operation::{self, Begun, OperationEnd, Retry, StepWait},
-		planned_step::StepRunner,
 		planning::LARGEST_TOP_UP_CENTS,
 		record_params::{Call, RecordParams},
 		start::{StartContext, StartError},
+		step_runner::StepRunner,
 		testing::{
 			ENTROPY, FakeChain, NOW, TestWallet, chain_params, set_status, tracker_knowing,
 			unbuilt_engine,
