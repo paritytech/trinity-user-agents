@@ -873,15 +873,15 @@ no prompt and tracks no accounts for a pairing, so the host does both.
 5. Call `establish_pairing`. It does not wait for the allocation, so finish step
    4 first.
 6. Persist the peer, then call `resume_pairing` with it to serve the session.
-   Drop the stored peer and untrack its account only after
-   `ResponderExit::PeerDisconnected`. After any other end of the call the peer is
-   still paired.
+   When it returns `ResponderExit::PeerDisconnected`, drop the stored peer and
+   untrack its account. After any other result the peer is still paired.
 
 If step 1 refuses the deeplink, nothing has been sent or tracked, so there is
-nothing to undo. If a later step fails before the peer is persisted, call
-`notify_pairing_failed` if step 3 returned a handle, and untrack the peer's
-account if step 4 tracked it, unless the device was already paired. The handle
-keeps a signing secret, so release it once the pairing succeeds or fails.
+nothing to undo. If step 3, 4 or 5 fails, call `notify_pairing_failed` if step 3
+returned a handle, and untrack the peer's account if step 4 tracked it, unless
+the device was already paired. If a new peer cannot be persisted in step 6, it
+has already been answered, so end the pairing as described below. The handle from
+step 3 keeps a signing secret, so release it once the pairing succeeds or fails.
 
 To end a pairing, call `disconnect_paired_host`, which only sends the notice.
 Then cancel that peer's `resume_pairing` task, untrack its account and drop the

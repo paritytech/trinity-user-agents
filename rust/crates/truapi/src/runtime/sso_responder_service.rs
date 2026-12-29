@@ -153,9 +153,9 @@ pub enum PairingError {
 	},
 	/// The handshake names a stack this host cannot pair on.
 	///
-	/// Nothing reached the peer. [`PairingProposal::answerable_on`] refuses it
-	/// too, so a host that calls that first has tracked nothing and has nothing
-	/// to undo.
+	/// Nothing reached the peer. [`PairingProposal::answerable_on`], or
+	/// `Stack::check_pairing_deeplink` on a native host, refuses it too, so a
+	/// host that calls that first has tracked nothing and has nothing to undo.
 	#[error(transparent)]
 	StackRefused {
 		/// Why, and which link the person opens on the pairing host when it
