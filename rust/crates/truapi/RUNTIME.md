@@ -342,8 +342,8 @@ A host imports a stack before its first run:
    bundle. The core fetches the descriptor through the host, checks it and
    stores it in that stack's own storage.
 2. Show the prompt the import returns and ask the person to confirm.
-3. If they confirm, remember that they did, because importing the stack again
-   gives the same prompt.
+3. If they confirm, remember that they did. Importing the stack again gives the
+   same prompt, and the host asks again.
 4. If they decline, delete the stack's storage, where a native import has
    already created a core database. Keep it if they had confirmed the stack
    before, because it holds what they did there.
@@ -352,7 +352,8 @@ The import answers `Bundled` when there is no link or the link names the build's
 own stack, which every build runs without an import. A signed link names a stack
 by its key, an unsigned one by its URL. The host then drops the link and runs
 the bundled stack on its usual storage. On storage picked by the link, the
-person would look signed out.
+person would look signed out. A host that runs another stack asks the person
+before it switches.
 
 A refused import stores no record. `StackImportError` says why the import
 failed, and in the browser the error's `kind` does. Any text it quotes from the

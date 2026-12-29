@@ -171,14 +171,15 @@ impl From<StackError> for StackImportError {
 #[derive(Debug, PartialEq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum StackImport {
-	/// The link names the build's own stack, or there is no link. The host runs
-	/// that stack, with no prompt.
+	/// The link names the build's own stack, or there is no link. Nothing was
+	/// stored. A host that runs another stack asks the person before it switches
+	/// to this one.
 	Bundled,
 	/// A copy of the stack is stored. The host runs it once the person confirms
-	/// `prompt`.
+	/// `prompt`, also when they confirmed this stack before.
 	///
-	/// Importing a stack again gives the same answer, so the host remembers
-	/// which stacks the person confirmed. It deletes the storage of a stack they
+	/// The host remembers which stacks the person confirmed, because importing a
+	/// stack again gives the same answer. It deletes the storage of a stack they
 	/// decline, unless they had confirmed that stack before.
 	Imported {
 		/// What the host shows before it runs the stack.

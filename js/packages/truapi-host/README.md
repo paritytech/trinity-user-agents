@@ -48,18 +48,19 @@ core storage, which answers asynchronously.
 A host imports a stack before its first run:
 
 1. If the host ships several stacks, check first whether the link names one of them, by comparing
-   `stackId(decodeLink(link))` of `@parity/trinity-stack`. Open a stack the host ships without importing it.
-   `importStack` knows only the build config it is given, so it cannot check this.
+   `stackId(decodeLink(link))` of `@parity/trinity-stack`. If it does, ask the person to confirm the switch, then open
+   that stack without importing it. `importStack` knows only the build config it is given, so it cannot check this.
 2. Initialise `@parity/truapi-host/wasm/web` and call its `importStack(callbacks, stack)`, with the link in
    `stack.imported`. `callbacks` are the raw ones a runtime of that module takes, and they read and write the imported
    stack's own storage. The core fetches the descriptor through `fetchStackDescriptor`, checks it and saves it in core
    storage.
 3. On `{ kind: "bundled" }`, there is no link or it names the build's own stack, and nothing was saved. Drop the link
-   and run the bundled stack on its usual storage. On any other storage the person would look signed out.
-4. On `{ kind: "imported", prompt }`, the stack is saved. Show `prompt` and ask the person to confirm.
-5. If they confirm, create the runtime with the same `stack`. Remember that they did, because importing the stack again
-   gives the same prompt. If they decline, delete the stack's storage. Keep it if they had confirmed the stack before,
-   because it holds what they did there.
+   and run the bundled stack on its usual storage. On any other storage the person would look signed out. If the host
+   runs another stack, ask the person before it switches.
+4. On `{ kind: "imported", prompt }`, the stack is saved. Show `prompt` and ask the person to confirm, even if they
+   confirmed this stack before.
+5. If they confirm, create the runtime with the same `stack`, and remember that they did. If they decline, delete the
+   stack's storage. Keep it if they had confirmed the stack before, because it holds what they did there.
 
 A host on the `/web` or `/node` entry cannot import a stack yet, because neither exposes `importStack` or the raw
 callbacks it takes.
