@@ -305,10 +305,8 @@ has the same key on both. So each stack's data has to be kept apart:
   the host deletes that directory and every key that starts with the stack's name
   and a colon. The Remote Config overrides of a debug menu are the same on every
   stack.
-- A browser host and the CLI do it themselves, because they get each
-  `CoreStorageKey` decoded and pick a store for that slot. A host that can run
-  more than one stack gives each one its own stores and chooses them before it
-  starts the core.
+- A browser host and the CLI do it themselves. A host that can run more than one
+  stack gives each one its own stores and chooses them before it starts the core.
 
 A stack is told apart by its pointer. The descriptor cannot do that: a fork has
 the same genesis hashes and TLD as its source, and its descriptor can declare any

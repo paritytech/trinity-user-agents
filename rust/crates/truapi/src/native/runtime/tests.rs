@@ -205,9 +205,39 @@ fn stacks_that_share_a_hosts_stores_keep_their_data_apart() {
 			.await
 			.expect("the product's state clears");
 		assert_eq!(
-			(imported.read(theme.clone()).await, bundled.read(theme).await),
+			(imported.read(theme.clone()).await, bundled.read(theme.clone()).await),
 			(Ok(None), Ok(Some(vec![2]))),
 			"a product cleared on the imported stack keeps its values on the bundled one"
+		);
+
+		let slot = CoreStorageKey::FundingSupport;
+		imported.write(theme.clone(), vec![1]).await.expect("the write lands");
+		bundled
+			.write_core_storage(slot.clone(), vec![2])
+			.await
+			.expect("the write lands");
+		bundled_secrets.write_encrypted(b"secret", &[2]).await.expect("the write lands");
+
+		imported.clear(theme.clone()).await.expect("the value clears");
+		imported.clear_core_storage(slot.clone()).await.expect("the slot clears");
+		imported_secrets.delete_encrypted(b"secret").await.expect("the secret goes");
+		assert_eq!(
+			(
+				imported.read(theme.clone()).await,
+				imported.read_core_storage(slot.clone()).await,
+				imported_secrets.read_encrypted(b"secret").await,
+			),
+			(Ok(None), Ok(None), Ok(None)),
+			"the imported stack's own values are gone"
+		);
+		assert_eq!(
+			(
+				bundled.read(theme).await,
+				bundled.read_core_storage(slot).await,
+				bundled_secrets.read_encrypted(b"secret").await,
+			),
+			(Ok(Some(vec![2])), Ok(Some(vec![2])), Ok(Some(vec![2].into()))),
+			"a delete on the imported stack must not sign the person out of the bundled one"
 		);
 	});
 }

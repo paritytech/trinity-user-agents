@@ -27,7 +27,8 @@ belongs to one stack, and `StackStorage` (`Common/Storage/`) decides where that 
 `SettingsManager.shared` is for the shared settings only.
 
 The stores the app gives the core (`TrUAPILocalStorage`, `TrUAPIEncryptedStorage`) are the same on every stack. The core
-puts an imported stack's name before its keys itself. The app picks only the core's database directory.
+puts an imported stack's name before its keys itself, except the key of the Remote Config overrides. The app picks only
+the core's database directory.
 
 The app writes the running stack's name to the app group at launch, before it opens a store, and the notification
 extension opens the same stack's stores. The system can keep the extension's process through an app relaunch. When the

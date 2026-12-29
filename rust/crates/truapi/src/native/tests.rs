@@ -786,6 +786,7 @@ fn a_product_write_reaches_a_storage_subscription_on_the_same_key() {
 #[test]
 fn clearing_a_product_reaches_its_values_and_storage_subscriptions_only() {
 	let (callbacks, _events, platform) = event_platform();
+	let platform = CallbackPlatform { key_prefix: "stack-imported:".to_owned(), ..platform };
 	let cleared = ProductId::for_test("myapp.dot");
 	let other = ProductId::for_test("myapp.dotapp.dot");
 	let progress =
@@ -793,8 +794,9 @@ fn clearing_a_product_reaches_its_values_and_storage_subscriptions_only() {
 	let own_key = progress(cleared.clone()).encode();
 	let others_key = progress(other).encode();
 	let unscoped_key = format!("{}progress", ProductStorageKey::unscoped_owner_prefix(&cleared));
+	let stored = |key: &str| (format!("stack-imported:{key}"), vec![1]);
 	*callbacks.product_values.lock().unwrap() =
-		[&own_key, &others_key, &unscoped_key].map(|key| (key.clone(), vec![1])).into();
+		[&own_key, &others_key, &unscoped_key].map(|key| stored(key)).into();
 	let mut own = platform.subscribe_storage(own_key);
 	let mut others = platform.subscribe_storage(others_key.clone());
 	for subscription in [&mut own, &mut others] {
@@ -809,7 +811,7 @@ fn clearing_a_product_reaches_its_values_and_storage_subscriptions_only() {
 		Some(Some(Ok(v01::HostLocalStorageChangeItem { value: None })))
 	);
 	assert_eq!(futures::FutureExt::now_or_never(futures::StreamExt::next(&mut others)), None);
-	assert_eq!(*callbacks.product_values.lock().unwrap(), [(others_key, vec![1])].into());
+	assert_eq!(*callbacks.product_values.lock().unwrap(), [stored(&others_key)].into());
 }
 
 /// A host names a changed key as it stores it, and on an imported stack that
@@ -817,10 +819,16 @@ fn clearing_a_product_reaches_its_values_and_storage_subscriptions_only() {
 /// showing the old value.
 #[test]
 fn a_change_the_host_names_by_its_stored_key_reaches_an_imported_stacks_product() {
-	let (_callbacks, events, platform) = event_platform();
+	let (callbacks, events, platform) = event_platform();
 	let platform = CallbackPlatform { key_prefix: "stack-imported:".to_owned(), ..platform };
+	callbacks.product_values.lock().unwrap().insert("progress".to_owned(), vec![1]);
 	let mut subscription = platform.subscribe_storage("progress".to_owned());
-	futures::executor::block_on(futures::StreamExt::next(&mut subscription));
+
+	assert_eq!(
+		futures::executor::block_on(futures::StreamExt::next(&mut subscription)),
+		Some(Ok(v01::HostLocalStorageChangeItem { value: None })),
+		"the subscription opens on the imported stack's value, not on the bundled one's"
+	);
 
 	events.notify_storage_changed("stack-imported:progress", Some(vec![7]));
 

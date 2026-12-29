@@ -267,7 +267,8 @@ pub trait HostCallbacks: Send + Sync {
 		prefix: String,
 	) -> Result<Vec<String>, truapi::v01::HostLocalStorageReadError>;
 	/// Remove every value whose key starts with `prefix` from product storage.
-	/// Idempotent.
+	/// Idempotent. To clear one product the core calls it twice, for the values
+	/// under unscoped keys and for the rest.
 	///
 	/// `prefix` names one product, which
 	/// [`product_storage_key_owner`](super::product_storage_key_owner) gives. A

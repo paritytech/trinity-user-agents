@@ -218,6 +218,8 @@ impl BundledStack {
 	/// What the core puts before every key it gives the host's core, product
 	/// and encrypted storage while it runs this stack.
 	///
+	/// The Remote Config overrides are the exception, every stack has the same.
+	///
 	/// Empty for the bundled stack, so a host that starts to accept imports
 	/// keeps the data it has. Fails like [`Self::storage_name`].
 	pub fn storage_key_prefix(&self) -> Result<String, NativeRuntimeConfigError> {

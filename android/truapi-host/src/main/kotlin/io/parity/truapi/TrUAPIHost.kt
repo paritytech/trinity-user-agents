@@ -451,8 +451,9 @@ interface HostBridge {
     /**
      * Remove every value in product storage whose key starts with [prefix].
      * Idempotent. Runtime-wide, like [durableWorkChanged]: the core calls it
-     * from [TrUAPIHostRuntime.clearProductState], when the product may have no
-     * execution and so no bridge of its own. [prefix] names one product, which
+     * twice from [TrUAPIHostRuntime.clearProductState], for the values under
+     * unscoped keys and for the rest, when the product may have no execution
+     * and so no bridge of its own. [prefix] names one product, which
      * `productStorageKeyOwner` gives. A store kept per product also holds that
      * product's values on other stacks, so remove only the keys that start with
      * [prefix].
