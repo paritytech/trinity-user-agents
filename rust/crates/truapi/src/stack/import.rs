@@ -81,7 +81,8 @@ impl StackImportPrompt {
 /// is made safe to show as [`StackImportPrompt::name`] is, and cut to 512
 /// characters.
 #[must_use]
-#[derive(Debug, PartialEq, derive_more::Display, derive_more::Error)]
+#[derive(Debug, PartialEq, derive_more::Display, derive_more::Error, strum::IntoStaticStr)]
+#[strum(serialize_all = "camelCase")]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
 pub enum StackImportError {
 	/// What the host passed is refused, such as the build config or the bundled

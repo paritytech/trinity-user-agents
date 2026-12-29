@@ -101,16 +101,7 @@ pub async fn import_stack_from_js(
 /// `importStack: <reason>` and whose `kind` is the case of `error` in
 /// camelCase, such as `importsNotAccepted`.
 pub fn import_error(error: &StackImportError) -> JsValue {
-	let kind = match error {
-		StackImportError::Invalid { .. } => "invalid",
-		StackImportError::InvalidLink { .. } => "invalidLink",
-		StackImportError::ImportsNotAccepted => "importsNotAccepted",
-		StackImportError::Unreachable { .. } => "unreachable",
-		StackImportError::Refused { .. } => "refused",
-		StackImportError::Expired => "expired",
-		StackImportError::NotStored { .. } => "notStored",
-		StackImportError::StorageUnavailable { .. } => "storageUnavailable",
-	};
+	let kind: &str = error.into();
 	let error = js_sys::Error::new(&format!("importStack: {error}"));
 	// Setting a property on a fresh Error cannot fail.
 	let _ = Reflect::set(&error, &JsValue::from_str("kind"), &JsValue::from_str(kind));
