@@ -17,8 +17,7 @@ mod durable_writes;
 pub use call_builder::{ContractRegistryCallBuilder, RegistryCallBuilder};
 pub use durable_writes::{
 	RegistryDomainDeps, RegistryWrite, StoreWriteError, has_open_or_successful_write,
-	is_registered,
-	observe_registered, store_write, with_installation_registry,
+	is_registered, observe_registered, store_write, with_installation_registry,
 };
 
 use std::{
