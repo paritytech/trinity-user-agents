@@ -87,11 +87,12 @@ use parity_scale_codec::{DecodeLimit, Encode};
 use serde::Deserialize;
 use truapi::latest;
 
+use self::config::ParsedStack;
 use crate::{
 	PairingProposal, PrivilegedProductEntry, ProductId, ProductIdError,
 	host_logic::dotns,
 	platform::UserConfirmationReview,
-	stack::{BuildConfig, Stack},
+	stack::Stack,
 };
 
 /// The stack a host runs, opened before the runtime starts.
@@ -119,8 +120,8 @@ impl Stack {
 		stack: BundledStack,
 		database_directory: Option<String>,
 	) -> Result<Arc<Self>, NativeRuntimeConfigError> {
-		let config = BuildConfig::parse(&stack.config)?;
-		let Some(pointer) = config.imported_pointer(stack.imported.as_deref())? else {
+		let ParsedStack { config, imported } = stack.parse()?;
+		let Some(pointer) = imported else {
 			let bundled =
 				Self::bundled(config.pointer(), &stack.descriptor, config.reserved_values())?;
 			return Ok(Arc::new(bundled));

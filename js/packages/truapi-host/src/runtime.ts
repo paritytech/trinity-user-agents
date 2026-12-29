@@ -157,10 +157,18 @@ export type StackImportErrorKind =
   | "storageUnavailable";
 
 /**
+ * Why an import got no copy to renew an expired stack with. The package README
+ * describes each case.
+ */
+export type RenewalFailure = "unreachable" | "tldChanged" | "noUsableCopy";
+
+/**
  * The `Error` `importStack` rejects with. Its message starts `importStack:`.
  */
 export interface StackImportError extends Error {
   kind: StackImportErrorKind;
+  /** Set when `kind` is `expired`. */
+  renewal?: RenewalFailure;
 }
 
 /** A fetch of the stack's descriptor for the host to make. */

@@ -12,6 +12,9 @@ use crate::chain_runtime::encode_hex;
 #[cfg_attr(test, derive(Debug))]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct HostChain {
+	/// What identifies the chain's stack: the link's key, or its URL for an
+	/// unsigned stack.
+	pub stack_id: String,
 	/// The chain's role in the descriptor, such as `People`.
 	pub role: String,
 	/// The id the host keeps the chain under, such as `release-people`, as
@@ -39,6 +42,7 @@ impl HostChain {
 			.map(|chain| {
 				let genesis_hash = chain.genesis();
 				Self {
+					stack_id: stack_id.to_owned(),
 					role: chain.role.clone(),
 					chain_id: app_ids.chain_id(stack_id, &chain.role),
 					genesis_hash,
@@ -51,13 +55,6 @@ impl HostChain {
 				}
 			})
 			.collect()
-	}
-
-	/// Whether this is a chain of the stack `stack_id`, which its
-	/// [`Self::cache_key`] starts with.
-	#[cfg(not(target_arch = "wasm32"))]
-	pub fn is_of_stack(&self, stack_id: &str) -> bool {
-		self.cache_key.strip_prefix(stack_id).is_some_and(|rest| rest.starts_with(':'))
 	}
 
 	/// Whether a host that launched with `launched` can keep it while this is

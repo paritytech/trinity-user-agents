@@ -199,6 +199,13 @@ private extension ChainSyncServiceCachesTests {
     }
 
     static func chain(role: String, chainId: String, cacheKey: String) -> HostChain {
-        HostChain(role: role, chainId: chainId, genesisHash: Data(count: 32), rpc: [], cacheKey: cacheKey)
+        HostChain(
+            stackId: "0x4d43",
+            role: role,
+            chainId: chainId,
+            genesisHash: Data(count: 32),
+            rpc: [],
+            cacheKey: cacheKey
+        )
     }
 }
