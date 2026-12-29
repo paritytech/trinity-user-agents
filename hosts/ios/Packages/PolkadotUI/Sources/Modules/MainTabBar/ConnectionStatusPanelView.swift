@@ -5,17 +5,28 @@ import DesignSystem
 /// a metrics line of connection state, liveness and average block interval.
 public struct ConnectionStatusPanelView: View, Hashable {
     public let rows: [ChainConnectionStatusViewModel]
+    /// The imported stack the app runs, in full: the title strip cuts a long name short.
+    public let stackName: String?
 
-    public init(rows: [ChainConnectionStatusViewModel]) {
+    public init(rows: [ChainConnectionStatusViewModel], stackName: String?) {
         self.rows = rows
+        self.stackName = stackName
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: DSSpacings.large) {
-            Text(.Common.connectionStatusPanelTitle)
-                .typography(.titleLarge)
-                .foregroundStyle(Color.fgPrimary)
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: DSSpacings.zero) {
+                Text(.Common.connectionStatusPanelTitle)
+                    .typography(.titleLarge)
+                    .foregroundStyle(Color.fgPrimary)
+                    .lineLimit(1)
+
+                if let stackName {
+                    Text(verbatim: stackName)
+                        .typography(.bodyMedium)
+                        .foregroundStyle(Color.fgSecondary)
+                }
+            }
 
             ForEach(rows) { row in
                 rowView(row)

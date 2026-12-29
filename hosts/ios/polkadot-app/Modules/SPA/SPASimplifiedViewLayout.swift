@@ -11,7 +11,7 @@ final class SPASimplifiedViewLayout: UIView {
 
     let activityIndicatorView = PolkadotLogoLoadingView()
 
-    let statusBarTitleButton = StatusBarTitleButton()
+    let statusBarTitleButton: StatusBarTitleButton
     private let statusStrip = StatusStripContainerView()
     private let chainStatusAnchorGuide = UILayoutGuide()
     private var chainStatusAnchorWidth: Constraint?
@@ -35,7 +35,8 @@ final class SPASimplifiedViewLayout: UIView {
         return label
     }()
 
-    init(webViewConfiguration: WKWebViewConfiguration) {
+    init(webViewConfiguration: WKWebViewConfiguration, stackName: String?) {
+        statusBarTitleButton = StatusBarTitleButton(stackName: stackName)
         webView = WKWebView(frame: .zero, configuration: webViewConfiguration)
         super.init(frame: .zero)
 

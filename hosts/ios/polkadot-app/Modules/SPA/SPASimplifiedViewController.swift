@@ -18,6 +18,7 @@ final class SPASimplifiedViewController: UIViewController, ViewHolder {
 
     private let schemeHandlerProxy: SchemeHandlerProxy
     private let logger: LoggerProtocol
+    private let stackName: String?
 
     private var titleObservation: NSKeyValueObservation?
     private var didSetupWebViewLayout = false
@@ -35,13 +36,15 @@ final class SPASimplifiedViewController: UIViewController, ViewHolder {
         configuration: SPAConfiguration,
         schemeHandlerProxy: SchemeHandlerProxy,
         logger: LoggerProtocol,
-        hostProvider: ProductHostProviding
+        hostProvider: ProductHostProviding,
+        stackName: String?
     ) {
         self.presenter = presenter
         self.configuration = configuration
         self.schemeHandlerProxy = schemeHandlerProxy
         self.logger = logger
         self.hostProvider = hostProvider
+        self.stackName = stackName
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -62,7 +65,7 @@ final class SPASimplifiedViewController: UIViewController, ViewHolder {
             schemeHandlerProxy,
             forURLScheme: productContentScheme()
         )
-        view = SPASimplifiedViewLayout(webViewConfiguration: webViewConfiguration)
+        view = SPASimplifiedViewLayout(webViewConfiguration: webViewConfiguration, stackName: stackName)
     }
 
     override func viewDidLoad() {

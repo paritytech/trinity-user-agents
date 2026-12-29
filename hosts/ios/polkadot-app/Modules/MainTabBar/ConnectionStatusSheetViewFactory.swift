@@ -23,7 +23,7 @@ private struct ConnectionStatusSheetView: View {
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            ConnectionStatusPanelView(rows: viewModel.rows)
+            ConnectionStatusPanelView(rows: viewModel.rows, stackName: viewModel.stackName)
         }
     }
 }

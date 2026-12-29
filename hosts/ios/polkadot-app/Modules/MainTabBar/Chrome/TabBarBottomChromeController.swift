@@ -265,8 +265,9 @@ final class TabBarBottomChromeController: UIViewController {
     }
 
     #if !FEATURE_PRODUCTS
-        func setChainStatus(_ rows: [ChainConnectionStatusViewModel]) {
+        func setChainStatus(_ rows: [ChainConnectionStatusViewModel], stackName: String?) {
             barModel.chainStatusRows = rows
+            barModel.stackName = stackName
         }
     #endif
 

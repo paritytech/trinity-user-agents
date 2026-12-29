@@ -53,7 +53,8 @@ struct FundingTabBarTests {
             interactor: interactor,
             wireframe: wireframe,
             chipViewModelFactory: SPATabChipViewModelFactory(flowStateProvider: SPAFlowStateProvider()),
-            fundingActivity: activity
+            fundingActivity: activity,
+            stackName: nil
         )
         return (presenter, wireframe, interactor)
     }

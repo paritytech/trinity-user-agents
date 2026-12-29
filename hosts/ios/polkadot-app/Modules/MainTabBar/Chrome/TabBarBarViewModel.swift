@@ -36,6 +36,7 @@ final class TabBarBarViewModel {
     var shelfChips: [TabBarShelfChip] = []
     #if !FEATURE_PRODUCTS
         var chainStatusRows: [ChainConnectionStatusViewModel] = []
+        var stackName: String?
     #endif
     var mountedChipId: UUID?
     @ObservationIgnored var onShelfChipTapped: ((UUID) -> Void)?

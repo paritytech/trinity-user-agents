@@ -79,11 +79,13 @@ enum MainTabBarViewFactory {
             rootObserver: observer
         )
 
+        let stackName = TrUAPIBundledStack.pick.runningName
         let presenter = MainTabBarPresenter(
             interactor: interactor,
             wireframe: wireframe,
             chipViewModelFactory: chipViewModelFactory,
-            fundingActivity: serviceCoordinator.fundingActivityCenter
+            fundingActivity: serviceCoordinator.fundingActivityCenter,
+            stackName: stackName
         )
 
         interactor.presenter = presenter
@@ -93,7 +95,8 @@ enum MainTabBarViewFactory {
             presenter: presenter,
             viewFactory: tabFactory,
             browserCoordinator: browserCoordinator,
-            flowStateProvider: flowStateProvider
+            flowStateProvider: flowStateProvider,
+            stackName: stackName
         )
 
         qrHandler.closeEmbeddedScanner = { [weak view] in

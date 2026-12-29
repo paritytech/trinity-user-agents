@@ -7,4 +7,9 @@ import PolkadotUI
 @Observable
 final class ConnectionStatusSheetViewModel {
     var rows: [ChainConnectionStatusViewModel] = []
+    let stackName: String?
+
+    init(stackName: String?) {
+        self.stackName = stackName
+    }
 }

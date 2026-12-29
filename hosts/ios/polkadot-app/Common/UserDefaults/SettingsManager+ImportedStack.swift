@@ -8,6 +8,12 @@ enum StackPick: Equatable {
     case running(name: String)
     /// The app runs its own stack instead.
     case notOpened(name: String)
+
+    /// The name every screen shows. `nil` while the app runs its own stack.
+    var runningName: String? {
+        guard case let .running(name) = self else { return nil }
+        return name
+    }
 }
 
 /// The stack the app runs from its next launch. Every stack shares the pick, so it goes through
