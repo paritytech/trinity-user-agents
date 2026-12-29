@@ -187,5 +187,7 @@ fn the_output_of_an_import_has_the_denomination_that_the_chain_shows() {
 
 	let outputs = plan.transactions.iter().flat_map(|planned| &planned.outputs);
 	let values: Vec<OutputValue> = outputs.map(|output| output.value).collect();
-	assert_eq!(values, [OutputValue::PeerCoin(Exponent::new(6)), OutputValue::PeerCoin(None)]);
+	let expected =
+		[OutputValue::ClaimedFromPeer(Exponent::new(6)), OutputValue::ClaimedFromPeer(None)];
+	assert_eq!(values, expected);
 }
