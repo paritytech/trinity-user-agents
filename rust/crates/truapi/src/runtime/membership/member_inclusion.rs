@@ -32,8 +32,8 @@ pub enum MemberInclusion {
 }
 
 impl MemberInclusion {
-	/// Whether the root of the key's ring commits to the key, so that the key can
-	/// prove its membership. A page of a ring lists `page_size` keys.
+	/// Whether the root of the key's ring commits to the key, so that the key can prove its
+	/// membership. A page of a ring lists `page_size` keys.
 	pub fn is_in_root(&self, page_size: u32) -> bool {
 		match self {
 			Self::Included { page, position, ring } => {

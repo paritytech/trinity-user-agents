@@ -128,7 +128,7 @@ impl CoinageChain for CoinageStorage {
 	) -> Result<Vec<Option<AliasState>>, StorageWatchError> {
 		let keys: Vec<(u32, i8, u32, [u8; 32])> = aliases
 			.iter()
-			.map(|(ring, alias)| (self.instance, ring.exponent, ring.index, *alias))
+			.map(|(ring, alias)| (self.instance, ring.exponent.to_chain(), ring.index, *alias))
 			.collect();
 		let states = self.read_values(at, alias_state_entry(), &keys).await?;
 		Ok(states.into_iter().map(|state| state.map(AliasState::from)).collect())
@@ -139,7 +139,7 @@ impl CoinageChain for CoinageStorage {
 		at: H256,
 		rings: &[RecyclerRing],
 	) -> Result<Vec<Option<u32>>, StorageWatchError> {
-		let key = |ring: &RecyclerRing| ((self.instance, ring.exponent, ring.index),);
+		let key = |ring: &RecyclerRing| ((self.instance, ring.exponent.to_chain(), ring.index),);
 		let keys: Vec<((u32, i8, u32),)> = rings.iter().map(key).collect();
 		match self.read_values(at, unloaded_count_entry(), &keys).await {
 			Ok(counts) => Ok(counts.into_iter().map(|count| Some(count.unwrap_or(0))).collect()),

@@ -5,10 +5,12 @@
 
 pub mod constants;
 mod free_token_limits;
+mod people_chain;
 mod storage;
 mod storage_entries;
 mod stored_values;
 
+pub use people_chain::{PeopleChain, RecyclerRing};
 pub use storage::CoinageStorage;
 
 use subxt::utils::H256;
@@ -81,15 +83,6 @@ pub fn recycler_collection(instance: u32, exponent: i8) -> RingCollectionId {
 	identifier[16..20].copy_from_slice(&instance.to_le_bytes());
 	identifier[20] = exponent.to_le_bytes()[0];
 	RingCollectionId(identifier)
-}
-
-/// A recycler ring of the layer's coinage instance.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RecyclerRing {
-	/// The exponent of its entries, signed as the pallet stores it.
-	pub exponent: i8,
-	/// Its index among the rings of that exponent.
-	pub index: u32,
 }
 
 /// A coin as the pallet stores it.

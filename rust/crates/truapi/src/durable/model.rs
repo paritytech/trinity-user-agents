@@ -172,12 +172,12 @@ impl DurableTxStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DurableTxFailureKind {
 	/// No block included it, and no block can include it any more. Either its
-	/// era ended, or its domain proved that no block after the finalized head
-	/// can include it.
+	/// era ended, also when the node refused it for that, or its domain proved
+	/// that no block after the finalized head can include it.
 	Expired,
 	/// It was included and its dispatch failed.
 	DispatchFailed,
-	/// The node refused it before it reached the pool.
+	/// The node refused it before it reached the pool, while its era was open.
 	Rejected,
 	/// It will never take effect: its policy gave up building it, or a
 	/// dependency it cascades from failed.
@@ -221,12 +221,12 @@ pub enum VerdictStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VerdictFailureKind {
 	/// No block included it, and no block can include it any more. Either its
-	/// era ended, or its domain proved that no block after the finalized head
-	/// can include it.
+	/// era ended, also when the node refused it for that, or its domain proved
+	/// that no block after the finalized head can include it.
 	Expired,
 	/// It was included and its dispatch failed.
 	DispatchFailed,
-	/// The node refused it before it reached the pool.
+	/// The node refused it before it reached the pool, while its era was open.
 	Rejected,
 }
 

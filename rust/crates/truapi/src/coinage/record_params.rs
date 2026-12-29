@@ -1,18 +1,20 @@
-//! E3 · Policy parameters: what the durability layer stores with a record so
-//! that C2 can build its transaction, now and in every later release.
+//! The policy parameters of a record: what the durability layer stores with it,
+//! so that this release and every later one can build its transaction.
 //!
 //! They hold the call, the retry policy and the unload token of the last
-//! attempt. The inputs and outputs are C1's rows.
+//! attempt. The inputs and outputs are stored by
+//! [`registration`](super::registration).
 
 use parity_scale_codec::{Decode, Encode};
+use subxt::utils::AccountId32;
 
-use super::{ledger::TokenId, operation::Retry};
+use super::{operation::Retry, tokens::TokenId};
 use crate::durable::PolicyParams;
 
 /// The version of the policy-parameter layout this release writes.
 pub const PARAMS_VERSION: u8 = 1;
 
-/// The call a transaction makes (section 1, the chain).
+/// The call a transaction makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum Call {
 	/// Split a coin.
@@ -24,9 +26,9 @@ pub enum Call {
 	/// Unload entries into coins.
 	UnloadToCoins,
 	/// Unload entries into the external asset, at this account.
-	UnloadToExternal([u8; 32]),
+	UnloadToExternal(AccountId32),
 	/// Load entries from the external asset, paid by this account.
-	Load([u8; 32]),
+	Load(AccountId32),
 }
 
 impl Call {
@@ -50,18 +52,40 @@ pub enum UnloadToken {
 /// A record's policy parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct RecordParams {
-	/// The call the record makes.
-	pub call: Call,
-	/// When a failed attempt is built again.
-	pub retry: Retry,
-	/// The token that the last attempt presents.
-	pub token: UnloadToken,
+	call: Call,
+	retry: Retry,
+	token: UnloadToken,
 }
 
 impl RecordParams {
 	/// The parameters of a record that no attempt was built for.
 	pub fn unbuilt(call: Call, retry: Retry) -> Self {
 		Self { call, retry, token: UnloadToken::NotPicked }
+	}
+
+	/// The same parameters with another retry rule.
+	pub fn with_retry(self, retry: Retry) -> Self {
+		Self { retry, ..self }
+	}
+
+	/// The same parameters with the token that an attempt presents.
+	pub fn with_token(self, token: UnloadToken) -> Self {
+		Self { token, ..self }
+	}
+
+	/// The call the record makes.
+	pub fn call(&self) -> Call {
+		self.call
+	}
+
+	/// When a failed attempt is built again.
+	pub fn retry(&self) -> Retry {
+		self.retry
+	}
+
+	/// The token that the last attempt presents.
+	pub fn token(&self) -> UnloadToken {
+		self.token
 	}
 
 	/// The SCALE encoding, after the version byte of the layout.

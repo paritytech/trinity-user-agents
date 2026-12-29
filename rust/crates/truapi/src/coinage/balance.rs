@@ -1,34 +1,39 @@
-//! B2's balance: a purse's holdings as a three-way partition, computed from
-//! one snapshot and never waiting on a chain read.
+//! The balance of a purse, as three parts that sum to what the purse holds. It is
+//! computed from one snapshot and never waits for a chain read.
 //!
-//! Every holding is in exactly one bucket. *Held back* is value the user
-//! could have now by choosing a different policy; *arriving* is value no
-//! choice makes available sooner. The free unload tokens play no part here. An
-//! operation that finds too few of them is refused when it starts (D1).
+//! Every holding is in exactly one part. *Held back* is value the user could have
+//! now by choosing a different policy. *Arriving* is value no choice makes
+//! available sooner. A ready entry counts as spendable also when no unload token
+//! is free. An operation that finds too few tokens is refused when it starts.
 
 use super::{
-	Asset, ChainParams, Exponent, PurseId, Snapshot,
-	classification::{Selectability, classify},
+	Asset, Exponent, PurseId, Snapshot,
+	classification::{ClassifiedAsset, Selectability, WalletFacts, classify_purse},
 	ledger::AssetRecord,
+	policy::RingOccupancy,
 };
 
 /// A purse's holdings, partitioned.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Record)]
 pub struct Balance {
-	/// Selectable now, under the stored policy.
+	/// It can be spent now.
 	pub spendable: u64,
-	/// Unavailable on purpose, to gain privacy.
+	/// The policy keeps it back, to gain privacy.
 	pub held_back: u64,
-	/// Unavailable by no one's choice.
+	/// It cannot be spent yet, whatever the policy says.
 	pub arriving: u64,
 }
 
-/// The balance of `purse` at `now`.
-pub fn balance(view: &Snapshot, purse: PurseId, now: u64, params: &ChainParams) -> Balance {
+/// The balance of `purse`.
+pub fn balance(facts: WalletFacts<'_>, purse: PurseId) -> Balance {
+	sum_buckets(&classify_purse(facts, purse))
+}
+
+fn sum_buckets(assets: &[ClassifiedAsset]) -> Balance {
 	let mut balance = Balance::default();
-	for record in view.assets(purse) {
-		let value = record.exponent.value();
-		match classify(&record.asset, view, now, params).selectability {
+	for asset in assets {
+		let value = asset.record().exponent.value();
+		match asset.selectability() {
 			Selectability::Now => balance.spendable += value,
 			Selectability::HeldBack(_) => balance.held_back += value,
 			Selectability::Arriving(_) => balance.arriving += value,
@@ -39,7 +44,7 @@ pub fn balance(view: &Snapshot, purse: PurseId, now: u64, params: &ChainParams) 
 }
 
 /// A purse's balance and the rows behind it, from one snapshot, so a screen
-/// that shows both never shows them disagreeing (B2 `holdings`).
+/// that shows both never shows them disagreeing.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct Holdings {
 	/// The purse's balance.
@@ -70,36 +75,28 @@ pub struct Holding {
 	pub fungibility: Option<u8>,
 }
 
-/// The holdings of `purse` at `now`.
-pub fn holdings(view: &Snapshot, purse: PurseId, now: u64, params: &ChainParams) -> Holdings {
-	let rows = view
-		.assets(purse)
-		.filter_map(|record| {
-			let selectability = classify(&record.asset, view, now, params).selectability;
-			(selectability != Selectability::Never)
-				.then(|| build_holding(record, selectability == Selectability::Now, view, params))
-		})
-		.collect();
-	Holdings { balance: balance(view, purse, now, params), rows }
+/// The holdings of `purse`.
+pub fn holdings(facts: WalletFacts<'_>, purse: PurseId) -> Holdings {
+	let assets = classify_purse(facts, purse);
+	let counted = assets.iter().filter(|asset| asset.selectability() != Selectability::Never);
+	let rows = counted.map(|asset| build_holding(asset, facts)).collect();
+	Holdings { balance: sum_buckets(&assets), rows }
 }
 
-fn build_holding(
-	record: &AssetRecord,
-	ready: bool,
-	view: &Snapshot,
-	params: &ChainParams,
-) -> Holding {
-	let AssetRecord { asset, exponent } = *record;
-	let age = view.coin_on_chain(&asset).map(|coin| coin.age);
-	let quality_ring = find_source_entry(view, &asset).and_then(|entry| view.entry_in_ring(&entry));
+fn build_holding(asset: &ClassifiedAsset, facts: WalletFacts<'_>) -> Holding {
+	let is_ready = asset.selectability() == Selectability::Now;
+	let AssetRecord { asset, exponent } = asset.record();
+	let view = facts.view;
+	let age = view.coin_on_chain(asset).map(|coin| coin.age);
+	let quality_ring = find_source_entry(view, asset).and_then(|entry| view.entry_in_ring(&entry));
+	let occupancy = quality_ring.map(|ring| ring.occupancy(facts.params.ring_size()));
 	Holding {
-		asset,
-		exponent,
-		ready,
+		asset: *asset,
+		exponent: *exponent,
+		ready: is_ready,
 		age,
-		batch_unloaded: is_created_by_unload(view, &asset) && age == Some(1),
-		fungibility: quality_ring
-			.and_then(|ring| Some(fungibility(params.ring_size(), ring.included, ring.unloaded?))),
+		batch_unloaded: is_created_by_unload(view, asset) && age == Some(1),
+		fungibility: occupancy.and_then(fungibility),
 	}
 }
 
@@ -125,18 +122,20 @@ fn is_created_by_unload(view: &Snapshot, asset: &Asset) -> bool {
 	!asset.is_entry() && first_input_of_creator(view, asset).is_some_and(|input| input.is_entry())
 }
 
-/// `round(100 · (I² − U²) / (I · L))`, as both shipped wallets compute it,
-/// with `U` clamped to `I`; zero for an empty ring or a ring of no capacity.
-fn fungibility(capacity: u32, included: u32, unloaded: u32) -> u8 {
-	if included == 0 || capacity == 0 {
-		return 0;
+/// `round(100 · (I² − U²) / (I · L))`, as both shipped wallets compute it. `L` is the
+/// size of a full ring, `I` how many members the ring includes, and `U` how many of
+/// them are unloaded. Zero for an empty ring, and none while `U` is not known.
+fn fungibility(ring: RingOccupancy) -> Option<u8> {
+	let RingOccupancy { size, included, unloaded } = ring;
+	let unloaded = unloaded?.min(included);
+	if included == 0 {
+		return Some(0);
 	}
-	let (capacity, included, unloaded) =
-		(u64::from(capacity), u64::from(included), u64::from(unloaded.min(included)));
+	let (size, included, unloaded) = (u64::from(size), u64::from(included), u64::from(unloaded));
 	let numerator = 100 * (included * included - unloaded * unloaded);
-	let denominator = included * capacity;
+	let denominator = included * size;
 	let rounded = (2 * numerator + denominator) / (2 * denominator);
-	u8::try_from(rounded.min(100)).unwrap_or(100)
+	Some(u8::try_from(rounded.min(100)).unwrap_or(100))
 }
 
 #[cfg(test)]

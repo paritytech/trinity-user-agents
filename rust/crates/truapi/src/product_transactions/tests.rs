@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
 use futures::{StreamExt, executor::block_on};
-use subxt::utils::H256;
+use subxt::{
+	tx::{TransactionInvalid, ValidationResult},
+	utils::H256,
+};
 use tempfile::TempDir;
 use truapi::latest::{
 	DurableGroup, DurableTransactionName, DurableTransactionState, DurableTransactionStatus,
@@ -19,9 +22,9 @@ use super::{
 use crate::{
 	ProductId,
 	chain::{DecodedCall, MortalExtrinsic},
-	durable::{DurableRegistry, FakeChain, GENESIS, engine_on},
+	durable::{DurableRegistry, FakeChain, GENESIS, engine_on_chain},
 	store::{Db, open_temporary_core_db},
-	test_support::{REMARK_HI_CALL, account_id},
+	test_support::{REMARK_HI_CALL, account_id, wait_until},
 };
 
 mod live;
@@ -37,6 +40,10 @@ struct Harness {
 
 impl Harness {
 	fn new() -> Self {
+		Self::on_chain(FakeChain::new(130, 140))
+	}
+
+	fn on_chain(chain: Arc<FakeChain>) -> Self {
 		let (dir, db) = open_temporary_core_db();
 		let signer = SwitchableSigner::new(Session::Wallet(1));
 		let extrinsics = offline_asset_hub();
@@ -47,8 +54,7 @@ impl Harness {
 			signer.clone(),
 			extrinsics.clone(),
 		);
-		let engine = engine_on(db.clone(), registry);
-		let chain = FakeChain::new(130, 140);
+		let engine = engine_on_chain(chain.clone(), db.clone(), registry);
 		let deps = ProductTransactionsDeps {
 			db: db.clone(),
 			engine,
@@ -93,6 +99,16 @@ impl Harness {
 
 	fn groups(&self, product: &str) -> Vec<ProductTransactionGroupId> {
 		block_on(self.transactions.list_groups(&ProductId::for_test(product))).expect("listed")
+	}
+
+	/// How the ledger stores the only transaction: its status, why it failed and how many
+	/// attempts were built.
+	fn stored_transaction(&self) -> (String, Option<String>, u32) {
+		let query = "SELECT status, failure_kind, attempts FROM durable_tx";
+		let read = self.db.read(move |conn| {
+			Ok(conn.query_row(query, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?)
+		});
+		block_on(read).expect("one transaction is stored")
 	}
 
 	/// Ends the ledger row of `product`'s `key` in `group` as abandoned.
@@ -326,6 +342,35 @@ fn a_call_without_a_session_is_denied() {
 	let refused = harness.prepare("myapp.dot", remark_call("group", "key")).map(|_| ());
 
 	assert_eq!(refused, Err(HostCreateAndSubmitTransactionError::PermissionDenied));
+}
+
+/// The era of the call had ended when the node saw it, for example because the device slept.
+/// New bytes would be accepted, so this is an expiry and not a refusal. The retry rules of
+/// the product tell the two apart.
+#[test]
+fn a_call_that_is_refused_after_its_era_counts_as_expired() {
+	let hand_over_late = |retry_on: RetryableFailures| {
+		// The call is born at block 4 and valid for 64 blocks.
+		let chain = FakeChain::new(130, 140);
+		let refusal = ValidationResult::Invalid(TransactionInvalid::BadProof);
+		chain.state().validation = Ok(refusal);
+		let harness = Harness::on_chain(chain);
+		let mut call = remark_call("group", "key");
+		call.retry_rules.retry_on = retry_on;
+		harness.hand_over("myapp.dot", call).expect("the call is taken");
+		harness
+	};
+
+	let retried = hand_over_late(RetryableFailures { expired: true, rejected: false });
+	let waits_for_second_attempt = ("PENDING_SUBMISSION".to_owned(), None, 1);
+	wait_until(
+		|| retried.stored_transaction() == waits_for_second_attempt,
+		"the call waits to be built again",
+	);
+
+	let not_retried = hand_over_late(RetryableFailures { expired: false, rejected: true });
+	let expired = ("FAILURE".to_owned(), Some("EXPIRED".to_owned()), 1);
+	wait_until(|| not_retried.stored_transaction() == expired, "the call has expired");
 }
 
 /// A signed transaction is one attempt the host tracks and never rebuilds.

@@ -9,10 +9,10 @@ use super::RecordAssets;
 use crate::{
 	coinage::{
 		Asset,
-		ledger::TokenId,
 		operation::OpKey,
 		queries::{decode, rows},
 		record_params::{RecordParams, UnloadToken},
+		tokens::TokenId,
 	},
 	durable::{self, DomainId, DurableTxId, DurableTxState, DurableTxStatus},
 	store::DbError,
@@ -45,6 +45,11 @@ impl RecordFacts {
 		matches!(self.state.status, DurableTxStatus::FinalizedSuccess { .. })
 	}
 
+	/// Whether the record's transaction has no final result yet.
+	pub fn is_open(&self) -> bool {
+		!self.state.status.is_final()
+	}
+
 	/// Whether the record's transaction failed.
 	pub fn has_failed(&self) -> bool {
 		matches!(self.state.status, DurableTxStatus::Failure(_))
@@ -52,21 +57,21 @@ impl RecordFacts {
 
 	/// The unload token that the record's last attempt presents.
 	pub fn picked_token(&self) -> Option<TokenId> {
-		match self.params()?.token {
+		match self.params()?.token() {
 			UnloadToken::Picked(token) => Some(token),
 			UnloadToken::NotPicked | UnloadToken::Unknown => None,
 		}
 	}
 }
 
-/// Every record of this layer, with the indexes B1 and D1 read: who consumes
-/// an asset, who creates it, and whose attempt presents a token.
+/// Every record of this layer, with indexes of who consumes an asset, who
+/// creates it, and whose attempt presents a token.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Registrations {
 	records: BTreeMap<DurableTxId, RecordFacts>,
 	consumers: HashMap<Asset, Vec<DurableTxId>>,
 	creators: HashMap<Asset, DurableTxId>,
-	presenters: HashMap<TokenId, Vec<DurableTxId>>,
+	records_by_token: HashMap<TokenId, Vec<DurableTxId>>,
 }
 
 impl Registrations {
@@ -103,8 +108,8 @@ impl Registrations {
 	}
 
 	/// Every record whose last attempt presents `token`.
-	pub fn presenters(&self, token: &TokenId) -> impl Iterator<Item = &RecordFacts> {
-		self.presenters
+	pub fn records_with_token(&self, token: &TokenId) -> impl Iterator<Item = &RecordFacts> {
+		self.records_by_token
 			.get(token)
 			.into_iter()
 			.flatten()
@@ -135,7 +140,7 @@ pub fn load(conn: &Connection) -> Result<Registrations, DbError> {
 	Ok(Registrations {
 		consumers: index_consumers(&inputs),
 		creators: outputs.into_iter().collect(),
-		presenters: index_presenters(records.values()),
+		records_by_token: index_records_by_token(records.values()),
 		records,
 	})
 }
@@ -202,7 +207,7 @@ fn index_consumers(inputs: &[(Asset, DurableTxId)]) -> HashMap<Asset, Vec<Durabl
 }
 
 /// The records whose last attempt presents a token, by token.
-fn index_presenters<'a>(
+fn index_records_by_token<'a>(
 	records: impl Iterator<Item = &'a RecordFacts>,
 ) -> HashMap<TokenId, Vec<DurableTxId>> {
 	let tokens = records.filter_map(|facts| Some((facts.picked_token()?, facts.record)));

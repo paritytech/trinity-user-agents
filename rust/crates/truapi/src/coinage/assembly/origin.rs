@@ -31,31 +31,37 @@ pub enum AsCoinageExtension<'a> {
 #[derive(EncodeAsType)]
 #[encode_as_type(crate_path = "subxt::ext::scale_encode")]
 pub struct MembershipProof {
+	/// The ring-VRF proof.
 	pub proof: Vec<u8>,
+	/// The index of the ring that it was made in.
 	pub ring: u32,
+	/// The revision of that ring.
 	pub revision: u32,
 }
 
-/// The pallet's `AsCoinageInfo`, by variant name.
+/// The pallet's `AsCoinageInfo`, by variant name. An unload names its token by the period
+/// and the counter, and has one alias proof for each entry.
 #[derive(EncodeAsType)]
 #[encode_as_type(crate_path = "subxt::ext::scale_encode")]
 pub enum AsCoinageInfo {
+	/// The coin that signs authorizes its own spend.
 	AsCoin,
+	/// A free token of a member of People pays.
 	AsUnloadTokenPeople {
 		proof: MembershipProof,
 		period: u32,
 		counter: u32,
 		alias_proofs: Vec<Vec<u8>>,
 	},
+	/// A free token of a member of LitePeople pays.
 	AsUnloadTokenLitePeople {
 		proof: MembershipProof,
 		period: u32,
 		counter: u32,
 		alias_proofs: Vec<Vec<u8>>,
 	},
-	InfallibleUnpaidSigned {
-		nonce: u32,
-	},
+	/// An account loads entries without a fee.
+	InfallibleUnpaidSigned { nonce: u32 },
 }
 
 impl TransactionExtension for AsCoinageExtension<'_> {
@@ -109,8 +115,8 @@ impl UnloadProofs<'_> {
 			ring: holder.ring().ring_index,
 			revision: holder.ring().revision,
 		};
-		let (period, counter) = (token.period, token.slot);
-		Ok(match holder.collection() {
+		let (period, counter) = (token.period(), token.slot());
+		Ok(match token.collection() {
 			PersonhoodCollection::LitePeople => {
 				AsCoinageInfo::AsUnloadTokenLitePeople { proof, period, counter, alias_proofs }
 			},

@@ -1,33 +1,31 @@
-//! The `coinage` domain's rebuild policy: when a transaction is built, waits, is
-//! built again and ends (invariants 3 and 5).
+//! The submission policy of the `coinage` domain. It says when a waiting transaction is
+//! built, how long it waits and what ends it.
 //!
-//! Only this policy retries. A transaction it gives up stays failed until the
-//! user, the product or the next app start begins the work again.
+//! * A transaction is built once all its inputs can be spent, however late that is. An unload also
+//!   needs a free token, and the load of a top-up needs a payer who can sign and pay.
+//! * It waits while an input is missing, locked or not known, and while the caller of an export has
+//!   not committed it. `WaitLimit` says how long it waits for an input that is missing.
+//! * It ends for one of the `EndReason`s. Most of the time its deadline has passed, and the best
+//!   block shows that an input is missing.
+//! * An attempt that failed is built again when [`is_retried`] says so.
+//!
+//! [`BuildRound`] decides and builds one batch of transactions.
+//!
+//! Only this policy retries. A transaction that it ends stays failed until the user, the
+//! product or the next app start begins the work again.
 
-mod build;
-mod decision;
-mod load;
+mod build_round;
 mod retries;
-mod round;
-mod token_choice;
 
 use std::{collections::HashMap, sync::Arc};
 
-use futures::future::join_all;
-
-use self::{
-	build::{PlannedBuild, PlannedUnload, run_builds},
-	decision::{Decision, is_cancelled},
-	retries::is_retried,
-	round::Round,
-	token_choice::{TokenAssignment, assign_tokens},
-};
+use self::{build_round::BuildRound, retries::is_retried};
 use super::CoinageDeps;
 use crate::{
-	coinage::{ledger, record_params::RecordParams},
+	coinage::record_params::RecordParams,
 	durable::{
-		DeferredDurableTx, DurableTxEntry, DurableTxId, GiveUpReason, PolicyError, PolicyParams,
-		Preparation, SubmissionPolicy, VerdictFailureKind, WaitCondition,
+		DeferredDurableTx, DurableTxEntry, DurableTxId, PolicyError, PolicyParams, Preparation,
+		SubmissionPolicy, VerdictFailureKind, WaitCondition,
 	},
 };
 
@@ -51,90 +49,32 @@ impl SubmissionPolicy for CoinagePolicy {
 	) -> bool {
 		let now = (self.0.clock)();
 		RecordParams::from_params(params)
-			.is_some_and(|params| is_retried(params.retry, failure, now))
+			.is_some_and(|params| is_retried(params.retry(), failure, now))
 	}
 
-	/// Decides every transaction of `batch` first. Then picks the unload tokens one
-	/// after the other, so that no two builds take the same one, and builds side by
-	/// side. A transaction that is not built keeps waiting.
 	async fn prepare(
 		&self,
 		batch: &[DeferredDurableTx],
 	) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
-		let mut answers: HashMap<DurableTxId, Preparation> =
-			batch.iter().map(|waiting| (waiting.id, ask_again())).collect();
-		let Some(round) = Round::open(&self.0).await? else { return Ok(answers) };
-		let mut decided = decide_batch(&round, batch).await;
-		let unloads = core::mem::take(&mut decided.unloads);
-		let TokenAssignment { paid, without_token } =
-			assign_tokens(unloads, &round, &*self.0.personhood).await;
-		for unload in &without_token {
-			decided.add(unload.record, round.decide_without_token(unload));
-		}
-		decided.builds.extend(paid);
-		answers.extend(decided.settled);
-		let built = run_builds(decided.builds, &round).await;
-		answers.extend(self.end_cancelled(built).await?);
+		let Some(round) = BuildRound::open(&self.0).await? else {
+			return Ok(batch.iter().map(|waiting| (waiting.id, ask_again())).collect());
+		};
+		let answers = round.prepare_batch(batch).await?;
+		log_rebuilds(batch, &answers);
 		Ok(answers)
 	}
 }
 
-impl CoinagePolicy {
-	/// The answers `built`, in which each transaction ends whose operation was
-	/// cancelled since the round began. The proofs of a build take long enough for
-	/// that.
-	async fn end_cancelled(
-		&self,
-		mut built: HashMap<DurableTxId, Preparation>,
-	) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
-		if built.is_empty() {
-			return Ok(built);
-		}
-		let view = self.0.store.read(ledger::snapshot).await.map_err(policy_error)?;
-		for (record, answer) in &mut built {
-			let facts = view.registrations().record(*record);
-			if facts.is_some_and(|facts| is_cancelled(facts, &view)) {
-				*answer = Preparation::GiveUp(GiveUpReason::default());
-			}
-		}
-		Ok(built)
-	}
-}
-
-/// The decisions about a batch, by what has to be done.
-#[derive(Default)]
-struct DecidedBatch {
-	/// The transactions that end or wait.
-	settled: Vec<(DurableTxId, Preparation)>,
-	builds: Vec<PlannedBuild>,
-	/// The unloads that a token has to be picked for.
-	unloads: Vec<PlannedUnload>,
-}
-
-impl DecidedBatch {
-	/// Files `decision` about `record` under what has to be done.
-	fn add(&mut self, record: DurableTxId, decision: Decision) {
-		match decision {
-			Decision::GiveUp => {
-				self.settled.push((record, Preparation::GiveUp(GiveUpReason::default())));
-			},
-			Decision::Wait(condition) => {
-				self.settled.push((record, Preparation::Wait(condition)));
-			},
-			Decision::Build(planned) => self.builds.push(*planned),
-			Decision::Unload(planned) => self.unloads.push(*planned),
+/// Warns about each transaction of `batch` that is built again. [`is_retried`] limits only
+/// the time and not the number of tries, and each unload that fails on chain uses up a free
+/// token.
+fn log_rebuilds(batch: &[DeferredDurableTx], answers: &HashMap<DurableTxId, Preparation>) {
+	for waiting in batch.iter().filter(|waiting| waiting.attempts > 0) {
+		if matches!(answers.get(&waiting.id), Some(Preparation::Ready { .. })) {
+			let (id, failed_attempts) = (waiting.id.0, waiting.attempts);
+			tracing::warn!(id, failed_attempts, "a coinage transaction is built again");
 		}
 	}
-}
-
-/// Decides each transaction of `batch` from itself, all at the same time.
-async fn decide_batch(round: &Round, batch: &[DeferredDurableTx]) -> DecidedBatch {
-	let decisions = join_all(batch.iter().map(|waiting| round.decide(waiting))).await;
-	let mut decided = DecidedBatch::default();
-	for (waiting, decision) in batch.iter().zip(decisions) {
-		decided.add(waiting.id, decision);
-	}
-	decided
 }
 
 /// The answer that leaves a transaction waiting, to be asked about again.

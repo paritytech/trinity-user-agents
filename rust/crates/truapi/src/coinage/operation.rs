@@ -1,4 +1,4 @@
-//! B4 · Operation model: each operation's identity and kind, the arguments
+//! The operation model: each operation's identity and kind, the arguments
 //! it was started with, a requested cancellation, an export's coins and
 //! release, the wait and the deadline of an operation that runs in steps, and
 //! the stored end of an operation that its transactions do not tell.
@@ -7,15 +7,17 @@
 //! records. An operation is a group of the durability layer's records,
 //! registered under [`OpKey::group`].
 
+use std::collections::BTreeMap;
+
 use const_format::concatcp;
 use parity_scale_codec::{Decode, Encode};
-use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
+use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, named_params, types::Null};
 use sp_crypto_hashing::blake2_256;
 
 use super::{
 	PurseId,
 	ledger::AssetRecord,
-	queries::{decode, decode_optional, rows},
+	queries::{decode_optional, read_name, read_optional_name, rows},
 };
 use crate::{durable::GroupId, store::DbError};
 
@@ -48,11 +50,7 @@ impl OpKey {
 	}
 }
 
-/// When a failed attempt of an operation's transaction is built again, and how
-/// long the transaction waits for its inputs (E3).
-///
-/// An attempt that expired is built again at any time, while its inputs are on
-/// chain. The deadline is for any other failure and for a missing input.
+/// When a failed attempt of an operation's transaction is built again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum Retry {
 	/// Until this time, in Unix seconds.
@@ -72,7 +70,11 @@ pub enum Retry {
 }
 
 /// What an operation does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+///
+/// The core database stores the name of the variant, so a variant must not be
+/// renamed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr)]
+#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum OpKind {
 	/// Moves value between two purses.
 	Rebalance,
@@ -88,7 +90,7 @@ pub enum OpKind {
 	Reclaim,
 	/// Claims coins a peer handed over.
 	Import,
-	/// Finds the assets of earlier installations.
+	/// Finds the assets of other installations.
 	Reconstruct,
 	/// Unloads entries whose ring is about to expire.
 	Rescue,
@@ -98,7 +100,11 @@ pub enum OpKind {
 
 /// How an offload, a top-up or a reconstruction ended, which its records alone do
 /// not say.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+///
+/// The core database stores the name of the variant, so a variant must not be
+/// renamed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr)]
+#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum OperationEnd {
 	/// An offload or a top-up reached its amount, or a reconstruction's scan
 	/// finished.
@@ -106,8 +112,8 @@ pub enum OperationEnd {
 	/// An offload or a top-up ended short of its amount. What it moved until then
 	/// is in its records.
 	Failed,
-	/// The cancellation of an offload or a top-up was requested, and its records
-	/// are stable.
+	/// The cancellation of an offload or a top-up was requested, and none of its
+	/// transactions is open any more.
 	Cancelled,
 }
 
@@ -116,7 +122,7 @@ pub enum OperationEnd {
 pub enum StepWait {
 	/// This time, in Unix seconds.
 	Until(u64),
-	/// The next `run_due`.
+	/// The next block.
 	NextRun,
 }
 
@@ -130,20 +136,24 @@ pub enum Begun {
 }
 
 /// Why an operation request was refused. Nothing was written.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
+#[must_use]
+#[derive(Debug, thiserror::Error)]
 pub enum OperationError {
 	/// The key names an operation with a different kind or arguments.
-	#[display("the key names an operation with different arguments")]
+	#[error("the key names an operation with different arguments")]
 	KeyReused,
 	/// An export, or one of the layer's own operations, cannot be cancelled.
-	#[display("the operation cannot be cancelled")]
+	#[error("the operation cannot be cancelled")]
 	NotCancellable,
 	/// No operation has this key.
-	#[display("no operation has this key")]
+	#[error("no operation has this key")]
 	UnknownOperation,
+	/// The store failed.
+	#[error(transparent)]
+	Db(#[from] DbError),
 }
 
-/// One operation as B4 stores it.
+/// One operation as it is stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OperationRecord {
 	/// Its key.
@@ -159,8 +169,8 @@ pub struct OperationRecord {
 	/// For an offload or a top-up between two steps, what it waits for.
 	pub step_wait: Option<StepWait>,
 	/// For a top-up, the time after which it starts no further step, in Unix
-	/// seconds. It is no argument, so a repeated call joins the top-up although
-	/// it would end later.
+	/// seconds. It is not one of the arguments, so a repeated call finds the top-up
+	/// although it names a later time.
 	pub deadline: Option<u64>,
 	/// For an offload, a top-up or a reconstruction, its stored end.
 	pub end: Option<OperationEnd>,
@@ -178,8 +188,8 @@ pub struct DeleteArguments {
 	pub drain_into: PurseId,
 }
 
-/// What an import is started with: never the coins' secrets, which B2
-/// keeps apart until each claim is final.
+/// What an import is started with: never the coins' secrets, which the
+/// ledger keeps apart until each claim is final.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct ImportArguments {
 	/// The purse that receives the coins.
@@ -206,18 +216,30 @@ impl OperationRecord {
 }
 
 /// Records a new operation, or finds the one `key` already names. The first
-/// step of every primitive that starts an operation, so a repeated call
-/// joins it instead of starting a second one (invariant 5).
+/// step of every call that starts an operation, so a repeated call joins the
+/// operation instead of starting a second one.
 pub fn begin(
 	tx: &Transaction<'_>,
 	key: &OpKey,
 	kind: OpKind,
 	arguments: &[u8],
-) -> Result<Result<Begun, OperationError>, DbError> {
-	if let Some(existing) = read(tx, key)? {
-		let same = existing.kind == kind && existing.arguments == arguments;
-		return Ok(if same { Ok(Begun::Existing) } else { Err(OperationError::KeyReused) });
+) -> Result<Begun, OperationError> {
+	let Some(existing) = read(tx, key)? else {
+		insert_operation(tx, key, kind, arguments)?;
+		return Ok(Begun::New);
+	};
+	if existing.kind != kind || existing.arguments != arguments {
+		return Err(OperationError::KeyReused);
 	}
+	Ok(Begun::Existing)
+}
+
+fn insert_operation(
+	tx: &Transaction<'_>,
+	key: &OpKey,
+	kind: OpKind,
+	arguments: &[u8],
+) -> Result<(), DbError> {
 	tx.execute(
 		r#"
 			INSERT INTO coinage_operation (scope, id, kind, arguments)
@@ -225,67 +247,49 @@ pub fn begin(
 		"#,
 		named_params! {
 			":scope": key.scope,
-			":id": key.id.as_slice(),
-			":kind": kind.encode(),
+			":id": key.id,
+			":kind": <&str>::from(kind),
 			":arguments": arguments,
-		},
-	)?;
-	Ok(Ok(Begun::New))
-}
-
-/// Records a cancellation request (invariant 1). A request for an operation
-/// that has already ended changes nothing that matters and succeeds.
-pub fn request_cancel(
-	tx: &Transaction<'_>,
-	key: &OpKey,
-) -> Result<Result<(), OperationError>, DbError> {
-	let Some(existing) = read(tx, key)? else {
-		return Ok(Err(OperationError::UnknownOperation));
-	};
-	if existing.kind == OpKind::Export || key.is_own() {
-		return Ok(Err(OperationError::NotCancellable));
-	}
-	update(tx, key, "cancel_requested = 1", None)?;
-	Ok(Ok(()))
-}
-
-/// Records that an export was released, or given up at start.
-pub fn record_release(tx: &Transaction<'_>, export: &OpKey) -> Result<(), DbError> {
-	update(tx, export, "released = 1", None)
-}
-
-/// Stores what the operation waits for before its next step.
-pub fn record_step_wait(tx: &Transaction<'_>, key: &OpKey, wait: StepWait) -> Result<(), DbError> {
-	update(tx, key, "step_wait = :value", Some(wait.encode()))
-}
-
-/// Clears the operation's stored wait, when its next step runs.
-pub fn clear_step_wait(tx: &Transaction<'_>, key: &OpKey) -> Result<(), DbError> {
-	update(tx, key, "step_wait = NULL", None)
-}
-
-/// Stores the time, in Unix seconds, after which a top-up starts no further step.
-pub fn record_deadline(tx: &Transaction<'_>, top_up: &OpKey, deadline: u64) -> Result<(), DbError> {
-	tx.execute(
-		r#"
-			UPDATE coinage_operation
-			SET deadline = :deadline
-			WHERE scope = :scope
-				AND id = :id
-		"#,
-		named_params! {
-			":scope": top_up.scope,
-			":id": top_up.id.as_slice(),
-			":deadline": deadline as i64,
 		},
 	)?;
 	Ok(())
 }
 
+/// Records that the caller asked to cancel the operation. A request for an
+/// operation that has already ended changes nothing that matters and succeeds.
+pub fn request_cancel(tx: &Transaction<'_>, key: &OpKey) -> Result<(), OperationError> {
+	let existing = read(tx, key)?.ok_or(OperationError::UnknownOperation)?;
+	if existing.kind == OpKind::Export || key.is_own() {
+		return Err(OperationError::NotCancellable);
+	}
+	update(tx, key, "cancel_requested", &true)?;
+	Ok(())
+}
+
+/// Records that an export was released, or given up at start.
+pub fn record_release(tx: &Transaction<'_>, export: &OpKey) -> Result<(), DbError> {
+	update(tx, export, "released", &true)
+}
+
+/// Stores what the operation waits for before its next step.
+pub fn record_step_wait(tx: &Transaction<'_>, key: &OpKey, wait: StepWait) -> Result<(), DbError> {
+	update(tx, key, "step_wait", &wait.encode())
+}
+
+/// Clears the operation's stored wait, when its next step starts.
+pub fn clear_step_wait(tx: &Transaction<'_>, key: &OpKey) -> Result<(), DbError> {
+	update(tx, key, "step_wait", &Null)
+}
+
+/// Stores the time, in Unix seconds, after which a top-up starts no further step.
+pub fn record_deadline(tx: &Transaction<'_>, top_up: &OpKey, deadline: u64) -> Result<(), DbError> {
+	update(tx, top_up, "deadline", &deadline)
+}
+
 /// Stores the end of an offload, a top-up or a reconstruction. No step of it runs
-/// after it.
+/// after that.
 pub fn record_end(tx: &Transaction<'_>, key: &OpKey, end: OperationEnd) -> Result<(), DbError> {
-	update(tx, key, "ended = :value", Some(end.encode()))
+	update(tx, key, "ended", &<&str>::from(end))
 }
 
 /// Stores the coins an export hands to its payee.
@@ -294,12 +298,15 @@ pub fn record_exported(
 	export: &OpKey,
 	coins: &[AssetRecord],
 ) -> Result<(), DbError> {
-	update(tx, export, "exported = :value", Some(coins.encode()))
+	update(tx, export, "exported", &coins.encode())
 }
 
-/// Every operation, for a snapshot.
-pub fn all(conn: &Connection) -> Result<Vec<OperationRecord>, DbError> {
-	rows(conn, SELECT_OPERATIONS, operation_record)
+/// Every operation, by key.
+pub fn all(conn: &Connection) -> Result<BTreeMap<OpKey, OperationRecord>, DbError> {
+	rows(conn, SELECT_OPERATIONS, |row| {
+		let operation = operation_record(row)?;
+		Ok((operation.key.clone(), operation))
+	})
 }
 
 const SELECT_OPERATIONS: &str = r#"
@@ -321,50 +328,43 @@ pub fn read(conn: &Connection, key: &OpKey) -> Result<Option<OperationRecord>, D
 	let found = conn
 		.query_row(
 			SELECT_OPERATION,
-			named_params! { ":scope": key.scope, ":id": key.id.as_slice() },
+			named_params! { ":scope": key.scope, ":id": key.id },
 			operation_record,
 		)
 		.optional()?;
 	Ok(found)
 }
 
+/// Sets `column` of the operation `key` to `value`.
 fn update(
 	tx: &Transaction<'_>,
 	key: &OpKey,
-	assignment: &str,
-	value: Option<Vec<u8>>,
+	column: &str,
+	value: &dyn ToSql,
 ) -> Result<(), DbError> {
 	let sql = format!(
 		r#"
 			UPDATE coinage_operation
-			SET {assignment}
+			SET {column} = :value
 			WHERE scope = :scope
 				AND id = :id
 		"#
 	);
-	match value {
-		Some(value) => tx.execute(
-			&sql,
-			named_params! { ":scope": key.scope, ":id": key.id.as_slice(), ":value": value },
-		)?,
-		None => {
-			tx.execute(&sql, named_params! { ":scope": key.scope, ":id": key.id.as_slice() })?
-		},
-	};
+	tx.execute(&sql, named_params! { ":scope": key.scope, ":id": key.id, ":value": value })?;
 	Ok(())
 }
 
 /// The operation in the columns of [`SELECT_OPERATIONS`].
-fn operation_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<OperationRecord> {
+fn operation_record(row: &Row<'_>) -> rusqlite::Result<OperationRecord> {
 	Ok(OperationRecord {
 		key: OpKey { scope: row.get(0)?, id: row.get(1)? },
-		kind: decode(row, 2)?,
+		kind: read_name::<OpKind>(row, "kind")?,
 		arguments: row.get(3)?,
 		cancel_requested: row.get(4)?,
 		released: row.get(5)?,
 		step_wait: decode_optional(row, 6)?,
-		deadline: row.get::<_, Option<i64>>(7)?.map(|at| at as u64),
-		end: decode_optional(row, 8)?,
+		deadline: row.get(7)?,
+		end: read_optional_name::<OperationEnd>(row, "ended")?,
 		exported: decode_optional(row, 9)?.unwrap_or_default(),
 	})
 }

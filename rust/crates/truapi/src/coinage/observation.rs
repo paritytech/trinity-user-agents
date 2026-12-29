@@ -1,41 +1,44 @@
-//! F1 · Observation: B2's record of what the chain shows, kept current at each
-//! new best block.
+//! Observation: stores what the best block shows for the coins and entries of the wallet.
 //!
-//! F1 stores facts, never a verdict (invariant 4): an empty account is
-//! evidence, and only the durability layer concludes from it (invariant 2).
-//! Every value of a round is read at one best block (invariant 5), and a read
-//! that failed reaches B2 as failed, never as absent. Only the final claim of a
-//! handed-out coin also needs a read at the finalized block.
+//! [`Observer::observe`] runs one round for each new block. A round
+//!
+//! 1. reads the ledger and then chooses the best block, at which it reads everything,
+//! 2. reads each coin and entry that can still change, and the peer coins of open claims,
+//! 3. finds the handed-out coins that their payees have claimed for good, for which it also reads
+//!    the finalized block,
+//! 4. stores all of that in one store transaction,
+//! 5. wakes the waiting transactions whose input arrived.
+//!
+//! A round stores what it saw and concludes nothing from it. For example, an empty account can
+//! mean that a coin was spent, or that it was not created yet. A read that failed is stored as
+//! failed, never as absent.
+//!
+//! The free unload tokens are no part of a round. The
+//! [`UnloadQuotaTracker`](super::tokens::UnloadQuotaTracker) reads them when somebody needs them.
 
-mod final_claims;
-mod import_outputs;
 mod read_order;
 mod round;
-mod token_supply;
-mod wait_tags;
 
 use std::{collections::HashMap, sync::Arc};
 
-use futures::{future::join, lock::Mutex};
-use subxt::utils::H256;
+use futures::lock::Mutex;
 
 use self::{
 	read_order::ReadOrder,
-	round::{Findings, Round},
+	round::{AssetReads, ObservationRound, RequestedAssets},
 };
 use super::{
 	Asset, ChainParams, Snapshot,
-	assembly::{AssetKeys, DerivedKeys},
-	chain::CoinageChain,
+	assembly::{AssetKeys, DerivedKeys, KeysUnavailable, Seed},
+	chain::PeopleChain,
 	classification::is_settled,
-	ledger::{CoinRead, ReadOutcome, Subject},
-	plugins::{PersonhoodSource, Seed},
+	ledger::{AssetRecord, CoinRead},
+	registration::RecordFacts,
 };
 use crate::{
-	chain::HashAndNumber,
+	chain::{HashAndNumber, StorageWatchError},
 	durable::DurableTxEngine,
 	platform::StackRun,
-	runtime::{load_vrf, membership::MembersReader},
 	store::{Db, DbError},
 };
 
@@ -43,40 +46,33 @@ use crate::{
 pub struct ObserverDeps {
 	/// The shared store.
 	pub store: Db,
-	/// The recovery phrase's entropy, which names the accounts and keys read.
+	/// The recovery phrase's entropy, which names the accounts and keys to read.
 	pub seed: Arc<dyn Seed>,
-	/// Reads of the coinage pallet, which the People chain runs.
-	pub chain: Arc<dyn CoinageChain>,
-	/// Reads of the members pallet of the People chain, which holds the recycler
-	/// rings and the rings of the personhood collections.
-	pub members: Arc<dyn MembersReader>,
-	/// The People chain's genesis.
-	pub people_genesis: H256,
+	/// The People chain, which runs the coinage pallet.
+	pub people: PeopleChain,
 	/// The run of the stack that the People chain belongs to.
 	pub stack_run: StackRun,
-	/// The person whose free tokens the layer spends.
-	pub personhood: Arc<dyn PersonhoodSource>,
 	/// The durability layer, whose waiting transactions a round wakes.
 	pub engine: Arc<DurableTxEngine>,
 }
 
 /// Why a block was not observed.
+#[must_use]
 #[derive(Debug, derive_more::Display, derive_more::Error, derive_more::From)]
 pub enum ObserveError {
-	/// The seed or the ring-VRF operations are unavailable.
-	#[display("the keys are unavailable")]
-	Keys,
+	/// The keys of the assets cannot be derived now.
+	Keys(KeysUnavailable),
 	/// The chain's heads could not be read.
-	#[display("the chain's heads could not be read")]
-	Heads,
+	#[display("the chain's heads could not be read: {_0}")]
+	Heads(StorageWatchError),
 	/// The store failed.
 	Store(DbError),
 }
 
 /// Reads the chain for the ledger, one round at a time.
 ///
-/// An import does not wait for the running round. [`ReadOrder`] keeps a slow round from
-/// replacing what a newer block showed.
+/// An import does not wait for the round that runs. [`ReadOrder`] keeps a slow round from
+/// replacing what the import read at a newer block.
 pub struct Observer {
 	deps: ObserverDeps,
 	/// Held for a whole round.
@@ -88,7 +84,8 @@ pub struct Observer {
 }
 
 impl Observer {
-	/// An observer over `deps`. The layer has one, because each has its own locks.
+	/// An observer over `deps`. The layer keeps one, because each has its own locks and
+	/// derived keys.
 	pub fn new(deps: ObserverDeps) -> Self {
 		Self {
 			deps,
@@ -99,11 +96,6 @@ impl Observer {
 	}
 
 	/// Runs a round at the best block of this moment, and returns that block.
-	///
-	/// It reads every coin and entry that can still change, the peer coins of open
-	/// claims, and the unload tokens of the current period. It stores them in one
-	/// store transaction, and then wakes the transactions that waited for one of
-	/// these inputs.
 	pub async fn observe(
 		&self,
 		now: u64,
@@ -111,27 +103,27 @@ impl Observer {
 	) -> Result<HashAndNumber, ObserveError> {
 		let _running = self.running_round.lock().await;
 		let round = self.open_round(now, params).await?;
-		let keys = self.load_keys().await?;
-		let assets = find_observed_assets(&round.view);
-		let (found, token_supply) =
-			join(round.read_assets(&assets, &keys), round.read_token_supply(&self.derived_keys))
-				.await;
-		let final_claims = round.find_final_claims(&found, &keys).await;
-		let import_outputs = round.find_corrected_import_outputs(&found);
-		let mut reads = asset_reads(&assets, &found);
-		reads.extend(token_supply);
-		self.store(&round, Findings { reads, final_claims, import_outputs }).await?;
-		round.fire_wait_tags(&found);
-		Ok(round.heads.best)
+		let keys =
+			AssetKeys::load_with_derived(&*self.deps.seed, self.derived_keys.clone()).await?;
+		let assets = find_changeable_assets(round.view());
+		if round.is_node_behind() {
+			// Nothing that such a node shows is evidence, so every read counts as failed.
+			self.store(&round, assets, &AssetReads::default(), Vec::new()).await?;
+			return Ok(round.best_block());
+		}
+		let reads = round.read_assets(&assets, &keys).await;
+		let final_claims = round.find_final_claims(&reads.coins, &keys).await;
+		self.store(&round, assets, &reads, final_claims).await?;
+		round.wake_waiting_transactions(&reads);
+		Ok(round.best_block())
 	}
 
 	/// Reads the peer coins at `accounts` once and stores what the best block shows.
-	/// An import calls it before it registers its claims. It then knows the
-	/// denomination of each coin that is there, and C2 can build the claims without
-	/// waiting for the next block. It does not wait for a running round either.
 	///
-	/// A failed read stores nothing and is no error, because F1 reads the coins again
-	/// once their claims are registered.
+	/// An import calls it before it registers its claims. The denomination of each coin that is
+	/// on chain already is then known, and the claims can be built without waiting for the
+	/// next block. The import goes on without the read when it fails, because the next
+	/// rounds read the coins of open claims anyway.
 	pub async fn refresh_peer_coins(
 		&self,
 		accounts: &[[u8; 32]],
@@ -139,17 +131,20 @@ impl Observer {
 		params: &ChainParams,
 	) -> Result<(), ObserveError> {
 		let round = match self.open_round(now, params).await {
-			Err(ObserveError::Heads) => return Ok(()),
+			Err(ObserveError::Heads(_)) => return Ok(()),
 			opened => opened?,
 		};
-		let best = round.heads.best.hash;
-		let Ok(coins) = self.deps.chain.coins_at(best, accounts).await else { return Ok(()) };
-		let read = |(account, coin): (&[u8; 32], _)| {
-			let read = ReadOutcome::Coin(CoinRead::from_chain_data(coin, params));
-			(Subject::Asset(Asset::PeerCoin(*account)), read)
+		let best = round.best_block().hash;
+		let Ok(found) = self.deps.people.coinage.coins_at(best, accounts).await else {
+			return Ok(());
 		};
-		let reads = accounts.iter().zip(coins).map(read).collect();
-		self.store(&round, Findings { reads, ..Findings::default() }).await
+		let peer_coins = accounts.iter().map(|account| Asset::PeerCoin(*account));
+		let reads = found.into_iter().map(|coin| CoinRead::from_chain_data(coin, params));
+		let coins: HashMap<Asset, CoinRead> = peer_coins.zip(reads).collect();
+		let requested =
+			RequestedAssets { coins: coins.keys().copied().collect(), entries: Vec::new() };
+		let reads = AssetReads { coins, entries: HashMap::new() };
+		self.store(&round, requested, &reads, Vec::new()).await
 	}
 
 	/// Chooses the block of a round, after that of every read before it.
@@ -157,56 +152,44 @@ impl Observer {
 		&'a self,
 		now: u64,
 		params: &'a ChainParams,
-	) -> Result<Round<'a>, ObserveError> {
+	) -> Result<ObservationRound<'a>, ObserveError> {
 		let mut order = self.read_order.lock().await;
-		Round::open(&self.deps, order.open_next(), now, params).await
+		ObservationRound::open(&self.deps, order.begin_read(), now, params).await
 	}
 
-	/// Stores what `round` found, except for what a later read has stored already.
-	async fn store(&self, round: &Round<'_>, findings: Findings) -> Result<(), ObserveError> {
+	/// Stores what `round` read for the `requested` assets, and the coins whose claim became
+	/// final. Leaves out each coin that a newer read has stored meanwhile.
+	///
+	/// Only coins can have a newer read. An import reads no entries, and two rounds never
+	/// run at the same time.
+	async fn store(
+		&self,
+		round: &ObservationRound<'_>,
+		mut requested: RequestedAssets,
+		reads: &AssetReads,
+		final_claims: Vec<Asset>,
+	) -> Result<(), ObserveError> {
 		let mut order = self.read_order.lock().await;
-		let reads = order.drop_outdated(round.position, findings.reads);
-		let subjects: Vec<Subject> = reads.iter().map(|(subject, _)| *subject).collect();
-		round.store(Findings { reads, ..findings }).await?;
-		order.record_stored(round.position, subjects);
+		requested.coins.retain(|coin| !order.has_newer_read(coin, round.read_number()));
+		round.store(&requested, reads, final_claims).await?;
+		order.record_stored(round.read_number(), requested.coins);
 		Ok(())
 	}
-
-	async fn load_keys(&self) -> Result<AssetKeys, ObserveError> {
-		let entropy = self.deps.seed.entropy().ok_or(ObserveError::Keys)?;
-		let vrf = load_vrf().await.map_err(|_| ObserveError::Keys)?;
-		Ok(AssetKeys::with_derived(entropy, vrf, self.derived_keys.clone()))
-	}
 }
 
-/// The coins and entries of the layer that are not settled, and the peer coins
+/// The coins and entries of the layer that a block can still change, and the peer coins
 /// that an open claim takes.
-fn find_observed_assets(view: &Snapshot) -> Vec<Asset> {
-	let own = view
-		.all_assets()
-		.map(|record| record.asset)
-		.filter(|asset| !is_settled(asset, view));
-	let open = view
-		.registrations()
-		.records()
-		.filter(|facts| !facts.has_failed() && !facts.has_finally_succeeded());
-	let claimed = open
-		.flat_map(|facts| &facts.assets.inputs)
-		.copied()
+fn find_changeable_assets(view: &Snapshot) -> RequestedAssets {
+	let changeable = view.all_assets().filter(|record| !is_settled(&record.asset, view));
+	let (entries, coins): (Vec<AssetRecord>, Vec<AssetRecord>) =
+		changeable.copied().partition(|record| record.asset.is_entry());
+	let records = view.registrations().records();
+	let claimed_coins = records
+		.filter(|facts: &&RecordFacts| facts.is_open())
+		.flat_map(|facts| facts.assets.inputs.iter().copied())
 		.filter(|input| matches!(input, Asset::PeerCoin(_)));
-	own.chain(claimed).collect()
-}
-
-/// The read of each of `assets`, which counts as failed when `found` has none.
-fn asset_reads(
-	assets: &[Asset],
-	found: &HashMap<Asset, ReadOutcome>,
-) -> Vec<(Subject, ReadOutcome)> {
-	let read = |asset: &Asset| {
-		let read = found.get(asset).cloned().unwrap_or(ReadOutcome::Failed);
-		(Subject::Asset(*asset), read)
-	};
-	assets.iter().map(read).collect()
+	let coins = coins.iter().map(|record| record.asset).chain(claimed_coins).collect();
+	RequestedAssets { coins, entries }
 }
 
 #[cfg(test)]

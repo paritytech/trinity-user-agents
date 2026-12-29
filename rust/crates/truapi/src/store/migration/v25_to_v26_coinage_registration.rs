@@ -1,5 +1,5 @@
 //! Schema version 26: the rows that tie each of the coinage layer's durable
-//! transactions to the assets it consumes and creates (C1).
+//! transactions to the assets it consumes and creates.
 
 use rusqlite_migration::M;
 

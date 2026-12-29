@@ -14,7 +14,7 @@ use subxt::utils::{AccountId32, H256};
 
 pub use builder::{ClaimBuildError, PgasClaimBuilder};
 pub use claim_extrinsic::{BuiltClaim, ClaimSlot, build_claim_in_free_slot};
-pub use params::PgasClaimRetryTimeout;
+pub use params::PgasClaimRetryLimit;
 #[cfg(test)]
 pub use tests::{FakeClaimBuilder, LivePerson, transient};
 
@@ -73,17 +73,17 @@ impl PgasClaims {
 		Self { engine }
 	}
 
-	/// Registers a claim of one slot into `dest`, built later and tried for as
-	/// long as `retry_timeout` says, and returns its ledger id. Refuses with
+	/// Registers a claim of one slot into `dest`, built later and tried up to
+	/// `retry_limit`, and returns its ledger id. Refuses with
 	/// [`PgasClaimError::AlreadyClaiming`] when `dest` already has an active
 	/// claim, checked in the registration write.
 	pub async fn claim(
 		&self,
 		dest: AccountId32,
-		retry_timeout: PgasClaimRetryTimeout,
+		retry_limit: PgasClaimRetryLimit,
 	) -> Result<DurableTxId, RegistrationError<PgasClaimError>> {
 		let group = destination_group(&dest);
-		let params = ClaimParams { target: dest, retry_timeout };
+		let params = ClaimParams { target: dest, retry_limit };
 		let request = DurableRequest::deferred_in(pgas_domain(), Some(group.clone()), move |tx| {
 			refuse_active_claim(tx, &group)?;
 			Ok(vec![DeferredSubmission::independent(params.into())])
@@ -93,6 +93,19 @@ impl PgasClaims {
 			unreachable!("a request of one claim registers one row, got {ids:?}")
 		};
 		Ok(id)
+	}
+
+	/// [`Self::claim`], or the claim that is already active for `dest`, which keeps the
+	/// limit it was registered with.
+	pub async fn claim_or_find_active(
+		&self,
+		dest: AccountId32,
+		retry_limit: PgasClaimRetryLimit,
+	) -> Result<DurableTxId, RegistrationError<PgasClaimError>> {
+		match self.claim(dest, retry_limit).await {
+			Err(RegistrationError::Hook(PgasClaimError::AlreadyClaiming(active))) => Ok(active),
+			claimed => claimed,
+		}
 	}
 }
 

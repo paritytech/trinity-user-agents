@@ -1,56 +1,75 @@
-//! The plan callback of a start. It decides what the operation does, and then
-//! writes what has to exist before the records do.
+//! The first part of a start's store transaction. [`prepare_start`] decides what the
+//! step does, and writes what has to exist before its transactions do.
+//! [`PreparedStart::write_rows`] writes the rest once they have identities.
 
 use rusqlite::Transaction;
 
 use super::{
-	Refusal, Request, StartError,
+	OperationStep, StartError, StartRequest,
 	spend_selection::{SpendSelection, select_for_spend},
 };
 use crate::{
 	coinage::{
-		ChainParams, Snapshot,
+		Asset, Snapshot,
+		classification::WalletFacts,
 		ledger::{self, AssetRecord},
 		operation::{self, OpKey, Retry},
-		planning::{Destination, LARGEST_LOAD, Plan, PlanInput, PlannedTransaction, plan},
-		record_params::RecordParams,
-		registration::{Admission, RecordAssets, RegisterError, coinage_domain, register},
-		tokens::count_tokens_for_new_operation,
+		planning::{
+			Destination, LARGEST_TOP_UP_CENTS, OutputValue, Plan, PlanInput, PlannedTransaction,
+			plan,
+		},
+		record_params::{Call, RecordParams},
+		registration::{Admission, RecordAssets, coinage_domain, register},
+		tokens::UnloadQuota,
 	},
 	durable::{DeferredSubmission, DurableTxId},
 	store::DbError,
 };
 
-/// What the plan callback hands to the registration callback.
+/// A step whose transactions are planned and have an asset for each output. They are not
+/// registered yet.
 pub struct PreparedStart {
-	plan: Plan,
-	/// The assets of each transaction of the plan, in its order.
-	assets: Vec<RecordAssets>,
+	transactions: Vec<AllocatedTransaction>,
 	admission: Admission,
-	/// The coins an export hands out.
+	/// The coins that an export hands out.
 	exported: Vec<AssetRecord>,
 }
 
+/// A [`PlannedTransaction`] whose outputs are fresh assets now and no longer only values.
+/// Once it has an identity, its inputs and outputs are stored as [`RecordAssets`].
+struct AllocatedTransaction {
+	call: Call,
+	inputs: Vec<Asset>,
+	outputs: Vec<AllocatedOutput>,
+}
+
+/// A fresh asset, and what it will carry.
+struct AllocatedOutput {
+	asset: Asset,
+	value: OutputValue,
+}
+
 impl PreparedStart {
-	/// One submission per transaction, left for C2 to build.
+	/// One submission per transaction, for the submission policy to build.
 	pub fn submissions(&self, retry: Retry) -> Vec<DeferredSubmission> {
-		let submission = |planned: &PlannedTransaction| {
-			DeferredSubmission::independent(RecordParams::unbuilt(planned.call, retry).to_params())
+		let submission = |transaction: &AllocatedTransaction| {
+			let params = RecordParams::unbuilt(transaction.call, retry);
+			DeferredSubmission::independent(params.to_params())
 		};
-		self.plan.transactions.iter().map(submission).collect()
+		self.transactions.iter().map(submission).collect()
 	}
 
-	/// Writes the rows of the records `ids`, and the coins of an export.
-	/// Returns those coins.
-	pub fn register(
+	/// Writes the inputs and outputs of the transactions, which have the identities `ids`
+	/// now, and the coins of an export. Returns those coins.
+	pub fn write_rows(
 		self,
 		tx: &Transaction<'_>,
 		operation: &OpKey,
 		ids: &[DurableTxId],
-	) -> Result<Vec<AssetRecord>, Refusal> {
-		let records: Vec<(DurableTxId, RecordAssets)> =
-			ids.iter().copied().zip(self.assets).collect();
-		register(tx, &coinage_domain(), operation, self.admission, &records)??;
+	) -> Result<Vec<AssetRecord>, StartError> {
+		let assets = self.transactions.into_iter().map(AllocatedTransaction::into_assets);
+		let records: Vec<(DurableTxId, RecordAssets)> = ids.iter().copied().zip(assets).collect();
+		register(tx, &coinage_domain(), operation, self.admission, &records)?;
 		if !self.exported.is_empty() {
 			operation::record_exported(tx, operation, &self.exported)?;
 		}
@@ -58,124 +77,145 @@ impl PreparedStart {
 	}
 }
 
-/// Step 1 of a start. It plans `request` on the state of `tx`, and writes the
-/// planned outputs, an import's secrets and an export's marks.
-pub fn prepare(
+impl AllocatedTransaction {
+	/// Allocates a fresh asset for each output of `planned`.
+	fn allocate(tx: &Transaction<'_>, planned: PlannedTransaction) -> Result<Self, DbError> {
+		let mut outputs = Vec::with_capacity(planned.outputs.len());
+		for output in planned.outputs {
+			let exponent = output.value.exponent();
+			let assets = ledger::allocate(tx, output.purse, output.kind, &[exponent])?;
+			let value = output.value;
+			outputs.extend(assets.into_iter().map(|asset| AllocatedOutput { asset, value }));
+		}
+		Ok(Self { call: planned.call, inputs: planned.inputs, outputs })
+	}
+
+	/// The coins that it delivers, which leaves out the change.
+	fn delivered_assets(&self) -> impl Iterator<Item = AssetRecord> {
+		self.outputs.iter().filter_map(|output| {
+			let exponent = output.value.delivered_exponent()?;
+			Some(AssetRecord { asset: output.asset, exponent })
+		})
+	}
+
+	fn into_assets(self) -> RecordAssets {
+		let outputs = self.outputs.into_iter().map(|output| output.asset).collect();
+		RecordAssets { inputs: self.inputs, outputs }
+	}
+}
+
+/// Decides what `step` does on the state of `tx`. Then allocates its outputs, stores the
+/// secrets of an import and marks the coins of an export.
+pub fn prepare_start(
 	tx: &Transaction<'_>,
-	operation: &OpKey,
-	request: &Request,
-	now: u64,
-	params: &ChainParams,
-) -> Result<PreparedStart, Refusal> {
+	step: &OperationStep,
+	quota: Option<&UnloadQuota>,
+) -> Result<PreparedStart, StartError> {
 	let view = ledger::snapshot(tx)?;
-	let (input, plan) = plan_request(request, &view, now, params)?;
-	let assets = allocate_assets(tx, &plan)?;
-	let exported = find_exported(&input, &plan, &assets, &view);
+	let facts = WalletFacts { view: &view, quota, now: step.now, params: &step.params };
+	let input = choose_plan_input(&step.request, facts)?;
+	let Plan { transactions, coins_exported_as_is } = plan_within_limits(&input, facts)?;
+	let transactions = transactions
+		.into_iter()
+		.map(|planned| AllocatedTransaction::allocate(tx, planned))
+		.collect::<Result<Vec<_>, _>>()?;
+	let exported = if is_export(&input) {
+		find_exported_coins(&coins_exported_as_is, &transactions, &view)
+	} else {
+		Vec::new()
+	};
 	mark_exported(tx, &exported)?;
 	if let PlanInput::Import { coins, .. } = &input {
-		ledger::store_peer_secrets(tx, operation, coins)?;
+		ledger::store_peer_secrets(tx, &step.key, coins)?;
 	}
-	Ok(PreparedStart { plan, assets, admission: required_admission(&input), exported })
+	Ok(PreparedStart { transactions, admission: required_admission(&input), exported })
 }
 
-/// What `request` asks to do, and the transactions that do it. Refuses a request
-/// that has none, and one that needs more unload tokens than are free.
-fn plan_request(
-	request: &Request,
-	view: &Snapshot,
-	now: u64,
-	params: &ChainParams,
-) -> Result<(PlanInput, Plan), StartError> {
-	if let Request::Given(PlanInput::Load { amount, .. }) = request {
-		check_load_amount(*amount)?;
+/// What `request` asks to do, with the inputs selected if the caller has not chosen them.
+fn choose_plan_input(
+	request: &StartRequest,
+	facts: WalletFacts<'_>,
+) -> Result<PlanInput, StartError> {
+	let spend = match request {
+		StartRequest::InputsChosen(input) => return Ok(input.clone()),
+		StartRequest::SelectInputs(spend) => spend,
+	};
+	match select_for_spend(spend, facts)? {
+		SpendSelection::Selected(selection) => {
+			Ok(PlanInput::Spend { selection, to: spend.to.into() })
+		},
+		SpendSelection::AwaitsConfirmation => Err(StartError::NeedsConfirmation),
 	}
-	let input = choose_input(request, view, now, params)?;
-	let plan = plan(&input, view, params);
+}
+
+/// The plan of `input`. Refuses one that is too large, has nothing to do, or needs more
+/// unload tokens than are free.
+fn plan_within_limits(input: &PlanInput, facts: WalletFacts<'_>) -> Result<Plan, StartError> {
+	check_top_up_amount(input)?;
+	let plan = plan(input, facts.view, facts.params);
 	if plan.is_empty() {
-		return Err(StartError::Nothing);
+		return Err(StartError::EmptyRequest);
 	}
-	if plan.tokens_needed() > count_tokens_for_new_operation(now, view, params) {
-		return Err(StartError::NoUnloadToken);
-	}
-	Ok((input, plan))
+	check_free_tokens(&plan, facts)?;
+	Ok(plan)
 }
 
-/// Refuses a top-up of `amount` cents above [`LARGEST_LOAD`], before it is divided
-/// into entries.
-pub fn check_load_amount(amount: u64) -> Result<(), StartError> {
-	if amount > LARGEST_LOAD {
-		return Err(StartError::AmountTooLarge { amount, largest: LARGEST_LOAD });
+/// Refuses a top-up above [`LARGEST_TOP_UP_CENTS`], before it is divided into entries.
+fn check_top_up_amount(input: &PlanInput) -> Result<(), StartError> {
+	match input {
+		PlanInput::TopUp { amount, .. } if *amount > LARGEST_TOP_UP_CENTS => {
+			Err(StartError::AmountTooLarge { amount: *amount, largest: LARGEST_TOP_UP_CENTS })
+		},
+		PlanInput::TopUp { .. } |
+		PlanInput::Spend { .. } |
+		PlanInput::Import { .. } |
+		PlanInput::Reclaim { .. } |
+		PlanInput::Recycle { .. } => Ok(()),
+	}
+}
+
+/// Refuses `plan` when it needs more unload tokens than are free. While nobody knows how
+/// many are free, it is accepted, and the build of each unload reads the tokens itself.
+fn check_free_tokens(plan: &Plan, facts: WalletFacts<'_>) -> Result<(), StartError> {
+	let Some(quota) = facts.quota else { return Ok(()) };
+	if plan.tokens_needed() > quota.count_tokens_for_new_operation(facts.view) {
+		return Err(StartError::NoUnloadToken);
 	}
 	Ok(())
 }
 
-/// What `request` asks to do. For [`Request::Select`] B3 chooses the inputs.
-fn choose_input(
-	request: &Request,
-	view: &Snapshot,
-	now: u64,
-	params: &ChainParams,
-) -> Result<PlanInput, StartError> {
-	let spend = match request {
-		Request::Given(input) => return Ok(input.clone()),
-		Request::Select(spend) => spend,
-	};
-	match select_for_spend(spend, view, now, params)? {
-		SpendSelection::Selected(selection) => Ok(PlanInput::Spend { selection, to: spend.to }),
-		SpendSelection::AwaitsConfirmation { available } => {
-			Err(StartError::InsufficientFunds { available })
-		},
-	}
+fn is_export(input: &PlanInput) -> bool {
+	matches!(input, PlanInput::Spend { to: Destination::Export, .. })
 }
 
-/// Allocates a fresh asset for each output of `plan`, and returns the assets of
-/// its transactions.
-fn allocate_assets(tx: &Transaction<'_>, plan: &Plan) -> Result<Vec<RecordAssets>, DbError> {
-	let mut assets = Vec::with_capacity(plan.transactions.len());
-	for planned in &plan.transactions {
-		let mut outputs = Vec::with_capacity(planned.outputs.len());
-		for output in &planned.outputs {
-			outputs.extend(ledger::allocate(tx, output.purse, output.kind, &[output.exponent])?);
-		}
-		assets.push(RecordAssets { inputs: planned.inputs.clone(), outputs });
-	}
-	Ok(assets)
-}
-
-/// The coins that an export hands to its payee: those in shape already, then
-/// those its transactions create for the payee. None for any other operation.
-fn find_exported(
-	input: &PlanInput,
-	plan: &Plan,
-	assets: &[RecordAssets],
+/// The coins that an export hands to its payee: those of `coins_as_is`, then those that
+/// `transactions` create for the payee.
+fn find_exported_coins(
+	coins_as_is: &[Asset],
+	transactions: &[AllocatedTransaction],
 	view: &Snapshot,
 ) -> Vec<AssetRecord> {
-	if !matches!(input, PlanInput::Spend { to: Destination::Export(_), .. }) {
-		return Vec::new();
-	}
-	let in_shape = plan.handed_out.iter().filter_map(|coin| view.asset(coin)).copied();
-	let planned = plan.transactions.iter().flat_map(|planned| &planned.outputs);
-	let allocated = assets.iter().flat_map(|assets| &assets.outputs);
-	let minted = planned.zip(allocated).filter(|(output, _)| output.delivered);
-	let minted =
-		minted.map(|(output, asset)| AssetRecord { asset: *asset, exponent: output.exponent });
-	in_shape.chain(minted).collect()
+	let as_is = coins_as_is.iter().filter_map(|coin| view.asset(coin)).copied();
+	let created = transactions.iter().flat_map(AllocatedTransaction::delivered_assets);
+	as_is.chain(created).collect()
 }
 
-/// Writes the uncommitted marks of an export's coins, so that no other
+/// Writes the uncommitted disclosure marks of an export's coins, so that no other
 /// operation selects them.
-fn mark_exported(tx: &Transaction<'_>, exported: &[AssetRecord]) -> Result<(), Refusal> {
-	let coins: Vec<_> = exported.iter().map(|record| record.asset).collect();
-	ledger::mark_disclosed(tx, &coins)?.map_err(|coin| RegisterError::InputTaken(coin).into())
+fn mark_exported(tx: &Transaction<'_>, exported: &[AssetRecord]) -> Result<(), StartError> {
+	let coins: Vec<Asset> = exported.iter().map(|record| record.asset).collect();
+	Ok(ledger::mark_disclosed(tx, &coins)?)
 }
 
-/// Which disclosed inputs the registration may take (C1 invariant 4).
+/// Which inputs with a disclosure mark the registration may take. An import needs no
+/// exception, also when this wallet handed the coin out itself: it names the coin as a
+/// peer's, and only the layer's own coins have marks.
 fn required_admission(input: &PlanInput) -> Admission {
 	match input {
-		PlanInput::Import { .. } => Admission::Import,
 		PlanInput::Reclaim { .. } => Admission::Reclaim,
-		PlanInput::Spend { .. } | PlanInput::Load { .. } | PlanInput::Recycle { .. } => {
-			Admission::Ordinary
-		},
+		PlanInput::Spend { .. } |
+		PlanInput::Import { .. } |
+		PlanInput::TopUp { .. } |
+		PlanInput::Recycle { .. } => Admission::Ordinary,
 	}
 }

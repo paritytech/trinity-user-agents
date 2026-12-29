@@ -125,7 +125,7 @@ fn the_last_unclaimed_member_of_a_ring_becomes_ready_by_time_alone() {
 /// 20 percent of 767 is 153.4, so 154 members are needed, and 90 percent is
 /// 690.3. The fill counts included members, unloaded or not.
 #[test]
-fn a_filled_ring_makes_an_find_ready_time_once() {
+fn a_filled_ring_makes_an_entry_ready_at_once() {
 	use PrivacyPreset::{Balanced, MostPrivate};
 
 	assert_eq!(shortest_waiting_time(Balanced, 153, None), None);

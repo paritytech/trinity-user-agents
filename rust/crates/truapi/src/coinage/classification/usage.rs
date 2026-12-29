@@ -2,7 +2,10 @@
 //! holds it. Coins and entries share both.
 
 use crate::coinage::{
-	Asset, Snapshot, ledger::Subject, operation::OpKey, registration::RecordFacts,
+	Asset, Snapshot,
+	ledger::{AssetRead, Observation},
+	operation::OpKey,
+	registration::RecordFacts,
 };
 
 /// What this layer's transactions did with an asset.
@@ -24,19 +27,19 @@ pub fn usage(asset: &Asset, view: &Snapshot) -> Usage {
 	if registrations.creator(asset).is_some_and(RecordFacts::has_failed) {
 		return Usage::Void;
 	}
-	let consumers: Vec<&RecordFacts> =
-		registrations.consumers(asset).filter(|facts| !facts.has_failed()).collect();
-	if consumers.iter().any(|facts| facts.has_finally_succeeded()) {
-		return Usage::Consumed;
+	// Registration refuses an input that is in use, so at most one consumer has not
+	// failed.
+	let consumer = registrations.consumers(asset).find(|facts| !facts.has_failed());
+	match consumer {
+		Some(facts) if facts.has_finally_succeeded() => Usage::Consumed,
+		Some(facts) => Usage::InUse(facts.operation.clone()),
+		None => Usage::Unused,
 	}
-	consumers
-		.first()
-		.map_or(Usage::Unused, |facts| Usage::InUse(facts.operation.clone()))
 }
 
-/// Whether no later block can change what became of `asset`: the transaction that
-/// creates it failed, one that consumes it succeeded finally, or it was handed out
-/// and its claim is final. F1 does not read it any more. An asset that another
+/// Whether no later block can change what became of `asset`, so the chain need not be read
+/// for it any more. That is so once the transaction that creates it failed, one that
+/// consumes it succeeded finally, or its payee's claim is final. An asset that another
 /// device spent is not settled, because a reorganisation can bring it back.
 pub fn is_settled(asset: &Asset, view: &Snapshot) -> bool {
 	matches!(usage(asset, view), Usage::Void | Usage::Consumed) || view.claimed_at(asset).is_some()
@@ -54,18 +57,19 @@ pub enum Presence {
 	Gone,
 }
 
-/// The presence of `asset`.
+/// The presence of `asset`, whose stored observation is `observation`.
 ///
 /// An absent asset can still arrive while its creating transaction is not
 /// final. After that, a block that does not show it yet may only be too old,
 /// so it counts as gone only once some block has shown it. Without a creating
 /// transaction nothing can bring it.
-pub fn presence(asset: &Asset, view: &Snapshot) -> Presence {
-	let observation = view.observation(&Subject::Asset(*asset));
-	let Some(observation) = observation.filter(|observation| observation.value.is_some()) else {
-		return Presence::Expected;
-	};
-	if observation.shows_asset() {
+pub fn presence<Read: AssetRead>(
+	asset: &Asset,
+	observation: Option<&Observation<Read>>,
+	view: &Snapshot,
+) -> Presence {
+	let Some(observation) = observation else { return Presence::Expected };
+	if observation.value.shows_asset() {
 		return Presence::OnChain;
 	}
 	match view.registrations().creator(asset) {

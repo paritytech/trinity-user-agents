@@ -63,11 +63,12 @@ pub enum DurableTxStatus {
 }
 
 pub enum DurableTxFailureKind {
-    /// Its era ended without it being included.
+    /// Its era ended without it being included, or the node refused it when its
+    /// era had ended already.
     Expired,
     /// It was included and its dispatch failed.
     DispatchFailed,
-    /// The node refused it before it reached the pool.
+    /// The node refused it before it reached the pool, while its era was open.
     Rejected,
     /// It will never take effect: its policy gave up building it, or a
     /// dependency it cascades from failed.

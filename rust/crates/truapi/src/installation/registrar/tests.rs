@@ -5,10 +5,11 @@ use subxt::utils::AccountId32;
 
 use super::*;
 use crate::{
-	coinage::testing::set_status,
+	durable::set_status,
 	host_logic::session::SessionState,
 	installation_registry::testing::{
-		CONTRACT, FakeRegistryWriter, Funds, PAYER, registry_engine, registry_write, stored_writes,
+		CONTRACT, FakeRegistryCallBuilder, Funds, PAYER, StoredWrite, registry_engine,
+		registry_write, stored_writes,
 	},
 	nft::TestInstallation,
 	store::open_memory_core_db,
@@ -29,7 +30,7 @@ const FIRST_START: u64 = 1_000;
 struct Setup {
 	db: Db,
 	engine: Arc<DurableTxEngine>,
-	writer: Arc<FakeRegistryWriter>,
+	call_builder: Arc<FakeRegistryCallBuilder>,
 	host: Arc<TestInstallation>,
 	session_state: Arc<SessionState>,
 	timer: Arc<ManualTimer>,
@@ -41,12 +42,13 @@ struct Setup {
 impl Setup {
 	fn with_funds(funds: Funds) -> Self {
 		let db = open_memory_core_db();
-		let writer = FakeRegistryWriter::with_funds(funds);
+		let call_builder = FakeRegistryCallBuilder::with_funds(funds);
 		let host = Arc::new(TestInstallation::active(ID));
-		let engine = registry_engine(db.clone(), writer.clone(), host.clone());
-		let (session_state, timer) = (signed_in_session(), Arc::default());
+		let engine = registry_engine(db.clone(), call_builder.clone(), host.clone());
+		let session_state = signed_in_session();
 		let (spawner, ended_jobs) = Spawner::counting();
-		Self { db, engine, writer, host, session_state, timer, spawner, ended_jobs }
+		let timer = Arc::default();
+		Self { db, engine, call_builder, host, session_state, timer, spawner, ended_jobs }
 	}
 
 	/// Starts the registrar, as each start of the core does.
@@ -56,11 +58,20 @@ impl Setup {
 
 	/// Starts the registrar on a phone whose status `host` reports.
 	fn start_on(&self, host: Arc<dyn InstallationProvider>) -> InstallationIdRegistrar {
+		self.start_for_contract(CONTRACT, host)
+	}
+
+	/// Starts the registrar for `contract`, on a phone whose status `host` reports.
+	fn start_for_contract(
+		&self,
+		contract: [u8; 20],
+		host: Arc<dyn InstallationProvider>,
+	) -> InstallationIdRegistrar {
 		let deps = RegistrationDeps {
-			contract: CONTRACT,
+			contract,
 			engine: self.engine.clone(),
 			claims: self.claims(),
-			writer: self.writer.clone(),
+			call_builder: self.call_builder.clone(),
 			host,
 			session_state: self.session_state.clone(),
 			timer: self.timer.clone(),
@@ -74,8 +85,8 @@ impl Setup {
 		PgasClaims::new(self.engine.clone())
 	}
 
-	/// The stored writes of the installation, each with the claim it waits for.
-	fn writes(&self) -> Vec<(DurableTxId, Option<DurableTxId>)> {
+	/// The stored writes of the installation.
+	fn writes(&self) -> Vec<StoredWrite> {
 		stored_writes(&self.db, registry_write(ID))
 	}
 
@@ -96,7 +107,7 @@ impl Setup {
 	/// The PGAS claim into `account` that is active now.
 	fn active_claim(&self, account: AccountId32) -> Option<DurableTxId> {
 		let claims = self.claims();
-		let claimed = block_on(claims.claim(account, PgasClaimRetryTimeout::Indefinite));
+		let claimed = block_on(claims.claim(account, PgasClaimRetryLimit::Indefinite));
 		match claimed {
 			Err(RegistrationError::Hook(PgasClaimError::AlreadyClaiming(active))) => Some(active),
 			_ => None,
@@ -147,7 +158,19 @@ fn an_account_that_can_pay_registers_without_a_claim() {
 	let _registrar = setup.start();
 	setup.wait_for_write();
 
-	assert_eq!(setup.writes()[0].1, None);
+	assert_eq!(setup.writes()[0].claim, None);
+}
+
+/// The balance has to cover the write that is stored then, into the contract that the
+/// stack names.
+#[test]
+fn the_funds_are_read_for_the_write_that_is_stored() {
+	let setup = Setup::with_funds(Funds::Enough);
+	let _registrar = setup.start();
+	setup.wait_for_write();
+
+	let first_question = setup.call_builder.asked_writes()[0];
+	assert_eq!(first_question, registry_write(ID));
 }
 
 /// The write would be refused for its fee each time it is sent.
@@ -157,7 +180,7 @@ fn an_account_with_too_little_pgas_claims_first() {
 	let _registrar = setup.start();
 	setup.wait_for_write();
 
-	let (_, claim) = setup.writes()[0];
+	let claim = setup.writes()[0].claim;
 	assert!(claim.is_some());
 	assert_eq!(claim, setup.active_claim(PAYER));
 }
@@ -168,12 +191,12 @@ fn an_account_with_too_little_pgas_claims_first() {
 fn a_registration_depends_on_a_claim_that_is_already_open() {
 	let setup = Setup::with_funds(Funds::TooLittle);
 	let claims = setup.claims();
-	let open = block_on(claims.claim(PAYER, PgasClaimRetryTimeout::Indefinite)).unwrap();
+	let open = block_on(claims.claim(PAYER, PgasClaimRetryLimit::Indefinite)).unwrap();
 
 	let _registrar = setup.start();
 	setup.wait_for_write();
 
-	assert_eq!(setup.writes()[0].1, Some(open));
+	assert_eq!(setup.writes()[0].claim, Some(open));
 }
 
 /// An app that opens without a connection cannot read the balance.
@@ -184,10 +207,19 @@ fn a_failed_funding_read_is_asked_again() {
 	setup.wait_for_failed_try();
 	assert_eq!(setup.writes(), Vec::new());
 
-	setup.writer.set_funds(Funds::Enough);
+	setup.call_builder.set_funds(Funds::Enough);
 	setup.timer.advance(Duration::from_secs(5));
 
 	setup.wait_for_write();
+}
+
+/// No coin transaction is built before the registration. After an hour without a
+/// connection the user must not wait ten more minutes.
+#[test]
+fn the_pauses_between_tries_grow_to_one_minute() {
+	let mut pauses = RETRY_PAUSES;
+	let seconds: Vec<u64> = (0..6).map(|_| pauses.next_pause().as_secs()).collect();
+	assert_eq!(seconds, [5, 10, 20, 40, 60, 60]);
 }
 
 /// A phone that was replaced must not add itself to the list next to the new
@@ -230,7 +262,7 @@ fn a_stored_write_is_not_registered_twice() {
 	setup.wait_for_ended_jobs(2);
 	assert_eq!(setup.writes().len(), 1);
 
-	set_status(&setup.db, setup.writes()[0].0, "FINALIZED_SUCCESS", None);
+	set_status(&setup.db, setup.writes()[0].id, "FINALIZED_SUCCESS", None);
 	let _start_after_success = setup.start();
 	setup.wait_for_ended_jobs(3);
 	assert_eq!(setup.writes().len(), 1);
@@ -243,13 +275,32 @@ fn a_write_that_ended_is_registered_again_at_the_next_start() {
 	let setup = Setup::with_funds(Funds::Enough);
 	let registrar = setup.start();
 	setup.wait_for_ended_jobs(1);
-	set_status(&setup.db, setup.writes()[0].0, "FAILURE", Some("ABANDONED"));
+	set_status(&setup.db, setup.writes()[0].id, "FAILURE", Some("ABANDONED"));
 	assert_eq!(setup.writes().len(), 1);
 	drop(registrar);
 
 	let _next_start = setup.start();
 
 	wait_until(|| setup.writes().len() == 2, "the next start stores a new write");
+}
+
+/// The stack can name another contract after an update. Its list is empty, and a reinstall
+/// reads only that list.
+#[test]
+fn a_registered_installation_registers_again_in_a_new_contract() {
+	let setup = Setup::with_funds(Funds::Enough);
+	let _start_with_old_contract = setup.start();
+	setup.wait_for_ended_jobs(1);
+	set_status(&setup.db, setup.writes()[0].id, "FINALIZED_SUCCESS", None);
+	let new_contract = [0x59; 20];
+
+	let registrar = setup.start_for_contract(new_contract, setup.host.clone());
+	setup.wait_for_ended_jobs(2);
+
+	let write = RegistryWrite { installation: ID, contract: new_contract };
+	assert_eq!(stored_writes(&setup.db, write).len(), 1);
+	let state = block_on(registrar.observe_registration().next());
+	assert_eq!(state, Some(RegistrationState::Pending { since: FIRST_START }));
 }
 
 /// The core stopped, so nothing may go on in its store.
@@ -260,7 +311,7 @@ fn dropping_the_registrar_cancels_its_job() {
 	setup.wait_for_failed_try();
 
 	drop(registrar);
-	setup.writer.set_funds(Funds::Enough);
+	setup.call_builder.set_funds(Funds::Enough);
 	setup.timer.advance(Duration::from_secs(5));
 	setup.wait_for_ended_jobs(1);
 
@@ -283,7 +334,7 @@ fn a_later_start_keeps_the_id_and_the_time_it_was_created() {
 	let registrar = block_on(later).unwrap();
 
 	assert_eq!(registrar.id(), ID);
-	let state = next(&mut registrar.registration());
+	let state = next(&mut registrar.observe_registration());
 	assert_eq!(state, Some(RegistrationState::Pending { since: FIRST_START }));
 }
 
@@ -292,10 +343,10 @@ fn the_registration_reads_as_registered_once_the_write_succeeded_for_good() {
 	let setup = Setup::with_funds(Funds::Enough);
 	let registrar = setup.start();
 	setup.wait_for_write();
-	let mut states = registrar.registration();
+	let mut states = registrar.observe_registration();
 	assert_eq!(next(&mut states), Some(RegistrationState::Pending { since: FIRST_START }));
 
-	set_status(&setup.db, setup.writes()[0].0, "FINALIZED_SUCCESS", None);
+	set_status(&setup.db, setup.writes()[0].id, "FINALIZED_SUCCESS", None);
 
 	wait_until(
 		|| next(&mut states) == Some(RegistrationState::Registered),

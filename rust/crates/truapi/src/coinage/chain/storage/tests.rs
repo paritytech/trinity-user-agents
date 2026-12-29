@@ -6,6 +6,7 @@ use super::*;
 use crate::{
 	chain::{Node, serve},
 	chain_runtime::ChainRuntime,
+	coinage::Exponent,
 	runtime::membership::{BEST_BLOCK, GENESIS, MembersChain},
 };
 
@@ -14,7 +15,8 @@ use crate::{
 fn count_unloaded(chain: ChainRuntime, at: H256) -> Result<Vec<Option<u32>>, StorageWatchError> {
 	let chain = Arc::new(chain);
 	let coinage = CoinageStorage::new(chain.clone(), chain, GENESIS, 0);
-	block_on(coinage.unloaded_at(at, &[RecyclerRing { exponent: 2, index: 3 }]))
+	let exponent = Exponent::new(2).expect("the exponent is legal");
+	block_on(coinage.unloaded_at(at, &[RecyclerRing { exponent, index: 3 }]))
 }
 
 /// The chain counts milliseconds, and the deadlines of the layer are in seconds. Read

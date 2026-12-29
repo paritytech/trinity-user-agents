@@ -12,7 +12,7 @@ fn a_stored_nft_claim_still_decodes() {
 	let stored = PolicyParams(hex::decode(STORED_NFT_CLAIM).unwrap());
 	let expected = ClaimParams {
 		target: AccountId32([7; 32]),
-		retry_timeout: PgasClaimRetryTimeout::Until(1_800_000_000),
+		retry_limit: PgasClaimRetryLimit::Until(1_800_000_000),
 	};
 
 	assert_eq!(ClaimParams::try_from(&stored).unwrap(), expected);
@@ -21,10 +21,8 @@ fn a_stored_nft_claim_still_decodes() {
 
 #[test]
 fn a_claim_without_a_limit_is_stored_and_read_back() {
-	let params = ClaimParams {
-		target: AccountId32([7; 32]),
-		retry_timeout: PgasClaimRetryTimeout::Indefinite,
-	};
+	let params =
+		ClaimParams { target: AccountId32([7; 32]), retry_limit: PgasClaimRetryLimit::Indefinite };
 	let stored = PolicyParams::from(params.clone());
 
 	assert_eq!(ClaimParams::try_from(&stored).unwrap(), params);

@@ -1,5 +1,5 @@
-//! Fixtures shared by the tests of the registry writes and of the registrar: a
-//! writer whose funds a test sets, an engine that serves the writes and their
+//! Fixtures shared by the tests of the registry writes and of the registrar: a call
+//! builder whose funds a test sets, an engine that serves the writes and their
 //! claims, and a node that runs the contract.
 
 use std::{collections::HashSet, sync::Arc};
@@ -16,8 +16,8 @@ use subxt::{
 };
 
 use super::{
-	DataStoreKeys, RegisteredInstallations, RegistryDomainDeps, RegistryWrite, RegistryWriter,
-	getCoinageInstallationsCall, with_installation_registry, writer::PayerFunds,
+	DataStoreKeys, RegisteredInstallations, RegistryCallBuilder, RegistryDomainDeps, RegistryWrite,
+	call_builder::PayerFunds, getCoinageInstallationsCall, with_installation_registry,
 };
 use crate::{
 	Spawner,
@@ -75,7 +75,7 @@ impl DataStoreKeys for PlainRecords {
 	}
 }
 
-/// What a [`FakeRegistryWriter`] says about the balance of the payer.
+/// What a [`FakeRegistryCallBuilder`] says about the balance of the payer.
 #[derive(Clone, Copy)]
 pub enum Funds {
 	/// It covers a write.
@@ -86,21 +86,32 @@ pub enum Funds {
 	Unreadable,
 }
 
-/// A writer whose payer has the funds a test sets, and whose every build
+/// A builder whose payer has the funds a test sets, and whose every build
 /// succeeds.
-pub struct FakeRegistryWriter {
+pub struct FakeRegistryCallBuilder {
 	funds: Mutex<Funds>,
 	/// The block that the funds are read at.
 	block: Mutex<u64>,
+	/// The write of each question about funds and of each build, in order.
+	asked_writes: Mutex<Vec<RegistryWrite>>,
 }
 
-/// The block that a [`FakeRegistryWriter`] reads the funds at until a test moves it.
+/// The block that a [`FakeRegistryCallBuilder`] reads the funds at until a test moves it.
 const FIRST_BLOCK: u64 = 10;
 
-impl FakeRegistryWriter {
-	/// A writer whose payer has `funds`.
+impl FakeRegistryCallBuilder {
+	/// A builder whose payer has `funds`.
 	pub fn with_funds(funds: Funds) -> Arc<Self> {
-		Arc::new(Self { funds: Mutex::new(funds), block: Mutex::new(FIRST_BLOCK) })
+		Arc::new(Self {
+			funds: Mutex::new(funds),
+			block: Mutex::new(FIRST_BLOCK),
+			asked_writes: Mutex::default(),
+		})
+	}
+
+	/// The write of each question about funds and of each build so far, in order.
+	pub fn asked_writes(&self) -> Vec<RegistryWrite> {
+		self.asked_writes.lock().clone()
 	}
 
 	/// Changes the funds of the payer.
@@ -115,12 +126,17 @@ impl FakeRegistryWriter {
 }
 
 #[async_trait::async_trait]
-impl RegistryWriter for FakeRegistryWriter {
+impl RegistryCallBuilder for FakeRegistryCallBuilder {
 	fn payer(&self) -> anyhow::Result<AccountId32> {
 		Ok(PAYER)
 	}
 
-	async fn read_funds(&self, _: [u8; 20], _: InstallationId) -> anyhow::Result<PayerFunds> {
+	async fn read_funds(
+		&self,
+		contract: [u8; 20],
+		installation: InstallationId,
+	) -> anyhow::Result<PayerFunds> {
+		self.asked_writes.lock().push(RegistryWrite { installation, contract });
 		let covers_write = match *self.funds.lock() {
 			Funds::Enough => true,
 			Funds::TooLittle => false,
@@ -129,28 +145,42 @@ impl RegistryWriter for FakeRegistryWriter {
 		Ok(PayerFunds { covers_write, block: *self.block.lock() })
 	}
 
-	async fn build_write(&self, _: [u8; 20], _: InstallationId) -> anyhow::Result<MortalExtrinsic> {
+	async fn build_write(
+		&self,
+		contract: [u8; 20],
+		installation: InstallationId,
+	) -> anyhow::Result<MortalExtrinsic> {
+		self.asked_writes.lock().push(RegistryWrite { installation, contract });
 		Ok(extrinsic(1, 130, 64))
 	}
 }
 
-/// An engine over `db` that serves the writes, built by `writer` while `host`
+/// An engine over `db` that serves the writes, built by `call_builder` while `host`
 /// is active, and PGAS claims that are never built. Its chain stands still.
 pub fn registry_engine(
 	db: Db,
-	writer: Arc<dyn RegistryWriter>,
+	call_builder: Arc<dyn RegistryCallBuilder>,
 	host: Arc<dyn InstallationProvider>,
 ) -> Arc<DurableTxEngine> {
 	let genesis = H256::zero();
 	let claims = FakeClaimBuilder::failing_with(transient);
 	let registry = with_pgas_claims(DurableRegistry::new(), genesis, claims);
 	let registered = Arc::new(registered_installations(&[]).1);
-	let deps = RegistryDomainDeps { db: db.clone(), genesis, writer, registered, host };
+	let deps = RegistryDomainDeps { db: db.clone(), genesis, call_builder, registered, host };
 	engine_on(db, with_installation_registry(registry, deps))
 }
 
-/// The transaction that `write` waits for, by the id of each stored write.
-pub fn stored_writes(db: &Db, write: RegistryWrite) -> Vec<(DurableTxId, Option<DurableTxId>)> {
+/// One stored try of a write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoredWrite {
+	/// Its transaction.
+	pub id: DurableTxId,
+	/// The PGAS claim that it waits for.
+	pub claim: Option<DurableTxId>,
+}
+
+/// Every stored try of `write`, in the order they were stored.
+pub fn stored_writes(db: &Db, write: RegistryWrite) -> Vec<StoredWrite> {
 	let query = r#"
 		SELECT durable_tx.id, durable_tx_dependency.depends_on
 		FROM durable_tx
@@ -163,23 +193,34 @@ pub fn stored_writes(db: &Db, write: RegistryWrite) -> Vec<(DurableTxId, Option<
 		let mut statement = conn.prepare(query)?;
 		let rows = statement.query_map(&[(":group", group.as_str())], |row| {
 			let claim: Option<i64> = row.get(1)?;
-			Ok((DurableTxId(row.get(0)?), claim.map(DurableTxId)))
+			Ok(StoredWrite { id: DurableTxId(row.get(0)?), claim: claim.map(DurableTxId) })
 		})?;
 		Ok(rows.collect::<Result<_, _>>()?)
 	});
 	block_on(read).expect("the ledger is readable")
 }
 
-/// The installations that [`CONTRACT`] lists, read with [`PlainRecords`]. The
-/// keys have to live as long as the reader.
+/// The installations that [`CONTRACT`] lists at every block, read with
+/// [`PlainRecords`]. The keys have to live as long as the reader.
 pub fn registered_installations(
 	listed: &[InstallationId],
 ) -> (Arc<dyn DataStoreKeys>, RegisteredInstallations) {
-	let records: Vec<Bytes> = listed.iter().map(|id| id.0.to_vec().into()).collect();
-	let list = getCoinageInstallationsCall::abi_encode_returns(&records);
-	let output = simulation_output(Ok(ExecReturnValue { flags: 0, data: list }));
+	let listed = listed.to_vec();
+	registered_installations_by_block(move |_| listed.clone())
+}
+
+/// The same, when [`CONTRACT`] lists `listed_at(hash)` at the block with `hash`.
+pub fn registered_installations_by_block(
+	listed_at: impl Fn(H256) -> Vec<InstallationId> + Send + Sync + 'static,
+) -> (Arc<dyn DataStoreKeys>, RegisteredInstallations) {
 	let asset_hub = scripted_asset_hub(move |method, params| {
-		(method == "state_call" && params[0] == "ReviveApi_call").then(|| output.clone())
+		if method != "state_call" || params[0] != "ReviveApi_call" {
+			return None;
+		}
+		let at: H256 = serde_json::from_value(params[2].clone()).expect("a read names its block");
+		let records: Vec<Bytes> = listed_at(at).iter().map(|id| id.0.to_vec().into()).collect();
+		let list = getCoinageInstallationsCall::abi_encode_returns(&records);
+		Some(simulation_output(Ok(ExecReturnValue { flags: 0, data: list })))
 	});
 	let keys: Arc<dyn DataStoreKeys> = Arc::new(PlainRecords);
 	let registered = RegisteredInstallations::new(asset_hub, CONTRACT, Arc::downgrade(&keys));

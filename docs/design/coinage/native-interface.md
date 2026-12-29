@@ -110,8 +110,8 @@ enum RecoveryState { NotNeeded, Scanning, Finished { found: Amount } }
 - Each `observe_*` call delivers what its G2 stream emits, in order, to the observer, until the app cancels the returned subscription or the stream closes (layer 1, G2). A subscription does not survive a restart of the runtime; the app subscribes again (layer 1, G2 invariant 5).
 - A `NeedsConfirmation` answer means the spend needs value the user has not agreed to use (layer 1, A4). The app asks the user, and on agreement calls again with the same `id` and `confirmed: true`. A `NoUnloadToken` answer means that the free transfers of the day are used up, and the app says so (layer 1, D1 invariant 1).
 - **`commit_export`** blocks until the commit is stored, unlike every other call, because an app calls it as the last action of the transaction that saves the payment message, and such a transaction cannot wait for an asynchronous call. When saving the message or sending the payment fails after the commit, the app calls `release_export` first. That answers `ExportClosed` for a committed export, and the app then calls `reclaim` with a new `id`.
-- **`observe_recovery`** says how far the first scan after a reinstall is: not needed on a wallet that has no earlier installation, scanning, or finished with the value it found. The app cannot follow the scan by `observe_status`, because the core starts it and the app has no key for it.
-- **`set_privacy`** stores the policy of the preset the user chose (layer 1, A4 `policy`, G1 `set_policy`); every preset is a valid policy. The core reads the readiness values from its own Remote Config value `coinage_privacy_config`. An empty or invalid value means the ones the core ships, and the core logs a warning. Layer 1 keeps the stored policy across restarts, and the core starts a fresh store with *Fastest* (layer 1, A4). The app keeps the user's setting itself, and calls `set_privacy` whenever the user changes it and after each start, so a fresh store gets the user's setting too.
+- **`observe_recovery`** says how far the first scan after a reinstall is: not needed on a wallet that has no other installation, scanning, or finished with the value it found. The app cannot follow the scan by `observe_status`, because the core starts it and the app has no key for it.
+- **`set_privacy`** stores the policy of the preset the user chose (layer 1, A4 `policy`, G1 `set_policy`); every preset is a valid policy. The core reads the readiness values from its own Remote Config value `coinage_privacy_config`. An empty or invalid value means the ones the core ships, and the core logs a warning. Layer 1 keeps the stored policy across restarts, and a fresh store has *Fastest* (layer 1, B2 `policy`). The app keeps the user's setting itself, and calls `set_privacy` whenever the user changes it and after each start, so a fresh store gets the user's setting too.
 
 **Invariants.** These are the rules an app follows; the core relies on them and cannot check them.
 1. **An id names one operation.** A call whose `id` names an operation with the same arguments joins it, and one with other arguments is refused with `KeyReused` (layer 1, B4). So the app derives each id from something it has made durable before the call, such as the id of the chat message a payment travels in, and the same call after a crash or a second delivery joins the first instead of starting another. A new attempt that must not join an ended one, such as a second reclaim of one export after the first ended, needs a new id.
@@ -135,7 +135,7 @@ fn top_up_key_name(product: String, id: [u8; 32]) -> Vec<u8>;
 
 enum ImportOutcome {
     Imported,
-    AlreadyInUse,     // this wallet was imported before and coinage has started; nothing changed
+    AlreadyInUse,     // this wallet was imported before; nothing changed
 }
 
 struct AppCoinage {
@@ -162,10 +162,10 @@ The app moves its wallet in this order:
 2. When the import succeeds, the migration commits the app's new schema version. When it fails, the migration rolls back and the app stops. A failed import is a bug, and an app that went on without its wallet would show the user an empty one. The next launch tries again.
 3. The app constructs the runtime with `coinage_enabled`, and never starts its own engine again.
 
-The two databases cannot commit together. The core commits first. If the app does not commit after that, the next launch imports again: the second import replaces the first while coinage has not started, and answers `AlreadyInUse` once it has.
+The two databases cannot commit together. The core commits first. If the app does not commit after that, the next launch imports again: the second import changes nothing and answers `AlreadyInUse`.
 
 **Invariants**
-1. **The import runs before the runtime starts coinage.** After the first start an import is an error, unless the same wallet was imported before (layer 1, G3 invariant 8).
+1. **The import runs before the runtime starts coinage.** An import is an error when the store holds coins or operations already, unless the same wallet was imported before (layer 1, G3 invariant 8).
 2. **An app does not go on without the import.** It neither turns coinage on nor runs its old engine after a failed import. The app's schema version goes up in the same release, so an older app version, which would allocate from counters that are behind, cannot open the wallet.
 
 ## 3. Open decisions

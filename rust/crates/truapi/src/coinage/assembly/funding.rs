@@ -9,26 +9,35 @@ use subxt::{
 	utils::{AccountId32, MultiSignature},
 };
 
-/// Signs a top-up for its funding account. The account's secrets never
-/// enter the layer (G1 invariant 6).
+use crate::host_logic::product_account::SR25519_SIGNING_CONTEXT;
+
+/// Signs a top-up for the account that pays for it. The account's secrets never enter the
+/// layer.
 pub trait Funding: Send + Sync {
 	/// The account that pays.
-	fn account(&self) -> [u8; 32];
+	fn account(&self) -> AccountId32;
 	/// An sr25519 signature over `payload`, or none when the signer declines.
 	fn sign(&self, payload: &[u8]) -> Option<[u8; 64]>;
 }
 
 /// A funding account whose keypair is held in memory: a product account of
 /// this wallet, or a one-time account the product handed over.
-pub struct KeypairFunding(pub schnorrkel::Keypair);
+pub struct KeypairFunding(schnorrkel::Keypair);
+
+impl KeypairFunding {
+	/// Signs with `keypair`, whose account pays.
+	pub fn new(keypair: schnorrkel::Keypair) -> Self {
+		Self(keypair)
+	}
+}
 
 impl Funding for KeypairFunding {
-	fn account(&self) -> [u8; 32] {
-		self.0.public.to_bytes()
+	fn account(&self) -> AccountId32 {
+		AccountId32(self.0.public.to_bytes())
 	}
 
 	fn sign(&self, payload: &[u8]) -> Option<[u8; 64]> {
-		Some(self.0.sign_simple(b"substrate", payload).to_bytes())
+		Some(self.0.sign_simple(SR25519_SIGNING_CONTEXT, payload).to_bytes())
 	}
 }
 
@@ -53,7 +62,7 @@ impl FundingSigner {
 
 impl Signer<SubstrateConfig> for FundingSigner {
 	fn account_id(&self) -> AccountId32 {
-		AccountId32(self.funding.account())
+		self.funding.account()
 	}
 
 	fn sign(&self, payload: &[u8]) -> MultiSignature {

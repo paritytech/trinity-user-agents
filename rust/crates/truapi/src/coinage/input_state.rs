@@ -1,89 +1,101 @@
-//! Whether the inputs of a waiting transaction can be spent now. C2 decides by
-//! it, and F1 wakes the transactions that wait for an input.
+//! Whether the inputs of a waiting transaction can be spent now.
+//!
+//! The submission policy decides about a transaction by it, and the observation of a block
+//! wakes the transactions whose input arrived.
 
 use std::collections::HashMap;
 
 use super::{
-	Asset, ChainParams, Snapshot,
-	ledger::{CoinRead, EntryRead, ReadOutcome, Subject},
+	Asset,
+	ledger::{CoinRead, EntryRead},
 };
 
-/// Whether an input can be spent at the best block, ignoring that the
-/// transaction itself holds it.
+/// Whether an input can be spent, ignoring that the waiting transaction itself holds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputState {
-	/// There and unlocked. It is used, however late.
+	/// It is there and can be spent.
 	Usable,
-	/// Locked, not in the ring's root yet, or not read. The transaction waits,
-	/// also after its deadline.
+	/// It is there and locked, or its ring's root does not include it yet, or it could
+	/// not be read. The transaction waits, also after its deadline.
 	NotYet,
-	/// No coin at the key, or an entry in no ring, onboarding, suspended or
-	/// unloaded. The transaction waits, and ends once a read taken after its
-	/// deadline says so.
-	Absent,
-	/// A peer's coin that the layer cannot use, because it is one of another
-	/// coinage instance. The claim ends at once.
+	/// There is no coin at the account. Or the entry is in no ring, waits to be put into
+	/// one, is suspended or was unloaded.
+	Missing,
+	/// The entry is in another ring than the first entry of its unload. One unload proves
+	/// all its entries in one ring, so it can never be built once they are apart.
+	OtherRing,
+	/// A peer's coin that belongs to another coinage instance.
 	OtherInstance,
 }
 
-/// The state of each input that `reads` show. An input without a read is
-/// [`InputState::NotYet`].
-pub fn judge_inputs(
-	inputs: &[Asset],
-	reads: &HashMap<Asset, ReadOutcome>,
-	now: u64,
-	params: &ChainParams,
-) -> Vec<(Asset, InputState)> {
-	let state = |input: &Asset| {
-		let read = reads.get(input);
-		(*input, read.map_or(InputState::NotYet, |read| input_state(input, read, now, params)))
-	};
-	inputs.iter().map(state).collect()
+impl InputState {
+	/// The state of an input that is there, locked until `locked_until`.
+	fn from_lock(locked_until: Option<u64>, now: u64) -> Self {
+		if locked_until.is_some_and(|until| until > now) { Self::NotYet } else { Self::Usable }
+	}
 }
 
-/// The state that `read` gives `input`.
-fn input_state(input: &Asset, read: &ReadOutcome, now: u64, params: &ChainParams) -> InputState {
+/// The state of `coin`, which the chain shows as `read`. `read` is none when no read has
+/// returned.
+pub fn coin_input_state(coin: &Asset, read: Option<&CoinRead>, now: u64) -> InputState {
 	match read {
-		ReadOutcome::Coin(CoinRead::Present(coin)) => unlocked_state(coin.locked_until, now),
-		ReadOutcome::Coin(CoinRead::OtherInstance) if matches!(input, Asset::PeerCoin(_)) => {
-			InputState::OtherInstance
-		},
-		ReadOutcome::Coin(CoinRead::Absent | CoinRead::OtherInstance) => InputState::Absent,
-		ReadOutcome::Entry(entry) => entry_state(entry, now, params),
-		ReadOutcome::Failed | ReadOutcome::Token { .. } | ReadOutcome::UnloadAllowance(_) => {
-			InputState::NotYet
+		None => InputState::NotYet,
+		Some(CoinRead::Present(on_chain)) => InputState::from_lock(on_chain.locked_until, now),
+		Some(CoinRead::Absent) => InputState::Missing,
+		// A claim can never use such a coin. An own coin that was expected at the account can
+		// still come.
+		Some(CoinRead::OtherInstance) => match coin {
+			Asset::PeerCoin(_) => InputState::OtherInstance,
+			Asset::Coin { .. } | Asset::Entry { .. } => InputState::Missing,
 		},
 	}
 }
 
-/// The state that `read` gives an entry.
-fn entry_state(read: &EntryRead, now: u64, params: &ChainParams) -> InputState {
+/// The state of each of the `entries` of one unload. An entry that is missing in `reads`
+/// was not read. The first one that is in a ring says which ring the unload is built in.
+pub fn entry_input_states(
+	entries: &[Asset],
+	reads: &HashMap<Asset, EntryRead>,
+	ring_page_size: u32,
+	now: u64,
+) -> Vec<(Asset, InputState)> {
+	let unload_ring = entries.iter().find_map(|entry| ring_index(reads.get(entry)?));
+	let state = |entry| entry_input_state(reads.get(entry), unload_ring, ring_page_size, now);
+	entries.iter().map(|entry| (*entry, state(entry))).collect()
+}
+
+/// The state of an entry of an unload that is built in the ring `unload_ring`.
+fn entry_input_state(
+	read: Option<&EntryRead>,
+	unload_ring: Option<u32>,
+	ring_page_size: u32,
+	now: u64,
+) -> InputState {
 	match read {
-		EntryRead::Included(entry) if entry.key_included(params.config().ring_page_size) => {
-			unlocked_state(entry.locked_until, now)
+		None => InputState::NotYet,
+		Some(EntryRead::Included(entry)) if unload_ring != Some(entry.ring) => {
+			InputState::OtherRing
 		},
-		EntryRead::Included(_) => InputState::NotYet,
+		Some(EntryRead::Included(entry)) if entry.key_included(ring_page_size) => {
+			InputState::from_lock(entry.locked_until, now)
+		},
+		Some(EntryRead::Included(_)) => InputState::NotYet,
+		Some(
+			EntryRead::Absent |
+			EntryRead::Onboarding |
+			EntryRead::Suspended |
+			EntryRead::Unloaded(_),
+		) => InputState::Missing,
+	}
+}
+
+/// The index of the ring that `entry` can be unloaded from, if it is in one.
+fn ring_index(entry: &EntryRead) -> Option<u32> {
+	match entry {
+		EntryRead::Included(entry) => Some(entry.ring),
 		EntryRead::Absent |
 		EntryRead::Onboarding |
 		EntryRead::Suspended |
-		EntryRead::Unloaded(_) => InputState::Absent,
+		EntryRead::Unloaded(_) => None,
 	}
-}
-
-/// The state of an input that is there, locked until `locked_until`.
-fn unlocked_state(locked_until: Option<u64>, now: u64) -> InputState {
-	if locked_until.is_none_or(|until| until <= now) {
-		InputState::Usable
-	} else {
-		InputState::NotYet
-	}
-}
-
-/// What F1 last stored for each of `inputs`.
-pub fn stored_reads(inputs: &[Asset], view: &Snapshot) -> HashMap<Asset, ReadOutcome> {
-	let stored = |input: &Asset| {
-		let observation = view.observation(&Subject::Asset(*input))?;
-		Some((*input, observation.value.clone()?))
-	};
-	inputs.iter().filter_map(stored).collect()
 }

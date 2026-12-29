@@ -106,11 +106,7 @@ impl DurableTxEngine {
 		let heads = self.heads.heads(attempt.genesis).await.ok()?;
 		let next_block = heads.best.number + 1;
 		let has_era_ended = next_block >= attempt.death;
-		Some(if has_era_ended {
-			VerdictFailureKind::Expired
-		} else {
-			VerdictFailureKind::Rejected
-		})
+		Some(if has_era_ended { VerdictFailureKind::Expired } else { VerdictFailureKind::Rejected })
 	}
 
 	/// Follows `events` until a terminal one, the end of the stream, or

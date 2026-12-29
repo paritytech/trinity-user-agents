@@ -1,12 +1,18 @@
-//! When a waiting transaction is built, keeps waiting and ends (C2 invariants 3
-//! and 5).
+//! When a waiting transaction is built, keeps waiting and ends.
 
 use std::sync::atomic::AtomicUsize;
 
+use parity_scale_codec::Encode;
+use subxt::ext::frame_decode::extrinsics::decode_extrinsic;
+
 use super::*;
-use crate::coinage::{
-	ledger::{CoinRead, mark_disclosed},
-	testing::{coin_read, register_with_status},
+use crate::{
+	chain::HashAndNumber,
+	coinage::{
+		Exponent,
+		ledger::{AssetRecord, BlockReads, mark_disclosed},
+		testing::{mint, people_metadata, present_coin, register_with_status},
+	},
 };
 
 #[test]
@@ -14,23 +20,23 @@ fn nothing_is_built_before_the_layer_started_or_while_the_runtime_check_fails() 
 	let bench = Bench::new();
 	let (claim, coin) = bench.claim(1);
 	bench.put_coin(coin.account(), chain_coin());
-	bench.observe(Asset::PeerCoin(coin.account()), coin_read(2));
-	let not_started = CoinageDeps { running: Running::new(), ..bench.deps() };
+	bench.observe_coin(Asset::PeerCoin(coin.account()), present_coin(2, 0, None));
+	let not_started = CoinageDeps { layer_state: SharedLayerState::new(), ..bench.deps() };
 
 	assert_eq!(bench.answers_with_deps(not_started, &[claim]), [asks_again()]);
-	bench.running.update(|state| state.check_failed = true);
+	bench.layer_state.update(|state| state.check_failed = true);
 	assert_eq!(bench.answer(claim), asks_again());
-	bench.running.update(|state| state.check_failed = false);
+	bench.layer_state.update(|state| state.check_failed = false);
 	assert!(is_built(&bench.answer(claim)));
 }
 
 /// Until the installation is in the registry, value placed under it could
-/// be found only through this store, so nothing is built (G3 invariant 4).
+/// be found only through this store, so nothing is built.
 #[test]
 fn nothing_is_built_before_the_installation_is_registered() {
 	let bench = Bench::over(TestWallet::new(PrivacyPolicy::fastest()));
 	let (claim, coin) = bench.claim(1);
-	bench.observe(Asset::PeerCoin(coin.account()), coin_read(2));
+	bench.observe_coin(Asset::PeerCoin(coin.account()), present_coin(2, 0, None));
 
 	assert_eq!(bench.answer(claim), asks_again());
 	bench.wallet.register_installation();
@@ -43,8 +49,8 @@ fn nothing_is_built_before_the_installation_is_registered() {
 fn without_a_registry_nothing_waits_for_a_registration() {
 	let bench = Bench::over(TestWallet::new(PrivacyPolicy::fastest()));
 	let (claim, coin) = bench.claim(1);
-	bench.observe(Asset::PeerCoin(coin.account()), coin_read(2));
-	let deps = CoinageDeps { contract: None, ..bench.deps() };
+	bench.observe_coin(Asset::PeerCoin(coin.account()), present_coin(2, 0, None));
+	let deps = CoinageDeps { registry_contract: None, ..bench.deps() };
 
 	assert!(is_built(&bench.answers_with_deps(deps, &[claim])[0]));
 }
@@ -57,7 +63,13 @@ fn a_node_that_is_behind_decides_nothing() {
 	let (claim, _) = bench.claim(1);
 	bench.set_clock(DEADLINE + 1);
 	*bench.chain.best.lock() = Some(10);
-	let seen_finalized = ledger::BlockReads { finalized: 11, ..reads_at_block_one(Vec::new()) };
+	let seen_finalized = BlockReads {
+		at: HashAndNumber { number: 13, hash: Default::default() },
+		finalized: 11,
+		run: stack_run(),
+		coins: HashMap::new(),
+		entries: HashMap::new(),
+	};
 	let observe = move |tx: &rusqlite::Transaction<'_>| {
 		ledger::record_observations(tx, &seen_finalized, NOW, 255)
 	};
@@ -93,7 +105,7 @@ fn a_claim_waits_for_its_coin_until_the_deadline() {
 	let input = Asset::PeerCoin(coin.account());
 	assert_eq!(bench.answer(claim), waits_for(CoinageWaitTag::Input(input)));
 
-	bench.observe(input, ReadOutcome::Coin(CoinRead::Absent));
+	bench.observe_coin(input, CoinRead::Absent);
 	bench.set_clock(DEADLINE);
 	assert_eq!(bench.answer(claim), waits_for(CoinageWaitTag::Input(input)));
 	bench.set_clock(DEADLINE + 1);
@@ -107,7 +119,7 @@ fn a_claim_past_its_deadline_reads_the_chain_before_it_ends() {
 	let bench = Bench::new();
 	let (claim, coin) = bench.claim(1);
 	let input = Asset::PeerCoin(coin.account());
-	bench.observe(input, ReadOutcome::Coin(CoinRead::Absent));
+	bench.observe_coin(input, CoinRead::Absent);
 	bench.put_coin(coin.account(), chain_coin());
 	bench.set_clock(DEADLINE + 1_000);
 
@@ -115,6 +127,88 @@ fn a_claim_past_its_deadline_reads_the_chain_before_it_ends() {
 	assert_eq!(bench.answer(claim), waits_for(CoinageWaitTag::Input(input)));
 	bench.chain.failing.store(false, Ordering::SeqCst);
 	assert!(is_built(&bench.answer(claim)));
+}
+
+/// Nobody had seen the coin when the claim was registered, so its output has no value yet.
+/// Without one the claim would never be built. The value has to be in the ledger before the
+/// attempt is sent, or the received coin would be missing from the balance.
+#[test]
+fn a_claim_stores_the_value_of_a_coin_that_nobody_had_seen_before_it_is_built() {
+	let bench = Bench::new();
+	let output = output_without_a_value(&bench);
+	let (claim, coin) = bench.claim_into(1, output);
+	assert_eq!(bench.answer(claim), waits_for_coin(&coin));
+	assert_eq!(bench.wallet.view().asset(&output), None);
+
+	bench.observe_coin(Asset::PeerCoin(coin.account()), present_coin(2, 0, None));
+
+	assert!(is_built(&bench.answer(claim)));
+	let received = AssetRecord { asset: output, exponent: Exponent::new(2).unwrap() };
+	assert_eq!(bench.wallet.view().asset(&output), Some(&received));
+}
+
+/// The same when the coin landed while the app was closed. The value comes from the block
+/// that the policy reads itself then, because no observation shows the coin.
+#[test]
+fn a_claim_past_its_deadline_stores_the_value_that_the_best_block_shows() {
+	let bench = Bench::new();
+	let output = output_without_a_value(&bench);
+	let (claim, coin) = bench.claim_into(1, output);
+	bench.put_coin(coin.account(), chain_coin());
+	bench.set_clock(DEADLINE + 1_000);
+
+	assert!(is_built(&bench.answer(claim)));
+	let received = AssetRecord { asset: output, exponent: Exponent::new(2).unwrap() };
+	assert_eq!(bench.wallet.view().asset(&output), Some(&received));
+}
+
+/// A fresh coin for the claim of a peer's coin that nobody has seen, so its value is not
+/// known.
+fn output_without_a_value(bench: &Bench) -> Asset {
+	let allocate = |tx: &rusqlite::Transaction<'_>| {
+		ledger::allocate(tx, PurseId::MAIN, AssetKind::Coin, &[None])
+	};
+	block_on(bench.wallet.db.write(allocate)).unwrap()[0]
+}
+
+/// The change of a payment is one of the outputs. An attempt that left it out would lose it.
+#[test]
+fn a_split_is_built_with_all_the_outputs_it_was_registered_with() {
+	let bench = Bench::new();
+	let halves = [(); 2].map(|()| bench.fresh_coin(1));
+	let assets = RecordAssets { inputs: vec![bench.wallet.add_coin(2)], outputs: halves.to_vec() };
+	let split = bench.register(1, assets, until_deadline(Call::Split));
+
+	let answer = bench.answer(split);
+
+	let accounts = halves.map(|coin| asset_keys().coin_account(&coin).unwrap());
+	assert_eq!(call_arguments(&answer), vec![(1i8, accounts.to_vec())].encode());
+}
+
+/// The encoded arguments of the call that the attempt `answer` makes.
+fn call_arguments(answer: &Preparation) -> Vec<u8> {
+	let metadata = people_metadata();
+	let bytes = attempt(answer).extrinsic.bytes();
+	let decoded = decode_extrinsic(&mut &bytes[..], &metadata, metadata.types()).unwrap();
+	bytes[decoded.call_data_args_range()].to_vec()
+}
+
+/// The value was stored from the coin that the claim names. A node that shows another one
+/// later must not change the balance.
+#[test]
+fn a_claim_does_not_change_a_value_that_is_stored() {
+	let bench = Bench::new();
+	let output = bench.fresh_coin(5);
+	let (claim, coin) = bench.claim_into(1, output);
+	bench.observe_coin(Asset::PeerCoin(coin.account()), present_coin(2, 0, None));
+
+	assert!(is_built(&bench.answer(claim)));
+	let stored = bench.wallet.view().asset(&output).map(|record| record.exponent);
+	assert_eq!(stored, Exponent::new(5));
+}
+
+fn waits_for_coin(coin: &PeerCoin) -> Preparation {
+	waits_for(CoinageWaitTag::Input(Asset::PeerCoin(coin.account())))
 }
 
 /// A lock ends, so a locked coin is not a missing one.
@@ -137,7 +231,7 @@ fn a_claim_without_its_key_ends() {
 	let bench = Bench::new();
 	let (claim, coin) = bench.claim(1);
 	let account = coin.account();
-	bench.observe(Asset::PeerCoin(account), coin_read(2));
+	bench.observe_coin(Asset::PeerCoin(account), present_coin(2, 0, None));
 	let ended = vec![(OpKey::own([1; 32]), account)];
 	let delete = move |tx: &rusqlite::Transaction<'_>| ledger::delete_peer_secrets(tx, &ended);
 	block_on(bench.wallet.db.write(delete)).unwrap();
@@ -164,7 +258,7 @@ fn a_coin_of_another_instance_ends_its_claim_at_once() {
 	let bench = Bench::new();
 	let (claim, coin) = bench.claim(1);
 	let input = Asset::PeerCoin(coin.account());
-	bench.observe(input, ReadOutcome::Coin(CoinRead::OtherInstance));
+	bench.observe_coin(input, CoinRead::OtherInstance);
 
 	assert!(is_given_up(&bench.answer(claim)));
 }
@@ -177,7 +271,7 @@ fn a_late_transaction_gets_the_full_validity_window() {
 	let bench = Bench::new();
 	let (claim, coin) = bench.claim(1);
 	bench.put_coin(coin.account(), chain_coin());
-	bench.observe(Asset::PeerCoin(coin.account()), coin_read(2));
+	bench.observe_coin(Asset::PeerCoin(coin.account()), present_coin(2, 0, None));
 
 	bench.set_clock(DEADLINE - 1);
 	assert_eq!(attempt(&bench.answer(claim)).mortality.period(), 128);
@@ -191,10 +285,10 @@ fn a_late_transaction_gets_the_full_validity_window() {
 fn an_uncommitted_payment_waits_for_its_commit() {
 	let bench = Bench::new();
 	let output = bench.fresh_coin(2);
-	let assets = RecordAssets { inputs: vec![bench.wallet.coin(2)], outputs: vec![output] };
+	let assets = RecordAssets { inputs: vec![bench.wallet.add_coin(2)], outputs: vec![output] };
 	let payment = bench.register(1, assets, until_deadline(Call::Transfer));
 	let mark = move |tx: &rusqlite::Transaction<'_>| mark_disclosed(tx, &[output]);
-	block_on(bench.wallet.db.write(mark)).unwrap().unwrap();
+	block_on(bench.wallet.db.write_interactive(mark)).unwrap();
 
 	let commit = CoinageWaitTag::Commit(OpKey::own([1; 32]));
 	assert_eq!(bench.answer(payment), waits_for(commit));
@@ -207,7 +301,7 @@ fn an_uncommitted_payment_waits_for_its_commit() {
 fn a_cancelled_transaction_ends_although_its_coin_is_there() {
 	let bench = Bench::new();
 	let assets =
-		RecordAssets { inputs: vec![bench.wallet.coin(2)], outputs: vec![bench.fresh_coin(2)] };
+		RecordAssets { inputs: vec![bench.wallet.add_coin(2)], outputs: vec![bench.fresh_coin(2)] };
 	bench.begin(1, OpKind::Rebalance);
 	let transfer = bench.register(1, assets, until_deadline(Call::Transfer));
 	let release =
@@ -224,7 +318,7 @@ fn the_builds_of_a_batch_run_side_by_side() {
 	let bench = Bench::new();
 	let claims = [bench.claim(1), bench.claim(2)];
 	for (_, coin) in &claims {
-		bench.observe(Asset::PeerCoin(coin.account()), coin_read(2));
+		bench.observe_coin(Asset::PeerCoin(coin.account()), present_coin(2, 0, None));
 	}
 	let started = Arc::new(AtomicUsize::new(0));
 	let counter = started.clone();
@@ -265,7 +359,7 @@ fn each_build_of_a_batch_starts_its_own_window() {
 	let bench = Bench::new();
 	let claims = [bench.claim(1), bench.claim(2)];
 	for (_, coin) in &claims {
-		bench.observe(Asset::PeerCoin(coin.account()), coin_read(2));
+		bench.observe_coin(Asset::PeerCoin(coin.account()), present_coin(2, 0, None));
 	}
 	let chain = bench.chain.clone();
 	let finalize_block = move || {
@@ -287,7 +381,7 @@ fn a_round_that_takes_long_leaves_the_rest_for_the_next_one() {
 	let bench = Bench::new();
 	let claims = [bench.claim(1), bench.claim(2)];
 	for (_, coin) in &claims {
-		bench.observe(Asset::PeerCoin(coin.account()), coin_read(2));
+		bench.observe_coin(Asset::PeerCoin(coin.account()), present_coin(2, 0, None));
 	}
 	let answers_when_a_build_takes = |seconds| {
 		let clock = bench.clock.clone();
@@ -311,7 +405,7 @@ fn a_round_that_takes_long_leaves_the_rest_for_the_next_one() {
 fn a_transaction_that_is_cancelled_during_its_build_ends() {
 	let bench = Bench::new();
 	let assets =
-		RecordAssets { inputs: vec![bench.wallet.coin(2)], outputs: vec![bench.fresh_coin(2)] };
+		RecordAssets { inputs: vec![bench.wallet.add_coin(2)], outputs: vec![bench.fresh_coin(2)] };
 	bench.begin(1, OpKind::Rebalance);
 	let transfer = bench.register(1, assets, until_deadline(Call::Transfer));
 	let store = bench.wallet.db.clone();
@@ -335,16 +429,15 @@ fn a_reclaim_is_built_with_the_start_of_its_minutes() {
 		let reclaim = bench.register(id, assets, RecordParams::unbuilt(Call::Transfer, retry));
 		match bench.answer(reclaim) {
 			Preparation::Ready { params: Some(params), .. } => {
-				RecordParams::from_params(&params).unwrap().retry
+				RecordParams::from_params(&params).unwrap().retry()
 			},
 			other => panic!("the reclaim is built: {other:?}"),
 		}
 	};
 	let bench = Bench::new();
-	let seen_after_the_request = bench.wallet.coin(2);
-	let in_open_mint = bench.wallet.coin(2);
-	let mint = RecordAssets { inputs: Vec::new(), outputs: vec![in_open_mint] };
-	register_with_status(&bench.wallet.db, 8, mint, "PENDING_SUCCESS", None);
+	let seen_after_the_request = bench.wallet.add_coin(2);
+	let in_open_mint = bench.wallet.add_coin(2);
+	register_with_status(&bench.wallet.db, 8, mint(in_open_mint), "PENDING_SUCCESS", None);
 
 	assert_eq!(
 		stored_retry(&bench, 1, seen_after_the_request),
@@ -373,7 +466,7 @@ fn a_record_whose_parameters_do_not_decode_ends() {
 fn an_attempt_keeps_the_call_and_the_deadline_of_its_record() {
 	let bench = Bench::new();
 	let (claim, coin) = bench.claim(1);
-	bench.observe(Asset::PeerCoin(coin.account()), coin_read(2));
+	bench.observe_coin(Asset::PeerCoin(coin.account()), present_coin(2, 0, None));
 
 	let Preparation::Ready { params, .. } = bench.answer(claim) else { panic!("built") };
 

@@ -9,13 +9,13 @@ use crate::{
 
 /// A claim registered just now, waiting for a session for ten minutes.
 fn waiting_claim(id: i64, dest: AccountId32) -> DeferredDurableTx {
-	let retry_timeout = PgasClaimRetryTimeout::Until(current_unix_secs() + 600);
-	deferred(id, 0, ClaimParams { target: dest, retry_timeout })
+	let retry_limit = PgasClaimRetryLimit::Until(current_unix_secs() + 600);
+	deferred(id, 0, ClaimParams { target: dest, retry_limit })
 }
 
 /// Params of a claim that is tried until it succeeds.
 fn indefinite_params() -> ClaimParams {
-	ClaimParams { target: destination(7), retry_timeout: PgasClaimRetryTimeout::Indefinite }
+	ClaimParams { target: destination(7), retry_limit: PgasClaimRetryLimit::Indefinite }
 }
 
 fn deferred(id: i64, attempts: u32, params: ClaimParams) -> DeferredDurableTx {
@@ -118,8 +118,8 @@ fn a_claim_without_a_session_waits_until_its_deadline() {
 fn a_claim_past_its_deadline_gives_up_without_building() {
 	let builder = FakeClaimBuilder::building();
 	let policy = PgasClaimPolicy::new(builder.clone());
-	let retry_timeout = PgasClaimRetryTimeout::Until(current_unix_secs() - 1);
-	let past_deadline = ClaimParams { target: destination(7), retry_timeout };
+	let retry_limit = PgasClaimRetryLimit::Until(current_unix_secs() - 1);
+	let past_deadline = ClaimParams { target: destination(7), retry_limit };
 
 	let answer = prepare_with(&policy, &[deferred(1, 1, past_deadline)]).remove(&DurableTxId(1));
 

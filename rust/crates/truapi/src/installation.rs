@@ -2,16 +2,12 @@
 //! under, whether it is the user's active one, and the trait the host provides
 //! both through.
 //!
-//! [`InstallationIdRegistrar`] owns the core's id and registers it on chain. The
-//! durable engine serves its transactions once [`with_installation_registry`]
-//! added their domain.
+//! [`InstallationIdRegistrar`] owns the core's id and registers it on chain through the
+//! [`installation_registry`](crate::installation_registry).
 
 mod registrar;
 mod storage;
 
-pub use crate::installation_registry::{
-	ContractRegistryWriter, RegistryDomainDeps, RegistryWriter, with_installation_registry,
-};
 pub use registrar::{InstallationIdRegistrar, RegistrationDeps, RegistrationState};
 pub use storage::{StoredInstallation, load_or_create_installation, stored_installation_id};
 

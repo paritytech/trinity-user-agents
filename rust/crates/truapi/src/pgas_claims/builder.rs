@@ -21,7 +21,8 @@ pub trait PgasClaimBuilder: Send + Sync {
 /// Why a claim was not built, which decides what its policy answers.
 #[derive(Debug, thiserror::Error)]
 pub enum ClaimBuildError {
-	/// No session is signed in. The claim waits for one until its deadline.
+	/// No session is signed in. The claim waits for one, until its deadline if it
+	/// has one.
 	#[error("no wallet session is signed in to build a PGAS claim")]
 	NoSession,
 	/// The signed-in account is in no personhood ring. Only a claim without a

@@ -15,7 +15,7 @@ use crate::{
 		Unobservable, block, block_hash, engine_with, extrinsic,
 	},
 	pgas_claims::{
-		PgasClaimRetryTimeout, PgasClaims,
+		PgasClaimRetryLimit, PgasClaims,
 		builder::{ClaimBuildError, PgasClaimBuilder},
 		claim_extrinsic::{BuiltClaim, ClaimSlot},
 		pgas_domain,
@@ -33,9 +33,9 @@ pub fn transient() -> ClaimBuildError {
 	ClaimBuildError::Transient(anyhow::anyhow!("the ring revision has not arrived"))
 }
 
-/// The timeout of an NFT transfer's claim that is registered now.
-pub fn in_ten_minutes() -> PgasClaimRetryTimeout {
-	PgasClaimRetryTimeout::Until(current_unix_secs() + 600)
+/// The retry limit of an NFT transfer's claim that is registered now.
+pub fn in_ten_minutes() -> PgasClaimRetryLimit {
+	PgasClaimRetryLimit::Until(current_unix_secs() + 600)
 }
 
 /// A destination with a distinct byte.
@@ -85,9 +85,7 @@ impl PgasClaimBuilder for FakeClaimBuilder {
 		excluded: &BTreeSet<ClaimSlot>,
 	) -> Result<BuiltClaim, ClaimBuildError> {
 		let excluded = excluded.clone();
-		self.calls
-			.lock()
-			.push(BuildCall { target, excluded: excluded.clone() });
+		self.calls.lock().push(BuildCall { target, excluded: excluded.clone() });
 		if let Some(failure) = self.failure {
 			return Err(failure());
 		}

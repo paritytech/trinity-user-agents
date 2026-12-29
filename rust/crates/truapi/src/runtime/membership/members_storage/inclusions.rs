@@ -38,16 +38,17 @@ impl MembersStorage {
 		members: &[CollectionMember],
 	) -> Result<Vec<Option<MemberInclusion>>, StorageWatchError> {
 		let positions = self.read_positions(chain, at, members).await?;
-		let places: Vec<Option<RingInCollection>> = members
+		let member_rings: Vec<Option<RingInCollection>> = members
 			.iter()
 			.zip(&positions)
-			.map(|(member, position)| ring_of_position(member.collection, position.as_ref()?))
+			.map(|(member, position)| find_ring(member.collection, position.as_ref()?))
 			.collect();
-		let rings: Vec<RingInCollection> = places.iter().flatten().copied().unique().collect();
-		let states = self.read_ring_states(chain, at, &rings).await?;
-		let inclusions = positions.into_iter().zip(places).map(|(position, ring)| {
-			let state = ring.and_then(|ring| states.get(&ring).copied());
-			Some(member_inclusion_from_position(position?, state))
+		let rings: Vec<RingInCollection> =
+			member_rings.iter().flatten().copied().unique().collect();
+		let ring_states = self.read_ring_states(chain, at, &rings).await?;
+		let inclusions = positions.into_iter().zip(member_rings).map(|(position, ring)| {
+			let ring_state = ring.and_then(|ring| ring_states.get(&ring).copied());
+			Some(member_inclusion_from_position(position?, ring_state))
 		});
 		Ok(inclusions.collect())
 	}
@@ -86,8 +87,8 @@ impl MembersStorage {
 	}
 }
 
-/// The ring of `collection` that lists the key at `position`.
-fn ring_of_position(
+/// The ring of `collection` that lists the key at `position`. None for a key in no ring.
+fn find_ring(
 	collection: RingCollectionId,
 	position: &MemberPosition,
 ) -> Option<RingInCollection> {
