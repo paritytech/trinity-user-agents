@@ -152,12 +152,86 @@ fn sent_payment_of_a_coin_with_a_mint(
 	let bench = Bench::new();
 	let coin = bench.fresh_coin(2);
 	register_with_status(&bench.wallet.db, 8, mint(coin), status, failure);
+	let payment = sent_payment(&bench, coin);
+	proven(&bench, payment)
+}
+
+/// A sent payment of `coin` to a payee, who has the key of the new coin.
+fn sent_payment(bench: &Bench, coin: Asset) -> DurableTxId {
 	let paid = bench.fresh_coin(2);
 	let payment = RecordAssets { inputs: vec![coin], outputs: vec![paid] };
 	let record = bench.register(1, payment, until_deadline(Call::Transfer));
-	let disclose = move |tx: &rusqlite::Transaction<'_>| mark_disclosed(tx, &[paid]);
+	hand_out(bench, paid);
+	record
+}
+
+/// Marks `coin` as handed out, so somebody else may have its key.
+fn hand_out(bench: &Bench, coin: Asset) {
+	let disclose = move |tx: &rusqlite::Transaction<'_>| mark_disclosed(tx, &[coin]);
 	block_on(bench.wallet.db.write_interactive(disclose)).unwrap();
-	proven(&bench, record)
+}
+
+/// A coin whose mint succeeded finally. The mint was valid for `period` blocks from block 1.
+fn minted_coin(bench: &Bench, period: u32) -> Asset {
+	let db = &bench.wallet.db;
+	let coin = bench.fresh_coin(2);
+	let mint = register_with_status(db, 8, mint(coin), "FINALIZED_SUCCESS", None);
+	let update = "UPDATE durable_tx SET birth_number = 1, period = ?1 WHERE id = ?2";
+	let set_window = move |tx: &rusqlite::Transaction<'_>| {
+		tx.execute(update, (period, mint.0))?;
+		Ok(())
+	};
+	block_on(db.write(set_window)).unwrap();
+	coin
+}
+
+/// Nobody else has the key of the coin, so only the payment can have spent it. That holds
+/// once the coin existed for good, which is when the window of its mint is closed. The
+/// finalized block is block 10.
+#[test]
+fn a_coin_that_is_gone_proves_its_payment_once_the_window_of_its_mint_is_closed() {
+	let payment_of_coin_minted_within = |period| {
+		let bench = Bench::new();
+		let coin = minted_coin(&bench, period);
+		let payment = sent_payment(&bench, coin);
+		proven(&bench, payment)
+	};
+
+	assert_eq!(payment_of_coin_minted_within(8), Proven::Completed);
+	assert_eq!(payment_of_coin_minted_within(16), Proven::Nothing);
+}
+
+/// The payee has the key of the coin too. If it is gone, the payee may have taken it. If it
+/// is there, the payee may have taken it and sent another one to the same account.
+#[test]
+fn a_coin_that_was_handed_out_proves_nothing_about_its_reclaim() {
+	let bench = Bench::new();
+	let coin = minted_coin(&bench, 8);
+	hand_out(&bench, coin);
+	let reclaimed = bench.fresh_coin(2);
+	let assets = RecordAssets { inputs: vec![coin], outputs: vec![reclaimed] };
+	let params = until_deadline(Call::Transfer).to_params();
+	let engine = unbuilt_engine(bench.wallet.db.clone());
+	let operation = OpKey::own([1; 32]);
+	let registered =
+		register_records(&engine, &operation, Admission::Reclaim, vec![(assets, params)]);
+	let reclaim = registered.unwrap()[0];
+	// The new coin proves nothing either once a later spend uses it.
+	register_with_status(&bench.wallet.db, 9, spend(reclaimed), "PENDING", None);
+
+	assert_eq!(proven(&bench, reclaim), Proven::Nothing);
+	bench.put_coin(asset_keys().coin_account(&coin).unwrap(), chain_coin());
+	assert_eq!(proven(&bench, reclaim), Proven::Nothing);
+}
+
+/// The later spend has taken the output already, so no block shows it any more.
+#[test]
+fn a_spend_of_the_output_that_succeeded_proves_completion() {
+	let transfer = Transfer::new();
+	let db = &transfer.bench.wallet.db;
+	register_with_status(db, 2, spend(transfer.output), "FINALIZED_SUCCESS", None);
+
+	assert_eq!(proven(&transfer.bench, transfer.record), Proven::Completed);
 }
 
 /// The spend of a coin whose mint was dropped by a reorganisation and then failed

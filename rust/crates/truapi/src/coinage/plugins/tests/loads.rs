@@ -52,6 +52,20 @@ fn a_load_waits_for_the_signer_and_the_funds_of_its_payer() {
 	assert!(is_given_up(&bench.answer(load)));
 }
 
+/// A light client shows an old block at first. A coin may have landed after that block, but a
+/// load must not charge its payer once the top-up has ended.
+#[test]
+fn a_load_past_its_deadline_ends_also_when_the_node_shows_an_old_block() {
+	let bench = Bench::new();
+	bench.chain.best_state.funds.lock().insert(payer().account().0, u128::MAX);
+	let load = load(&bench, 1);
+	fund(&bench, 1);
+	bench.set_clock(DEADLINE + 1);
+	*bench.chain.time.lock() = Some(DEADLINE);
+
+	assert!(is_given_up(&bench.answer(load)));
+}
+
 /// Both loads would be signed with the same nonce, and only one could land.
 #[test]
 fn a_load_waits_until_the_earlier_one_of_its_payer_is_final() {

@@ -2,13 +2,16 @@
 
 use std::sync::atomic::AtomicUsize;
 
+use parity_scale_codec::Encode;
+use subxt::ext::frame_decode::extrinsics::decode_extrinsic;
+
 use super::*;
 use crate::{
 	chain::HashAndNumber,
 	coinage::{
 		Exponent,
 		ledger::{AssetRecord, BlockReads, mark_disclosed},
-		testing::{mint, present_coin, register_with_status},
+		testing::{mint, people_metadata, present_coin, register_with_status},
 	},
 };
 
@@ -131,31 +134,63 @@ fn a_claim_past_its_deadline_reads_the_chain_before_it_ends() {
 /// attempt is sent, or the received coin would be missing from the balance.
 #[test]
 fn a_claim_stores_the_value_of_a_coin_that_nobody_had_seen_before_it_is_built() {
-	let built_claim = |show_coin: fn(&Bench, &PeerCoin)| {
-		let bench = Bench::new();
-		let allocate = |tx: &rusqlite::Transaction<'_>| {
-			ledger::allocate(tx, PurseId::MAIN, AssetKind::Coin, &[None])
-		};
-		let output = block_on(bench.wallet.db.write(allocate)).unwrap()[0];
-		let (claim, coin) = bench.claim_into(1, output);
-		assert_eq!(bench.answer(claim), waits_for_coin(&coin));
-		assert_eq!(bench.wallet.view().asset(&output), None);
+	let bench = Bench::new();
+	let output = output_without_a_value(&bench);
+	let (claim, coin) = bench.claim_into(1, output);
+	assert_eq!(bench.answer(claim), waits_for_coin(&coin));
+	assert_eq!(bench.wallet.view().asset(&output), None);
 
-		show_coin(&bench, &coin);
-		assert!(is_built(&bench.answer(claim)));
-		let received = AssetRecord { asset: output, exponent: Exponent::new(2).unwrap() };
-		assert_eq!(bench.wallet.view().asset(&output), Some(&received));
-	};
-	let seen_in_time = |bench: &Bench, coin: &PeerCoin| {
-		bench.observe_coin(Asset::PeerCoin(coin.account()), present_coin(2, 0, None));
-	};
-	let landed_while_the_app_was_closed = |bench: &Bench, coin: &PeerCoin| {
-		bench.put_coin(coin.account(), chain_coin());
-		bench.set_clock(DEADLINE + 1_000);
-	};
+	bench.observe_coin(Asset::PeerCoin(coin.account()), present_coin(2, 0, None));
 
-	built_claim(seen_in_time);
-	built_claim(landed_while_the_app_was_closed);
+	assert!(is_built(&bench.answer(claim)));
+	let received = AssetRecord { asset: output, exponent: Exponent::new(2).unwrap() };
+	assert_eq!(bench.wallet.view().asset(&output), Some(&received));
+}
+
+/// The same when the coin landed while the app was closed. The value comes from the block
+/// that the policy reads itself then, because no observation shows the coin.
+#[test]
+fn a_claim_past_its_deadline_stores_the_value_that_the_best_block_shows() {
+	let bench = Bench::new();
+	let output = output_without_a_value(&bench);
+	let (claim, coin) = bench.claim_into(1, output);
+	bench.put_coin(coin.account(), chain_coin());
+	bench.set_clock(DEADLINE + 1_000);
+
+	assert!(is_built(&bench.answer(claim)));
+	let received = AssetRecord { asset: output, exponent: Exponent::new(2).unwrap() };
+	assert_eq!(bench.wallet.view().asset(&output), Some(&received));
+}
+
+/// A fresh coin for the claim of a peer's coin that nobody has seen, so its value is not
+/// known.
+fn output_without_a_value(bench: &Bench) -> Asset {
+	let allocate = |tx: &rusqlite::Transaction<'_>| {
+		ledger::allocate(tx, PurseId::MAIN, AssetKind::Coin, &[None])
+	};
+	block_on(bench.wallet.db.write(allocate)).unwrap()[0]
+}
+
+/// The change of a payment is one of the outputs. An attempt that left it out would lose it.
+#[test]
+fn a_split_is_built_with_all_the_outputs_it_was_registered_with() {
+	let bench = Bench::new();
+	let halves = [(); 2].map(|()| bench.fresh_coin(1));
+	let assets = RecordAssets { inputs: vec![bench.wallet.add_coin(2)], outputs: halves.to_vec() };
+	let split = bench.register(1, assets, until_deadline(Call::Split));
+
+	let answer = bench.answer(split);
+
+	let accounts = halves.map(|coin| asset_keys().coin_account(&coin).unwrap());
+	assert_eq!(call_arguments(&answer), vec![(1i8, accounts.to_vec())].encode());
+}
+
+/// The encoded arguments of the call that the attempt `answer` makes.
+fn call_arguments(answer: &Preparation) -> Vec<u8> {
+	let metadata = people_metadata();
+	let bytes = attempt(answer).extrinsic.bytes();
+	let decoded = decode_extrinsic(&mut &bytes[..], &metadata, metadata.types()).unwrap();
+	bytes[decoded.call_data_args_range()].to_vec()
 }
 
 /// The value was stored from the coin that the claim names. A node that shows another one
