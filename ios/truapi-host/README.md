@@ -381,10 +381,11 @@ it and removes it, also when the peer could not be told. `pairedHosts()` lists
 the active wallet's hosts and `pairedHostChanges()` reports each one added or
 removed, including a host that ended the session from its side.
 
-`startServingPairedHosts()` serves the active wallet's paired hosts on the
-core's own statement store connection until `stopServingPairedHosts()`.
-Serving follows pairings, removals and wallet changes by itself, and starts
-again after a failure.
+`servePairedHosts()` serves the active wallet's paired hosts on the core's own
+statement store connection until its stream terminates, and yields each host
+added or removed meanwhile. Serving follows pairings, removals and wallet
+changes by itself, and starts again after a failure. The core serves once, so
+hold one of these streams at a time.
 
 The review carries the peer's `metadata` for the prompt: the host name,
 version, platform and stack the peer put in its code, trimmed and stripped of

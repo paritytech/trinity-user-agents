@@ -1629,7 +1629,9 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     ///
     /// `PairHostError.NoFreeSlot` is what the host shows its device limit
     /// for. The pairing host has been told of every failure that follows the
-    /// user's approval.
+    /// user's approval. Cancelling this call before the user approves pairs
+    /// nothing. After that the pairing still runs to its end, and
+    /// ``pairedHostChanges()`` reports the host if it pairs.
     public func pairHost(deeplink: String) async throws -> PairHostOutcome {
         try await inner.pairHost(deeplink: deeplink)
     }
@@ -1654,26 +1656,32 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         }
     }
 
-    /// Serve the paired hosts of the active wallet until
-    /// ``stopServingPairedHosts()``.
+    /// Serve the paired hosts of the active wallet until the stream
+    /// terminates, and yield every pairing added or removed meanwhile. The
+    /// stream never fails.
     ///
-    /// Does nothing while they are served already. The core serves on its own
-    /// statement store connection: a host that pairs is served from then on,
-    /// an unpaired one is not, and one that disconnects is forgotten and its
-    /// slot released. Serving that fails is logged and started again after a
-    /// pause. The failure does not reach the host.
-    public func startServingPairedHosts() {
+    /// The stream listens before serving starts, so it yields every change
+    /// that serving makes. The core serves on its own statement store
+    /// connection: a host that pairs is served from then on, an unpaired one
+    /// is not, and one that disconnects is forgotten and its slot released.
+    /// Serving that fails is logged and started again after a pause. The
+    /// failure does not reach the host.
+    ///
+    /// The core serves once and stops when any of these streams terminates,
+    /// so hold one at a time. Serving stopped while it forgets a host that
+    /// disconnected can leave that host removed with no change yielded and
+    /// its slot held.
+    public func servePairedHosts() -> AsyncThrowingStream<PairedHostChange, Error> {
+        let (changes, continuation) = AsyncThrowingStream.makeStream(of: PairedHostChange.self)
+        let subscription = inner.observePairedHosts(
+            observer: PairedHostChangesStreamObserver(continuation: continuation)
+        )
         inner.startServingPairedHosts()
-    }
-
-    /// Stop serving the paired hosts.
-    ///
-    /// Does nothing while they are not served. Returns before serving has
-    /// ended, which it does at its next await. Serving stopped while it
-    /// forgets a host that disconnected can leave that host removed with no
-    /// change published and its slot held.
-    public func stopServingPairedHosts() {
-        inner.stopServingPairedHosts()
+        continuation.onTermination = { @Sendable [inner] _ in
+            inner.stopServingPairedHosts()
+            subscription.cancel()
+        }
+        return changes
     }
 
     /// Reads the core data that `key` names, for the phone that replaces this

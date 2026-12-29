@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.onCompletion
 import uniffi.truapi.ChatFeedOutcome
 import uniffi.truapi.ChatFeedUpdate
 import uniffi.truapi.ChatMessageContent
@@ -1615,7 +1616,9 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      *
      * [PairHostException.NoFreeSlot] is what the host shows its device limit
      * for. The pairing host has been told of every failure that follows the
-     * user's approval.
+     * user's approval. Cancelling this call before the user approves pairs
+     * nothing. After that the pairing still runs to its end, and
+     * [pairedHostChanges] reports the host if it pairs.
      */
     @Throws(PairHostException::class)
     suspend fun pairHost(deeplink: String): PairHostOutcome = inner.pairHost(deeplink)
@@ -1633,39 +1636,37 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     suspend fun pairedHosts(): List<PairedHost> = inner.pairedHosts()
 
     /** Every pairing added or removed from the moment the flow is collected. */
-    fun pairedHostChanges(): Flow<PairedHostChange> =
-        observedFlow(Channel.UNLIMITED) {
-            inner.observePairedHosts(
-                object : NativePairedHostObserver {
-                    // Declared infallible by the core, so a throw here would abort the process.
-                    override fun onChange(change: PairedHostChange) {
-                        runCatching { trySend(change) }
-                    }
-                },
-            )
-        }
+    fun pairedHostChanges(): Flow<PairedHostChange> = observedFlow(Channel.UNLIMITED) { observePairedHosts() }
+
+    private fun ProducerScope<PairedHostChange>.observePairedHosts(): NativeSubscription =
+        inner.observePairedHosts(
+            object : NativePairedHostObserver {
+                // Declared infallible by the core, so a throw here would abort the process.
+                override fun onChange(change: PairedHostChange) {
+                    runCatching { trySend(change) }
+                }
+            },
+        )
 
     /**
-     * Serve the paired hosts of the active wallet until
-     * [stopServingPairedHosts].
+     * Serve the paired hosts of the active wallet while the flow is
+     * collected, and emit every pairing added or removed meanwhile.
      *
-     * Does nothing while they are served already. The core serves on its own
-     * statement store connection: a host that pairs is served from then on,
-     * an unpaired one is not, and one that disconnects is forgotten and its
-     * slot released. Serving that fails is logged and started again after a
-     * pause. The failure does not reach the host.
-     */
-    fun startServingPairedHosts() = inner.startServingPairedHosts()
-
-    /**
-     * Stop serving the paired hosts.
+     * The flow listens before serving starts, so it emits every change that
+     * serving makes. The core serves on its own statement store connection:
+     * a host that pairs is served from then on, an unpaired one is not, and
+     * one that disconnects is forgotten and its slot released. Serving that
+     * fails is logged and started again after a pause. The failure does not
+     * reach the host.
      *
-     * Does nothing while they are not served. Returns before serving has
-     * ended, which it does at its next await. Serving stopped while it
-     * forgets a host that disconnected can leave that host removed with no
-     * change published and its slot held.
+     * The core serves once and stops when any collection ends, so collect
+     * this one at a time. Serving stopped while it forgets a host that
+     * disconnected can leave that host removed with no change emitted and
+     * its slot held.
      */
-    fun stopServingPairedHosts() = inner.stopServingPairedHosts()
+    fun servePairedHosts(): Flow<PairedHostChange> =
+        observedFlow(Channel.UNLIMITED) { observePairedHosts().also { inner.startServingPairedHosts() } }
+            .onCompletion { inner.stopServingPairedHosts() }
 
     /**
      * Bind one paired host to the active wallet, for a host that owns the SSO
