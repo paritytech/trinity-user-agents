@@ -29,7 +29,7 @@ use crate::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
-	test_support::{AssetMetadata, asset_metadata_key, deeplink_naming, paired_peer},
+	test_support::{AssetMetadata, asset_metadata_key, paired_peer},
 };
 
 use super::{
@@ -1003,7 +1003,10 @@ fn the_deeplink_entry_points_refuse_a_pairing_host_on_another_stack() {
 	let host = native_host_runtime_no_session();
 	let own =
 		crate::test_support::test_stack_pointer(Some(&crate::test_support::TEST_STACK_SECRET));
-	let other = deeplink_naming(&[crate::test_support::test_stack_pointer(None).stack_id()]);
+	let other =
+		crate::test_support::deeplink_naming(&[
+			crate::test_support::test_stack_pointer(None).stack_id()
+		]);
 
 	let answered = futures::executor::block_on(host.establish_pairing(other.clone()))
 		.expect_err("another stack is refused");
@@ -1020,9 +1023,10 @@ fn the_deeplink_entry_points_refuse_a_pairing_host_on_another_stack() {
 
 	// The host's own stack passes the check and fails later, on the missing
 	// session.
-	let answered =
-		futures::executor::block_on(host.establish_pairing(deeplink_naming(&[own.stack_id()])))
-			.expect_err("no session means no handshake to answer");
+	let answered = futures::executor::block_on(
+		host.establish_pairing(crate::test_support::deeplink_naming(&[own.stack_id()])),
+	)
+	.expect_err("no session means no handshake to answer");
 	std::assert_matches!(answered, PairingError::Rejected { .. });
 }
 
@@ -1034,7 +1038,9 @@ fn a_bundled_stack_checks_a_pairing_deeplink_as_the_runtime_does() {
 	let stack = opened_stack();
 	let own = stack.pointer().unwrap();
 	let other = crate::test_support::test_stack_pointer(None).stack_id();
-	let check = |stack_ids: &[String]| stack.check_pairing_deeplink(deeplink_naming(stack_ids));
+	let check = |stack_ids: &[String]| {
+		stack.check_pairing_deeplink(crate::test_support::deeplink_naming(stack_ids))
+	};
 
 	check(&[own.stack_id()]).expect("both hosts run the same stack");
 	std::assert_matches!(

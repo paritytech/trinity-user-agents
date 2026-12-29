@@ -45,8 +45,6 @@ use crate::{
 	},
 };
 
-#[cfg(doc)]
-use crate::platform::Stack;
 use super::{
 	callbacks::{
 		ExecutionCallbacks, HostCallbacks, NativeBalanceCallbacks, NativeContactsCallbacks,
@@ -66,6 +64,8 @@ use super::{
 		ScannerCallbackPlatform, StackCallbackHost, TopUpCallbackPlatform,
 	},
 };
+#[cfg(doc)]
+use crate::platform::Stack;
 
 /// Carries both kinds of core traffic to one host's callbacks.
 ///
