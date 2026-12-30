@@ -2922,8 +2922,11 @@ fn a_record_the_database_refuses_asks_for_no_restart() {
 	let runtime = build_runtime(config.clone()).expect("host runtime config should be valid");
 	alter_core_db(
 		Path::new(&config.database_directory),
-		"CREATE TRIGGER disk_full BEFORE INSERT ON stack_record
-		 BEGIN SELECT RAISE(FAIL, 'disk full'); END;",
+		r#"
+			CREATE TRIGGER disk_full
+			BEFORE INSERT ON stack_record
+			BEGIN SELECT RAISE(FAIL, 'disk full'); END;
+		"#,
 	);
 
 	assert!(
