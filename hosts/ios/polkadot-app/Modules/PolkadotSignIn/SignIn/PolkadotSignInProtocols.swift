@@ -13,7 +13,7 @@ protocol PolkadotSignInPresenterProtocol: AnyObject {
     func cancel()
 }
 
-protocol PolkadotSignInInteractorInputProtocol: AnyObject {
+protocol PolkadotSignInInteractorInputProtocol: AnyObject, Sendable {
     func setup()
     func answer(approved: Bool)
 }

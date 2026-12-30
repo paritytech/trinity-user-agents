@@ -1,15 +1,14 @@
 import Foundation
-import os
 import TrUAPIHost
 
-final class PolkadotSignInInteractor: @unchecked Sendable {
-    weak var presenter: PolkadotSignInInteractorOutputProtocol?
+final class PolkadotSignInInteractor {
+    @MainActor weak var presenter: PolkadotSignInInteractorOutputProtocol?
 
     private let pairedHosts: any PairedHostsProviding
     private let localNetworkPermissionService: LocalNetworkPermissionServicing
     private let url: URL
     private let logger: LoggerProtocol
-    private let pendingAnswer = OSAllocatedUnfairLock<CheckedContinuation<Bool, Never>?>(initialState: nil)
+    private let decision = AsyncStream.makeStream(of: Bool.self, bufferingPolicy: .bufferingOldest(1))
 
     init(
         pairedHosts: any PairedHostsProviding,
@@ -38,32 +37,25 @@ extension PolkadotSignInInteractor: PolkadotSignInInteractorInputProtocol {
     }
 
     func answer(approved: Bool) {
-        let continuation = pendingAnswer.withLock { pendingAnswer in
-            defer { pendingAnswer = nil }
-            return pendingAnswer
-        }
-        continuation?.resume(returning: approved)
+        decision.continuation.yield(approved)
+        decision.continuation.finish()
     }
 }
 
 extension PolkadotSignInInteractor: PairHostConfirming {
     func confirmPairing(with review: PairHostReview) async -> Bool {
-        await withCheckedContinuation { continuation in
-            pendingAnswer.withLock { $0 = continuation }
-            Task { await reportReview(review) }
-        }
+        guard await reportReview(review) else { return false }
+        await localNetworkPermissionService.requestPermissionIfNeeded()
+        return await decision.stream.first { _ in true } ?? false
     }
 }
 
 @MainActor
 private extension PolkadotSignInInteractor {
-    func reportReview(_ review: PairHostReview) async {
-        guard let presenter else {
-            // Nobody is left to answer, and a review left open holds every later pairing off.
-            return answer(approved: false)
-        }
+    func reportReview(_ review: PairHostReview) -> Bool {
+        guard let presenter else { return false }
         presenter.didReceiveReview(review)
-        await localNetworkPermissionService.requestPermissionIfNeeded()
+        return true
     }
 
     func reportOutcome(_ outcome: PairHostOutcome) {

@@ -1,11 +1,10 @@
 import Foundation
+import FoundationExt
 import TrUAPIHost
 
 extension PairingProposalMetadata {
     var platformName: String? {
-        let parts = [platformType, platformVersion].compactMap { $0?.isEmpty == false ? $0 : nil }
-
-        return parts.isEmpty ? nil : parts.joined(separator: " ")
+        [platformType, platformVersion].compactMap { $0?.nilIfEmpty }.joined(separator: " ").nilIfEmpty
     }
 
     var displayDeviceName: String {

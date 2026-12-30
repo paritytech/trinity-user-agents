@@ -24,6 +24,10 @@ final class PolkadotSignInPresenter {
         self.interactor = interactor
         self.wireframe = wireframe
     }
+
+    deinit {
+        interactor.answer(approved: false)
+    }
 }
 
 extension PolkadotSignInPresenter: PolkadotSignInPresenterProtocol {
@@ -37,7 +41,7 @@ extension PolkadotSignInPresenter: PolkadotSignInPresenterProtocol {
             return
         }
         wireframe.authorize(animated: true, retriable: false) { [weak self] isAuthorized in
-            guard isAuthorized, let self else {
+            guard isAuthorized, let self, case .reviewing = state else {
                 return
             }
             state = .pairing

@@ -12,7 +12,7 @@ final class PolkadotSignInService {
 
 extension PolkadotSignInService: URLHandlingServiceProtocol {
     func handle(url: URL) -> Bool {
-        guard url.host() == host else {
+        guard url.host() == host, AppDeeplinkMatcher().isAppDeeplink(url) else {
             return false
         }
 
