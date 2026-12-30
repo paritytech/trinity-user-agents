@@ -44,6 +44,7 @@ impl HostRuntime<SigningHost> {
     pub async fn serve_paired_hosts(&self) -> Result<Infallible, ServePairedHostsError>;
 
     /// End a pairing: tell the paired host, stop serving it, forget it.
+    /// The host is forgotten even if it cannot be told.
     pub async fn unpair_host(&self, peer: PairedSsoPeer) -> Result<Unpaired, UnpairHostError>;
 
     /// The paired hosts of the active wallet, from the core database.
