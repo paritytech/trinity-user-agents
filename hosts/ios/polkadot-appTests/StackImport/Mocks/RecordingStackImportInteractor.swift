@@ -11,6 +11,7 @@ final class RecordingStackImportInteractor: StackImportInteractorInputProtocol {
 
     func importStack(link: String) { events.record(.imported(link: link)) }
     func cancel() { events.record(.cancelled) }
+    func decline() { events.record(.declined) }
 
     func confirm() throws -> Bool {
         if let confirmError { throw confirmError }

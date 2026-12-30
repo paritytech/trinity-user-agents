@@ -145,6 +145,30 @@
         }
       }
     },
+    "import.movedMessage" : {
+      "comment" : "Message of the alert that asks whether to take a new address for the network the app runs on",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This link gives the network you're on a new address, where the app will look for updates to its details. Continue only if the link comes from the network's publisher. The app will close. Open it again to use the new address."
+          }
+        }
+      }
+    },
+    "import.movedTitle" : {
+      "comment" : "Title of the alert that asks whether to take a new address for the network the app runs on. The argument is the name the network gives itself",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use a new address for “%1$(name)@”?"
+          }
+        }
+      }
+    },
     "import.progress" : {
       "comment" : "Title of the alert shown while the app reads the network a scanned or opened link names",
       "extractionState" : "manual",

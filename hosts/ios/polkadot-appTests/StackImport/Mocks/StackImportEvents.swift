@@ -3,6 +3,7 @@ final class StackImportEvents {
     enum Event: Equatable {
         case imported(link: String)
         case cancelled
+        case declined
         case picked
         case closedApp
     }

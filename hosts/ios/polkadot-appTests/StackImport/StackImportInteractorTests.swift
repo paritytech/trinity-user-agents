@@ -38,6 +38,7 @@ final class StackImportInteractorTests {
         #expect(try settings.stackPick(running: bundled.importing(link)) == .running(name: "Fork"))
         // Where the next launch opens the stack's stored copy.
         #expect(try StubStackImporter.hasFile(in: TrUAPIHostRuntimeProvider.coreDatabaseDirectory(stack: storage)))
+        #expect(try !interactor.confirm())
     }
 
     @Test("declining a stack imported for the first time deletes what the import stored")
@@ -48,7 +49,7 @@ final class StackImportInteractorTests {
         await presenter.waitForEvent()
         #expect(importer.hasFiles(ofImport: 0))
 
-        interactor.cancel()
+        interactor.decline()
 
         #expect(try !interactor.confirm())
         #expect(!importer.hasFiles(ofImport: 0))
@@ -67,7 +68,7 @@ final class StackImportInteractorTests {
         #expect(throws: CocoaError.self) { try interactor.confirm() }
         #expect(settings.string(for: .importedStackLink) == nil)
 
-        interactor.cancel()
+        interactor.decline()
     }
 
     /// Its directory holds the chats and coins the person has there.
@@ -78,7 +79,7 @@ final class StackImportInteractorTests {
         interactor.importStack(link: link)
         await presenter.waitForEvent()
 
-        interactor.cancel()
+        interactor.decline()
 
         #expect(hasFiles)
     }
@@ -137,7 +138,7 @@ final class StackImportInteractorTests {
         #expect(presenter.events == [.offer(.fork)])
         #expect(importer.hasFiles(ofImport: 1))
 
-        interactor.cancel()
+        interactor.decline()
     }
 
     @Test("a link to the build's own stack returns an app that runs an imported one to it")
@@ -181,16 +182,17 @@ final class StackImportInteractorTests {
     func followingTheRunningStack() async throws {
         let moved = try makeMovedStackLinks()
         let running = bundled.importing(moved.old)
+        let directory = try running.storage().applicationSupportDirectory
+        defer { try? FileManager.default.removeItem(at: directory) }
         settings.pickImportedStack(link: moved.old, name: "Fork")
         let interactor = makeInteractor(running: running)
         interactor.importStack(link: moved.new)
         await presenter.waitForEvent()
-        #expect(presenter.events == [.offer(.fork)])
+        #expect(presenter.events == [.newAddress(.fork)])
 
         #expect(try interactor.confirm())
         #expect(settings.string(for: .importedStackLink) == moved.new)
         #expect(try settings.stackPick(running: running) == .running(name: "Fork"))
-        try FileManager.default.removeItem(at: running.storage().applicationSupportDirectory)
     }
 
     @Test("declining the running stack's new address keeps the app on the stack")
@@ -201,7 +203,7 @@ final class StackImportInteractorTests {
         interactor.importStack(link: moved.new)
         await presenter.waitForEvent()
 
-        interactor.cancel()
+        interactor.decline()
 
         #expect(settings.string(for: .importedStackLink) == moved.old)
     }
@@ -214,7 +216,7 @@ final class StackImportInteractorTests {
         interactor.importStack(link: link)
         await presenter.waitForEvent()
 
-        interactor.cancel()
+        interactor.decline()
 
         #expect(try settings.stackPick(running: bundled) == .bundled)
     }
@@ -226,9 +228,23 @@ final class StackImportInteractorTests {
         let interactor = makeInteractor()
         interactor.importStack(link: link)
 
-        interactor.cancel()
+        interactor.decline()
 
         #expect(try settings.stackPick(running: bundled) == .bundled)
+    }
+
+    /// The person did not decline the stack. A product or a web page can open the other link.
+    @Test("another link keeps a picked stack that did not open")
+    func openingAnotherLink() async throws {
+        settings.pickImportedStack(link: link, name: "Fork")
+        let interactor = makeInteractor()
+        interactor.importStack(link: link)
+        await presenter.waitForEvent()
+
+        interactor.importStack(link: makeStackLink())
+        interactor.decline()
+
+        #expect(try settings.stackPick(running: bundled) == .notOpened(name: "Fork"))
     }
 
     @Test("declining another stack keeps the pick")
@@ -239,7 +255,7 @@ final class StackImportInteractorTests {
         interactor.importStack(link: link)
         await presenter.waitForEvent()
 
-        interactor.cancel()
+        interactor.decline()
 
         #expect(settings.string(for: .importedStackLink) == pickedLink)
     }

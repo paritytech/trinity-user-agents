@@ -27,13 +27,14 @@ final class StackImportPresenter {
 }
 
 extension StackImportPresenter: StackImportInteractorOutputProtocol {
-    func didOffer(_ stack: StackImport) {
+    func didOffer(_ stack: StackImport, isNewAddress: Bool) {
         let title: LocalizedStringResource
         let message: String
         switch stack {
         case let .imported(prompt):
-            title = .Stack.importPromptTitle(name: prompt.displayName)
-            message = prompt.message
+            let name = prompt.displayName
+            title = isNewAddress ? .Stack.importMovedTitle(name: name) : .Stack.importPromptTitle(name: name)
+            message = prompt.message(isNewAddress ? .Stack.importMovedMessage : .Stack.importPromptMessage)
         case .bundled:
             title = .Stack.importBundledTitle
             message = String(localized: .Stack.importBundledMessage)
@@ -50,7 +51,7 @@ extension StackImportPresenter: StackImportInteractorOutputProtocol {
                     self?.didFail(with: error)
                 }
             },
-            onCancel: { [interactor] in interactor.cancel() }
+            onCancel: { [interactor] in interactor.decline() }
         )
     }
 
@@ -68,7 +69,7 @@ extension StackImportPresenter: StackImportInteractorOutputProtocol {
 
 private extension StackImportPresenter {
     func importStack(at link: URL) {
-        wireframe.showProgress { [interactor] in interactor.cancel() }
+        wireframe.showProgress { [interactor] in interactor.decline() }
         interactor.importStack(link: link.absoluteString)
     }
 
@@ -101,8 +102,9 @@ extension StackImportPrompt {
 }
 
 private extension StackImportPrompt {
-    var message: String {
-        var parts: [LocalizedStringResource] = [.Stack.importPromptMessage]
+    /// `explanation`, and each risk the core reports.
+    func message(_ explanation: LocalizedStringResource) -> String {
+        var parts = [explanation]
         if unsigned { parts.append(.Stack.importPromptUnsigned) }
         if localUnencrypted { parts.append(.Stack.importPromptUnencrypted) }
         if sharesBundledTld { parts.append(.Stack.importPromptSharedAccounts) }

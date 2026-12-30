@@ -5642,24 +5642,37 @@ fn a_signed_stack_keeps_its_data_under_its_key() {
 	assert_eq!(stack.storage_name(), Ok(Some(crate::platform::stack_storage_name(&stack_id))));
 }
 
-/// The storage name does not tell a host that a link gives the stack it runs
-/// another URL. A host that ignored such a link would go on asking the old one.
+/// A host that took a moved stack's new link for the one it has would go on
+/// asking the old URL. An unsigned stack is its URL, however the link spells it,
+/// and the build's own stack stays at the URL in the build config.
 #[test]
-fn a_stack_says_where_its_descriptor_is() {
+fn a_stack_is_at_the_url_of_its_link() {
 	let secret = Some(&crate::test_support::IMPORTED_STACK_SECRET);
-	let link_at = |url| {
+	let link_at = |url, secret| {
 		crate::test_support::test_stack_pointer_at(url, secret)
 			.to_link(trinity_stack::DEFAULT_LINK_BASE)
 	};
-	let url = |imported| importing_stack(true, imported).descriptor_url().expect("the link reads");
 	let old = "https://old.test.invalid/stack.json";
 	let new = "https://new.test.invalid/stack.json";
 	let bundled = importing_stack(true, None);
-	let bundled_config = crate::platform::BuildConfig::parse(&bundled.config).expect("the config parses");
+	let ParsedStack { config, .. } = bundled.parse().expect("the config parses");
+	let bundled_link = config.pointer().to_link(trinity_stack::DEFAULT_LINK_BASE);
+	let signed = importing_stack(true, Some(link_at(old, secret)));
+	let unsigned = importing_stack(true, Some(link_at(old, None)));
+	let is_at = |stack: &BundledStack, link: &str| stack.is_at(link.to_owned());
 
 	assert_eq!(
-		(url(Some(link_at(old))), url(Some(link_at(new))), url(None)),
-		(old.to_owned(), new.to_owned(), bundled_config.pointer().url().to_string())
+		[
+			is_at(&signed, &link_at(old, secret)),
+			is_at(&signed, &link_at(new, secret)),
+			is_at(&signed, &link_at(old, None)),
+			is_at(&signed, &bundled_link),
+			is_at(&unsigned, &link_at("https://old.test.invalid/stack%2Ejson#top", None)),
+			is_at(&unsigned, &link_at(new, None)),
+			is_at(&bundled, &bundled_link),
+			is_at(&bundled, &link_at(old, secret)),
+		],
+		[Ok(true), Ok(false), Ok(false), Ok(false), Ok(true), Ok(false), Ok(true), Ok(false)]
 	);
 }
 

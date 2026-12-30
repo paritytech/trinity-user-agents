@@ -163,18 +163,26 @@ impl BundledStack {
 		Ok(pointer.map(|pointer| stack::stack_storage_name(&pointer.stack_id())))
 	}
 
-	/// The URL the core fetches this stack's descriptor from.
+	/// Whether `link` names this stack, at the URL the core has for it.
 	///
-	/// A signed stack keeps its [`Self::storage_name`] when its publisher moves
-	/// it to another URL. So a host that is given a link to the stack it runs
-	/// compares this too, and imports the stack again if the URL is a new one.
-	/// The build's own stack always has the URL in the build config.
+	/// `false` for a signed stack that `link` gives another URL. "Imported
+	/// stacks" in `RUNTIME.md` says what a host does with such a link. The
+	/// build's own stack always keeps the URL in the build config, so any link
+	/// that names it gives `true`.
 	///
-	/// Fails like [`Self::storage_name`].
-	pub fn descriptor_url(&self) -> Result<String, NativeRuntimeConfigError> {
+	/// Fails with `Invalid` when the build config is refused, or when `link` or
+	/// the imported link is not a stack link.
+	pub fn is_at(&self, link: String) -> Result<bool, NativeRuntimeConfigError> {
 		let config = BuildConfig::parse(&self.config)?;
-		let imported = config.other_stack_pointer(self.imported.as_deref())?;
-		Ok(imported.as_ref().unwrap_or(config.pointer()).url().to_string())
+		let running = config.other_stack_pointer(self.imported.as_deref())?;
+		let linked = config.other_stack_pointer(Some(&link))?;
+		Ok(match (running, linked) {
+			(Some(running), Some(linked)) => {
+				let moved = running.key().is_some() && running.url() != linked.url();
+				running.same_stack(&linked) && !moved
+			},
+			(running, linked) => running.is_none() && linked.is_none(),
+		})
 	}
 
 	/// Imports the stack [`Self::imported`] links to, before its first run.

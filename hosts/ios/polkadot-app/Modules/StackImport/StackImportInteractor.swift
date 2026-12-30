@@ -35,20 +35,11 @@ extension StackImportInteractor: StackImportInteractorInputProtocol {
     }
 
     func cancel() {
-        let stopped = state.withLock { state in
-            defer { state = .idle }
-            return state
-        }
-        switch stopped {
-        case .idle, .offered(.bundled):
-            break
-        case let .importing(link, task):
-            task.cancel()
-            dropUnopenedPick(of: link)
-        case let .offered(.imported(link, _, _, staging)):
-            remove(staging)
-            dropUnopenedPick(of: link)
-        }
+        endImport()
+    }
+
+    func decline() {
+        if let link = endImport() { dropUnopenedPick(of: link) }
     }
 
     func confirm() throws -> Bool {
@@ -80,15 +71,32 @@ private extension StackImportInteractor {
         case offered(Offer)
     }
 
+    /// Stops the import or drops its offer, and gives the link of the imported stack.
+    @discardableResult
+    func endImport() -> String? {
+        let ended = state.withLock { state in
+            defer { state = .idle }
+            return state
+        }
+        switch ended {
+        case .idle, .offered(.bundled):
+            return nil
+        case let .importing(link, task):
+            task.cancel()
+            return link
+        case let .offered(.imported(link, _, _, staging)):
+            remove(staging)
+            return link
+        }
+    }
+
     func offerStack(at link: String) async {
         guard !Task.isCancelled else { return }
 
         do {
             let running = try running.get()
-            let linked = running.importing(link)
-            let storage = try linked.storage()
-            // A signed stack keeps its storage when its publisher moves it, and the app needs the new URL.
-            if try storage == running.storage(), try linked.descriptorUrl() == running.descriptorUrl() {
+            let storage = try running.importing(link).storage()
+            if try running.isAt(link: link) {
                 try await report(.idle) {
                     // A picked stack that did not open would be tried again at the next launch.
                     if storage == .bundled { settings.pickBundledStack() }
@@ -123,7 +131,9 @@ private extension StackImportInteractor {
             case let .imported(prompt):
                 .imported(link: link, name: prompt.displayName, storage: storage, staging: staging)
             }
-            try await report(.offered(offer)) { presenter?.didOffer(imported) }
+            // A signed stack keeps its storage when its publisher moves it.
+            let isNewAddress = try storage == build.storage()
+            try await report(.offered(offer)) { presenter?.didOffer(imported, isNewAddress: isNewAddress) }
         } catch {
             remove(staging)
             throw error
