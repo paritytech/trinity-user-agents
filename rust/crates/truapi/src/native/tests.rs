@@ -5591,13 +5591,13 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 		..native_host_runtime_config()
 	})
 	.expect("the imported stack runs");
-	let launched_from = stack
+	let launched_from: BTreeSet<_> = stack
 		.launch_services(Some(database_directory.clone()))
 		.expect("the imported stack gives launch services")
 		.chains
 		.into_iter()
 		.map(|chain| chain.stack_id)
-		.collect::<BTreeSet<_>>();
+		.collect();
 	let opened = Stack::open_bundled(stack.clone(), Some(database_directory))
 		.expect("the imported stack opens from its database");
 	let without_a_directory = Stack::open_bundled(stack.clone(), None).err();
