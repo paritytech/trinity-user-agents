@@ -34,7 +34,7 @@ final class MockPairedHosts: PairedHostsProviding {
 }
 
 extension PairedHost {
-    static func desktop(accountId: Data, pairedAt: UInt64 = 0) -> PairedHost {
+    static func desktop(accountId: Data) -> PairedHost {
         PairedHost(
             peer: PairedSsoPeer(
                 statementAccountId: accountId,
@@ -47,7 +47,7 @@ extension PairedHost {
                 platformVersion: nil,
                 stack: nil
             ),
-            pairedAt: pairedAt
+            pairedAt: 0
         )
     }
 }

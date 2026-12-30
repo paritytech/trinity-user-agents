@@ -11,7 +11,7 @@ extension DeviceSyncExchangeTests {
     func outgoingCheckpointAdvancesOnlyAfterAck() async throws {
         let peerAccountId = Data(repeating: 13, count: 32)
         let pairedHosts = MockPairedHosts(hosts: [
-            .desktop(accountId: Data(repeating: 14, count: 32), pairedAt: 2_345)
+            .desktop(accountId: Data(repeating: 14, count: 32))
         ])
         let outgoingUpdateTimeRepositoryFactory = MockOutgoingUpdateTimeRepositoryFactory()
 
@@ -50,7 +50,7 @@ extension DeviceSyncExchangeTests {
     func ackTimeoutRetriesWithoutClosingConnection() async throws {
         let peerAccountId = Data(repeating: 18, count: 32)
         let pairedHosts = MockPairedHosts(hosts: [
-            .desktop(accountId: Data(repeating: 19, count: 32), pairedAt: 4_567)
+            .desktop(accountId: Data(repeating: 19, count: 32))
         ])
         let dataChannel = MockDevicePeerConnectionFlow(startResult: .success(()))
         let failureRecorder = DeviceSyncFailureRecorder()
@@ -86,7 +86,7 @@ extension DeviceSyncExchangeTests {
     func ackTimeoutDuringBlockedPushPreservesSnapshotAccounting() async throws {
         let peerAccountId = Data(repeating: 31, count: 32)
         let hosts = (1 ... 3).map { index in
-            PairedHost.desktop(accountId: Data(repeating: UInt8(index), count: 32), pairedAt: UInt64(index))
+            PairedHost.desktop(accountId: Data(repeating: UInt8(index), count: 32))
         }
         let pairedHosts = MockPairedHosts(hosts: hosts)
 
@@ -134,7 +134,7 @@ extension DeviceSyncExchangeTests {
     func sendUpdateFailureNotifiesFailureHandler() async throws {
         let peerAccountId = Data(repeating: 21, count: 32)
         let pairedHosts = MockPairedHosts(hosts: [
-            .desktop(accountId: Data(repeating: 22, count: 32), pairedAt: 5_678)
+            .desktop(accountId: Data(repeating: 22, count: 32))
         ])
         let outgoingUpdateTimeRepositoryFactory = MockOutgoingUpdateTimeRepositoryFactory()
         let dataChannel = MockDevicePeerConnectionFlow(
