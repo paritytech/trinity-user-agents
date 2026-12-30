@@ -8,6 +8,7 @@ enum StackImportModuleFactory {
             running: TrUAPIBundledStack.loaded,
             importer: StackImporter(),
             settings: SettingsManager.shared,
+            reminders: .makeDefault(),
             logger: Logger.shared
         )
         let presenter = StackImportPresenter(

@@ -8,8 +8,8 @@ protocol StackImportInteractorInputProtocol: AnyObject {
     /// ``cancel()``, because the person said no. If they picked that stack before and it did not open, the pick goes
     /// too.
     func decline()
-    /// Picks the stack the output last offered for the next launch. `false` when that offer is gone. Throws, and picks
-    /// nothing, when the stack's files cannot be kept.
+    /// Picks the stack the output last offered for the next launch, and cancels the reminders of the one it replaces.
+    /// `false` when that offer is gone. Throws, and changes nothing, when the stack's files cannot be kept.
     func confirm() throws -> Bool
 }
 

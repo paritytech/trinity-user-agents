@@ -32,7 +32,6 @@ struct ProductGameReminderServicesFactory: ProductGameReminderServicesMaking {
     func makeNotification(for productId: ProductId) -> any GameStartReminderServicing {
         LocalNotificationGameReminder(
             localNotificationService: localNotificationService,
-            settingsManager: settingsManager,
             keys: .product(productId)
         )
     }

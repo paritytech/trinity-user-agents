@@ -5,6 +5,7 @@ import Foundation
 final class MockGameAlarmManager: GameAlarmManaging, @unchecked Sendable {
     var isAuthorized = true
     var scheduleError: Error?
+    var refusedCancel: UUID?
     private(set) var scheduled: [(id: UUID, date: Date)] = []
     private(set) var cancelled: [UUID] = []
 
@@ -20,6 +21,9 @@ final class MockGameAlarmManager: GameAlarmManaging, @unchecked Sendable {
     }
 
     func cancel(id: UUID) throws {
+        if id == refusedCancel {
+            throw CocoaError(.featureUnsupported)
+        }
         cancelled.append(id)
     }
 }

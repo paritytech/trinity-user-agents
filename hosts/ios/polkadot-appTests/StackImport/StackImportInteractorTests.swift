@@ -11,6 +11,7 @@ import TrUAPIHost
 final class StackImportInteractorTests {
     private let link = makeStackLink()
     private let settings = InMemorySettingsManager()
+    private let notifications = MockUserNotificationService()
     private let presenter = RecordingStackImportPresenter()
     private let bundled: BundledStack
     private let storage: StackStorage
@@ -39,6 +40,33 @@ final class StackImportInteractorTests {
         // Where the next launch opens the stack's stored copy.
         #expect(try StubStackImporter.hasFile(in: TrUAPIHostRuntimeProvider.coreDatabaseDirectory(stack: storage)))
         #expect(try !interactor.confirm())
+    }
+
+    @Test("a switch in either direction cancels the reminders", arguments: [true, false])
+    func switchingCancelsReminders(isReturning: Bool) async throws {
+        let interactor = isReturning
+            ? makeInteractor(running: bundled.importing(link), importer: StubStackImporter { .bundled })
+            : makeInteractor()
+        notifications.simulateScheduled("reminder")
+        try interactor.importStack(link: isReturning ? bundledLink : link)
+        await presenter.waitForEvent()
+        #expect(notifications.scheduledIdentifiers == ["reminder"])
+
+        #expect(try interactor.confirm())
+
+        #expect(notifications.scheduledIdentifiers == [])
+    }
+
+    @Test("a declined switch keeps the reminders")
+    func decliningKeepsReminders() async {
+        let interactor = makeInteractor()
+        notifications.simulateScheduled("reminder")
+        interactor.importStack(link: link)
+        await presenter.waitForEvent()
+
+        interactor.decline()
+
+        #expect(notifications.scheduledIdentifiers == ["reminder"])
     }
 
     @Test("declining a stack imported for the first time deletes what the import stored")
@@ -185,6 +213,7 @@ final class StackImportInteractorTests {
         let directory = try running.storage().applicationSupportDirectory
         defer { try? FileManager.default.removeItem(at: directory) }
         settings.pickImportedStack(link: moved.old, name: "Fork")
+        notifications.simulateScheduled("reminder")
         let interactor = makeInteractor(running: running)
         interactor.importStack(link: moved.new)
         await presenter.waitForEvent()
@@ -193,6 +222,8 @@ final class StackImportInteractorTests {
         #expect(try interactor.confirm())
         #expect(settings.string(for: .importedStackLink) == moved.new)
         #expect(try settings.stackPick(running: running) == .running(name: "Fork"))
+        // The app stays on the stack they belong to.
+        #expect(notifications.scheduledIdentifiers == ["reminder"])
     }
 
     @Test("declining the running stack's new address keeps the app on the stack")
@@ -326,6 +357,12 @@ private extension StackImportInteractorTests {
             running: .success(running ?? bundled),
             importer: importer,
             settings: settings,
+            reminders: StackReminderCanceller(
+                notificationService: notifications,
+                alarms: nil,
+                settings: settings,
+                logger: StubLogger()
+            ),
             logger: StubLogger()
         )
         interactor.presenter = presenter

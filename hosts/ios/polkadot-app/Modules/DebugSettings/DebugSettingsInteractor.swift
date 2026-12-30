@@ -96,6 +96,7 @@ extension DebugSettingsInteractor: DebugSettingsInteractorInputProtocol {
 
     func pickBundledStack() {
         SettingsManager.shared.pickBundledStack()
+        StackReminderCanceller.makeDefault().cancelReminders(of: .current, switchingTo: .bundled)
         restartApp()
     }
 

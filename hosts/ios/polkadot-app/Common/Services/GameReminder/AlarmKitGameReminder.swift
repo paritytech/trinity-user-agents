@@ -7,13 +7,16 @@ import Products
 import SwiftUI
 import Individuality
 
+protocol AlarmCancelling {
+    func alarmIds() throws -> [UUID]
+    func cancel(id: UUID) throws
+}
+
 /// The AlarmKit calls a game reminder makes, so the reminder can be exercised without the system alarm store.
 @available(iOS 26.1, *)
-protocol GameAlarmManaging {
+protocol GameAlarmManaging: AlarmCancelling {
     var isAuthorized: Bool { get }
-    func alarmIds() throws -> [UUID]
     func scheduleGameAlarm(id: UUID, at date: Date, playIntent: GameAlarmPlayIntent) async throws
-    func cancel(id: UUID) throws
 }
 
 @available(iOS 26.1, *)

@@ -10,6 +10,10 @@ final class MockUserNotificationService: UserNotificationServicing, @unchecked S
     private(set) var scheduledIdentifiers: [String] = []
     private(set) var scheduledContents: [UNNotificationContent] = []
 
+    func simulateScheduled(_ identifiers: String...) {
+        scheduledIdentifiers += identifiers
+    }
+
     func notificationAccessStatus() async -> NotificationAccessStatus {
         accessStatus
     }
@@ -44,6 +48,10 @@ final class MockUserNotificationService: UserNotificationServicing, @unchecked S
     }
 
     func removeDeliveredNotifications(withIdentifiers _: [String]) {}
+
+    func removeAllNotifications() {
+        scheduledIdentifiers = []
+    }
 
     func setBadge(_: Int) async {}
 }

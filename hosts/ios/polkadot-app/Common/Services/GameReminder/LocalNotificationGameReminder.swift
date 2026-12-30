@@ -1,24 +1,20 @@
 import struct TrUAPIHost.ProductId
 import Foundation
 import UserNotifications
-import Keystore_iOS
 import Products
 import Individuality
 
 final class LocalNotificationGameReminder {
     private let localNotificationService: UserNotificationServicing
-    private let settingsManager: SettingsManagerProtocol
     private let keys: GameReminderStorageKeys
     private let logger: LoggerProtocol
 
     init(
         localNotificationService: UserNotificationServicing,
-        settingsManager: SettingsManagerProtocol,
         keys: GameReminderStorageKeys,
         logger: LoggerProtocol = Logger.shared
     ) {
         self.localNotificationService = localNotificationService
-        self.settingsManager = settingsManager
         self.keys = keys
         self.logger = logger
     }
@@ -35,44 +31,26 @@ extension LocalNotificationGameReminder: GameStartReminderServicing {
     }
 
     func cancelReminder() {
-        cancel()
-        settingsManager.removeValue(for: keys.notificationDate)
+        localNotificationService.cancelScheduledNotifications(withIdentifiers: [keys.notificationIdentifier])
     }
 }
 
 private extension LocalNotificationGameReminder {
     func performScheduleReminder(gameDate: Date, productId: ProductId) {
-        let notificationDate = Int(gameDate.timeIntervalSinceReferenceDate)
-        let storedDate = settingsManager.integer(for: keys.notificationDate)
+        cancelReminder()
 
-        guard notificationDate != storedDate else {
-            logger.debug("gameStart date unchanged, skipping reschedule")
-            return
-        }
-
-        cancel()
-        settingsManager.removeValue(for: keys.notificationDate)
-
-        let fireDate = Date(timeIntervalSinceReferenceDate: TimeInterval(notificationDate))
-
-        guard fireDate > Date() else {
+        guard gameDate > Date() else {
             logger.debug("fire date is in the past, skipping")
             return
         }
 
-        settingsManager.set(value: notificationDate, for: keys.notificationDate)
-
         localNotificationService.scheduleNotification(
             withIdentifier: keys.notificationIdentifier,
             content: makeContent(productId: productId),
-            after: fireDate.timeIntervalSince(Date())
+            after: gameDate.timeIntervalSince(Date())
         ) { [logger] error in
             logger.debug("gameStart scheduled with error: \(String(describing: error))")
         }
-    }
-
-    func cancel() {
-        localNotificationService.cancelScheduledNotifications(withIdentifiers: [keys.notificationIdentifier])
     }
 
     func makeContent(productId: ProductId) -> UNNotificationContent {
