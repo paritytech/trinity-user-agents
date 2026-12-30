@@ -129,10 +129,10 @@ See `CLAUDE.md` rule 14. Always import; never inline fully-qualified types. Revi
 
 ```kotlin
 // ✗
-data class HandshakeOffer(val url: String, val timeout: Duration = 30.seconds, val retries: Int = 3)
+data class DownloadRequest(val url: String, val timeout: Duration = 30.seconds, val retries: Int = 3)
 
 // ✓
-data class HandshakeOffer(val url: String, val timeout: Duration, val retries: Int)
+data class DownloadRequest(val url: String, val timeout: Duration, val retries: Int)
 ```
 
 Defaults are acceptable on:
