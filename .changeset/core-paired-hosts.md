@@ -8,6 +8,10 @@ asks the user, asks the host for the peer's statement slot, keeps the paired hos
 handshake. `servePairedHosts()` serves the active wallet's paired hosts for as long as the host holds its stream of
 changes, `unpairHost(peer)` removes one, and `pairedHosts()` with `pairedHostChanges()` says which hosts are paired.
 
+Native hosts use `PairedHost.pairingId` with `deviceSyncCheckpoint`, `advanceDeviceSyncCheckpoint` and
+`saveDeviceSyncOffer`. The core stores outgoing progress and the last offer with the pairing. A new pairing starts
+with both fields unset. An acknowledgement for a retired pairing cannot advance its replacement.
+
 A host that shows the core's confirmation prompts has to handle the new `PairHost` variant of `UserConfirmationReview`,
 which carries the peer and the metadata of its pairing code. A native host that pairs implements
 `allocatePairedHostSlot` and `releasePairedHostSlot`. Their defaults refuse to allocate.

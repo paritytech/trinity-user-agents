@@ -570,6 +570,12 @@ cfg_select! {
 			PROFILE_RECORD_KEY, ProfileAvatar, ProfileRecord, ProfileRecordLocation, PublicProfile,
 			PublicProfileError, PublicProfileResolutionOptions,
 		};
+		#[cfg(not(target_arch = "wasm32"))]
+		pub use runtime::{
+			DeviceSyncCheckpoint, DeviceSyncError, PairHostError, PairHostOutcome, PairedHost,
+			PairedHostChange, PairedHostRemoval, PairingId, ServePairedHostsError, UnpairHostError,
+			Unpaired,
+		};
 		pub use runtime::{
 			FundingFeed, MAX_PAIRING_METADATA_CHARS, PairingCode, PairingHost, RendererObserver,
 			SigningHost, StatementRenewalTarget, WorkerHold,
@@ -581,11 +587,6 @@ cfg_select! {
 				WorkerAttempt, WorkerCrashObserver, WorkerEngine, WorkerExecution, WorkerLaunch,
 				WorkerManager, WorkerObserver, WorkerOpenError, WorkerState, WorkerTransport,
 			},
-		};
-		#[cfg(not(target_arch = "wasm32"))]
-		pub use runtime::{
-			PairHostError, PairHostOutcome, PairedHost, PairedHostChange, PairedHostRemoval,
-			ServePairedHostsError, UnpairHostError, Unpaired,
 		};
 		pub use unix_time::current_unix_millis;
 

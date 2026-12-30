@@ -3,11 +3,13 @@
 //!
 //! [`PairedHosts`] is the entry point.
 
+mod device_sync;
 mod paired_host;
 mod service;
 mod store;
 
-pub use paired_host::{PairedHost, PairedHostChange, PairedHostRemoval};
+pub use device_sync::{DeviceSyncCheckpoint, DeviceSyncError};
+pub use paired_host::{PairedHost, PairedHostChange, PairedHostRemoval, PairingId};
 pub use service::{
 	PairHostError, PairHostOutcome, PairedHosts, ServePairedHostsError, UnpairHostError, Unpaired,
 	serving_pauses,
