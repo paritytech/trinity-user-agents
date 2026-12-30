@@ -252,6 +252,9 @@ pub struct PairedHosts {
 	/// Held by the approved pairing that runs, so one that fails cannot take
 	/// back what another has just answered.
 	pairing: futures::lock::Mutex<()>,
+	/// The responder needs a stored host before answering. List callers
+	/// must never see a pairing the answer can still roll back.
+	answering: futures::lock::Mutex<()>,
 	/// Held by the caller that serves.
 	serving: futures::lock::Mutex<()>,
 }
@@ -271,6 +274,7 @@ impl PairedHosts {
 			slot_locks: KeyedLocks::default(),
 			subscribers: Mutex::default(),
 			pairing: futures::lock::Mutex::new(()),
+			answering: futures::lock::Mutex::new(()),
 			serving: futures::lock::Mutex::new(()),
 		}
 	}
@@ -370,9 +374,11 @@ impl PairedHosts {
 			.require_current_session(approved)
 			.map_err(|_| PairHostError::NoActiveWallet)?;
 		slots.allocate(peer).await?;
+		let answering = self.answering.lock().await;
 		let (session, saved) = match self.save(db, code).await {
 			Ok(saved) => saved,
 			Err(error) => {
+				drop(answering);
 				if !slot_held {
 					slots.release(peer).await;
 				}
@@ -396,6 +402,7 @@ impl PairedHosts {
 				db.write(move |tx| Ok(previous.restore(tx, &wallet)?)).await?;
 			} else {
 				db.write(move |tx| Ok(store::remove(tx, &wallet, host.pairing_id)?)).await?;
+				drop(answering);
 				slots.release(peer).await;
 			}
 			return Err(error);
@@ -486,8 +493,10 @@ impl PairedHosts {
 
 	/// The hosts paired with the active wallet, oldest first.
 	///
+	/// Waits for an in-flight handshake to confirm or restore its record.
 	/// Returns an empty list while no wallet is active.
 	pub async fn list(&self) -> Result<Vec<PairedHost>, DbError> {
+		let _answered = self.answering.lock().await;
 		let db = self.services.core_db()?;
 		let Some(wallet_session) = self.wallet.current_session() else {
 			return Ok(Vec::new());
