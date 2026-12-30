@@ -372,7 +372,7 @@ impl PairingProgress {
 	) -> Result<Self, String> {
 		let verified =
 			decode_verified_statement_data(statement, None).map_err(|err| err.to_string())?;
-		let v2::Response { encrypted_message, public_key } =
+		let v2::HandshakeResponse { encrypted_message, public_key } =
 			decode_app_handshake_data(&verified.data)?.into_latest();
 		match decrypt_v2_handshake_response(
 			core_encryption_secret_key,

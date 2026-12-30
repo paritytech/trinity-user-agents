@@ -11,7 +11,7 @@ use crate::platform::PairedSsoPeer;
 
 /// Handshake proposal sent by the host.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-pub struct Proposal {
+pub struct HandshakeProposal {
 	/// Keys the pairing host advertises for the handshake.
 	pub device: PairedSsoPeer,
 	/// Display metadata describing the proposing host.

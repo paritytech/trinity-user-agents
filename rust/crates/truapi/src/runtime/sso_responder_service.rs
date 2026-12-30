@@ -199,9 +199,9 @@ impl From<&PairingCode> for UserConfirmationReview {
 	}
 }
 
-impl From<v3::Proposal> for PairHostReview {
-	fn from(proposal: v3::Proposal) -> Self {
-		let v3::Proposal { device, metadata: v3::Metadata(entries) } = proposal;
+impl From<v3::HandshakeProposal> for PairHostReview {
+	fn from(proposal: v3::HandshakeProposal) -> Self {
+		let v3::HandshakeProposal { device, metadata: v3::Metadata(entries) } = proposal;
 		let mut metadata = PairingProposalMetadata::default();
 		for v3::MetadataEntry { key, value } in entries {
 			let value = sanitize_pairing_metadata(value);

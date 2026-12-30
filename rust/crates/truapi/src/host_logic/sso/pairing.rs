@@ -111,24 +111,24 @@ truapi_macros::versioned_type! {
 	/// <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/spec/B-inter-host.md?plain=1#L12-L22>
 	pub enum VersionedHandshakeProposal {
 		/// v2 proposal carrying the host device keys and display metadata.
-		V2 => v2::Proposal,
+		V2 => v2::HandshakeProposal,
 		/// v3 proposal, whose metadata a reader takes with keys it does not know.
-		V3 => v3::Proposal,
+		V3 => v3::HandshakeProposal,
 	}
 	/// Versioned encrypted response posted by the wallet to the pairing topic,
 	/// in the version of the proposal it answers.
 	pub enum VersionedHandshakeResponse {
 		/// Answer to a v2 proposal, encrypted to the host's advertised X25519 key.
-		V2 => v2::Response,
+		V2 => v2::HandshakeResponse,
 		/// Answer to a v3 proposal. Its payload is the v2 one.
-		V3 => v2::Response,
+		V3 => v2::HandshakeResponse,
 	}
 }
 
 impl IntoLatest for VersionedHandshakeProposal {
 	fn into_latest(self) -> Self::Latest {
 		let (device, entries) = match self {
-			Self::V2(v2::Proposal { device, metadata }) => (device, metadata),
+			Self::V2(v2::HandshakeProposal { device, metadata }) => (device, metadata),
 			Self::V3(latest) => return latest,
 		};
 		let entries: Vec<v3::MetadataEntry> = entries
@@ -144,7 +144,7 @@ impl IntoLatest for VersionedHandshakeProposal {
 				Some(v3::MetadataEntry { key, value })
 			})
 			.collect();
-		v3::Proposal { device, metadata: v3::Metadata(entries) }
+		v3::HandshakeProposal { device, metadata: v3::Metadata(entries) }
 	}
 }
 
@@ -228,10 +228,10 @@ pub fn decode_pairing_deeplink(
 pub fn encrypt_v2_handshake_response(
 	host_encryption_public_key: [u8; 32],
 	response: &v2::EncryptedResponse,
-) -> Result<v2::Response, String> {
+) -> Result<v2::HandshakeResponse, String> {
 	let sealed = SealedBox::seal(X25519PublicKey(host_encryption_public_key), &response.encode())
 		.map_err(|err| format!("failed to encrypt SSO handshake response: {err}"))?;
-	Ok(v2::Response { encrypted_message: sealed.encrypted, public_key: sealed.ephemeral_public.0 })
+	Ok(v2::HandshakeResponse { encrypted_message: sealed.encrypted, public_key: sealed.ephemeral_public.0 })
 }
 
 /// Decode wallet-posted pairing handshake data from SCALE bytes.
@@ -539,7 +539,7 @@ pub fn build_pairing_deeplink(
 	encryption_public_key: [u8; 32],
 	config: &PairingHostConfig,
 ) -> String {
-	let handshake = VersionedHandshakeProposal::V2(v2::Proposal {
+	let handshake = VersionedHandshakeProposal::V2(v2::HandshakeProposal {
 		device: PairedSsoPeer {
 			statement_account_id: statement_store_public_key,
 			encryption_public_key,

@@ -4,7 +4,7 @@ use tempfile::tempdir;
 use truapi::{
 	host_logic::sso::pairing::{
 		VersionedHandshakeProposal,
-		v2::{MetadataEntry, MetadataKey, Proposal},
+		v2::{HandshakeProposal, MetadataEntry, MetadataKey},
 	},
 	platform::PairedSsoPeer,
 };
@@ -125,7 +125,7 @@ fn pairing_deeplink_with_metadata(account_byte: u8, metadata_len: usize) -> Stri
 	let metadata = (0..metadata_len)
 		.map(|index| char::from(b'!' + u8::try_from((index * 47 + 11) % 90).expect("below 90")))
 		.collect();
-	let proposal = VersionedHandshakeProposal::V2(Proposal {
+	let proposal = VersionedHandshakeProposal::V2(HandshakeProposal {
 		device: PairedSsoPeer {
 			statement_account_id: std::array::from_fn(|index| {
 				account_byte

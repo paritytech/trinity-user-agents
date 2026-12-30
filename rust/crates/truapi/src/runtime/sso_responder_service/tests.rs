@@ -40,7 +40,7 @@ fn the_advertised_chat_key_is_the_one_the_responder_serves() {
 	let code = PairingCode::from_deeplink(&test_support::pairing_deeplink(peer)).unwrap();
 	let answer = responder.wallet.pairing_answer(&session, &code, [0; 32]).unwrap();
 	let verified = decode_verified_statement_data(&answer, session.identity_account_id).unwrap();
-	let v2::Response { public_key, encrypted_message } =
+	let v2::HandshakeResponse { public_key, encrypted_message } =
 		decode_app_handshake_data(&verified.data).unwrap().into_latest();
 	let v2::EncryptedResponse::Success(served) =
 		decrypt_v2_handshake_response(host.encryption_secret_key, public_key, &encrypted_message)
@@ -167,7 +167,7 @@ fn the_pairing_notices_decode_on_the_pairing_host() {
 		v2::EncryptedResponse::Pending(v2::Status::AllowanceAllocation),
 		v2::EncryptedResponse::Failed("no free StatementStore slot".to_string()),
 	] {
-		let v2::Response { encrypted_message, public_key } =
+		let v2::HandshakeResponse { encrypted_message, public_key } =
 			encrypt_v2_handshake_response(peer.encryption_public_key, &response).unwrap();
 
 		assert_eq!(
@@ -185,8 +185,8 @@ fn the_pairing_notices_decode_on_the_pairing_host() {
 fn pairing_codes() -> [PairingCode; 2] {
 	let device = paired_peer();
 	[
-		VersionedHandshakeProposal::V2(v2::Proposal { device, metadata: Vec::new() }),
-		VersionedHandshakeProposal::V3(v3::Proposal { device, metadata: v3::Metadata(Vec::new()) }),
+		VersionedHandshakeProposal::V2(v2::HandshakeProposal { device, metadata: Vec::new() }),
+		VersionedHandshakeProposal::V3(v3::HandshakeProposal { device, metadata: v3::Metadata(Vec::new()) }),
 	]
 	.map(test_support::pairing_code)
 }
@@ -235,7 +235,7 @@ fn a_pairing_failure_is_sent_after_the_wallet_changes() {
 #[test]
 fn proposal_metadata_is_sanitized_before_a_host_prompts_with_it() {
 	let long = "n".repeat(MAX_PAIRING_METADATA_CHARS + 10);
-	let proposal = VersionedHandshakeProposal::V2(v2::Proposal {
+	let proposal = VersionedHandshakeProposal::V2(v2::HandshakeProposal {
 		device: paired_peer(),
 		metadata: vec![
 			// A right-to-left override and a newline, either of which
@@ -288,7 +288,7 @@ fn a_pairing_code_is_answered_in_its_own_version() {
 #[test]
 fn a_v3_code_names_the_stack_its_host_runs() {
 	let entry = |key, value: &str| v3::MetadataEntry { key, value: value.to_string() };
-	let code = VersionedHandshakeProposal::V3(v3::Proposal {
+	let code = VersionedHandshakeProposal::V3(v3::HandshakeProposal {
 		device: paired_peer(),
 		metadata: v3::Metadata(vec![
 			entry(v3::MetadataKey::HostName, "Polkadot Web"),

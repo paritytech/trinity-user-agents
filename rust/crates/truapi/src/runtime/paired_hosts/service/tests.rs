@@ -142,7 +142,7 @@ impl Fixture {
 
 	/// The pairing code a host with the keys of `peer` shows, in handshake V3.
 	fn code_of(peer: PairedSsoPeer) -> PairingCode {
-		let code = VersionedHandshakeProposal::V3(v3::Proposal {
+		let code = VersionedHandshakeProposal::V3(v3::HandshakeProposal {
 			device: peer,
 			metadata: v3::Metadata(vec![v3::MetadataEntry {
 				key: v3::MetadataKey::HostName,
@@ -188,7 +188,7 @@ impl Fixture {
 			.submitted_statements()
 			.into_iter()
 			.map(|verified| {
-				let v2::Response { public_key, encrypted_message } =
+				let v2::HandshakeResponse { public_key, encrypted_message } =
 					pairing::decode_app_handshake_data(&verified.data).unwrap().into_latest();
 				let answer = pairing::decrypt_v2_handshake_response(
 					self.pairing_host.encryption_secret_key,

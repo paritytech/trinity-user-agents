@@ -100,7 +100,7 @@ fn deeplink_decoder_accepts_bare_hex_and_rejects_trailing_bytes() {
 #[test]
 fn app_handshake_codec_uses_32_byte_ephemeral_key() {
 	let (_, public) = x25519_keypair(2);
-	let answer = VersionedHandshakeResponse::V2(v2::Response {
+	let answer = VersionedHandshakeResponse::V2(v2::HandshakeResponse {
 		encrypted_message: vec![0xde, 0xad],
 		public_key: public,
 	});
@@ -120,7 +120,7 @@ fn device_bytes() -> Vec<u8> {
 /// with the versioning macro must not move a byte of it.
 #[test]
 fn v2_proposal_and_answer_keep_their_bytes() {
-	let proposal = VersionedHandshakeProposal::V2(v2::Proposal {
+	let proposal = VersionedHandshakeProposal::V2(v2::HandshakeProposal {
 		device: device(),
 		metadata: vec![
 			v2::MetadataEntry(v2::MetadataKey::HostName, "Web".to_string()),
@@ -138,7 +138,7 @@ fn v2_proposal_and_answer_keep_their_bytes() {
 	]
 	.concat();
 
-	let answer = VersionedHandshakeResponse::V2(v2::Response {
+	let answer = VersionedHandshakeResponse::V2(v2::HandshakeResponse {
 		encrypted_message: vec![0xde, 0xad],
 		public_key: [0x0a; 32],
 	});
@@ -149,7 +149,7 @@ fn v2_proposal_and_answer_keep_their_bytes() {
 
 #[test]
 fn v3_proposal_is_one_key_byte_and_one_string_per_entry() {
-	let proposal = VersionedHandshakeProposal::V3(v3::Proposal {
+	let proposal = VersionedHandshakeProposal::V3(v3::HandshakeProposal {
 		device: device(),
 		metadata: v3::Metadata(vec![
 			v3::MetadataEntry { key: v3::MetadataKey::HostName, value: "Web".to_string() },
@@ -184,7 +184,7 @@ fn v3_reader_drops_an_entry_whose_key_it_does_not_know() {
 
 	assert_eq!(
 		decode_pairing_deeplink(&hex::encode(bytes)).unwrap(),
-		VersionedHandshakeProposal::V3(v3::Proposal {
+		VersionedHandshakeProposal::V3(v3::HandshakeProposal {
 			device: device(),
 			metadata: v3::Metadata(vec![
 				v3::MetadataEntry { key: v3::MetadataKey::HostName, value: "Web".to_string() },
@@ -218,7 +218,7 @@ fn a_version_this_host_does_not_read_is_named_in_the_error() {
 #[test]
 fn v2_proposal_upgrades_to_v3_without_its_icon_and_custom_keys() {
 	let entry = |key, value: &str| v2::MetadataEntry(key, value.to_string());
-	let proposal = VersionedHandshakeProposal::V2(v2::Proposal {
+	let proposal = VersionedHandshakeProposal::V2(v2::HandshakeProposal {
 		device: device(),
 		metadata: vec![
 			entry(v2::MetadataKey::HostName, "Web"),
@@ -233,7 +233,7 @@ fn v2_proposal_upgrades_to_v3_without_its_icon_and_custom_keys() {
 
 	assert_eq!(
 		proposal.into_latest(),
-		v3::Proposal {
+		v3::HandshakeProposal {
 			device: device(),
 			metadata: v3::Metadata(vec![
 				entry(v3::MetadataKey::HostName, "Web"),
@@ -251,7 +251,7 @@ fn v2_proposal_upgrades_to_v3_without_its_icon_and_custom_keys() {
 fn an_answer_is_written_in_the_version_of_its_proposal() {
 	use truapi::versioned::Versioned;
 
-	let sealed = v2::Response { encrypted_message: vec![0xde, 0xad], public_key: [0x0a; 32] };
+	let sealed = v2::HandshakeResponse { encrypted_message: vec![0xde, 0xad], public_key: [0x0a; 32] };
 	let answers = [2, 3].map(|version| {
 		let answer = VersionedHandshakeResponse::from_latest(sealed.clone(), version);
 		(answer.version(), answer.encode()[0], answer.into_latest())
@@ -264,7 +264,7 @@ fn an_answer_is_written_in_the_version_of_its_proposal() {
 fn handshake_x25519_chacha_round_trip_and_authentication() {
 	let (host_secret, host_public) = x25519_keypair(1);
 	let sensitive = response(x25519_keypair(2).1);
-	let v2::Response { mut encrypted_message, public_key } =
+	let v2::HandshakeResponse { mut encrypted_message, public_key } =
 		encrypt_v2_handshake_response(host_public, &sensitive).unwrap();
 
 	assert_eq!(

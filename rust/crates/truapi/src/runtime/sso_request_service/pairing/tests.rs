@@ -242,7 +242,7 @@ fn request_login_regenerates_marked_stored_pairing_device_identity() {
 fn request_login_waits_for_pairing_statement() {
 	let wallet_ephemeral_secret = X25519SecretKey::from([2; 32]);
 	let wallet_ephemeral_public = X25519PublicKey::from(&wallet_ephemeral_secret).to_bytes();
-	let handshake = VersionedHandshakeResponse::V2(v2::Response {
+	let handshake = VersionedHandshakeResponse::V2(v2::HandshakeResponse {
 		encrypted_message: vec![0xde, 0xad],
 		public_key: wallet_ephemeral_public,
 	});
