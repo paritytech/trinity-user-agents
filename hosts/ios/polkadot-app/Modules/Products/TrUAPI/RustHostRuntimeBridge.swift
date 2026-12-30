@@ -7,9 +7,10 @@ import SubstrateSdk
 /// `HostBridge` for the process-wide ``TrUAPIHostRuntime``. It has no product
 /// identity: it owns the host-global core storage, host-level chain access, and
 /// the answers the runtime needs before any product opens. Product-scoped
-/// capabilities (navigation, permissions, notifications, product KV) live in
-/// the per-execution ``RustProductExecutionBridge``; here they deny or fall to
-/// the `HostBridge` protocol defaults.
+/// capabilities (navigation, permissions, notifications) live in the
+/// per-execution ``RustProductExecutionBridge``; here they deny or fall to the
+/// `HostBridge` protocol defaults. Product KV follows the product each key
+/// names.
 ///
 /// Threading contract matches `HostBridge`: sync members run inline on the
 /// dispatcher thread and return promptly.
@@ -42,7 +43,7 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
         self.encryptedStorage = encryptedStorage
         self.logger = logger
         self.coreStorage = CoreStorageBackend(storage: coreStorage)
-        storage = EmptyHostStorageBackend()
+        storage = OwnerStorageBackend()
         chainConnections.eventHandler = self
     }
 

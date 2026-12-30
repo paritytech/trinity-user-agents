@@ -53,14 +53,45 @@ final class CoreStorageBackend: HostCoreStorage, @unchecked Sendable {
     }
 }
 
-/// No-op product storage for host-level bridges that have no product scope.
-/// The process-wide runtime only owns core storage; product KV is opened
-/// per execution, so these calls never carry product data.
-final class EmptyHostStorageBackend: HostStorageBackend, @unchecked Sendable {
-    func read(key _: String) throws -> Data? { nil }
-    func write(key _: String, value _: Data) throws {}
-    func clear(key _: String) throws {}
+/// Product storage for the process-wide runtime, whose calls act for no
+/// product, such as storing what a provider kept outside the core. Each key
+/// goes to the store of the product the core named as its owner; a key naming
+/// none is refused, and no keys are listed.
+final class OwnerStorageBackend: HostStorageBackend, @unchecked Sendable {
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    func read(key: String) throws -> Data? {
+        try productStorageKeyOwner(key: key).flatMap { try store(of: $0).read(key: key) }
+    }
+
+    func write(key: String, value: Data) throws {
+        try ownerStore(key).write(key: key, value: value)
+    }
+
+    func clear(key: String) throws {
+        try ownerStore(key).clear(key: key)
+    }
+
     func keys(prefix _: String) throws -> [String] { [] }
+}
+
+private extension OwnerStorageBackend {
+    func ownerStore(_ key: String) throws -> ProductStorageBackend {
+        guard let owner = productStorageKeyOwner(key: key) else {
+            throw HostLocalStorageReadError.Unknown(reason: "no product owns this key")
+        }
+        return store(of: owner)
+    }
+
+    func store(of owner: ProductId) -> ProductStorageBackend {
+        ProductStorageBackend(
+            storage: TrUAPILocalStorage.createProductLocalStorage(productId: owner, defaults: defaults)
+        )
+    }
 }
 
 // MARK: - FFI error mapping
