@@ -183,7 +183,7 @@ fun RootNavBar(
             }
         }
         val drawbridge = hideState.drawbridge
-        val excludeFromBack = forceShown && !hideState.countsAsHidden && !cardState.isOpen
+        val excludeFromBack = forceShown && hideState.swipeHides && !hideState.countsAsHidden && !cardState.isOpen
         val offScreen by remember(hideState) { derivedStateOf { hideState.isOffScreen } }
         val poseBackdrop = backdrop.takeUnless { offScreen }
         val dockMarginPx = with(density) { DockExclusionMargin.toPx() }
@@ -261,7 +261,7 @@ fun RootNavBar(
                             )
                         }
                     }
-                    .then(rememberDockletHideSwipe(hideState) { forceShown && !cardState.isOpen })
+                    .then(rememberDockletHideSwipe(hideState) { forceShown && hideState.swipeHides && !cardState.isOpen })
                     .pullOutGestures(pullState, forceShown, density)
                     .grabBandAbove(SWIPE_AREA_EXPANSION),
             ) {

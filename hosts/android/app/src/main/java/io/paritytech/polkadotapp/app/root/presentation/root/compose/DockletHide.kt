@@ -76,10 +76,10 @@ fun DockletAutoHideEffect(
     )
     SideEffect { autoHide.blocked = blockers.blocked }
 
-    // The tap that turns the switch off is an outside touch, and it queues a quiet hide before the new value reaches here.
+    // Turning the switch off brings back a hidden docklet, including the quiet hide its own tap queues before the new value reaches here.
     val currentEnabled by rememberUpdatedState(enabled)
     LaunchedEffect(hideState) {
-        snapshotFlow { currentEnabled }.drop(1).collect { if (!it) hideState.undoQuietHide() }
+        snapshotFlow { currentEnabled }.drop(1).collect { if (!it) hideState.restore() }
     }
 
     inputs.collectAsEffect { _, input ->

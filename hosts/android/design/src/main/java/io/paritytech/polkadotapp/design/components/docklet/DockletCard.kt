@@ -340,7 +340,7 @@ private fun DockletCardRestPreview() {
                 onCloseRequest = {},
                 onKeyboardRequest = {},
                 lobeAnchor = {},
-                hideState = rememberDockletHideState(DockletDrawbridge(dock, 392.dp, 240.dp)) {},
+                hideState = rememberDockletHideState(DockletDrawbridge(dock, 392.dp, 240.dp), swipeHides = true) {},
             ) {}
         }
     }
