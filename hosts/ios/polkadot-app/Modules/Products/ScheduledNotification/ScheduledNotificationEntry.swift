@@ -9,7 +9,7 @@ struct ScheduledNotificationEntry: Equatable {
     let productId: ProductId
     let notificationId: UInt32
     var title: String?
-    /// Nil in an entry stored before the app kept the request.
+    /// Nil where only the identifiers are known. An entry stored without it cannot be set again.
     var request: ScheduledNotificationRequest?
 
     var unIdentifier: String {
