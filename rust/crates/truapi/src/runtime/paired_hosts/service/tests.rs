@@ -781,6 +781,39 @@ fn a_wallet_sees_only_its_own_hosts() {
 	);
 }
 
+/// A mobile dispatcher can resume a waiting list observer inside the wake call.
+#[test]
+fn a_host_list_observer_can_resume_inline() {
+	use std::{task::{Context, Wake, Waker}, thread};
+
+	struct Observer(Mutex<BoxFuture<'static, ()>>);
+
+	impl Wake for Observer {
+		fn wake(self: Arc<Self>) {
+			futures::executor::block_on(self.0.lock().unwrap().as_mut());
+		}
+	}
+
+	let (listed, result) = oneshot::channel();
+	let worker = thread::spawn(move || {
+		let fixture = Fixture::accepting(&[]);
+		let answering = futures::executor::block_on(fixture.hosts().answering.write());
+		let hosts = fixture.hosts().clone();
+		let list = async move { listed.send(hosts.list().await.unwrap()).unwrap() };
+		let observer = Arc::new(Observer(Mutex::new(list.boxed())));
+		let waker = Waker::from(observer.clone());
+		let mut context = Context::from_waker(&waker);
+		assert!(
+			observer.0.lock().unwrap().as_mut().poll(&mut context).is_pending(),
+			"an observer waits for the handshake to settle"
+		);
+		drop(answering);
+	});
+
+	assert_eq!(test_support::finish(SCRIPT_LIMIT, result).unwrap(), Vec::new());
+	worker.join().unwrap();
+}
+
 /// What a fake server did for one paired host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Serving {
