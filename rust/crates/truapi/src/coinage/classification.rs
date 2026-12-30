@@ -203,8 +203,8 @@ pub fn classify_purse(facts: WalletFacts<'_>, purse: PurseId) -> Vec<ClassifiedA
 }
 
 /// The coins of `purse` that the policy wants recycled now, in the order the recycling sweep
-/// takes them. The sweep takes them only while the unload quota is known. A coin inside a chain
-/// lock or at the age cutoff can be among them.
+/// takes them. While the unload quota is not known, the sweep takes only those at the age cutoff.
+/// A coin inside a chain lock or at the age cutoff can be among them.
 pub fn coins_due_for_recycling(facts: WalletFacts<'_>, purse: PurseId) -> Vec<Asset> {
 	find_due_coins(&classify_without_recycling(facts, purse), facts)
 }

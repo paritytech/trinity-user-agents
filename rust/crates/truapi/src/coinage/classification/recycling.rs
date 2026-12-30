@@ -7,8 +7,8 @@ use super::{AssetClass, AssetState, ClassifiedAsset, CoinClass, Selectability, W
 use crate::coinage::{Asset, Snapshot, ledger::AssetRecord};
 
 /// The coins that the policy wants recycled now, in the order the recycling sweep takes
-/// them. The sweep takes them only while the unload quota is known. `assets` are all assets of
-/// one purse.
+/// them. While the unload quota is not known, the sweep takes only those at the age cutoff.
+/// `assets` are all assets of one purse.
 ///
 /// None while the unload quota runs low. A quota that is not known is no evidence of
 /// an exhausted one. Otherwise the available coins old enough to recycle, oldest
