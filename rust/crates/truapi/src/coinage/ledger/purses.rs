@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, named_params};
 use crate::{
 	coinage::{
 		PurseId,
-		queries::{rows, unknown_name},
+		queries::{read_name, rows, unknown_name},
 	},
 	store::DbError,
 };
@@ -29,6 +29,22 @@ pub enum PurseState {
 	},
 }
 
+/// How a purse came into this store.
+///
+/// The core database stores the name of the variant, so a variant must not be
+/// renamed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumString)]
+#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
+pub enum PurseOrigin {
+	/// Every wallet has it from the start. Only the main purse is one.
+	Inherent,
+	/// [`create_purse`] made it on this store. Another installation may have given the same
+	/// identifier to another product.
+	Created,
+	/// Recovery made it for value that it found under the identifier.
+	Recovered,
+}
+
 /// A purse's metadata and state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PurseRecord {
@@ -42,10 +58,8 @@ pub struct PurseRecord {
 	pub tag: Vec<u8>,
 	/// Its state.
 	pub state: PurseState,
-	/// Whether [`create_purse`] made it on this store. False for the main purse and for one that
-	/// recovery created. Another installation may have given the identifier of a purse created
-	/// here to another product.
-	pub created_here: bool,
+	/// How it came into this store.
+	pub origin: PurseOrigin,
 }
 
 /// Why a purse deletion did not begin. Nothing was written.
@@ -70,7 +84,7 @@ pub enum PurseDeletionError {
 /// Every purse ever created, closed ones included, by identifier.
 pub fn all_purses(conn: &Connection) -> Result<BTreeMap<PurseId, PurseRecord>, DbError> {
 	let query = r#"
-		SELECT id, name, created_at, tag, state, drain_target, created_here
+		SELECT id, name, created_at, tag, state, drain_target, origin
 		FROM coinage_purse
 	"#;
 	rows(conn, query, |row| {
@@ -90,8 +104,8 @@ pub fn create_purse(
 	let id = next_purse_id(tx)?;
 	tx.execute(
 		r#"
-			INSERT INTO coinage_purse (id, name, created_at, tag, state, created_here)
-			VALUES (:id, :name, :created_at, :tag, 'OPEN', 1)
+			INSERT INTO coinage_purse (id, name, created_at, tag, state, origin)
+			VALUES (:id, :name, :created_at, :tag, 'OPEN', 'CREATED')
 		"#,
 		named_params! { ":id": id.0, ":name": name, ":created_at": now, ":tag": tag },
 	)?;
@@ -106,8 +120,8 @@ pub fn create_recovered_purse(tx: &Transaction<'_>, id: PurseId, now: u64) -> Re
 	let name = format!("Recovered purse {id}");
 	tx.execute(
 		r#"
-			INSERT INTO coinage_purse (id, name, created_at, tag, state)
-			VALUES (:id, :name, :created_at, x'', 'OPEN')
+			INSERT INTO coinage_purse (id, name, created_at, tag, state, origin)
+			VALUES (:id, :name, :created_at, x'', 'OPEN', 'RECOVERED')
 			ON CONFLICT (id) DO NOTHING
 		"#,
 		named_params! { ":id": id.0, ":name": name, ":created_at": now },
@@ -209,7 +223,7 @@ fn purse_record(row: &Row<'_>) -> rusqlite::Result<PurseRecord> {
 		created: row.get("created_at")?,
 		tag: row.get("tag")?,
 		state: purse_state(row)?,
-		created_here: row.get("created_here")?,
+		origin: read_name(row, "origin")?,
 	})
 }
 

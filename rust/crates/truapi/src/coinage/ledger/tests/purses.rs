@@ -2,6 +2,8 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rusqlite::named_params;
+
 use super::*;
 use crate::store::open_memory_core_db;
 
@@ -39,9 +41,34 @@ fn a_new_database_has_an_open_main_purse_and_the_fastest_policy() {
 		created: main.created,
 		tag: Vec::new(),
 		state: PurseState::Open,
-		created_here: false,
+		origin: PurseOrigin::Inherent,
 	};
 	assert_eq!(main, expected);
+}
+
+/// Value that a scan finds under the identifier of an inherent purse stays there. A product purse
+/// that counted as inherent would show its owner the money of an old purse. The main purse is in
+/// every wallet from the start, so no other origin is true for it.
+#[test]
+fn the_database_accepts_the_main_purse_and_no_other_as_inherent() {
+	let db = ledger();
+	let product_purse = new_purse(&db, "tickets");
+	let set_origin = |purse: PurseId, origin: &'static str| {
+		let query = r#"
+			UPDATE coinage_purse
+			SET origin = :origin
+			WHERE id = :id
+		"#;
+		block_on(db.write(move |tx| {
+			tx.execute(query, named_params! { ":id": purse.0, ":origin": origin })?;
+			Ok(())
+		}))
+	};
+
+	assert!(set_origin(product_purse, "INHERENT").is_err());
+	assert!(set_origin(PurseId::MAIN, "CREATED").is_err());
+	assert!(set_origin(PurseId::MAIN, "RECOVERED").is_err());
+	assert!(set_origin(product_purse, "RECOVERED").is_ok(), "the query itself is valid");
 }
 
 /// A new purse with the identifier of a recovered one would show its owner the money of the old

@@ -17,7 +17,7 @@ fn a_recovered_purse_keeps_its_id_and_its_coins() {
 		created: NOW,
 		tag: Vec::new(),
 		state: PurseState::Open,
-		created_here: false,
+		origin: PurseOrigin::Recovered,
 	};
 	assert_eq!(bench.wallet.view().purse(PurseId(1)), Some(&recovered));
 	assert_eq!(bench.assets(PurseId(1)), [coin]);

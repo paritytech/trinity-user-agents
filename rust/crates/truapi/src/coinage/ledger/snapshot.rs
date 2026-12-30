@@ -13,7 +13,7 @@ use super::{
 		EntryObservation, FinalizedBlock, Observation, all_coin_observations,
 		all_entry_observations, highest_finalized_block,
 	},
-	purses::{PurseRecord, PurseState, all_purses},
+	purses::{PurseOrigin, PurseRecord, PurseState, all_purses},
 	stored_policy::read_policy,
 };
 use crate::{
@@ -97,12 +97,12 @@ impl Snapshot {
 	/// wrong product does not see it. The value of a closed purse is in the purse that it was
 	/// drained into.
 	fn resolve_recovered_purse(&self, id: PurseId) -> PurseId {
-		let Some(purse) = self.purses.get(&id).filter(|purse| !purse.created_here) else {
-			return PurseId::MAIN;
-		};
-		match purse.state {
-			PurseState::Open | PurseState::Deleting { .. } => id,
-			PurseState::Closed { .. } => self.resolve_purse(id),
+		use PurseOrigin::*;
+		let Some(purse) = self.purses.get(&id) else { return PurseId::MAIN };
+		match (purse.origin, purse.state) {
+			(Created, _) => PurseId::MAIN,
+			(Inherent | Recovered, PurseState::Open | PurseState::Deleting { .. }) => id,
+			(Inherent | Recovered, PurseState::Closed { .. }) => self.resolve_purse(id),
 		}
 	}
 

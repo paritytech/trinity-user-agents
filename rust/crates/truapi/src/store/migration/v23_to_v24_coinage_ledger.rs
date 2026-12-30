@@ -12,8 +12,7 @@ use rusqlite_migration::M;
 /// * `coinage_purse` has a row for each purse that was ever created. It holds the main purse, id
 ///   `u32::MAX`, from the start. A purse has a `drain_target` from the start of its deletion on.
 ///   The target is checked only at the commit, so that purses can be inserted in any order.
-///   `created_here` says that this installation gave the purse its id. The main purse and the
-///   purses that recovery found have a 0 there.
+///   `origin` says how the purse came into this store. Only the main purse is `INHERENT`.
 /// * `coinage_asset` has a row for each coin and entry of this layer. Its `exponent` is null while
 ///   the value of the asset is not known.
 /// * `coinage_counter` holds the next derivation index of each kind of asset.
@@ -41,13 +40,14 @@ pub fn create_coinage_ledger() -> M<'static> {
 			tag BLOB NOT NULL,
 			state TEXT NOT NULL CHECK (state IN ('OPEN', 'DELETING', 'CLOSED')),
 			drain_target INTEGER REFERENCES coinage_purse(id) DEFERRABLE INITIALLY DEFERRED,
-			created_here INTEGER NOT NULL DEFAULT 0 CHECK (created_here IN (0, 1)),
+			origin TEXT NOT NULL CHECK (origin IN ('INHERENT', 'CREATED', 'RECOVERED')),
 			CHECK ((state = 'OPEN') = (drain_target IS NULL)),
 			CHECK (drain_target != id),
-			CHECK (id != 4294967295 OR state = 'OPEN')
+			CHECK (id != 4294967295 OR state = 'OPEN'),
+			CHECK ((id = 4294967295) = (origin = 'INHERENT'))
 		) STRICT;
-		INSERT INTO coinage_purse (id, name, created_at, tag, state)
-			VALUES (4294967295, '', unixepoch(), x'', 'OPEN');
+		INSERT INTO coinage_purse (id, name, created_at, tag, state, origin)
+			VALUES (4294967295, '', unixepoch(), x'', 'OPEN', 'INHERENT');
 		CREATE TABLE coinage_asset (
 			asset BLOB PRIMARY KEY,
 			exponent INTEGER CHECK (exponent BETWEEN 0 AND 63)

@@ -599,7 +599,12 @@ enum PurseState {
     Deleting { drain_into: PurseId },    // G1 invariant 4: no new destination, no second deletion
     Closed { drained_into: PurseId },    // the record stays, so the identifier is not given out again
 }
-struct PurseRecord { id: PurseId, name: String, created: Time, tag: Vec<u8>, state: PurseState, created_here: bool }   // created_here: `create_purse` made it on this store
+enum PurseOrigin {
+    Inherent,     // the main purse, which every wallet has from the start
+    Created,      // made by `create_purse` on this store; another installation may have given the identifier to another product
+    Recovered,    // made by a reconstruction for value found under the identifier
+}
+struct PurseRecord { id: PurseId, name: String, created: Time, tag: Vec<u8>, state: PurseState, origin: PurseOrigin }
 
 // what F1 reports; all reads of one call are at one block (F1 invariant 5)
 struct BlockReads {

@@ -42,8 +42,8 @@ pub use peer_secrets::{
 	delete_peer_secrets, read_peer_secret, store_peer_secrets, stored_peer_claims,
 };
 pub use purses::{
-	PurseDeletionError, PurseRecord, PurseState, begin_delete, close_purse, create_purse,
-	create_recovered_purse,
+	PurseDeletionError, PurseOrigin, PurseRecord, PurseState, begin_delete, close_purse,
+	create_purse, create_recovered_purse,
 };
 pub use scan_progress::{finish_scans, read_scan_progress, save_scan_position};
 pub use snapshot::{Snapshot, snapshot};

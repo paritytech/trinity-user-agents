@@ -8,8 +8,8 @@ use crate::{
 		Asset, Exponent, PrivacyPolicy,
 		chain::{AliasState, ChainCoin, RecyclerRing},
 		ledger::{
-			BlockReads, PurseRecord, PurseState, begin_delete, close_purse, create_purse,
-			record_observations,
+			BlockReads, PurseOrigin, PurseRecord, PurseState, begin_delete, close_purse,
+			create_purse, record_observations,
 		},
 		testing::{
 			FakeChain, FixedSeed, INSTALLATION, NOW, TestWallet, chain_params, chain_reader,
