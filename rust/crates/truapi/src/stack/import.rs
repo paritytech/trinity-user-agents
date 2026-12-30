@@ -270,6 +270,9 @@ impl FoundStack {
 impl BuildConfig {
 	/// Imports the stack at `pointer`, which [`Self::imported_pointer`] gave.
 	///
+	/// This does not read the stack's chains. A native host calls
+	/// `import_with_chain_facts`, which does.
+	///
 	/// `bundled` is the build's own descriptor copy. If `records` holds a usable
 	/// copy of the imported stack, the import uses it. If there is no copy the
 	/// core can run, or the copy is expired or, on native, lacks a service the
@@ -315,6 +318,7 @@ impl BuildConfig {
 		spawner: Spawner,
 	) -> Result<StackImportPrompt, StackImportError> {
 		use futures::TryFutureExt;
+		use truapi::latest::GenericError;
 
 		let timer = &RealTimer;
 		let found = self.find(bundled, pointer, db, fetcher, timer).await?;
@@ -325,7 +329,7 @@ impl BuildConfig {
 		if found.fetched.is_some() || !stored.is_some_and(|facts| facts.cover(&services)) {
 			let read = BundledChainFacts::read_from_nodes(services, CHAIN_READ_TIMEOUT, spawner);
 			let facts = read.await?;
-			let write = facts.store(db).map_err(|error| error.to_string().into());
+			let write = facts.store(db).map_err(|error| GenericError::from(error.to_string()));
 			refresh::within_store_timeout(write, timer)
 				.await
 				.map_err(|error| StackImportError::NotStored { reason: error.reason })?;
