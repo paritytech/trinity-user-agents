@@ -74,7 +74,8 @@ package tests.
 4. **One serving stream.** The core serves once and stops when a `servePairedHosts()` stream ends, so only
    `PairedHostsCoordinator` holds one.
 5. **Slots follow the core.** Allocate and release a paired host's statement slot only from the two bridge
-   callbacks. The coordinator releases the device slots of hosts that are not paired when it starts.
+   callbacks. At startup the coordinator releases unused device slots when no pairing is in progress.
+   A pairing waits for any cleanup already running so it keeps its slot until the core saves the host.
 
 ## Seams
 

@@ -4,8 +4,8 @@
 
 Device sync maintains one peer lifecycle per supported linked device. Each peer runs independently, while WebRTC
 connection generations for the same peer are strictly sequential: the current generation is closed and awaited before
-its replacement starts. `ServiceCoordinator` configures the service automatically once the paired hosts are served
-and throttles it with the rest of the application services.
+its replacement starts. `ServiceCoordinator` starts and throttles device sync with the other interactive services.
+Sync can start before the core begins serving paired hosts.
 
 ## Key Components
 
