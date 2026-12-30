@@ -1,7 +1,7 @@
 //! The chain capabilities implemented directly on `ChainRuntime`, over its
-//! per-chain clients: the follow hub for heads, validation and the blocks it
-//! pins, the legacy client for storage watches and blocks the hub cannot
-//! report, the shared chainHead client for submission. One file per
+//! per-chain clients: the follow hub for heads, validation, nonces and the
+//! blocks it pins, the legacy client for storage watches and blocks the hub
+//! cannot report, the shared chainHead client for submission. One file per
 //! capability.
 
 use core::error::Error;
