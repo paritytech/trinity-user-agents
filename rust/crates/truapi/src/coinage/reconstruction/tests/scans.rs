@@ -122,7 +122,12 @@ fn a_deep_search_waits_for_the_scan_that_runs() {
 		}
 		bench.chain.best_state.coins.lock().insert(account, usable_coin());
 		let mut deep_search = pin!(bench.reconstructor.run_deep_search(&params));
-		assert!(poll!(deep_search.as_mut()).is_pending());
+		// Only the first read of coins is held back. A deep search that does not wait ends
+		// within these tries.
+		for _ in 0..100 {
+			assert!(poll!(deep_search.as_mut()).is_pending());
+			std::thread::sleep(Duration::from_millis(1));
+		}
 		open_gate.send(()).unwrap();
 		first_scan.await.unwrap();
 		assert_eq!(bench.count_assets().await, 0, "its read was before the coin");
