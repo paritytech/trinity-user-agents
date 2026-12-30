@@ -1114,3 +1114,30 @@ fn registration_fails_when_the_included_block_lacks_the_slot() {
 	let err = outcome.unwrap_err();
 	assert!(err.to_string().contains("0xb10c"), "unexpected error: {err}");
 }
+
+/// A runtime without the preferred metadata version gives a client that reads
+/// through the follow hub its metadata as a runtime call.
+#[test]
+fn metadata_fallback_on_the_follow_hub_is_a_runtime_call() {
+	let node = std::sync::Mutex::new(crate::chain::Node::new(4, 6));
+	let provider = crate::test_support::ScriptedProvider::with_frames(move |frame| {
+		let mut node = node.lock().unwrap();
+		let request: Value = serde_json::from_str(frame).unwrap();
+		if request["params"][2] != "Metadata_metadata" {
+			return node.respond(frame);
+		}
+		let reply = |result: Value| {
+			json!({"jsonrpc": "2.0", "id": request["id"], "result": result}).to_string()
+		};
+		let output = format!("0x{}", hex::encode(node.metadata.to_vec().encode()));
+		let done = json!({"event": "operationCallDone", "output": output});
+		node.operation(&reply, &request["params"], vec![done])
+	});
+	let chain = crate::chain_runtime::ChainRuntime::new(Arc::new(provider), crate::Spawner::for_test());
+	let rpc = futures::executor::block_on(RpcClient::on_chain(&chain, "test", [0xab; 32]))
+		.expect("the chain connects");
+
+	let metadata = futures::executor::block_on(fetch_legacy_metadata(&rpc));
+
+	assert!(metadata.is_ok(), "{:?}", metadata.err());
+}
