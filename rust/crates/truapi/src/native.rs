@@ -50,7 +50,7 @@ pub use crate::{
 pub use callbacks::{
 	ExecutionCallbacks, HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks,
 	NativeContactsCallbacks, NativeFundingCallbacks, NativeGameCallbacks, NativePaymentCallbacks,
-	NativeScannerCallbacks, NativeStackCallbacks, NativeTopUpCallbacks,
+	NativeScannerCallbacks, NativeStackCallbacks, NativeStackFetcher, NativeTopUpCallbacks,
 };
 pub use config::{
 	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
@@ -86,31 +86,47 @@ use parity_scale_codec::{DecodeLimit, Encode};
 use serde::Deserialize;
 use truapi::latest;
 
+use self::config::ParsedStack;
 use crate::{
 	PrivilegedProductEntry, ProductId, ProductIdError,
 	host_logic::dotns,
 	platform::UserConfirmationReview,
-	stack::{BuildConfig, Stack},
+	stack::Stack,
 };
 
-/// The stack a host build bundles, opened before the runtime starts.
+/// The stack a host runs, opened before the runtime starts.
 ///
 /// A host opens it from the same [`BundledStack`] it passes in
 /// [`HostRuntimeConfig`], so its link and trust checks judge product ids by
-/// the build's stack even before the runtime is built. The runtime starts
-/// from that copy or from a newer one it stored, which
+/// that stack even before the runtime is built. The runtime starts from the
+/// copy it opens or from a newer one it stored, which
 /// [`StackStatus`](crate::platform::StackStatus) reports.
 #[uniffi::export]
 impl Stack {
-	/// Open the bundled copy alone, under the same checks the runtime applies
-	/// to it. Fails `Invalid` when the config is not a build config, when it
-	/// allows reserved values but its link carries no key, or when the
-	/// descriptor does not verify under the link's key or breaks the build's
-	/// reserved-value rule.
-	#[uniffi::constructor]
-	pub fn open_bundled(stack: BundledStack) -> Result<Arc<Self>, NativeRuntimeConfigError> {
-		let config = BuildConfig::parse(&stack.config)?;
-		Ok(Arc::new(Self::bundled(config.pointer(), &stack.descriptor, config.reserved_values())?))
+	/// Open `stack` under the checks the runtime applies to it.
+	///
+	/// The bundled stack opens from the bundled copy alone, and
+	/// `database_directory` is ignored. An imported stack opens from the copy
+	/// [`BundledStack::import_stack`] stored in that directory's core database.
+	/// Blocks while it opens the database, which it creates when it is missing.
+	///
+	/// Fails with `Invalid` when the build config, the link or the stack's copy
+	/// is refused. An imported stack can also fail with `ImportsNotAccepted` or
+	/// `NotImported`, or with `DatabaseUnavailable` when it has no
+	/// `database_directory` or its database cannot be read.
+	#[uniffi::constructor(default(database_directory = None))]
+	pub fn open_bundled(
+		stack: BundledStack,
+		database_directory: Option<String>,
+	) -> Result<Arc<Self>, NativeRuntimeConfigError> {
+		let ParsedStack { config, imported } = stack.parse()?;
+		let Some(pointer) = imported else {
+			let bundled =
+				Self::bundled(config.pointer(), &stack.descriptor, config.reserved_values())?;
+			return Ok(Arc::new(bundled));
+		};
+		let opened = config::open_imported(&config, pointer, database_directory)?;
+		Ok(Arc::new(opened.stack_alone()))
 	}
 
 	/// Classify a navigation input exactly like the core's internal navigate

@@ -36,6 +36,7 @@ use futures::{
 use tracing::{debug, instrument, warn};
 
 use crate::{
+	display_text,
 	host_internal::{
 		sso_messages::{
 			IncomingSsoRequest, RemoteMessage, RemoteMessageData, SsoResponseCode,
@@ -46,11 +47,15 @@ use crate::{
 	},
 	host_logic::{
 		session::SsoSessionInfo,
-		sso::pairing::{PairingDeeplinkDecodeError, decode_pairing_deeplink, latest},
+		sso::pairing::{
+			PairingDeeplinkDecodeError, PairingStackRefusal, decode_pairing_deeplink, latest,
+		},
 		statement_store::parse_new_statements_result,
 		x25519_seal::X25519PrivateKey,
 	},
-	platform::{PairHostReview, PairedSsoPeer, PairingProposalMetadata, UserConfirmationReview},
+	platform::{
+		PairHostReview, PairedSsoPeer, PairingProposalMetadata, Stack, UserConfirmationReview,
+	},
 	runtime::{
 		authority::AuthorityError,
 		services::RuntimeServices,
@@ -158,7 +163,7 @@ pub enum ResumePairingError {
 /// A pairing deeplink as read: the host that shows it, and the version it is
 /// written in, which its answer follows.
 #[derive(Debug, PartialEq, Eq)]
-pub struct PairingCode(VersionedRequest<PairHostReview>);
+pub struct PairingCode(VersionedRequest<latest::HandshakeProposal>);
 
 impl PairedSsoPeer {
 	/// The replay ledger scope for this peer's requests to `root_public_key`.
@@ -175,39 +180,44 @@ impl PairedSsoPeer {
 pub const MAX_PAIRING_METADATA_CHARS: usize = 512;
 
 impl PairingCode {
-	fn review(&self) -> &PairHostReview {
-		self.0.request()
-	}
-
 	/// The two public keys for which the host needs a statement slot.
 	pub fn peer(&self) -> PairedSsoPeer {
-		self.review().peer
-	}
-
-	/// The peer's description, sanitized for a pairing prompt.
-	pub fn metadata(&self) -> &PairingProposalMetadata {
-		&self.review().metadata
+		self.0.request().device
 	}
 
 	/// Decode a pairing deeplink of any version this host reads.
 	pub fn from_deeplink(deeplink: &str) -> Result<Self, PairingDeeplinkDecodeError> {
 		let proposal = decode_pairing_deeplink(deeplink)?;
-		Ok(Self(versioning::version(proposal).map(PairHostReview::from)))
+		Ok(Self(versioning::version(proposal)))
 	}
-}
 
-impl From<&PairingCode> for UserConfirmationReview {
-	fn from(code: &PairingCode) -> Self {
-		Self::PairHost(code.review().clone())
+	/// Refuse the code if any stack ID differs from the one this host runs.
+	///
+	/// Codes without a stack ID can be answered on any stack. The comparison
+	/// uses every supplied ID in full, before preparing the prompt text.
+	pub fn require_stack(&self, running: &Stack) -> Result<(), PairingStackRefusal> {
+		let latest::Metadata(entries) = &self.0.request().metadata;
+		for latest::MetadataEntry { key, value } in entries {
+			if *key != latest::MetadataKey::Stack {
+				continue;
+			}
+			let own = running.pointer().ok_or(PairingStackRefusal::NoLink)?;
+			if value != running.id() {
+				return Err(PairingStackRefusal::OtherStack {
+					name: running.name().to_owned(),
+					link: own.to_link(trinity_stack::DEFAULT_LINK_BASE),
+				});
+			}
+		}
+		Ok(())
 	}
-}
 
-impl From<latest::HandshakeProposal> for PairHostReview {
-	fn from(proposal: latest::HandshakeProposal) -> Self {
-		let latest::HandshakeProposal { device, metadata: latest::Metadata(entries) } = proposal;
+	/// The peer's description, sanitized for a pairing prompt.
+	pub fn metadata(&self) -> PairingProposalMetadata {
+		let latest::Metadata(entries) = &self.0.request().metadata;
 		let mut metadata = PairingProposalMetadata::default();
 		for latest::MetadataEntry { key, value } in entries {
-			let value = sanitize_pairing_metadata(value);
+			let value = display_text::sanitize_for_display(value, MAX_PAIRING_METADATA_CHARS);
 			match key {
 				latest::MetadataKey::HostName => metadata.host_name = value,
 				latest::MetadataKey::HostVersion => metadata.host_version = value,
@@ -216,30 +226,14 @@ impl From<latest::HandshakeProposal> for PairHostReview {
 				latest::MetadataKey::Stack => metadata.stack = value,
 			}
 		}
-		Self { peer: device, metadata }
+		metadata
 	}
 }
 
-/// Make one peer-supplied metadata value safe to render.
-///
-/// Control characters and the bidirectional overrides drop out, because a
-/// prompt that concatenates this value with its own text is otherwise a
-/// surface for reordering what the user reads. The cap bounds what an
-/// unbounded field can push into that prompt.
-fn sanitize_pairing_metadata(value: String) -> Option<String> {
-	let value = value
-		.trim()
-		.chars()
-		.filter(|character| {
-			!character.is_control() &&
-				!matches!(
-					character,
-					'\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-				)
-		})
-		.take(MAX_PAIRING_METADATA_CHARS)
-		.collect::<String>();
-	(!value.is_empty()).then_some(value)
+impl From<&PairingCode> for UserConfirmationReview {
+	fn from(code: &PairingCode) -> Self {
+		Self::PairHost(PairHostReview { peer: code.peer(), metadata: code.metadata() })
+	}
 }
 
 /// Incoming SSO for one signing host: pairing answers, served sessions and

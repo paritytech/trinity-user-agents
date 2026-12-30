@@ -1512,7 +1512,8 @@ impl HostRuntime<SigningHost> {
 
 	/// Pair with the host behind `deeplink`. Serve it through [`Self::serve_paired_hosts`].
 	///
-	/// The user approves it through
+	/// A code that names a different stack fails with [`PairHostError::StackRefused`]
+	/// before anything reaches the peer. The user approves the pairing through
 	/// [`UserConfirmationReview::PairHost`](crate::platform::UserConfirmationReview::PairHost),
 	/// and the host gives it a statement slot through its
 	/// [`PairedHostSlots`].
@@ -1522,7 +1523,9 @@ impl HostRuntime<SigningHost> {
 		self.pair_host_code(PairingCode::from_deeplink(deeplink)?).await
 	}
 
-	/// Pair a host whose code the caller validated before preparing its wallet.
+	/// Pair a host whose code the caller read before preparing its wallet.
+	///
+	/// Checks the code against this runtime's stack before prompting the user.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub async fn pair_host_code(
 		&self,

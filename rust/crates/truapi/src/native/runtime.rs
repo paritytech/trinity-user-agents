@@ -816,6 +816,10 @@ impl NativeTrUApiHostRuntime {
 
 	/// Pair with the host behind `deeplink`. Serve it through [`Self::start_serving_paired_hosts`].
 	///
+	/// If the code names a stack this runtime cannot pair with, the call
+	/// fails with [`PairHostError::StackRefused`] before prompting the user
+	/// or sending anything to the peer.
+	///
 	/// The core asks the user through
 	/// [`HostCallbacks::confirm_user_action`] with
 	/// [`UserConfirmationReview::PairHost`](crate::platform::UserConfirmationReview::PairHost),

@@ -44,11 +44,6 @@ impl<Request> VersionedRequest<Request> {
 		&self.request
 	}
 
-	/// Keep the caller's version while preparing the request for its handler.
-	pub fn map<Mapped>(self, prepare: impl FnOnce(Request) -> Mapped) -> VersionedRequest<Mapped> {
-		VersionedRequest { request: prepare(self.request), version: self.version }
-	}
-
 	/// Prepare one of several replies sent separately during a request.
 	pub fn reply<Output: VersionedOutput>(&self, value: Output::Latest) -> Output {
 		Output::from_latest(value, self.version)

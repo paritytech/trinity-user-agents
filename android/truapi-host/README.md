@@ -36,8 +36,9 @@ The package is public, so any authenticated GitHub identity can read it. In GitH
 
 The consuming app must declare `android.permission.INTERNET` — the localhost WebSocket bridge binds a `127.0.0.1` TCP socket, which requires it even for loopback.
 
-`HostRuntimeConfig.stack` is required. It is the Trinity stack the build runs,
-as a `BundledStack` of two byte arrays, read from the files the build ships:
+`HostRuntimeConfig.stack` is required. It is the Trinity stack the app runs,
+as a `BundledStack` of two byte arrays, read from the files the build ships,
+and an optional link:
 
 - `config` is the build config, a `*.build.json` file. The core reads the
   stack's link, the build's policy on reserved values and the ids the app
@@ -48,12 +49,27 @@ as a `BundledStack` of two byte arrays, read from the files the build ships:
   served. When the config's link carries a key, the core verifies the copy
   under it. Only a config that does not allow reserved values may name an
   unsigned stack.
+- `imported` is the link of a stack the person imported, or `null` to run the
+  bundled stack. Only a build whose config sets `imports` runs another stack.
 
 The core takes every chain it uses from the descriptor, and answers products'
 chain info queries from its `chains` and `network`. The descriptor's TLD is the
 one the wallet's reserved identities derive under. A config the core cannot
 read, or a stack that fails its checks, makes the `TrUAPIHostRuntime`
-constructor throw `NativeRuntimeConfigException.Invalid`.
+constructor throw `NativeRuntimeConfigException.Invalid`. With `imported` set it
+throws `NotImported` when there is no stored copy of that stack the core can run,
+and `ImportsNotAccepted` when the build does not accept imports.
+
+The app calls `BundledStack.importStack(databaseDirectory, fetcher)` before an
+imported stack's first run. The call fetches the stack's descriptor through a
+`NativeStackFetcher`, saves it in that stack's database directory and returns
+what to show in the confirmation prompt. If the import fails, the
+`StackImportException` says why.
+
+`BundledStack.storageName()` gives the directory's name. The app creates it
+before the import, and deletes it when the person declines a stack they never
+confirmed. [RUNTIME.md](../../rust/crates/truapi/RUNTIME.md#imported-stacks) has
+the import rules.
 
 Before building the runtime, read the services and contracts the app's own
 features use, such as the DUB and the dotNS contracts, with
@@ -247,9 +263,11 @@ unverified. Contextual output escaping is the host's job.
 
 The runtime pairs with other hosts and serves them. `pairHost(deeplink)` reads a pairing code, asks the user through `confirmUserAction` with `UserConfirmationReview.PairHost`, asks the bridge for the peer's statement slot, stores the paired host in the core database and answers the handshake. It returns `Paired`, `AlreadyPaired` or `Declined`, and throws `PairHostException`: `NoFreeSlot` is the case to show the device limit for, and `UnsupportedVersion` names a code this build does not read. After announcing allocation, the core tries to tell the peer if pairing fails. `unpairHost(peer)` tells the peer, stops serving it and removes it, also when the peer could not be told. `pairedHosts()` lists the active wallet's hosts and `pairedHostChanges()` reports each one added or removed, including a host that ended the session from its side.
 
+Before prompting the user or sending anything to the peer, `pairHost` checks the stack named in the code, if any. If the `refusal` of `PairHostException.StackRefused` is `PairingStackRefusal.OtherStack`, show its `name` and `link` so the user can open the signing host's stack on the pairing host and scan its new code. [Inter-host SSO](../../rust/crates/truapi/RUNTIME.md#inter-host-sso) explains when the two hosts can pair.
+
 `servePairedHosts()` serves the active wallet's paired hosts on the core's own statement store connection while its flow is collected, and emits each host added or removed meanwhile. Serving follows pairings, removals and wallet changes by itself, and starts again after a failure. The core serves once, so collect one of these flows at a time.
 
-The review carries the peer's `metadata` for the prompt: the host name, version, platform and stack the peer put in its code, trimmed and stripped of the control characters and bidirectional overrides that would otherwise rewrite the prompt's own text around them, capped at 512 characters, and null where nothing renderable was sent. Safe to render is not verified: nothing signs that metadata, so a prompt built from it says what the peer calls itself, never who it is.
+The review includes the host name, version, platform and stack the peer put in its code. The core trims each `metadata` value, caps it at 512 characters and returns `null` where nothing visible remains. It strips control characters, bidirectional overrides, line and paragraph separators, zero-width spaces and tag characters that could change how the prompt reads. Nothing signs the metadata, so a prompt can say only what the peer calls itself.
 
 Statement slots stay with the host. `allocatePairedHostSlot(peer)` on the runtime bridge gives an approved peer its slot. It is called for every approved pairing, also of a host that is already paired, so allocating twice has to leave the peer one slot; throw `PairedHostSlotException.NoFreeSlot` when none is free. The slot belongs to the peer's statement account: a host that pairs on that account under another encryption key keeps it, and no release is asked for the old key. `releasePairedHostSlot(peer)` takes the slot back once the peer is unpaired or disconnects. The answer is signed by the wallet's own SSO statement account, which needs a statement slot of its own before `pairHost` runs. The defaults refuse to allocate and release nothing, for a host that pairs with no other host.
 

@@ -188,8 +188,12 @@ pub fn services_on_stack(
 
 /// A signing host whose wallet is active under [`ENTROPY`].
 pub fn active_signing_host(platform: Arc<StubPlatform>) -> Arc<SigningHost> {
-	let (_services, signing_host) =
-		signing_runtime_on_asset_hub(platform, crate::test_support::UNSERVED_GENESIS);
+	active_signing_host_with(services_on_asset_hub(platform, crate::test_support::UNSERVED_GENESIS))
+}
+
+/// A signing host whose wallet is active under [`ENTROPY`] on these services.
+pub fn active_signing_host_with(services: Arc<RuntimeServices>) -> Arc<SigningHost> {
+	let signing_host = SigningHost::new(services);
 	futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	signing_host

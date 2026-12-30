@@ -1608,6 +1608,10 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     /**
      * Pair with the host behind [deeplink]. Serve it through [servePairedHosts].
      *
+     * If the code names a stack this runtime cannot pair with, the call
+     * throws [PairHostException.StackRefused] before prompting the user or
+     * sending anything to the peer.
+     *
      * The core asks the user through [HostBridge.confirmUserAction] with
      * [UserConfirmationReview.PairHost], then asks
      * [HostBridge.allocatePairedHostSlot] for the peer's statement slot.

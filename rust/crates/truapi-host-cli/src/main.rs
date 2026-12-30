@@ -75,8 +75,8 @@ use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
 use truapi::{
 	CoreRemoteConfig, CoreRemoteConfigRawValue, CoreRemoteConfigTable, DebugSink, HostRuntime,
 	PairHostError, PairHostOutcome, PairedHost, PairedHostChange, PairedHostRemoval,
-	PairedHostSlotError, PairingCode, PairingHost, PairingHostConfig, SigningHost,
-	SigningHostConfig, Spawner, StatementRenewalTarget, Unpaired, WsDebugSink,
+	PairedHostSlotError, PairingCode, PairingHost, PairingHostConfig, PairingStackRefusal,
+	SigningHost, SigningHostConfig, Spawner, StatementRenewalTarget, Unpaired, WsDebugSink,
 	chain::{EvmContractCaller, ExtrinsicService},
 	host_logic::{
 		dotns_gateway::{
@@ -1174,10 +1174,17 @@ fn host_info(name: &str) -> HostInfo {
 }
 
 fn platform_info() -> PlatformInfo {
-	PlatformInfo {
-		kind: Some("cli".to_string()),
-		version: Some(env!("CARGO_PKG_VERSION").to_string()),
-	}
+	PlatformInfo { kind: Some("cli".to_string()), version: None }
+}
+
+fn pairing_host_config(stack: truapi::platform::Stack) -> Result<PairingHostConfig> {
+	PairingHostConfig::new(
+		host_info("Headless Pairing Host"),
+		platform_info(),
+		stack,
+		DEEPLINK_SCHEME.to_string(),
+	)
+	.context("invalid pairing host config")
 }
 
 /// A `--debugger` switch as clap resolved it: the URL in play, and the spelling
@@ -1295,13 +1302,7 @@ async fn run_pairing_host(
 	);
 	// SSO runs over the real People chain. Usernames resolve from the dotNS
 	// contracts on Asset Hub.
-	let config = PairingHostConfig::new(
-		host_info("Headless Pairing Host"),
-		platform_info(),
-		stack,
-		DEEPLINK_SCHEME.to_string(),
-	)
-	.context("invalid pairing host config")?;
+	let config = pairing_host_config(stack)?;
 	let storage_platform = platform.clone();
 	let chat_host = args.execution_kind.chat_host();
 	let pocket_host = args.execution_kind.pocket_host();
@@ -2360,11 +2361,20 @@ async fn activate_current_signer(
 	Ok(())
 }
 
+fn pairing_code_for_stack(stack: &truapi::platform::Stack, deeplink: &str) -> Result<PairingCode> {
+	let code = PairingCode::from_deeplink(deeplink)
+		.map_err(|error| SessionOperationError::Pairing(error.into()))?;
+	match code.require_stack(stack) {
+		Ok(()) => Ok(code),
+		Err(error @ PairingStackRefusal::NoLink) => bail!("{error}; run it with --stack <link>"),
+		Err(error @ PairingStackRefusal::OtherStack { .. }) => Err(error.into()),
+	}
+}
+
 /// Validate the code before provisioning an account or clearing a previous
 /// mnemonic session's peers.
 async fn prepare_pairing(session: &mut SigningHostSession, deeplink: &str) -> Result<PairingCode> {
-	let code = PairingCode::from_deeplink(deeplink)
-		.map_err(|error| SessionOperationError::Pairing(error.into()))?;
+	let code = pairing_code_for_stack(session.runtime.stack(), deeplink)?;
 	ensure_signer(session).await?;
 	if session.profile.is_none() && session.serving.is_none() {
 		for host in session.runtime.paired_hosts().await? {

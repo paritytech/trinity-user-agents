@@ -88,6 +88,14 @@ impl Fixture {
 	fn new(platform: StubPlatform, refusal: Option<PairedHostSlotError>) -> Self {
 		let platform = Arc::new(platform);
 		let signing_host = runtime_tests::active_signing_host(platform.clone());
+		Self::with_host(platform, signing_host, refusal)
+	}
+
+	fn with_host(
+		platform: Arc<StubPlatform>,
+		signing_host: Arc<SigningHost>,
+		refusal: Option<PairedHostSlotError>,
+	) -> Self {
 		signing_host
 			.paired_hosts()
 			.services
@@ -345,6 +353,65 @@ fn an_approved_pairing_holds_the_next_off_until_it_ends() {
 	);
 }
 
+#[test]
+fn a_pairing_host_on_the_same_stack_is_answered() {
+	let platform = Arc::new(StubPlatform {
+		rpc_method_responses: test_support::statement_submissions(&["new", "new"]),
+		..Default::default()
+	});
+	let stack = test_support::signed_test_stack();
+	let services = runtime_tests::services_on_stack(
+		platform.clone(),
+		stack.clone(),
+		crate::latest::HostPlatform::Ios,
+	);
+	let fixture =
+		Fixture::with_host(platform, runtime_tests::active_signing_host_with(services), None);
+	let deeplink = test_support::pairing_deeplink_with(fixture.peer(), stack.clone());
+	let code = PairingCode::from_deeplink(&deeplink).unwrap();
+
+	let outcome = futures::executor::block_on(fixture.hosts().pair(code)).unwrap();
+	let PairHostOutcome::Paired { host } = outcome else {
+		panic!("expected a new pairing, got {outcome:?}")
+	};
+	assert_eq!(
+		(host.metadata.stack, fixture.paired(), fixture.handshake_answers()),
+		(
+			Some(stack.id().to_owned()),
+			vec![fixture.peer()],
+			vec![HandshakeOutcome::Pending, HandshakeOutcome::Paired],
+		)
+	);
+}
+
+#[test]
+fn a_code_checked_on_another_stack_is_refused_before_the_prompt() {
+	let fixture = Fixture::accepting(&["new", "new"]);
+	let other = test_support::signed_test_stack();
+	let code =
+		PairingCode::from_deeplink(&test_support::pairing_deeplink_on(other.clone())).unwrap();
+	code.require_stack(&other).unwrap();
+
+	let result = futures::executor::block_on(fixture.hosts().pair(code));
+
+	assert_eq!(
+		(
+			result,
+			fixture.platform.pair_host_reviews.lock().unwrap().clone(),
+			fixture.slot_calls(),
+			fixture.platform.submitted_statements().len(),
+			fixture.paired(),
+		),
+		(
+			Err(PairHostError::StackRefused { refusal: PairingStackRefusal::NoLink }),
+			Vec::new(),
+			Vec::new(),
+			0,
+			Vec::new(),
+		)
+	);
+}
+
 /// Declining is the user's whole answer: the host that showed the code must
 /// learn nothing, and nothing is held for it.
 #[test]
@@ -464,7 +531,10 @@ fn a_wallet_out_of_slots_tells_the_pairing_host() {
 		(fixture.pair(), fixture.handshake_answers(), fixture.paired()),
 		(
 			Err(PairHostError::NoFreeSlot),
-			vec![HandshakeOutcome::Pending, HandshakeOutcome::Failed(NO_FREE_SLOT_NOTICE.to_string())],
+			vec![
+				HandshakeOutcome::Pending,
+				HandshakeOutcome::Failed(NO_FREE_SLOT_NOTICE.to_string())
+			],
 			Vec::new(),
 		)
 	);

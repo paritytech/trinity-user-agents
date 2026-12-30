@@ -348,6 +348,13 @@ also limited to 64 MiB. The decoded value must be exactly one valid
 `polkadotapp://pair?handshake=...` proposal before it reaches the existing
 pairing responder.
 
+The signing host refuses a pairing link that names another stack, or its own
+signed stack when only one of the two hosts opened it by a link with the key.
+The error gives the stack link to open on the pairing host.
+[Inter-host SSO](../truapi/RUNTIME.md#inter-host-sso) has the rules. A signing
+host on a local descriptor file has no stack link and refuses every pairing link
+that names a stack; run it with `--stack <link>` instead.
+
 Typing `/` opens autocomplete. Up/Down selects a completion; with the menu
 closed it navigates process-local command history. Tab inserts a completion,
 and `/script` and `/profile upload` complete filesystem paths. Profile uploads
@@ -509,7 +516,7 @@ Inspecting with bare `/session` never starts network onboarding.
 
 The Rust core keeps each wallet's paired hosts in the session's core database.
 Supplying a code through `/pair` or `--deeplink` approves the pairing. The CLI
-validates the code before provisioning a signer for it. Once the device has
+checks the code and its stack before provisioning a signer. Once the device has
 a statement slot, the core saves its keys and answers the handshake. If the
 answer fails, the core forgets the new pairing. Interactive mode and `--serve`
 serve all saved hosts from startup. The core retries transient failures and
@@ -1053,21 +1060,23 @@ stack, one whose `tld` or `id` differs from the copy at `--out`, also when that
 copy was signed with another key (every derived account, or the name the CLI
 knows the network by, would change; remove the copy to bundle it on purpose),
 and a built-in network's copy the CLI cannot run on over either chain backend.
-With `--skip-same-projection`, which `scripts/update-stacks.sh` passes, a fetched
-copy that differs from the one at `--out` only in fields neither truapi-host nor
-the core reads, and names the same light specs, leaves it in place and reports
-it as current. A change to a field the core pins for a build that allows
-reserved values is written too, whichever stack it is. `--light-specs <file>`
-also fetches the light specs of the relay, People, Asset Hub and Bulletin,
-checks them against the descriptor and writes them to `<file>` by `sha256`; the
-script passes it for each stack with a `stacks/light-specs/<name>.json`, which
-the binary ships.
+With `--skip-same-projection`, which `scripts/update-stacks.sh` passes, a
+fetched copy that differs from the one at `--out` only in `sequence`, the
+display `name`, `network`, a chain's `paraId`, the `web-gateway` service or
+fields neither truapi-host nor the core reads, and names the same light specs,
+leaves it in place and reports it as current. A change to a field the core pins
+for a build that allows reserved values is written too, whichever stack it is.
+`--light-specs <file>` also fetches the light specs of the relay, People, Asset
+Hub and Bulletin, checks them against the descriptor and writes them to `<file>`
+by `sha256`; the script passes it for each stack with a
+`stacks/light-specs/<name>.json`, which the binary ships.
 [SPEC.md](SPEC.md#67-top-level-stack) has every option.
 
-A host build config names the one stack a build runs, the build's policy on
-reserved values and the ids the build's apps keep the stack's chains and
-payment asset under, and sits next to that stack's descriptor copy. `stacks/` holds
-Parity's: `nightly.build.json`, `preview.build.json` and `release.build.json`.
+A host build config sits next to the descriptor copy of the stack a build ships.
+It names that stack, the build's policy on reserved values, whether the build
+accepts imported stacks, and the ids its apps keep the stack's chains and
+payment asset under. `stacks/` holds Parity's configs: `nightly.build.json`,
+`preview.build.json` and `release.build.json`.
 
 ```json
 {
@@ -1075,16 +1084,19 @@ Parity's: `nightly.build.json`, `preview.build.json` and `release.build.json`.
   "name": "paseo-next-v2",
   "link": "polkadotapp://stack?key=0x…&url=…",
   "reservedValues": { "allowed": false },
+  "imports": true,
   "chainIds": { "People": "nightly-people" }
 }
 ```
 
 `name` is the copy's file name without `.json`, and `reservedValues` takes the
 fields of the core's `ReservedValuesPolicy`: `allowed`, and optionally
-`extraGenesisHashes` and `extraTlds`. The optional `chainIds` maps a chain's
-role to the id the build's apps keep that chain under, and the optional
-`paymentAssetIds` maps it to the `assetId` they keep the payment asset under
-in that chain's entry, which may not be 0, the chain's native token. `truapi-host stack verify --config
+`extraGenesisHashes` and `extraTlds`. The optional `imports`, false when absent,
+says whether the build also runs a stack a person imports from a link. The
+optional `chainIds` maps a chain's role to the id the build's apps keep that
+chain under, and the optional `paymentAssetIds` maps it to the `assetId` they
+keep the payment asset under in that chain's entry, which may not be 0, the
+chain's native token. `truapi-host stack verify --config
 stacks/nightly.build.json` checks a config and its copy together without the
 network, and exits non-zero on, for instance, a copy the core would refuse
 under the config or one past `expiresAt`. It cannot check the link's URL.

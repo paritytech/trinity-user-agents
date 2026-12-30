@@ -36,7 +36,10 @@ pub fn prepare_handshake_answer(
 }
 
 impl PairingCode {
-	fn reply(&self, answer: latest::HandshakeAnswer) -> Result<VersionedHandshakeResponse, ReplyError> {
+	fn reply(
+		&self,
+		answer: latest::HandshakeAnswer,
+	) -> Result<VersionedHandshakeResponse, ReplyError> {
 		self.0.reply((self.peer().encryption_public_key, answer))
 	}
 }

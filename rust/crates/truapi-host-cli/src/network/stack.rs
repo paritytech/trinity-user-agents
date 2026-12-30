@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
-use sha2::{Digest, Sha256};
 use trinity_stack::Descriptor;
 
 use super::{ChainEndpoint, DescriptorRefresh, Network, POLKADOT_NAMESPACE, Stack, namespace_of};
@@ -97,15 +96,12 @@ pub fn unrunnable(descriptor: &Descriptor, light_specs: LightSpecs) -> Option<St
 }
 
 /// The directory under `<base-path>/v2` that holds the state of the stack
-/// with `stack_id`: a built-in network's name, or `stack-` and the first 32
-/// hex digits of the SHA-256 of `stack_id`.
+/// with `stack_id`: a built-in network's name, or the core's
+/// [`stack_storage_name`](truapi::platform::stack_storage_name).
 pub fn state_directory_of(stack_id: &str) -> String {
 	match Network::of_stack(stack_id) {
 		Some(network) => network.name().to_owned(),
-		None => {
-			let digest = Sha256::digest(stack_id.as_bytes());
-			format!("stack-{}", hex::encode(&digest[..16]))
-		},
+		None => truapi::platform::stack_storage_name(stack_id),
 	}
 }
 

@@ -20,7 +20,7 @@ use super::{
 	store,
 };
 use crate::{
-	host_logic::sso::pairing::PairingDeeplinkDecodeError,
+	host_logic::sso::pairing::{PairingDeeplinkDecodeError, PairingStackRefusal},
 	platform::{PairedHostSlotError, PairedHostSlots, PairedSsoPeer, UserConfirmationReview},
 	runtime::{
 		AccountHolder,
@@ -93,6 +93,13 @@ pub enum PairHostError {
 		/// The version the code is written in.
 		version: u16,
 	},
+	/// The code names a stack this host cannot pair on. Nothing was sent.
+	#[error(transparent)]
+	StackRefused {
+		/// The reason and the link to open when the hosts use different stacks.
+		#[from]
+		refusal: PairingStackRefusal,
+	},
 	/// The wallet that approved this pairing is no longer active, or none is active.
 	#[error("no wallet is active")]
 	NoActiveWallet,
@@ -132,6 +139,7 @@ impl PairHostError {
 			Self::NoFreeSlot => NO_FREE_SLOT_NOTICE,
 			Self::UnreadableCode { .. } |
 			Self::UnsupportedVersion { .. } |
+			Self::StackRefused { .. } |
 			Self::NoActiveWallet |
 			Self::SlotAllocation { .. } |
 			Self::Prompt { .. } |
@@ -282,6 +290,7 @@ impl PairedHosts {
 		self: &Arc<Self>,
 		code: PairingCode,
 	) -> Result<PairHostOutcome, PairHostError> {
+		code.require_stack(self.services.stack())?;
 		let session = self.wallet.current_session().ok_or(PairHostError::NoActiveWallet)?;
 		let db = self.services.core_db()?;
 		let slots = self.slots.get().cloned().ok_or_else(|| PairHostError::SlotAllocation {
@@ -410,7 +419,7 @@ impl PairedHosts {
 		let session = self.wallet.current_session().ok_or(PairHostError::NoActiveWallet)?;
 		let wallet = session.public_key;
 		let peer = code.peer();
-		let metadata = code.metadata().clone();
+		let metadata = code.metadata();
 		let saved = db
 			.write(move |tx| {
 				let previous = match store::get(tx, &wallet, &peer.statement_account_id)? {

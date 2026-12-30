@@ -372,7 +372,9 @@ impl PairingProgress {
 		let verified =
 			decode_verified_statement_data(statement, None).map_err(|err| err.to_string())?;
 		let response = decode_app_handshake_data(&verified.data)?;
-		let answer = response.decrypt(core_encryption_secret_key).map_err(|error| error.to_string())?;
+		let answer = response
+			.decrypt(core_encryption_secret_key)
+			.map_err(|error| error.to_string())?;
 		match answer {
 			latest::HandshakeAnswer::Pending(_) => Ok(Self::Pending),
 			latest::HandshakeAnswer::Failed(reason) => Err(reason),

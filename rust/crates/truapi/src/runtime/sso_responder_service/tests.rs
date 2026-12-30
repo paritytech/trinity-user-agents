@@ -69,7 +69,10 @@ use crate::{
 		services::RuntimeServices,
 		tests::{self as runtime_tests, ENTROPY},
 	},
-	test_support::{self, StubPlatform, UNSERVED_GENESIS, recorded_rpc_method_count},
+	test_support::{
+		self, PEER_ENCRYPTION_SECRET, StubPlatform, UNSERVED_GENESIS, paired_peer,
+		recorded_rpc_method_count,
+	},
 };
 use std::sync::Arc;
 use truapi::latest as api;
@@ -84,9 +87,7 @@ fn signing_fixture(platform: Arc<StubPlatform>) -> (Arc<RuntimeServices>, Arc<Si
 		test_support::test_stack(NETWORK_SUFFIX, [0; 32], [0xbb; 32], UNSERVED_GENESIS),
 		api::HostPlatform::Unknown,
 	);
-	let signing_host = SigningHost::new(services.clone());
-	futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new(ENTROPY)))
-		.expect("activation succeeds");
+	let signing_host = runtime_tests::active_signing_host_with(services.clone());
 	(services, signing_host)
 }
 
@@ -149,7 +150,10 @@ fn pairing_codes() -> [PairingCode; 2] {
 	let device = paired_peer();
 	[
 		VersionedHandshakeProposal::V2(v2::HandshakeProposal { device, metadata: Vec::new() }),
-		VersionedHandshakeProposal::V3(v3::HandshakeProposal { device, metadata: v3::Metadata(Vec::new()) }),
+		VersionedHandshakeProposal::V3(v3::HandshakeProposal {
+			device,
+			metadata: v3::Metadata(Vec::new()),
+		}),
 	]
 	.map(test_support::pairing_code)
 }
@@ -176,27 +180,23 @@ fn a_pairing_failure_is_sent_after_the_wallet_changes() {
 		)
 		.expect("another wallet activates");
 
-		futures::executor::block_on(
-			responder.notify_pairing_failed(&announced, "no free StatementStore slot".to_string()),
-		)
-		.expect("the failure notice is still sent");
+		let reason = "no free StatementStore slot".to_string();
+		futures::executor::block_on(responder.notify_pairing_failed(&announced, reason.clone()))
+			.expect("the failure notice is still sent");
 
 		let notices: Vec<_> = platform
 			.submitted_statements()
 			.into_iter()
 			.map(|statement| {
 				let reply = decode_app_handshake_data(&statement.data).unwrap();
-				(statement.signer, statement.data[0], reply.decrypt(PEER_ENCRYPTION_SECRET).unwrap())
+				let answer = reply.decrypt(PEER_ENCRYPTION_SECRET).unwrap();
+				(statement.signer, statement.data[0], answer)
 			})
 			.collect();
 		let signer = session.identity_account_id.unwrap();
-		assert_eq!(
-			notices,
-			[
-				(signer, tag, latest::HandshakeAnswer::Pending(latest::Status::AllowanceAllocation)),
-				(signer, tag, latest::HandshakeAnswer::Failed("no free StatementStore slot".to_string())),
-			]
-		);
+		let pending = latest::HandshakeAnswer::Pending(latest::Status::AllowanceAllocation);
+		let failed = latest::HandshakeAnswer::Failed(reason);
+		assert_eq!(notices, [(signer, tag, pending), (signer, tag, failed)]);
 	}
 }
 
@@ -208,18 +208,22 @@ fn proposal_metadata_is_sanitized_before_a_host_prompts_with_it() {
 	let proposal = VersionedHandshakeProposal::V2(v2::HandshakeProposal {
 		device: paired_peer(),
 		metadata: vec![
-			// A right-to-left override and a newline, either of which
-			// rewrites what the surrounding prompt text reads as.
-			v2::MetadataEntry(v2::MetadataKey::HostName, "  Wallet\u{202e}trebo\n  ".to_string()),
+			// A right-to-left override and line breaks rewrite what the
+			// surrounding prompt text reads as. A zero width space and a tag
+			// character make this name look like another host's.
+			v2::MetadataEntry(
+				v2::MetadataKey::HostName,
+				"  Wal\u{200b}let\u{202e}tr\u{2028}ebo\u{e0041}\n  ".to_string(),
+			),
 			v2::MetadataEntry(v2::MetadataKey::HostVersion, long.clone()),
-			v2::MetadataEntry(v2::MetadataKey::PlatformType, "\u{2066}\t ".to_string()),
+			v2::MetadataEntry(v2::MetadataKey::PlatformType, "\u{2066}\t \u{2060}".to_string()),
 			v2::MetadataEntry(v2::MetadataKey::Custom("seat".to_string()), "3".to_string()),
 		],
 	});
 
 	assert_eq!(
 		test_support::pairing_code(proposal).metadata(),
-		&PairingProposalMetadata {
+		PairingProposalMetadata {
 			host_name: Some("Wallettrebo".to_string()),
 			host_version: Some("n".repeat(MAX_PAIRING_METADATA_CHARS)),
 			// Nothing renderable survived, so the host has no platform to
@@ -260,16 +264,15 @@ fn a_pairing_code_is_answered_in_its_own_version() {
 	assert_eq!(answered, [(0x01, device_key), (0x02, device_key)]);
 }
 
-/// Only a V3 code says which stack its host runs, and the pairing prompt is
-/// where the user sees it.
 #[test]
 fn a_v3_code_names_the_stack_its_host_runs() {
+	let stack_id = test_support::signed_test_stack().id().to_owned();
 	let entry = |key, value: &str| v3::MetadataEntry { key, value: value.to_string() };
 	let code = VersionedHandshakeProposal::V3(v3::HandshakeProposal {
 		device: paired_peer(),
 		metadata: v3::Metadata(vec![
 			entry(v3::MetadataKey::HostName, "Polkadot Web"),
-			entry(v3::MetadataKey::Stack, "paseo-next"),
+			entry(v3::MetadataKey::Stack, &stack_id),
 		]),
 	});
 
@@ -279,7 +282,7 @@ fn a_v3_code_names_the_stack_its_host_runs() {
 			peer: paired_peer(),
 			metadata: PairingProposalMetadata {
 				host_name: Some("Polkadot Web".to_string()),
-				stack: Some("paseo-next".to_string()),
+				stack: Some(stack_id),
 				..PairingProposalMetadata::default()
 			},
 		})
@@ -794,15 +797,6 @@ fn a_failing_subscription_lets_the_request_being_served_finish() {
 		(before_the_request_finished, once_it_finished),
 		(None, Some(Some(Err("subscription failed".to_string()))))
 	);
-}
-
-const PEER_ENCRYPTION_SECRET: [u8; 32] = [0x42; 32];
-
-fn paired_peer() -> PairedSsoPeer {
-	PairedSsoPeer {
-		statement_account_id: [0x31; 32],
-		encryption_public_key: X25519PrivateKey::from(PEER_ENCRYPTION_SECRET).public_key().0,
-	}
 }
 
 fn subtree_request() -> IncomingSsoRequest {

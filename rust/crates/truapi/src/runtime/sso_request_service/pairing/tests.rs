@@ -737,12 +737,9 @@ fn pairing_result_skips_last_processed_statement() {
 		},
 	});
 
-	let ignored = handle_pairing_result(
-		&page,
-		bootstrap.encryption_secret_key,
-		Some(statement.as_slice()),
-	)
-	.unwrap();
+	let ignored =
+		handle_pairing_result(&page, bootstrap.encryption_secret_key, Some(statement.as_slice()))
+			.unwrap();
 	assert!(ignored.is_none());
 
 	let accepted = handle_pairing_result(&page, bootstrap.encryption_secret_key, None)

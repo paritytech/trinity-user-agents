@@ -1621,6 +1621,10 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
 
     /// Pair with the host behind `deeplink`. Serve it through ``servePairedHosts()``.
     ///
+    /// If the code names a stack this runtime cannot pair with, the call
+    /// throws `PairHostError.StackRefused` before prompting the user or
+    /// sending anything to the peer.
+    ///
     /// The core asks the user through
     /// ``HostBridge/confirmUserAction(review:)`` with `.pairHost`, then asks
     /// ``HostBridge/allocatePairedHostSlot(peer:)`` for the peer's statement

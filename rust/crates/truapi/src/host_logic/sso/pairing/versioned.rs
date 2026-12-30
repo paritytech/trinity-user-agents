@@ -46,6 +46,9 @@ impl IntoLatest for HandshakeProposal {
 					v2::MetadataKey::HostVersion => v3::MetadataKey::HostVersion,
 					v2::MetadataKey::PlatformType => v3::MetadataKey::PlatformType,
 					v2::MetadataKey::PlatformVersion => v3::MetadataKey::PlatformVersion,
+					v2::MetadataKey::Custom(key) if key == super::STACK_METADATA_KEY => {
+						v3::MetadataKey::Stack
+					},
 					v2::MetadataKey::Custom(_) | v2::MetadataKey::HostIcon => return None,
 				};
 				Some(v3::MetadataEntry { key, value })
@@ -98,10 +101,7 @@ impl v2::HandshakeResponse {
 	fn seal(answer: &impl Encode, peer_key: [u8; 32]) -> Result<Self, SealError> {
 		let plaintext = Zeroizing::new(answer.encode());
 		let sealed = SealedBox::seal(X25519PublicKey(peer_key), &plaintext)?;
-		Ok(Self {
-			encrypted_message: sealed.encrypted,
-			public_key: sealed.ephemeral_public.0,
-		})
+		Ok(Self { encrypted_message: sealed.encrypted, public_key: sealed.ephemeral_public.0 })
 	}
 
 	fn open<Answer: DecodeAll>(self, secret: [u8; 32]) -> Result<Answer, HandshakeDecryptionError> {
@@ -109,10 +109,11 @@ impl v2::HandshakeResponse {
 			ephemeral_public: X25519PublicKey(self.public_key),
 			encrypted: self.encrypted_message,
 		};
-		let plaintext = sealed.open(&X25519PrivateKey::from(secret)).map_err(|error| match error {
-			SealError::TooShort(_) => HandshakeDecryptionError::TooShort,
-			other => HandshakeDecryptionError::Decrypt(other),
-		})?;
+		let plaintext =
+			sealed.open(&X25519PrivateKey::from(secret)).map_err(|error| match error {
+				SealError::TooShort(_) => HandshakeDecryptionError::TooShort,
+				other => HandshakeDecryptionError::Decrypt(other),
+			})?;
 		let plaintext = Zeroizing::new(plaintext);
 		Ok(Answer::decode_all(&mut plaintext.as_slice())?)
 	}
