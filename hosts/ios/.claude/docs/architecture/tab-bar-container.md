@@ -16,7 +16,7 @@ The bottom tab bar is SwiftUI inside a thin UIKit shell. SwiftUI draws the bar r
 ```
 MainTabBarViewController            container, Top bar, widget and inset layout, SPAHosting
 ├── TabBarContainer                 mounts one tab or one SPA
-├── TopBarBackingView               scroll edge effect behind the status bar
+├── TopBarContainerView             scroll edge effect behind the status bar
 │   └── TopBarView                  Status button as the trailing accessory
 │       └── TopBarContentView       Back, name pill and buttons of one item
 └── TabBarBottomChromeController    bar, panels, fold, outside tap, bar items
@@ -85,7 +85,7 @@ MainTabBarViewController            container, Top bar, widget and inset layout,
 | Top bar in the container: content, visibility | `polkadot-app/Modules/MainTabBar/MainTabBarViewController+TopBar.swift` |
 | Top bar: view, item, content, name pill, round button, control, glass | `Packages/PolkadotUI/Sources/Modules/TopBar/` |
 | Status button and its indicator | `TopBarStatusButton.swift`, `NetworksIndicatorView.swift` in `Packages/PolkadotUI/Sources/Modules/TopBar/` |
-| Top bar scroll edge effect and page colour | `polkadot-app/Modules/MainTabBar/TopBarBackingView.swift`, `TopBarPageSampler.swift`, `TopBarThemeWashView.swift` |
+| Top bar scroll edge effect and page colour | `polkadot-app/Modules/MainTabBar/TopBarContainerView.swift`, `TopBarPageSampler.swift`, `TopBarThemeWashView.swift` |
 | Networks popover, shared with the Presented product | `NetworksPopoverPresentable.swift`, `NetworksPopoverViewFactory.swift` in `polkadot-app/Modules/MainTabBar/`, `NetworksPopoverView.swift` in `Packages/PolkadotUI/Sources/Modules/TopBar/` |
 | Top bar content of an open chat | `topBarItem` in `polkadot-app/Modules/Chat/ChatViewController.swift` |
 | Top bar content of a product | `polkadot-app/Modules/MainTabBar/TopBarItemProviding.swift`, `makeTopBarItem(title:)` in `polkadot-app/Modules/SPA/SPAMenuElements.swift` |
@@ -401,7 +401,7 @@ Adopters: `WalletMainViewController` and `ThemeSelectionHostingController` (Sett
 - `mountSPA(for:)` puts it on a product. The product reads it through `env(safe-area-inset-top)`.
 - `chromeController` always has it, so an open panel ends below the Top bar. On a screen without the Top bar the panel ends below the system navigation bar, which is about as tall, so the panel's room never changes during a transition.
 
-**Showing and hiding.** `fadeTopBar(in:showing:alongside:)` fades `TopBarBackingView`, the bar with its background, when only one of the two screens has the bar. It follows the finger during a back swipe. The bar keeps its content while it fades out. The end of the transition settles the bar for the screen that stays, so a cancelled swipe hides it again. `applyTopBar(for:)` settles it at once for a Tab switch or an unanimated change. A hidden bar takes no touches, VoiceOver skips it, and the chain status tip waits (`TabBarTips.isTopBarShown`).
+**Showing and hiding.** `fadeTopBar(in:showing:alongside:)` fades `TopBarContainerView`, the bar with its background, when only one of the two screens has the bar. It follows the finger during a back swipe. The bar keeps its content while it fades out. The end of the transition settles the bar for the screen that stays, so a cancelled swipe hides it again. `applyTopBar(for:)` settles it at once for a Tab switch or an unanimated change. A hidden bar takes no touches, VoiceOver skips it, and the chain status tip waits (`TabBarTips.isTopBarShown`).
 
 **Content.** `makeTopBarItem(showing:)` describes the bar with a `TopBarItem`: a title, and optionally an image (the logo or an avatar), a menu, Back and buttons. A screen above the root of its stack supplies its own item through `TopBarItemProviding`, and calls `onTopBarItemChanged` when the item changes while it is open.
 
@@ -424,11 +424,11 @@ The left-edge swipe works on these screens although the system navigation bar is
 
 **Networks popover.** A tap on the Status button goes through the presenter to the wireframe, which gets `showNetworks(_:from:)` from `NetworksPopoverPresentable`. The container and the Presented product both use it, and each gives its own button as `StatusButtonOwning`. It is a system popover on iPhone too, with the size of its content, and it scrolls when the content does not fit. Like the bar's system menus it has no arrow, sits under its button, is light or dark with the bar and uses `monochrome` colours. It is not a `UIMenu`, which cannot show the signal bars. Before iOS 26 UIKit keeps it further from the screen's edge than its button. The presenter writes each update into a `ConnectionStatusSheetViewModel`, so an open popover stays current. The button stays lit while the popover is on screen.
 
-**Background.** `TopBarBackingView` holds the bar and is clear, so content shows between the controls. The scroll edge effect, or a wash before iOS 26, tints the system status bar and the first 20 pt of the bar. The effect grows to cover everything in the view of its interaction, so it has a view of its own without the bar in it. Over a product page it samples the page's colour. The bar turns light or dark with that colour, and elsewhere it follows the theme. From iOS 26 the web view takes the colour as its background, which tints the edge effect. Before that the wash has the theme's colour. Over a page that is dark in a light theme, or light in a dark one, the wash takes the page's colour and the bar's controller sets the system status bar's style to match.
+**Background.** `TopBarContainerView` owns the bar and is clear, so content shows between the controls. The scroll edge effect, or a wash before iOS 26, tints the system status bar and the first 20 pt of the bar. The effect grows to cover everything in the view of its interaction, so it has a view of its own without the bar in it. iOS 26 draws the effect only around labels, images and controls, so there that view holds a blank label. Over a product page it samples the page's colour. The bar turns light or dark with that colour, and elsewhere it follows the theme. From iOS 26 the web view takes the colour as its background, which tints the edge effect. Before that the wash has the theme's colour. Over a page that is dark in a light theme, or light in a dark one, the wash takes the page's colour and the bar's controller sets the system status bar's style to match.
 
 **Order.** `installTopBar()` runs before `installChromeController()`, so the Docklet and its panels stay above the Top bar. Mounted children insert at index 0, so they sit below it.
 
-**Presented product.** A full-screen Presented product covers the container, so `SPASimplifiedViewController` holds a second `TopBarView` in its own `TopBarBackingView`. It shows the same logo, name, menu and Status button as a Mounted product, and adds the same `TopBarView.safeAreaHeight` to its top safe area. Close app in the menu dismisses the product.
+**Presented product.** A full-screen Presented product covers the container, so `SPASimplifiedViewController` holds a second `TopBarContainerView`, with a `TopBarView` of its own. It shows the same logo, name, menu and Status button as a Mounted product, and adds the same `TopBarView.safeAreaHeight` to its top safe area. Close app in the menu dismisses the product.
 
 ## Mounting and Re-tap
 

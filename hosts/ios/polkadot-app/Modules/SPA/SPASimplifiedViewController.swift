@@ -69,13 +69,13 @@ final class SPASimplifiedViewController: UIViewController, ViewHolder {
         setupTitleObservation()
         setupJSEngine()
         setContentScrollView(rootView.webView.scrollView, for: .top)
-        rootView.topBarBacking.onStatusBarStyleChange = { [weak self] in
+        rootView.topBarContainer.onStatusBarStyleChange = { [weak self] in
             self?.setNeedsStatusBarAppearanceUpdate()
         }
     }
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
-        rootView.topBarBacking.pageStatusBarStyle ?? super.preferredStatusBarStyle
+        rootView.topBarContainer.pageStatusBarStyle ?? super.preferredStatusBarStyle
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -220,7 +220,7 @@ private extension SPASimplifiedViewController {
 
     func refreshTopBar() {
         let title = navigationItem.title ?? configuration.page.host.name
-        rootView.topBar.bind(presenter.makeTopBarItem(title: title))
+        rootView.topBarContainer.topBar.bind(presenter.makeTopBarItem(title: title))
     }
 
     // MARK: - Actions

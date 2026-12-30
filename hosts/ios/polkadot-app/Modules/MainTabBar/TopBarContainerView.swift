@@ -4,9 +4,12 @@ import SnapKit
 import UIKit
 import WebKit
 
-/// Holds the Top bar. It is clear, so the content shows between the bar's controls. Only the system status bar has a
-/// tint behind it: the top scroll edge effect of the bound scroll view on iOS 26 and later, or a wash before that.
-final class TopBarBackingView: UIView {
+/// Owns the Top bar and lays it out. It is clear, so the content shows between the bar's controls. Only the system
+/// status bar has a tint behind it: the top scroll edge effect of the bound scroll view on iOS 26 and later, or a wash
+/// before that.
+final class TopBarContainerView: UIView {
+    let topBar = TopBarView(logo: UIImage(resource: .polkadotLogoLoading))
+
     /// How far the tint reaches into the bar.
     private static let tintReach: CGFloat = 20
 
@@ -55,6 +58,13 @@ final class TopBarBackingView: UIView {
             interaction.edge = .top
             statusBarTint.addInteraction(interaction)
             scrollEdgeInteraction = interaction
+            addEdgeEffectShape()
+        }
+
+        addSubview(topBar)
+        topBar.snp.makeConstraints { make in
+            make.leading.trailing.equalTo(safeAreaLayoutGuide)
+            make.bottom.equalToSuperview().inset(TopBarView.contentGap)
         }
     }
 
@@ -92,7 +102,22 @@ final class TopBarBackingView: UIView {
     }
 }
 
-private extension TopBarBackingView {
+private extension TopBarContainerView {
+    /// iOS 26 draws the edge effect only around labels, images and controls. iOS 27 draws it for an empty view too.
+    func addEdgeEffectShape() {
+        if #available(iOS 27.0, *) {
+            return
+        }
+
+        let shape = UILabel()
+        shape.text = " "
+        shape.isAccessibilityElement = false
+        statusBarTint.addSubview(shape)
+        shape.snp.makeConstraints { make in
+            make.edges.equalToSuperview()
+        }
+    }
+
     /// The gap between the two keeps a page whose colour sits near the middle from flipping the bar back and forth.
     static let darkPageLuminance: CGFloat = 0.4
     static let lightPageLuminance: CGFloat = 0.6

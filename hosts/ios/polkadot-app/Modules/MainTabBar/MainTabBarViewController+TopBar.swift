@@ -6,22 +6,17 @@ import UIKit
 
 extension MainTabBarViewController {
     func installTopBar() {
-        view.addSubview(topBarBacking)
-        topBarBacking.snp.makeConstraints { make in
+        view.addSubview(topBarContainer)
+        topBarContainer.snp.makeConstraints { make in
             make.leading.trailing.top.equalToSuperview()
             make.bottom.equalTo(view.safeAreaLayoutGuide.snp.top).offset(TopBarView.safeAreaHeight)
         }
 
-        topBarBacking.onStatusBarStyleChange = { [weak self] in
+        topBarContainer.onStatusBarStyleChange = { [weak self] in
             self?.setNeedsStatusBarAppearanceUpdate()
         }
 
-        topBarBacking.addSubview(topBar)
-        topBar.snp.makeConstraints { make in
-            make.leading.trailing.top.equalTo(view.safeAreaLayoutGuide)
-        }
-
-        topBar.accessoryView = statusButton
+        topBarContainer.topBar.accessoryView = statusButton
         statusButton.addAction(UIAction { [weak self] _ in
             self?.presenter.didRequestNetworks()
         }, for: .touchUpInside)
@@ -57,7 +52,7 @@ private extension MainTabBarViewController {
         guard showsTopBar(on: screen) else {
             return
         }
-        topBar.bind(makeTopBarItem(showing: screen), fadeDuration: isTopBarShown ? duration : 0)
+        topBarContainer.topBar.bind(makeTopBarItem(showing: screen), fadeDuration: isTopBarShown ? duration : 0)
     }
 
     var selectedScreen: UIViewController? {
@@ -142,7 +137,7 @@ extension MainTabBarViewController {
         let showsBar = showsTopBar(on: target)
         changeTopBarContent(showing: target, alongside: coordinator)
         if showsBar {
-            topBarBacking.isHidden = false
+            topBarContainer.isHidden = false
         } else {
             isTopBarShown = false
         }
@@ -150,15 +145,15 @@ extension MainTabBarViewController {
         animateWithTransition(
             coordinator,
             changes: { [weak self] in
-                self?.topBarBacking.alpha = showsBar ? 1 : 0
-                self?.topBar.showCrossfadeTarget()
+                self?.topBarContainer.alpha = showsBar ? 1 : 0
+                self?.topBarContainer.topBar.showCrossfadeTarget()
             },
             completion: { [weak self] context in
                 guard let self, topBarTransitionID == transitionID else {
                     return
                 }
                 topBarTransitionID = nil
-                topBar.endCrossfade(isCancelled: context.isCancelled)
+                topBarContainer.topBar.endCrossfade(isCancelled: context.isCancelled)
                 let landedScreen = context.isCancelled ? context.viewController(forKey: .from) : target
                 refreshTopBar(showing: landedScreen)
                 settleTopBar(showing: landedScreen)
@@ -187,7 +182,7 @@ extension MainTabBarViewController {
     /// Draws the scroll edge effect under the bar for `controller`'s content, and none where the bar is hidden.
     func bindTopBarScrollEdge(to controller: UIViewController?) {
         let screen = (controller as? UINavigationController)?.topViewController ?? controller
-        topBarBacking.bindScrollEdge(toContentOf: showsTopBar(on: screen) ? screen : nil)
+        topBarContainer.bindScrollEdge(toContentOf: showsTopBar(on: screen) ? screen : nil)
     }
 }
 
@@ -205,12 +200,12 @@ private extension MainTabBarViewController {
         guard showsTopBar(on: target), !(coordinator.viewController(forKey: .from) is PocketItemScreen) else {
             return
         }
-        topBar.beginCrossfade(to: makeTopBarItem(showing: target))
+        topBarContainer.topBar.beginCrossfade(to: makeTopBarItem(showing: target))
     }
 
     func dropTopBarTransition() {
         topBarTransitionID = nil
-        topBar.endCrossfade(isCancelled: true)
+        topBarContainer.topBar.endCrossfade(isCancelled: true)
     }
 
     /// A Mounted product always has the bar. A native screen has it unless it shows the system navigation bar.
@@ -221,8 +216,8 @@ private extension MainTabBarViewController {
     /// Hidden rather than only clear, so VoiceOver skips it.
     func settleTopBar(showing screen: UIViewController?) {
         let showsBar = showsTopBar(on: screen)
-        topBarBacking.isHidden = !showsBar
-        topBarBacking.alpha = showsBar ? 1 : 0
+        topBarContainer.isHidden = !showsBar
+        topBarContainer.alpha = showsBar ? 1 : 0
         isTopBarShown = showsBar
     }
 }

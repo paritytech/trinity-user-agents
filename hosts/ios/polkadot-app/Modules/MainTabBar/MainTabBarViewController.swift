@@ -22,8 +22,7 @@ final class MainTabBarViewController: UIViewController {
 
     let statusButton = TopBarStatusButton()
 
-    let topBar = TopBarView(logo: UIImage(resource: .polkadotLogoLoading))
-    let topBarBacking = TopBarBackingView()
+    let topBarContainer = TopBarContainerView()
     /// Whether the Top bar is on screen and is not fading in or out.
     var isTopBarShown = false {
         didSet {
@@ -176,11 +175,11 @@ final class MainTabBarViewController: UIViewController {
     }
 
     override var childForStatusBarStyle: UIViewController? {
-        topBarBacking.pageStatusBarStyle == nil ? container.selectedController : nil
+        topBarContainer.pageStatusBarStyle == nil ? container.selectedController : nil
     }
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
-        topBarBacking.pageStatusBarStyle ?? super.preferredStatusBarStyle
+        topBarContainer.pageStatusBarStyle ?? super.preferredStatusBarStyle
     }
 
     override var childForHomeIndicatorAutoHidden: UIViewController? {
