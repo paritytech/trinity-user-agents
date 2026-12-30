@@ -55,8 +55,9 @@ impl PaymentAssetIds {
 		Ok(Self { by_role })
 	}
 
-	/// The ids by the chain's role. None of them is
-	/// [`Self::NATIVE_ASSET_ID`].
+	/// The ids by the chain's role.
+	///
+	/// None of them is [`Self::NATIVE_ASSET_ID`].
 	/// [`PaymentAsset::of_stack`](super::PaymentAsset::of_stack) needs the one
 	/// for the chain that runs Coinage and reads no other.
 	pub fn by_role(&self) -> &BTreeMap<String, u32> {

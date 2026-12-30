@@ -67,8 +67,9 @@ pub fn nightly_pusd() -> PaymentAsset {
 
 /// The ids the nightly build's config gives, with [`nightly_pusd`]'s on People.
 pub fn nightly_payment_asset_ids() -> PaymentAssetIds {
-	PaymentAssetIds::try_new(BTreeMap::from([("People".to_owned(), 1)]))
-		.expect("1 is not the native token's id")
+	let PaymentAsset { chain, asset_id, .. } = nightly_pusd();
+	PaymentAssetIds::try_new(BTreeMap::from([(chain, asset_id)]))
+		.expect("pUSD is not kept under the native token's id")
 }
 
 /// What Asset Hub holds for [`nightly_pusd`] in `Assets.Metadata`.

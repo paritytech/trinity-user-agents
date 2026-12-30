@@ -3,7 +3,8 @@ import Foundation
 import SubstrateSdk
 
 public protocol BalanceQueryServicing {
-    /// The balance of the asset that has `assetId` in the Assets pallet of the chain with `chainId`.
+    /// The balance of the asset that has `assetId` in the Assets pallet of the chain with `chainId`. The
+    /// `chainAssetId` of the result has that id too, not the one the app saves an asset under.
     func queryBalance(
         for accountId: AccountId,
         chainId: ChainId,
