@@ -9,8 +9,13 @@ use crate::{
 
 /// A claim registered just now, waiting for a session for ten minutes.
 fn waiting_claim(id: i64, dest: AccountId32) -> DeferredDurableTx {
-	let give_up_after = current_unix_secs() + 600;
-	deferred(id, 0, ClaimParams { target: dest, give_up_after })
+	let retry_limit = PgasClaimRetryLimit::Until(current_unix_secs() + 600);
+	deferred(id, 0, ClaimParams { target: dest, retry_limit })
+}
+
+/// Params of a claim that is tried until it succeeds.
+fn indefinite_params() -> ClaimParams {
+	ClaimParams { target: destination(7), retry_limit: PgasClaimRetryLimit::Indefinite }
 }
 
 fn deferred(id: i64, attempts: u32, params: ClaimParams) -> DeferredDurableTx {
@@ -113,8 +118,8 @@ fn a_claim_without_a_session_waits_until_its_deadline() {
 fn a_claim_past_its_deadline_gives_up_without_building() {
 	let builder = FakeClaimBuilder::building();
 	let policy = PgasClaimPolicy::new(builder.clone());
-	let past_deadline =
-		ClaimParams { target: destination(7), give_up_after: current_unix_secs() - 1 };
+	let retry_limit = PgasClaimRetryLimit::Until(current_unix_secs() - 1);
+	let past_deadline = ClaimParams { target: destination(7), retry_limit };
 
 	let answer = prepare_with(&policy, &[deferred(1, 1, past_deadline)]).remove(&DurableTxId(1));
 
@@ -201,4 +206,26 @@ fn a_claim_whose_params_do_not_decode_is_given_up() {
 	let answer = prepare_with(&policy, &[claim]).remove(&DurableTxId(1));
 
 	assert_eq!(answer, Some(Preparation::GiveUp(GiveUpReason::default())));
+}
+
+/// The claim that pays for registering the installation of a new user. The user
+/// may join a ring days later, and every coin transaction waits for the
+/// registration, so nothing but success ends the claim.
+#[test]
+fn an_indefinite_claim_outlives_missing_personhood_full_days_and_a_failed_dispatch() {
+	let after_many_attempts = || deferred(1, 50, indefinite_params());
+	let without_personhood =
+		answer_when_build_fails(after_many_attempts(), || ClaimBuildError::NoPersonhood);
+	let on_a_full_day = answer_when_build_fails(after_many_attempts(), || {
+		ClaimBuildError::NoFreeSlot { day: TEST_DAY, max: 4 }
+	});
+	let policy = PgasClaimPolicy::new(FakeClaimBuilder::building());
+	let built = prepare_with(&policy, &[after_many_attempts()]).remove(&DurableTxId(1));
+	let retried =
+		policy.can_retry(&entry(), &indefinite_params().into(), VerdictFailureKind::DispatchFailed);
+
+	assert_eq!(without_personhood, still_waiting());
+	assert_eq!(on_a_full_day, still_waiting());
+	assert_eq!(built, Some(ready_in_slot(0)));
+	assert!(retried, "a failed dispatch does not end the claim");
 }

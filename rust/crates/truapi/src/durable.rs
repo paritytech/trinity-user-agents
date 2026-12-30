@@ -24,7 +24,7 @@ mod testing;
 #[cfg(test)]
 pub use testing::{
 	FakeChain, GENESIS, ScriptedPolicy, block, block_hash, engine_on, engine_with, extrinsic,
-	live_engine,
+	live_engine, set_status,
 };
 
 pub use dao::{LIVE_STATUSES, STATUS_COLUMNS, group, group_exists, undecided_entries};

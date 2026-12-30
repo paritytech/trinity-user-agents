@@ -3,6 +3,7 @@
 mod harness;
 mod live;
 mod policy;
+mod status;
 
 pub use harness::{DeferredTxHarness, cascading_dependency, other_domain, test_domain};
 pub use live::live_engine;
@@ -11,6 +12,7 @@ pub use policy::{
 	extrinsic_for_index, first_build_gated, first_builds, insert_retryable, test_plan,
 	test_submission, without_plan,
 };
+pub use status::set_status;
 
 use std::{
 	collections::{HashMap, HashSet, VecDeque},

@@ -25,11 +25,10 @@ use super::{
 	},
 	operation::OpKey,
 	params::{InstanceRecord, validate},
-	registration::{
-		Admission, RecordAssets, RegisterError, coinage_domain, register, registry_domain,
-	},
+	registration::{Admission, RecordAssets, RegisterError, coinage_domain, register},
 	tokens::{MemberTokens, UnloadQuota, UnloadQuotaSource},
 };
+pub use crate::durable::set_status;
 use crate::{
 	chain::HashAndNumber,
 	durable::{
@@ -37,7 +36,7 @@ use crate::{
 		DurableTxEntry, DurableTxId, PolicyError, PolicyParams, Preparation, RegistrationError,
 		SubmissionPolicy, Unobservable, VerdictFailureKind, WaitCondition,
 	},
-	installation::{InstallationId, load_or_create_installation_id},
+	installation::{InstallationId, load_or_create_installation},
 	platform::StackRun,
 	runtime::personhood::PersonhoodCollection,
 	store::{Db, open_memory_core_db},
@@ -141,24 +140,22 @@ pub fn peer_coin(seed: u8) -> PeerCoin {
 pub fn store_with_policy(policy: PrivacyPolicy) -> Db {
 	let db = open_memory_core_db();
 	let written = db.write(move |tx| {
-		load_or_create_installation_id(tx, INSTALLATION)?;
+		load_or_create_installation(tx, INSTALLATION, 0)?;
 		set_policy(tx, &policy)
 	});
 	block_on(written).expect("the store is writable");
 	db
 }
 
-/// A durability engine over `db` that serves both coinage domains and never
+/// A durability engine over `db` that serves the coinage domain and never
 /// builds or decides anything, so records keep the status a test writes.
 pub fn unbuilt_engine(db: Db) -> Arc<DurableTxEngine> {
-	let registry = DurableRegistry::new()
-		.with_domain(coinage_domain(), H256::zero(), Arc::new(Unobservable), Arc::new(NeverBuilds))
-		.with_domain(
-			registry_domain(),
-			H256::zero(),
-			Arc::new(Unobservable),
-			Arc::new(NeverBuilds),
-		);
+	let registry = DurableRegistry::new().with_domain(
+		coinage_domain(),
+		H256::zero(),
+		Arc::new(Unobservable),
+		Arc::new(NeverBuilds),
+	);
 	crate::durable::engine_on(db, registry)
 }
 
@@ -265,33 +262,6 @@ impl TestWallet {
 	pub fn view(&self) -> Snapshot {
 		view(&self.db)
 	}
-}
-
-/// Writes the durability layer's status of `record`; a success is recorded
-/// at block 1.
-pub fn set_status(
-	db: &Db,
-	record: DurableTxId,
-	status: &'static str,
-	failure: Option<&'static str>,
-) {
-	let success = status.ends_with("SUCCESS");
-	block_on(db.write(move |tx| {
-		tx.execute(
-			"UPDATE durable_tx SET status = ?1, failure_kind = ?2, success_number = ?3, success_hash = ?4,
-			 tx_hash = ?5 WHERE id = ?6",
-			rusqlite::params![
-				status,
-				failure,
-				success.then_some(1),
-				success.then_some([1u8; 32].to_vec()),
-				[record.0 as u8; 32].to_vec(),
-				record.0,
-			],
-		)?;
-		Ok(())
-	}))
-	.expect("the status is written");
 }
 
 /// The quota of a member of People with `allowance` tokens a period, none of them used.

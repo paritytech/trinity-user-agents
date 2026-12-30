@@ -24,15 +24,9 @@ use crate::{
 	store::DbError,
 };
 
-/// The domain of every coinage transaction except the installation
-/// registry's append.
+/// The domain of every coinage transaction.
 pub fn coinage_domain() -> DomainId {
 	DomainId::new("coinage")
-}
-
-/// The domain of the installation registry's append, on Asset Hub.
-pub fn registry_domain() -> DomainId {
-	DomainId::new("coinage-registry")
 }
 
 /// What one record's transaction consumes and creates.

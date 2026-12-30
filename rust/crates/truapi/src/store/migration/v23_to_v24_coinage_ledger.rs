@@ -27,7 +27,8 @@ pub fn create_coinage_ledger() -> M<'static> {
 		r#"
 		CREATE TABLE installation (
 			slot INTEGER PRIMARY KEY CHECK (slot = 0),
-			id BLOB NOT NULL CHECK (length(id) = 32)
+			id BLOB NOT NULL CHECK (length(id) = 32),
+			created_at INTEGER NOT NULL
 		) STRICT;
 		CREATE TABLE coinage_purse (
 			id INTEGER PRIMARY KEY CHECK (id BETWEEN 0 AND 4294967295),

@@ -179,7 +179,6 @@ fn an_operation_keeps_its_kind_and_its_end() {
 		(OpKind::Reconstruct, "RECONSTRUCT"),
 		(OpKind::Rescue, "RESCUE"),
 		(OpKind::Recycle, "RECYCLE"),
-		(OpKind::RegisterInstallation, "REGISTER_INSTALLATION"),
 	];
 	let ends = [OperationEnd::Done, OperationEnd::Failed, OperationEnd::Cancelled];
 	app.write(move |tx| {

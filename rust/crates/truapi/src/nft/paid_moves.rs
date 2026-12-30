@@ -12,8 +12,14 @@ use super::{
 use crate::{
 	chain::StorageWatchError,
 	durable::{DurableTxId, RegistrationError, TransactionDependency},
-	pgas_claims::{PgasClaimError, PgasClaims},
+	pgas_claims::{PgasClaimError, PgasClaimRetryLimit, PgasClaims},
+	unix_time::current_unix_secs,
 };
+
+/// How long after registration an attempt of a move's claim may still be built,
+/// in seconds. No wait for a session, no transient failure and no rebuild
+/// outlasts it.
+const CLAIM_DEADLINE_SECS: u64 = 10 * 60;
 
 /// How each source of one registration pays for its move.
 pub struct MovePayments {
@@ -104,26 +110,15 @@ pub async fn fund_paid_transfers_senders(
 		let payment = match mode {
 			TransferMode::FeeLess => MovePayment::FeeLess,
 			TransferMode::Paid => {
-				let claim = new_or_active_claim(claims, source).await?;
-				MovePayment::PaidByClaim { claim }
+				let deadline = current_unix_secs() + CLAIM_DEADLINE_SECS;
+				let limit = PgasClaimRetryLimit::Until(deadline);
+				let claim = claims.claim_or_find_active(source.into(), limit).await;
+				MovePayment::PaidByClaim { claim: claim.map_err(PaidMoveError::Claim)? }
 			},
 		};
 		by_source.insert(source, payment);
 	}
 	Ok(MovePayments { by_source })
-}
-
-/// The claim into `source`: a new one, or the one already active.
-async fn new_or_active_claim(
-	claims: &PgasClaims,
-	source: ItemKey,
-) -> Result<DurableTxId, PaidMoveError> {
-	match claims.claim(source.into()).await {
-		Ok(claim) | Err(RegistrationError::Hook(PgasClaimError::AlreadyClaiming(claim))) => {
-			Ok(claim)
-		},
-		Err(error) => Err(PaidMoveError::Claim(error)),
-	}
 }
 
 #[cfg(test)]

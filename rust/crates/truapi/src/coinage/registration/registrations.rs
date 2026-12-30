@@ -110,12 +110,6 @@ impl Registrations {
 			.flatten()
 			.filter_map(|record| self.records.get(record))
 	}
-
-	/// Whether `operation` has records and all of them reached a final success.
-	pub fn has_final_success(&self, operation: &OpKey) -> bool {
-		let mut records = self.operation_records(operation).peekable();
-		records.peek().is_some() && records.all(RecordFacts::has_finally_succeeded)
-	}
 }
 
 const SELECT_INPUTS: &str = r#"

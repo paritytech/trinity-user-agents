@@ -1,10 +1,15 @@
-//! The id of this app installation, which NFT item keys are derived under,
-//! whether it is the user's active one, and the trait the host provides both
-//! through.
+//! The id of this app installation, which coin and NFT item keys are derived
+//! under, whether it is the user's active one, and the trait the host provides
+//! both through.
+//!
+//! [`InstallationIdRegistrar`] owns the core's id and registers it on chain through the
+//! [`installation_registry`](crate::installation_registry).
 
+mod registrar;
 mod storage;
 
-pub use storage::{load_or_create_installation_id, stored_installation_id};
+pub use registrar::{InstallationIdRegistrar, RegistrationDeps, RegistrationState};
+pub use storage::{StoredInstallation, load_or_create_installation, stored_installation_id};
 
 use futures::stream::BoxStream;
 use parity_scale_codec::{Decode, Encode};

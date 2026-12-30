@@ -9,6 +9,7 @@ use zeroize::Zeroizing;
 
 use super::{WalletAccountHolder, WalletKeys};
 use crate::{
+	host_internal::extrinsic::Sr25519Signer,
 	host_logic::{
 		dotns_gateway::account_to_h160, keyed_hash, product_account::ProductAccountError,
 		x25519_seal::AeadKey,
@@ -39,6 +40,26 @@ impl WalletAccountHolder {
 		self.with_installed_keys(|keys| {
 			let key = keys.installation_record_encryption_key()?;
 			Ok(decrypt_installation_records(&key, records))
+		})
+	}
+
+	/// The record of `installation` as the apps write it. The same installation
+	/// always gives the same bytes.
+	pub fn encrypt_installation_record(
+		&self,
+		installation: InstallationId,
+	) -> Result<Vec<u8>, AuthorityError> {
+		self.with_installed_keys(|keys| {
+			let key = keys.installation_record_encryption_key()?;
+			key.encrypt_deterministic(&installation.0)
+				.map_err(|error| AuthorityError::Unavailable { reason: error.to_string() })
+		})
+	}
+
+	/// Signs as this seed's `//datastore` account.
+	pub fn data_store_signer(&self) -> Result<Sr25519Signer, AuthorityError> {
+		self.with_installed_keys(|keys| {
+			Ok(Sr25519Signer::from_keypair(&keys.data_store_account()?))
 		})
 	}
 }

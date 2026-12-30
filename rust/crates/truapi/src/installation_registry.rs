@@ -1,10 +1,24 @@
-//! Reads the installations a seed registered in the `AccountDataStore`
-//! contract on Asset Hub.
+//! Reads and writes the installations a seed registered in the
+//! `AccountDataStore` contract on Asset Hub.
 //!
 //! The apps register each installation, encrypted under a key only the seed
 //! can derive, before handing it out. [`RegisteredInstallations`] reads the
 //! seed's encrypted records and decrypts them through [`DataStoreKeys`],
 //! which keeps the seed in the signing host.
+//!
+//! The core writes a record through the durable engine. [`store_write`] stores the
+//! write of one installation, [`ContractRegistryCallBuilder`] builds its contract call,
+//! and [`observe_registered`] tells whether it succeeded. The engine serves these writes
+//! once [`with_installation_registry`] added their domain.
+
+mod call_builder;
+mod durable_writes;
+
+pub use call_builder::{ContractRegistryCallBuilder, RegistryCallBuilder};
+pub use durable_writes::{
+	RegistryDomainDeps, RegistryWrite, StoreWriteError, has_open_or_successful_write,
+	observe_registered, store_write, with_installation_registry,
+};
 
 use std::{
 	collections::HashSet,
@@ -17,6 +31,7 @@ use subxt::utils::H256;
 use crate::{
 	chain::{EvmContractCaller, EvmContractError, RpcClientAtBlock, RuntimeApiCaller},
 	chain_runtime::{ChainAccess, RuntimeFailure},
+	host_internal::extrinsic::Sr25519Signer,
 	installation::InstallationId,
 	runtime::AuthorityError,
 };
@@ -38,6 +53,17 @@ pub trait DataStoreKeys: Send + Sync {
 		&self,
 		records: &[Vec<u8>],
 	) -> Result<HashSet<InstallationId>, AuthorityError>;
+
+	/// The record of `installation`, encrypted under this seed as the apps
+	/// encrypt it. Fails without a session.
+	fn encrypt_installation_record(
+		&self,
+		installation: InstallationId,
+	) -> Result<Vec<u8>, AuthorityError>;
+
+	/// Signs as the account that owns the records, which also pays for them.
+	/// Fails without a session.
+	fn data_store_signer(&self) -> Result<Sr25519Signer, AuthorityError>;
 }
 
 /// Why the registered installations could not be read.
@@ -70,6 +96,11 @@ impl RegisteredInstallations {
 	/// decrypted with `keys` while they are alive.
 	pub fn new(chain: ChainAccess, contract: [u8; 20], keys: Weak<dyn DataStoreKeys>) -> Self {
 		Self { chain, contract, keys }
+	}
+
+	/// The address of the contract the installations are read from.
+	pub fn contract(&self) -> [u8; 20] {
+		self.contract
 	}
 
 	/// Every installation registered for the session's seed as of the block
@@ -129,5 +160,7 @@ async fn read_encrypted_records(
 	Ok(records.into_iter().map(Vec::from).collect())
 }
 
+#[cfg(test)]
+pub mod testing;
 #[cfg(test)]
 mod tests;
