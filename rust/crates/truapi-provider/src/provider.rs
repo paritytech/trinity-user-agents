@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 #[cfg(feature = "smoldot")]
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::platform::{ChainProvider, JsonRpcConnection};
 
@@ -74,6 +74,8 @@ impl EmbeddedChainProviderBuilder {
 	/// earlier one.
 	pub fn chain(mut self, genesis_hash: [u8; 32], source: ChainSource) -> Self {
 		self.chains.insert(genesis_hash, source);
+		#[cfg(feature = "smoldot")]
+		self.relays.remove(&genesis_hash);
 		self
 	}
 
@@ -168,6 +170,8 @@ impl EmbeddedChainProviderBuilder {
 			saving_stopped: core::sync::atomic::AtomicBool::new(false),
 			#[cfg(feature = "smoldot")]
 			light: crate::light::LightState::new(self.connection_types, self.keep_chains_running),
+			#[cfg(feature = "smoldot")]
+			snapshot_pipes: Mutex::new(HashMap::new()),
 			#[cfg(feature = "networks")]
 			catalog: self.catalog,
 			#[cfg(feature = "smoldot")]
@@ -217,6 +221,9 @@ pub struct EmbeddedChainProvider {
 	saving_stopped: core::sync::atomic::AtomicBool,
 	#[cfg(feature = "smoldot")]
 	light: crate::light::LightState,
+	/// One snapshot pipe per genesis, outside the host pipe limit.
+	#[cfg(feature = "smoldot")]
+	snapshot_pipes: Mutex<HashMap<[u8; 32], Arc<futures::lock::Mutex<()>>>>,
 	#[cfg(feature = "networks")]
 	catalog: bool,
 	#[cfg(feature = "smoldot")]
@@ -294,8 +301,11 @@ impl EmbeddedChainProvider {
 	/// holds for the chain and its relay applied: what the light client is
 	/// handed.
 	fn resolve_seeded(&self, genesis_hash: [u8; 32]) -> Result<ResolvedChain, ProviderError> {
-		let resolved = self.resolve(genesis_hash)?;
-		Ok(ResolvedChain {
+		Ok(self.seed_resolved(genesis_hash, self.resolve(genesis_hash)?))
+	}
+
+	fn seed_resolved(&self, genesis_hash: [u8; 32], resolved: ResolvedChain) -> ResolvedChain {
+		ResolvedChain {
 			source: self.with_seeded_database(genesis_hash, resolved.source),
 			#[cfg(feature = "smoldot")]
 			relay: resolved
@@ -303,7 +313,7 @@ impl EmbeddedChainProvider {
 				.map(|(genesis, source)| (genesis, self.with_seeded_database(genesis, source))),
 			#[cfg(feature = "networks")]
 			catalog_service: resolved.catalog_service,
-		})
+		}
 	}
 
 	/// Apply a seeded warm-start database blob to `source` if one exists for
@@ -749,6 +759,15 @@ impl EmbeddedChainProvider {
 		Ok(true)
 	}
 
+	fn snapshot_pipe(&self, genesis_hash: [u8; 32]) -> Arc<futures::lock::Mutex<()>> {
+		self.snapshot_pipes
+			.lock()
+			.expect("snapshot pipes mutex poisoned")
+			.entry(genesis_hash)
+			.or_default()
+			.clone()
+	}
+
 	/// Produce a warm-start database blob for `genesis_hash` by asking the
 	/// embedded light client for its finalized-database snapshot.
 	///
@@ -767,7 +786,10 @@ impl EmbeddedChainProvider {
 
 		use crate::error::FrameForId;
 
-		let connection = self.connect(genesis_hash).await?;
+		let resolved = self.resolve(genesis_hash)?;
+		let _snapshot = self.snapshot_pipe(genesis_hash).lock_owned().await;
+		let resolved = self.seed_resolved(genesis_hash, resolved);
+		let connection = self.connect_resolved(resolved, genesis_hash, false).await?;
 		let mut responses = connection.responses();
 		let id = "truapi-provider:finalizedDatabase";
 		connection.send(format!(
@@ -832,6 +854,24 @@ impl ChainProvider for EmbeddedChainProvider {
 		genesis_hash: [u8; 32],
 	) -> Result<Box<dyn JsonRpcConnection>, ProviderError> {
 		let resolved = self.resolve_seeded(genesis_hash)?;
+		self.connect_resolved(
+			resolved,
+			#[cfg(feature = "smoldot")]
+			genesis_hash,
+			#[cfg(feature = "smoldot")]
+			true,
+		)
+		.await
+	}
+}
+
+impl EmbeddedChainProvider {
+	async fn connect_resolved(
+		&self,
+		resolved: ResolvedChain,
+		#[cfg(feature = "smoldot")] genesis_hash: [u8; 32],
+		#[cfg(feature = "smoldot")] host_connection: bool,
+	) -> Result<Box<dyn JsonRpcConnection>, ProviderError> {
 		match resolved.source {
 			#[cfg(feature = "ws")]
 			ChainSource::RpcNode { url } => crate::ws::connect(url).await,
@@ -842,7 +882,10 @@ impl ChainProvider for EmbeddedChainProvider {
 					tracing::info!(network, service, "connecting via light client");
 				}
 				let relay = resolved.relay;
-				let connected = self.light.connect(genesis_hash, &source, relay.as_ref()).await;
+				let connected = self
+					.light
+					.connect(genesis_hash, &source, relay.as_ref(), host_connection)
+					.await;
 				if connected.is_err() {
 					self.return_seed(genesis_hash, source);
 					// A relay that is running took its seed on the add that

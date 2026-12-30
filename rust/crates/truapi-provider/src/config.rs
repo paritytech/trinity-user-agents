@@ -57,19 +57,23 @@ impl ChainSource {
 	pub fn light_client(
 		specification: impl Into<std::borrow::Cow<'static, str>>,
 	) -> LightClientBuilder {
-		LightClientBuilder { specification: specification.into(), database_content: None }
+		LightClientBuilder {
+			specification: specification.into(),
+			database_content: None,
+			statement_protocol: true,
+		}
 	}
 }
 
 /// Builder for a [`ChainSource::LightClient`].
 ///
-/// A chain built here runs the statement-store protocol; whether a bundled
-/// chain runs it is set by the catalog, which owns statement-store placement.
+/// The statement-store protocol is enabled unless the host disables it.
 #[cfg(feature = "smoldot")]
 #[derive(Clone)]
 pub struct LightClientBuilder {
 	specification: std::borrow::Cow<'static, str>,
 	database_content: Option<String>,
+	statement_protocol: bool,
 }
 
 #[cfg(feature = "smoldot")]
@@ -82,12 +86,18 @@ impl LightClientBuilder {
 		self
 	}
 
+	/// Set whether the chain gossips statements, starting with its first connection.
+	pub fn statement_protocol(mut self, enabled: bool) -> Self {
+		self.statement_protocol = enabled;
+		self
+	}
+
 	/// Finish, producing a [`ChainSource::LightClient`].
 	pub fn build(self) -> ChainSource {
 		ChainSource::LightClient {
 			specification: self.specification,
 			database_content: self.database_content,
-			statement_protocol: true,
+			statement_protocol: self.statement_protocol,
 		}
 	}
 }

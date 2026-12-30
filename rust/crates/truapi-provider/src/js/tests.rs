@@ -81,6 +81,8 @@ fn the_exported_names_match_the_documented_ones() {
 		"setDatabaseContent",
 		"setConnectionTypes",
 		"addRpcChain",
+		"addLightChain",
+		"addLightParachain",
 		"setStack",
 		"lightSpecs",
 		"addLightSpec",
@@ -152,7 +154,9 @@ fn metrics_cross_as_the_declared_object() {
 async fn without_storage_the_database_calls_fail() {
 	let genesis = format!("0x{}", "11".repeat(32));
 	let mut builder = ChainProviderBuilder::new();
-	builder.add_light_chain(&genesis, "{}".to_owned()).expect("the genesis parses");
+	builder
+		.add_light_chain(&genesis, "{}".to_owned(), None)
+		.expect("the genesis parses");
 	let provider = builder.build().expect("builds");
 
 	assert!(
@@ -170,7 +174,9 @@ async fn the_host_client_is_called_with_the_genesis_hash() {
 	let genesis = format!("0x{}", "22".repeat(32));
 
 	let mut builder = ChainProviderBuilder::new();
-	builder.add_light_chain(&genesis, "{}".to_owned()).expect("the genesis parses");
+	builder
+		.add_light_chain(&genesis, "{}".to_owned(), None)
+		.expect("the genesis parses");
 	builder
 		.set_storage(recording_client(std::rc::Rc::clone(&calls), "stored-blob".to_owned()))
 		.expect("the client has load and save");
@@ -268,6 +274,38 @@ async fn a_stack_provider_names_its_stack_to_the_client() {
 	);
 }
 
+#[wasm_bindgen_test]
+async fn explicit_specs_connect_a_parachain_through_its_relay() {
+	use crate::test_specs::{PARACHAIN_GENESIS, PARACHAIN_SPEC, RELAY_GENESIS, RELAY_SPEC};
+
+	let relay = hex0x(&RELAY_GENESIS);
+	let people = hex0x(&PARACHAIN_GENESIS);
+	let mut builder = ChainProviderBuilder::new();
+	builder
+		.set_connection_types(
+			js_sys::JSON::parse(r#"{"secure":false,"localhost":false,"unsecure":false}"#)
+				.expect("valid connection flags"),
+		)
+		.expect("no outbound connections");
+	builder
+		.add_light_chain(&relay, RELAY_SPEC.to_owned(), Some(false))
+		.expect("register relay");
+	builder
+		.add_light_parachain(&people, PARACHAIN_SPEC.to_owned(), &relay, Some(true))
+		.expect("register People");
+	let provider = builder.build().expect("builds");
+
+	let connection = provider.connect(&people).await.expect("first People pipe opens");
+	assert!(provider.lifecycle(&relay).is_ok(), "People brought its registered relay up");
+	connection.send(
+		r#"{"jsonrpc":"2.0","id":1,"method":"chainSpec_v1_chainName","params":[]}"#.to_owned(),
+	);
+	let response = connection.next_response().await.expect("chain name");
+	let frame: serde_json::Value = serde_json::from_str(&response).expect("JSON-RPC response");
+	assert_eq!(frame["result"], "Paseo People");
+	connection.close();
+}
+
 /// The first `addRpcChain` turns the catalog off. A host that mixes remote
 /// nodes with bundled networks relies on that: a bundled chain it did not
 /// register is refused rather than started on the light client, and one
@@ -316,7 +354,9 @@ async fn a_seeded_blob_beats_the_client() {
 	let genesis = format!("0x{}", "33".repeat(32));
 
 	let mut builder = ChainProviderBuilder::new();
-	builder.add_light_chain(&genesis, "{}".to_owned()).expect("the genesis parses");
+	builder
+		.add_light_chain(&genesis, "{}".to_owned(), None)
+		.expect("the genesis parses");
 	builder
 		.set_storage(recording_client(std::rc::Rc::clone(&calls), "stored-blob".to_owned()))
 		.expect("the client has load and save");

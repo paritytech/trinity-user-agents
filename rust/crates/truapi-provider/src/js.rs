@@ -114,24 +114,61 @@ impl ChainProviderBuilder {
 		Ok(())
 	}
 
-	/// Register an embedded light-client chain identified by the
-	/// `0x`-prefixed genesis hash. Use this for a relay or standalone chain;
-	/// parachains are served through the bundled catalog (`addNetwork`), which
-	/// supplies their relay wiring and statement-store placement.
+	/// Register a standalone light chain or relay by its genesis hash.
+	/// `statementProtocol` defaults to `true` for existing callers.
 	#[cfg(feature = "smoldot")]
 	#[wasm_bindgen(js_name = addLightChain)]
 	pub fn add_light_chain(
 		&mut self,
 		genesis_hash: &str,
 		specification: String,
+		statement_protocol: Option<bool>,
+	) -> Result<(), JsError> {
+		self.register_light_chain(genesis_hash, specification, None, statement_protocol)
+	}
+
+	/// Register a light parachain and name the relay it syncs through.
+	/// Register the relay separately. `statementProtocol` defaults to `true`.
+	#[cfg(feature = "smoldot")]
+	#[wasm_bindgen(js_name = addLightParachain)]
+	pub fn add_light_parachain(
+		&mut self,
+		genesis_hash: &str,
+		specification: String,
+		relay_genesis_hash: &str,
+		statement_protocol: Option<bool>,
+	) -> Result<(), JsError> {
+		self.register_light_chain(
+			genesis_hash,
+			specification,
+			Some(parse_genesis(relay_genesis_hash)?),
+			statement_protocol,
+		)
+	}
+
+	#[cfg(feature = "smoldot")]
+	fn register_light_chain(
+		&mut self,
+		genesis_hash: &str,
+		specification: String,
+		relay: Option<[u8; 32]>,
+		statement_protocol: Option<bool>,
 	) -> Result<(), JsError> {
 		let genesis = parse_genesis(genesis_hash)?;
-		let source = ChainSource::light_client(specification);
+		if relay == Some(genesis) {
+			return Err(JsError::new("a light parachain cannot be its own relay"));
+		}
+		let source = ChainSource::light_client(specification)
+			.statement_protocol(statement_protocol.unwrap_or(true))
+			.build();
 		let builder = self
 			.inner
 			.take()
 			.ok_or_else(|| JsError::new("builder was already consumed by build()"))?;
-		self.inner = Some(builder.chain(genesis, source.build()));
+		self.inner = Some(match relay {
+			Some(relay) => builder.parachain(genesis, source, relay),
+			None => builder.chain(genesis, source),
+		});
 		Ok(())
 	}
 
