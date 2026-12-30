@@ -349,9 +349,13 @@ A host imports a stack before its first run:
    bundle. The core fetches the descriptor through the host, checks it and
    stores it in that stack's own storage. A native import also
    [reads the chains the app needs](#reading-the-chains-during-a-native-import).
+   A native host creates the stack's [own directory](#storage-per-stack) before
+   the call. If the stack has none yet, the host can pass a temporary directory
+   instead.
 2. Show the prompt the import returns and ask the person to confirm.
-3. If they confirm, remember that they did. Importing the stack again gives the
-   same prompt, and the host asks again.
+3. If they confirm, remember that they did. If the import went into a temporary
+   directory, make it the stack's own by moving it there. Importing the stack
+   again gives the same prompt, and the host asks again.
 4. If they decline, delete the stack's storage, where a native import has
    already created a core database. Keep it if they had confirmed the stack
    before, because it holds what they did there.
