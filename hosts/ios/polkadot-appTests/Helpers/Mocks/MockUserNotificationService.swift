@@ -42,10 +42,6 @@ final class MockUserNotificationService: UserNotificationServicing, @unchecked S
 
     func cancelScheduledNotifications(withIdentifiers _: [String]) {}
 
-    func isNotificationScheduled(withIdentifier identifier: String, completion: @escaping (Bool) -> Void) {
-        completion(scheduledIdentifiers.contains(identifier))
-    }
-
     func deliveredNotifications() async -> [UNNotification] {
         []
     }

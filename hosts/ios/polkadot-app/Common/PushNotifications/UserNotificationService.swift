@@ -17,7 +17,6 @@ protocol UserNotificationServicing {
         completion: ((Error?) -> Void)?
     )
     func cancelScheduledNotifications(withIdentifiers identifiers: [String])
-    func isNotificationScheduled(withIdentifier identifier: String, completion: @escaping (Bool) -> Void)
 
     func deliveredNotifications() async -> [UNNotification]
     func removeDeliveredNotifications(withIdentifiers identifiers: [String])
@@ -36,76 +35,6 @@ extension UserNotificationServicing {
             }
         }
     }
-
-    func scheduleNotification(
-        withIdentifier identifier: String,
-        content: UNNotificationContent,
-        after timeInterval: TimeInterval
-    ) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            self.scheduleNotification(
-                withIdentifier: identifier,
-                content: content,
-                after: timeInterval
-            ) { error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume()
-                }
-            }
-        }
-    }
-
-    func checkAccessAndScheduleNotification(
-        withIdentifier identifier: String,
-        content: UNNotificationContent,
-        after timeInterval: TimeInterval
-    ) async throws {
-        let status = await notificationAccessStatus()
-
-        switch status {
-        case .allowed:
-            try await scheduleNotification(
-                withIdentifier: identifier,
-                content: content,
-                after: timeInterval
-            )
-        case .notAllowed:
-            throw UserNotificationServiceError.notAuthorized
-        }
-    }
-
-    func checkAccessAndScheduleNotificationNow(
-        withIdentifier identifier: String,
-        content: UNNotificationContent
-    ) async throws {
-        try await checkAccessAndScheduleNotification(
-            withIdentifier: identifier,
-            content: content,
-            after: 0
-        )
-    }
-
-    func checkAccessAndScheduleNotificationNow(
-        withIdentifier identifier: String,
-        title: String,
-        message: String,
-        source: PushNotificationSource
-    ) async throws {
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = message
-        content.sound = .default
-
-        content.userInfo[PushNotificationKeys.pushSource] = source.rawValue
-
-        try await checkAccessAndScheduleNotificationNow(withIdentifier: identifier, content: content)
-    }
-}
-
-enum UserNotificationServiceError: Error {
-    case notAuthorized
 }
 
 /// Class is designed to handle push notifications:
@@ -231,21 +160,6 @@ extension UserNotificationService: UserNotificationServicing {
 
     func cancelScheduledNotifications(withIdentifiers identifiers: [String]) {
         center.removePendingNotificationRequests(withIdentifiers: identifiers)
-    }
-
-    func isNotificationScheduled(withIdentifier identifier: String, completion: @escaping (Bool) -> Void) {
-        center.getPendingNotificationRequests { requests in
-            var result = false
-
-            for request in requests where request.identifier == identifier {
-                result = true
-                break
-            }
-
-            DispatchQueue.main.async {
-                completion(result)
-            }
-        }
     }
 
     func deliveredNotifications() async -> [UNNotification] {
