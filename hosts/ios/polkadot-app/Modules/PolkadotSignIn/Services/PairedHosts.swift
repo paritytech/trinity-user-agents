@@ -22,6 +22,10 @@ protocol PairedHostsProviding: Sendable {
 
     /// Throws `UnpairHostError`.
     func unpair(peer: PairedSsoPeer) async throws
+
+    func deviceSyncCheckpoint(id: PairingId) async throws -> DeviceSyncCheckpoint
+    func advanceDeviceSyncCheckpoint(id: PairingId, throughMs: UInt64) async throws
+    func saveDeviceSyncOffer(id: PairingId, offerId: String) async throws
 }
 
 final class CorePairedHosts {
@@ -71,6 +75,18 @@ extension CorePairedHosts: PairedHostsProviding {
 
     func unpair(peer: PairedSsoPeer) async throws {
         try await runtimeProvider.sharedRuntime().unpairHost(peer: peer)
+    }
+
+    func deviceSyncCheckpoint(id: PairingId) async throws -> DeviceSyncCheckpoint {
+        try await runtimeProvider.sharedRuntime().deviceSyncCheckpoint(id: id)
+    }
+
+    func advanceDeviceSyncCheckpoint(id: PairingId, throughMs: UInt64) async throws {
+        try await runtimeProvider.sharedRuntime().advanceDeviceSyncCheckpoint(id: id, throughMs: throughMs)
+    }
+
+    func saveDeviceSyncOffer(id: PairingId, offerId: String) async throws {
+        try await runtimeProvider.sharedRuntime().saveDeviceSyncOffer(id: id, offerId: offerId)
     }
 }
 

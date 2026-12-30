@@ -9,8 +9,8 @@ Sync can start before the core begins serving paired hosts.
 
 ## Key Components
 
-- `DeviceSyncService` — reconciles linked devices with one peer engine per supported remote device, and forgets
-  the sync progress of devices that are no longer paired
+- `DeviceSyncService` keeps one peer engine per supported pairing
+- `PairedHostsProviding` reads and writes each pairing's sync checkpoint in the core
 - `DeviceSyncPeerEngine` — exposes the async lifecycle for one remote device
 - `DeviceSyncPeerEngineContextFactory` — assembles the per-peer context dependencies
 - `DeviceSyncPeerEngineContext` — actor that owns the signaling session, current flow/exchange, retry policy, and disposal
@@ -38,8 +38,8 @@ DeviceSyncPeerEngineContext
 
 ## Hard Rules
 
-1. **One peer engine per remote device** — `DeviceSyncService` owns device-set reconciliation. Removing a device disposes
-   its engine; adding it again creates a fresh engine.
+1. **One peer engine per pairing.** `DeviceSyncService` disposes the engine when the pairing ID changes.
+   A new pairing starts fresh even if the device uses the same keys.
 2. **Peers run independently** — a slow or offline device must not delay another device's connection lifecycle.
 3. **Context owns peer lifecycle state** — `DeviceSyncPeerEngineContext` is the synchronization point for the stable
    signaling session, current flow/exchange, ordered envelopes, retry delay, replacement ordering, and disposal.
@@ -51,16 +51,17 @@ DeviceSyncPeerEngineContext
    explicitly closed; their deinitializers are not the normal cleanup path.
 8. **Reconnect policy stays above transport creators** — `DataConnectionCreator` remains a cancelable primitive and does
    not decide when a peer should reconnect.
-9. **Durable progress crosses flows** — a replacement exchange reloads the device's checkpoint and accepted offer
-   ID before it starts.
+9. **Durable progress belongs to the pairing.** The context uses the ID from `PairedHost` for every checkpoint
+   read and write. The exchange and the core keep the latest completed time even if the device clock moves back.
+   The core drops the checkpoint on unpairing. The ID and checkpoint stay on the device.
 10. **Service shutdown awaits peer disposal** — throttle removes engines from reconciliation state and waits for every
     engine to close.
 11. **Automatic sync is the only connection owner** — the linked-device subscription creates peer engines; there is no
     separate one-shot/manual WebRTC generation.
 12. **Reconnect identity is durable** — the acceptor persists a validated offer before exposing it to WebRTC; the
     initiator persists the matching validated answer before exposing it. The last accepted offer ID is replaced only by
-    a newer accepted negotiation and is not cleared when a reconnect marker arrives. Persistence and the context's
-    in-memory reconnect fallback are updated by the same context-owned operation, in that order.
+    a newer accepted negotiation and is not cleared when a reconnect marker arrives. The signaling session
+    records the accepted offer in memory only after the core saves it.
 13. **Reconnect markers are scoped** — a reconnect marker is accepted only when it matches the signaling session's
     last accepted offer ID. Before every replacement attempt, the context sends a marker for the last accepted or persisted ID.
 14. **Bare offers do not replace an active generation** — offer IDs are UUIDs and carry no ordering information. While
@@ -101,7 +102,8 @@ DeviceSyncPeerEngineContext
 2. It creates and starts an engine for each newly supported remote device without waiting for WebRTC connection.
 3. The context creates one signaling session through `DeviceSyncPeerComponentFactory` and keeps it across WebRTC retries.
 4. `DeviceSyncPeerSessionDelegate` yields callback batches to the context in arrival order.
-5. Before each attempt, the context sends a reconnect marker for the last accepted or persisted offer ID. It then creates
+5. Before each attempt, the context loads the checkpoint. A failed read stops the attempt before any reconnect
+   marker or flow. On success it sends a marker for the current or persisted offer ID, if present. It then creates
    a flow and exchange, installs the exchange's update, acknowledgement, and state iterators, and only then starts the flow.
    The live `.connected` event triggers the initial push from the durable checkpoint.
 6. Normal signaling batches are delivered to the signaling session.

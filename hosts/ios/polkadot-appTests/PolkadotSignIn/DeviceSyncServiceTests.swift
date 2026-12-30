@@ -1,58 +1,12 @@
 @testable import polkadot_app
 import Foundation
 import MessageExchangeKit
-import Operation_iOS
 import StatementStore
-import SubstrateSdk
 import Testing
 import TrUAPIHost
 
 @Suite(.timeLimit(.minutes(1)))
 struct DeviceSyncServiceTests {
-    private let storage = UserDataStorageTestFacade()
-
-    private var checkpoints: AnyDataProviderRepository<Chat.DeviceSyncCheckpoint> {
-        storage.makeRepo(mapper: DeviceSyncCheckpointMapper())
-    }
-
-    @Test("Accepted offer id is persisted by the service")
-    func acceptedOfferIdIsPersisted() async throws {
-        let peerAccountId = Data(repeating: 2, count: 32)
-        let service = makeService()
-        let persistenceHandler = await service.makeOfferIdPersistenceHandler(for: peerAccountId)
-
-        let sourceTransport = MockDeviceSyncMessageTransport()
-        let initiator = DeviceSyncSignalingSession(
-            transport: sourceTransport,
-            role: .initiator,
-            peerLogger: MockLogger()
-        )
-        try await initiator.send([.offer(SdpCoderTests.validOfferSdp)])
-        let encodedOffer = try #require(sourceTransport.sentMessages.first)
-        let offer = try Chat.DeviceSyncSignalingEnvelope(
-            scaleDecoder: ScaleDecoder(data: encodedOffer)
-        )
-
-        let acceptor = DeviceSyncSignalingSession(
-            transport: MockDeviceSyncMessageTransport(),
-            role: .acceptor,
-            offerIdHandler: persistenceHandler,
-            peerLogger: MockLogger()
-        )
-        await acceptor.handleIncomingEnvelopes([offer])
-
-        // An offer alone must not advance the checkpoint before any acknowledgement.
-        let saved = try await checkpoints.fetchAllOperation(with: .init()).asyncExecute()
-        #expect(saved == [
-            Chat.DeviceSyncCheckpoint(
-                identifier: peerAccountId.toHex(),
-                outgoingUpdateTime: nil,
-                lastSyncOfferId: offer.offerId
-            )
-        ])
-        #expect(await acceptor.currentOfferId() == offer.offerId)
-    }
-
     @Test("Device snapshots reconcile peer engine membership")
     func deviceSnapshotsReconcilePeerEngines() async {
         let peerAccountId = Data(repeating: 2, count: 32)
@@ -70,38 +24,20 @@ struct DeviceSyncServiceTests {
         await service.throttle()
     }
 
-    @Test("Sync startup keeps only the checkpoints of paired hosts")
-    func checkpointsOfUnpairedHostsAreForgotten() async throws {
+    @Test("Re-pairing the same account replaces its engine even when the keys match", arguments: [false, true])
+    func replacementHostStartsFresh(changeEncryptionKey: Bool) async {
         let account = Data(repeating: 2, count: 32)
         let host = PairedHost.desktop(accountId: account)
-        let kept = Chat.DeviceSyncCheckpoint(identifier: account.toHex(), outgoingUpdateTime: 7, lastSyncOfferId: nil)
-        let removed = Chat.DeviceSyncCheckpoint(
-            identifier: Data(repeating: 3, count: 32).toHex(),
-            outgoingUpdateTime: 8,
-            lastSyncOfferId: nil
-        )
-        try await checkpoints.saveOperation({ [kept, removed] }, { [] }).asyncExecute()
-        let pairedHosts = MockPairedHosts(hosts: [host])
-        let service = makeService(pairedHosts: pairedHosts)
-        await service.setup(configuration: makeConfiguration())
-
-        pairedHosts.send([host])
-        let remaining = try await storage.subscribeSnapshot(mapper: AnyCoreDataMapper(DeviceSyncCheckpointMapper()))
-            .first { $0.count == 1 }
-
-        #expect(remaining == [kept])
-        await service.throttle()
-    }
-
-    @Test("A new encryption key on the same account starts a fresh sync")
-    func replacementHostStartsWithoutThePreviousCheckpoint() async throws {
-        let account = Data(repeating: 2, count: 32)
-        let host = PairedHost.desktop(accountId: account)
-        var replacement = host
-        replacement.peer.encryptionPublicKey = Data(repeating: 5, count: 32)
+        var replacement = PairedHost.desktop(accountId: account, pairingId: 2)
+        if changeEncryptionKey {
+            replacement.peer.encryptionPublicKey = Data(repeating: 5, count: 32)
+        }
+        let other = PairedHost.desktop(accountId: Data(repeating: 3, count: 32), pairingId: 3)
         let pairedHosts = MockPairedHosts()
         let engines = DeviceSyncTestEventRecorder<MockDeviceSyncPeerEngine>()
-        let service = makeService(pairedHosts: pairedHosts) { _, _ in
+        let otherEngine = MockDeviceSyncPeerEngine()
+        let service = makeService(pairedHosts: pairedHosts) { accountId, _ in
+            guard accountId == account else { return otherEngine }
             let engine = MockDeviceSyncPeerEngine()
             engines.record(engine)
             return engine
@@ -110,26 +46,20 @@ struct DeviceSyncServiceTests {
         pairedHosts.send([host])
         let original = await engines.waitForCount(1)[0]
         await original.waitUntilStarted()
-        let progress = Chat.DeviceSyncCheckpoint(
-            identifier: account.toHex(),
-            outgoingUpdateTime: 7,
-            lastSyncOfferId: "previous"
-        )
-        try await checkpoints.saveOperation({ [progress] }, { [] }).asyncExecute()
 
         pairedHosts.send([replacement])
-        let next = await engines.waitForCount(2)[1]
-        await next.waitUntilStarted()
+        pairedHosts.send([replacement, other])
+        await otherEngine.waitUntilStarted()
 
         #expect(await original.isDisposed)
-        #expect(try await checkpoints.fetchCountOperation().asyncExecute() == 0)
+        #expect(engines.snapshot.count == 2)
         await service.throttle()
     }
 
     @Test("A cancelled foreground start cannot tear down the current sync")
     func cancelledSetupKeepsActivePeer() async {
         let first = PairedHost.desktop(accountId: Data(repeating: 2, count: 32))
-        let second = PairedHost.desktop(accountId: Data(repeating: 3, count: 32))
+        let second = PairedHost.desktop(accountId: Data(repeating: 3, count: 32), pairingId: 2)
         let pairedHosts = MockPairedHosts()
         let firstEngine = MockDeviceSyncPeerEngine()
         let (starts, continuation) = AsyncStream.makeStream(of: Data.self)
@@ -175,7 +105,7 @@ struct DeviceSyncServiceTests {
 
         pairedHosts.send([.desktop(accountId: firstPeer)])
         await firstEngine.waitUntilStarted()
-        pairedHosts.send([.desktop(accountId: secondPeer)])
+        pairedHosts.send([.desktop(accountId: secondPeer, pairingId: 2)])
         await secondEngine.waitUntilStarted()
         await firstEngine.waitUntilDisposalStarts()
 
@@ -188,8 +118,8 @@ struct DeviceSyncServiceTests {
 
 private extension DeviceSyncServiceTests {
     func makeService(
-        pairedHosts: MockPairedHosts = MockPairedHosts(),
-        peerEngineFactory: @escaping DeviceSyncService.PeerEngineFactory = { _, _ in MockDeviceSyncPeerEngine() }
+        pairedHosts: MockPairedHosts,
+        peerEngineFactory: @escaping DeviceSyncService.PeerEngineFactory
     ) -> DeviceSyncService {
         DeviceSyncService(
             ownStatementAccountId: Data(repeating: 1, count: 32),
@@ -197,7 +127,7 @@ private extension DeviceSyncServiceTests {
             pairedHosts: pairedHosts,
             configFactory: MockDeviceSyncWebRTCConfigFactory(),
             remoteContactResolver: MockRemoteContactResolver(result: .success(nil)),
-            storageFacade: storage,
+            storageFacade: UserDataStorageTestFacade(),
             logger: MockLogger(),
             peerEngineFactory: peerEngineFactory
         )

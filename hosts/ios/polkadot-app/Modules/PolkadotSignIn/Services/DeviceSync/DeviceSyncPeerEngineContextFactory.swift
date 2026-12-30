@@ -1,4 +1,5 @@
 import Foundation
+import TrUAPIHost
 
 protocol DeviceSyncPeerEngineContextMaking {
     func makeContext(peerStatementAccountId: Data) -> DeviceSyncPeerEngineContext
@@ -7,8 +8,8 @@ protocol DeviceSyncPeerEngineContextMaking {
 final class DeviceSyncPeerEngineContextFactory: DeviceSyncPeerEngineContextMaking {
     private let componentFactory: any DeviceSyncPeerComponentMaking
     private let sessionDelegate: any DeviceSyncPeerSessionDelegating
-    private let persistedOfferId: String?
-    private let offerIdPersistenceHandler: @Sendable (String) async throws -> Void
+    private let pairedHosts: any PairedHostsProviding
+    private let pairingId: PairingId
     private let restartDelayPolicy: DeviceSyncRestartDelayPolicy
     private let peerLogger: LoggerProtocol
     private let sleep: DeviceSyncSleep
@@ -16,16 +17,16 @@ final class DeviceSyncPeerEngineContextFactory: DeviceSyncPeerEngineContextMakin
     init(
         componentFactory: any DeviceSyncPeerComponentMaking,
         sessionDelegate: any DeviceSyncPeerSessionDelegating,
-        persistedOfferId: String?,
-        offerIdPersistenceHandler: @escaping @Sendable (String) async throws -> Void,
+        pairedHosts: any PairedHostsProviding,
+        pairingId: PairingId,
         restartDelayPolicy: DeviceSyncRestartDelayPolicy,
         peerLogger: LoggerProtocol,
         sleep: @escaping DeviceSyncSleep = liveDeviceSyncSleep
     ) {
         self.componentFactory = componentFactory
         self.sessionDelegate = sessionDelegate
-        self.persistedOfferId = persistedOfferId
-        self.offerIdPersistenceHandler = offerIdPersistenceHandler
+        self.pairedHosts = pairedHosts
+        self.pairingId = pairingId
         self.restartDelayPolicy = restartDelayPolicy
         self.peerLogger = peerLogger
         self.sleep = sleep
@@ -36,8 +37,8 @@ final class DeviceSyncPeerEngineContextFactory: DeviceSyncPeerEngineContextMakin
             peerStatementAccountId: peerStatementAccountId,
             componentFactory: componentFactory,
             sessionDelegate: sessionDelegate,
-            persistedOfferId: persistedOfferId,
-            offerIdPersistenceHandler: offerIdPersistenceHandler,
+            pairedHosts: pairedHosts,
+            pairingId: pairingId,
             restartDelayPolicy: restartDelayPolicy,
             peerLogger: peerLogger,
             sleep: sleep

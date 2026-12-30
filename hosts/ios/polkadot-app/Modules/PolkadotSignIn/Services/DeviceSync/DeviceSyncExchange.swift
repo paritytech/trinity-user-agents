@@ -1,9 +1,8 @@
 import Foundation
 import AsyncExtensions
 import MessageExchangeKit
-import Operation_iOS
-import OperationExt
 import StructuredConcurrency
+import TrUAPIHost
 
 protocol DeviceSyncExchanging: AnyObject, Sendable {
     func start() async
@@ -13,7 +12,7 @@ protocol DeviceSyncExchanging: AnyObject, Sendable {
 actor DeviceSyncExchange {
     static let defaultAckTimeout: Duration = .seconds(30)
 
-    private let peerStatementAccountId: Data
+    private let peer: DeviceSyncExchangePeer
 
     private let flow: any DevicePeerConnectionFlowing
     private let dependencies: DeviceSyncExchangeDependencies
@@ -42,7 +41,7 @@ actor DeviceSyncExchange {
         behavior: DeviceSyncExchangeBehavior,
         handlers: DeviceSyncExchangeHandlers
     ) {
-        peerStatementAccountId = peer.statementAccountId
+        self.peer = peer
         outgoingCheckpoint = peer.initialCheckpoint
         self.flow = flow
         self.dependencies = dependencies
@@ -57,7 +56,7 @@ actor DeviceSyncExchange {
     }
 
     deinit {
-        peerLogger.debug("Deinit for \(peerStatementAccountId.toHex())")
+        peerLogger.debug("Deinit for \(peer.statementAccountId.toHex())")
     }
 
     func start() async {
@@ -104,7 +103,7 @@ private extension DeviceSyncExchange {
     func failSession(_ failure: DeviceSyncConnectionFailure) async {
         guard !isFailed else { return }
 
-        peerLogger.error("Device sync session failed for \(peerStatementAccountId.toHex()): \(failure)")
+        peerLogger.error("Device sync session failed for \(peer.statementAccountId.toHex()): \(failure)")
 
         isFailed = true
         isDataChannelConnected = false
@@ -419,18 +418,13 @@ private extension DeviceSyncExchange {
     func advanceOutgoingUpdateTime(to timePoint: UInt64) async {
         // Incoming entity application is idempotent, so a failed durable save may safely cause
         // this range to be collected and sent again after the connection is replaced.
-        outgoingCheckpoint = timePoint
-        let update = Chat.OutgoingUpdateTimeUpdate(
-            statementAccountId: peerStatementAccountId,
-            outgoingUpdateTime: timePoint
-        )
-
+        let completed = max(outgoingCheckpoint ?? 0, timePoint)
+        outgoingCheckpoint = completed
         do {
-            let repository = dependencies.storageFacade.createRepository(
-                mapper: OutgoingUpdateTimeMapper().eraseType()
-            )
-            try await repository.saveOperation({ [update] }, { [] }).asyncExecute()
-            peerLogger.debug("Advanced outgoingUpdateTime to \(timePoint)")
+            try await dependencies.pairedHosts.advanceDeviceSyncCheckpoint(id: peer.pairingId, throughMs: completed)
+            peerLogger.debug("Advanced outgoingUpdateTime to \(completed)")
+        } catch DeviceSyncError.NotPaired {
+            await failSession(.disconnected)
         } catch {
             peerLogger.error("Failed to advance outgoingUpdateTime: \(error)")
         }

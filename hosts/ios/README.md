@@ -20,7 +20,7 @@ If you experience problems with any product or service that was built on or depl
 
 </div>
 
-The app uses the in-tree TrUAPIHost SDK in this repository. The core stores and serves paired hosts. The [iOS pairing flow](.claude/docs/architecture/sso.md) handles device authentication, statement slots and device sync.
+The app uses the in-tree TrUAPIHost SDK in this repository. The core stores and serves paired hosts and keeps [device sync checkpoints](.claude/docs/architecture/device-sync.md) for each pairing. The [iOS pairing flow](.claude/docs/architecture/sso.md) handles device authentication, statement slots and device sync.
 
 ## Features
 

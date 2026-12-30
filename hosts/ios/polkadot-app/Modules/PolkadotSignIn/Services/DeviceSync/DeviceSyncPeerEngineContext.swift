@@ -3,6 +3,7 @@ import Foundation_iOS
 import MessageExchangeKit
 import StructuredConcurrency
 import SubstrateSdk
+import TrUAPIHost
 
 actor DeviceSyncPeerEngineContext {
     private struct ReplacementRequest {
@@ -21,12 +22,12 @@ actor DeviceSyncPeerEngineContext {
     private let peerStatementAccountId: Data
     private let componentFactory: any DeviceSyncPeerComponentMaking
     private let sessionDelegate: any DeviceSyncPeerSessionDelegating
-    private let offerIdPersistenceHandler: @Sendable (String) async throws -> Void
+    private let pairedHosts: any PairedHostsProviding
+    private let pairingId: PairingId
     private let restartDelayPolicy: DeviceSyncRestartDelayPolicy
     private let peerLogger: LoggerProtocol
     private let sleep: DeviceSyncSleep
 
-    private var persistedOfferId: String?
     private var signalingSession: DeviceSyncSignalingSession?
     private var currentFlow: (any DevicePeerConnectionFlowing)?
     private var currentExchange: (any DeviceSyncExchanging)?
@@ -41,8 +42,8 @@ actor DeviceSyncPeerEngineContext {
         peerStatementAccountId: Data,
         componentFactory: any DeviceSyncPeerComponentMaking,
         sessionDelegate: any DeviceSyncPeerSessionDelegating,
-        persistedOfferId: String?,
-        offerIdPersistenceHandler: @escaping @Sendable (String) async throws -> Void,
+        pairedHosts: any PairedHostsProviding,
+        pairingId: PairingId,
         restartDelayPolicy: DeviceSyncRestartDelayPolicy,
         peerLogger: LoggerProtocol,
         sleep: @escaping DeviceSyncSleep
@@ -50,8 +51,8 @@ actor DeviceSyncPeerEngineContext {
         self.peerStatementAccountId = peerStatementAccountId
         self.componentFactory = componentFactory
         self.sessionDelegate = sessionDelegate
-        self.persistedOfferId = persistedOfferId
-        self.offerIdPersistenceHandler = offerIdPersistenceHandler
+        self.pairedHosts = pairedHosts
+        self.pairingId = pairingId
         self.restartDelayPolicy = restartDelayPolicy
         self.peerLogger = peerLogger
         self.sleep = sleep
@@ -117,9 +118,8 @@ private extension DeviceSyncPeerEngineContext {
         let delegate = AnyPeerSessionDelegate<Data>(sessionDelegate)
         let session = try await componentFactory.makeSignalingSession(
             delegate: delegate,
-            offerIdHandler: { [weak self] offerId in
-                guard let self else { throw CancellationError() }
-                try await acceptOfferId(offerId)
+            offerIdHandler: { [pairedHosts, pairingId] offerId in
+                try await pairedHosts.saveDeviceSyncOffer(id: pairingId, offerId: offerId)
             }
         )
         guard !Task.isCancelled, !isDisposed else {
@@ -142,11 +142,6 @@ private extension DeviceSyncPeerEngineContext {
         }
     }
 
-    func acceptOfferId(_ offerId: String) async throws {
-        try await offerIdPersistenceHandler(offerId)
-        persistedOfferId = offerId
-    }
-
     func handleIncoming(
         _ batch: [Chat.DeviceSyncSignalingEnvelope],
         session: DeviceSyncSignalingSession
@@ -166,7 +161,9 @@ private extension DeviceSyncPeerEngineContext {
         session: DeviceSyncSignalingSession,
         resetSession: Bool
     ) async throws {
-        if let offerId = await session.currentReconnectOfferId() ?? persistedOfferId {
+        let checkpoint = try await pairedHosts.deviceSyncCheckpoint(id: pairingId)
+        try Task.checkCancellation()
+        if let offerId = await session.currentReconnectOfferId() ?? checkpoint.lastSyncOfferId {
             await session.sendReconnected(offerId: offerId)
         }
         if resetSession { await session.resetForReconnection() }
@@ -177,6 +174,11 @@ private extension DeviceSyncPeerEngineContext {
 
         do {
             exchange = try await componentFactory.makeExchange(
+                peer: .init(
+                    statementAccountId: peerStatementAccountId,
+                    pairingId: pairingId,
+                    initialCheckpoint: checkpoint.outgoingUpdateTime
+                ),
                 flow: flow,
                 failureHandler: { [weak self] failure in
                     await self?.handleFailure(failure, connectionId: connectionId)

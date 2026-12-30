@@ -1,36 +1,26 @@
 @testable import polkadot_app
 import Foundation
-import Operation_iOS
-import SubstrateSdk
 import Testing
 import TrUAPIHost
 
 extension DeviceSyncExchangeTests {
     // MARK: - Outgoing Updates
 
-    @Test("Outgoing checkpoint advances only after ack")
-    func outgoingCheckpointAdvancesOnlyAfterAck() async throws {
+    @Test("Acknowledging a scan never rewinds the checkpoint after a clock change", arguments: [false, true])
+    func outgoingCheckpointAdvancesOnlyAfterAck(clockMovedBack: Bool) async {
+        let initialCheckpoint = clockMovedBack ? Date.distantFuture.toChatTimestamp() : nil
         let peerAccountId = Data(repeating: 13, count: 32)
-        let pairedHosts = MockPairedHosts(hosts: [
-            .desktop(accountId: Data(repeating: 14, count: 32))
-        ])
-        let storage = UserDataStorageTestFacade()
-        let initial = Chat.DeviceSyncCheckpoint(
-            identifier: peerAccountId.toHex(),
-            outgoingUpdateTime: nil,
-            lastSyncOfferId: "offer"
-        )
-        try await storage.makeRepo(mapper: DeviceSyncCheckpointMapper())
-            .saveOperation({ [initial] }, { [] })
-            .asyncExecute()
-
+        var host = PairedHost.desktop(accountId: peerAccountId, pairingId: 13)
+        host.pairedAt = (initialCheckpoint ?? 0) / 1_000
+        let pairedHosts = MockPairedHosts(hosts: [host])
         let dataChannel = MockDevicePeerConnectionFlow(startResult: .success(()))
 
         let session = makeSession(
             peerAccountId: peerAccountId,
+            pairingId: host.pairingId,
+            initialCheckpoint: initialCheckpoint,
             flow: dataChannel,
-            pairedHosts: pairedHosts,
-            storageFacade: storage
+            pairedHosts: pairedHosts
         )
 
         let startedAt = Date().toChatTimestamp()
@@ -41,19 +31,65 @@ extension DeviceSyncExchangeTests {
 
         #expect(sentUpdate.timePoint >= startedAt)
         #expect(sentUpdate.timePoint <= sentAt)
-        var checkpoints = storage.subscribeSnapshot(mapper: AnyCoreDataMapper(DeviceSyncCheckpointMapper()))
-            .makeAsyncIterator()
-        #expect(try await checkpoints.next() == [initial])
+        #expect(pairedHosts.checkpoints.snapshot.isEmpty)
 
         await dataChannel.emitAck(Chat.DeviceSyncUpdateAck(id: sentUpdate.id))
-        let expected = Chat.DeviceSyncCheckpoint(
-            identifier: peerAccountId.toHex(),
-            outgoingUpdateTime: sentUpdate.timePoint,
-            lastSyncOfferId: initial.lastSyncOfferId
-        )
-        #expect(try await checkpoints.next() == [expected])
+        let completed = initialCheckpoint ?? sentUpdate.timePoint
+        #expect(await pairedHosts.checkpoints.waitForCount(1) == [.advance(13, completed)])
 
         await session.close()
+    }
+
+    @Test("A scan with no changes saves its checkpoint without sending an update")
+    func emptyScanAdvancesCheckpoint() async {
+        let pairedHosts = MockPairedHosts()
+        let flow = MockDevicePeerConnectionFlow(startResult: .success(()))
+        let session = makeSession(
+            peerAccountId: Data(repeating: 3, count: 32),
+            pairingId: 17,
+            flow: flow,
+            pairedHosts: pairedHosts
+        )
+
+        let startedAt = Date().toChatTimestamp()
+        await session.start()
+        await flow.sendState(.connected)
+        let calls = await pairedHosts.checkpoints.waitForCount(1)
+        await session.close()
+
+        guard case let .advance(17, throughMs) = calls.first else {
+            Issue.record("Expected an advance for the active pairing, got \(calls)")
+            return
+        }
+        #expect(throughMs >= startedAt)
+        #expect(await flow.sentUpdates.isEmpty)
+    }
+
+    @Test("A late acknowledgement for an inactive pairing stops the exchange")
+    func inactivePairingFailsExchange() async {
+        let accountId = Data(repeating: 3, count: 32)
+        let pairedHosts = MockPairedHosts(hosts: [.desktop(accountId: accountId)], checkpoint: .failure(.NotPaired))
+        let flow = MockDevicePeerConnectionFlow(startResult: .success(()))
+        let failures = DeviceSyncFailureRecorder()
+        let session = makeSession(
+            peerAccountId: accountId,
+            flow: flow,
+            failureRecorder: failures,
+            pairedHosts: pairedHosts
+        )
+
+        await session.start()
+        await flow.sendState(.connected)
+        let update = await flow.waitForSentUpdate()
+        await flow.emitAck(.init(id: update.id))
+        let failure = await failures.waitForRecordedFailure()
+        await session.close()
+
+        #expect(pairedHosts.checkpoints.snapshot == [.advance(1, update.timePoint)])
+        guard case .disconnected = failure.failure else {
+            Issue.record("Expected the exchange to disconnect, got \(failure.failure)")
+            return
+        }
     }
 
     @Test("Ack timeout retries from the durable checkpoint without closing the connection")
@@ -84,6 +120,7 @@ extension DeviceSyncExchangeTests {
         let updates = await dataChannel.waitForSentUpdateCount(2)
         #expect(updates.count >= 2)
         #expect(updates[1].timePoint >= sentUpdate.timePoint)
+        #expect(pairedHosts.checkpoints.snapshot.isEmpty)
         #expect(await failureRecorder.recordedFailure == nil)
         #expect(await !dataChannel.didClose)
         await session.close()
@@ -93,7 +130,7 @@ extension DeviceSyncExchangeTests {
     func ackTimeoutDuringBlockedPushPreservesSnapshotAccounting() async throws {
         let peerAccountId = Data(repeating: 31, count: 32)
         let hosts = (1 ... 3).map { index in
-            PairedHost.desktop(accountId: Data(repeating: UInt8(index), count: 32))
+            PairedHost.desktop(accountId: Data(repeating: UInt8(index), count: 32), pairingId: PairingId(index))
         }
         let pairedHosts = MockPairedHosts(hosts: hosts)
 
@@ -101,13 +138,11 @@ extension DeviceSyncExchangeTests {
             startResult: .success(()),
             suspendUpdateAtIndex: 1
         )
-        let storage = UserDataStorageTestFacade()
         let sleeper = ManualDeviceSyncSleeper()
         let session = makeSession(
             peerAccountId: peerAccountId,
             flow: dataChannel,
             pairedHosts: pairedHosts,
-            storageFacade: storage,
             ackTimeout: .seconds(30),
             sleep: { duration in try await sleeper.sleep(for: duration) },
             entityChunker: DeviceSyncEntityChunker(maxPayloadSize: 110)
@@ -121,20 +156,18 @@ extension DeviceSyncExchangeTests {
 
         sleeper.advance()
         #expect(await sleeper.waitForOutcome() == .completed)
-        await Task.yield()
 
         await dataChannel.resumeBlockedSend()
         let updates = await dataChannel.waitForSentUpdateCount(6)
         #expect(updates.count == 6)
-        var checkpoints = storage.subscribeSnapshot(mapper: AnyCoreDataMapper(DeviceSyncCheckpointMapper()))
-            .makeAsyncIterator()
-        #expect(try await checkpoints.next() == [])
+        #expect(pairedHosts.checkpoints.snapshot.isEmpty)
 
         for update in updates.suffix(3) {
             await dataChannel.emitAck(Chat.DeviceSyncUpdateAck(id: update.id))
         }
 
-        #expect(try await checkpoints.next()?.first?.outgoingUpdateTime == updates.last?.timePoint)
+        let sent = try #require(updates.last)
+        #expect(await pairedHosts.checkpoints.waitForCount(1) == [.advance(1, sent.timePoint)])
         await session.close()
     }
 
@@ -144,7 +177,6 @@ extension DeviceSyncExchangeTests {
         let pairedHosts = MockPairedHosts(hosts: [
             .desktop(accountId: Data(repeating: 22, count: 32))
         ])
-        let storage = UserDataStorageTestFacade()
         let dataChannel = MockDevicePeerConnectionFlow(
             startResult: .success(()),
             sendUpdateResult: .failure(MockDeviceSyncError.sendUpdateFailed)
@@ -155,8 +187,7 @@ extension DeviceSyncExchangeTests {
             peerAccountId: peerAccountId,
             flow: dataChannel,
             failureRecorder: failureRecorder,
-            pairedHosts: pairedHosts,
-            storageFacade: storage
+            pairedHosts: pairedHosts
         )
 
         await session.start()
@@ -170,8 +201,7 @@ extension DeviceSyncExchangeTests {
             return
         }
 
-        let checkpoints = storage.makeRepo(mapper: DeviceSyncCheckpointMapper())
-        #expect(try await checkpoints.fetchCountOperation().asyncExecute() == 0)
+        #expect(pairedHosts.checkpoints.snapshot.isEmpty)
         #expect(await !dataChannel.didClose)
     }
 }

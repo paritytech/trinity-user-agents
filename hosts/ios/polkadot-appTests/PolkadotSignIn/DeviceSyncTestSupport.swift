@@ -4,12 +4,15 @@ import Foundation
 import Foundation_iOS
 import MessageExchangeKit
 import SubstrateSdk
+import TrUAPIHost
 
 private let ownSignKeyId = try! WalletDerivationPath.main(in: TestStacks.paseoNextV2())
 
 extension DeviceSyncExchangeTests {
     func makeSession(
         peerAccountId: Data,
+        pairingId: PairingId = 1,
+        initialCheckpoint: UInt64? = nil,
         flow: MockDevicePeerConnectionFlow,
         failureRecorder: DeviceSyncFailureRecorder? = nil,
         remoteContactResolver: RemoteContactResolving = MockRemoteContactResolver(result: .success(nil)),
@@ -24,7 +27,11 @@ extension DeviceSyncExchangeTests {
         fileTransferFactory: (any DeviceSyncFileTransferMaking)? = nil
     ) -> DeviceSyncExchange {
         DeviceSyncExchange(
-            peer: .init(statementAccountId: peerAccountId, initialCheckpoint: nil),
+            peer: .init(
+                statementAccountId: peerAccountId,
+                pairingId: pairingId,
+                initialCheckpoint: initialCheckpoint
+            ),
             flow: flow,
             dependencies: .init(
                 remoteContactResolver: remoteContactResolver,

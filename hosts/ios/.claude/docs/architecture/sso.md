@@ -2,16 +2,15 @@
 
 ## Overview
 
-The core pairs, serves, stores and unpairs the hosts paired with the wallet. The app shows the
-screens and keeps what the core cannot do yet: the statement slot of each paired host, the chat
-broadcast that tells contacts of a device, and device sync. App code names a paired host by the
-generated `PairedHost`, `PairedSsoPeer` and `PairedHostChange`.
+The core pairs and serves hosts for the wallet and stores each pairing's [device sync](device-sync.md)
+checkpoint. Unpairing removes both. The app shows the screens, manages statement slots, tells contacts
+of a device and runs sync. It uses the generated `PairedHost`, `PairedSsoPeer` and `PairedHostChange`.
 
 ## Key Components
 
 All under `Modules/PolkadotSignIn/Services/` unless a path is given.
 
-- `PairedHostsProviding` (`CorePairedHosts`): the only way in, `pair`, `unpair`, `hosts`, `observeHosts`
+- `PairedHostsProviding` (`CorePairedHosts`) gives the app access to pairings and their sync checkpoints
 - `PendingHostPairing`: gives the core's `PairHost` question to the sheet that started the pairing
 - `PairedHostSlots`: answers the core's `allocatePairedHostSlot` and `releasePairedHostSlot` over the
   statement store allowance manager
@@ -81,7 +80,7 @@ package tests.
 
 | Seam                 | Where                                            | When to touch                          |
 |----------------------|--------------------------------------------------|----------------------------------------|
-| Paired hosts         | `Modules/PolkadotSignIn/Services/PairedHosts.swift` | Pairing, unpairing, reading the hosts |
+| Paired hosts         | `Modules/PolkadotSignIn/Services/PairedHosts.swift` | Pairing, unpairing, reading hosts, sync checkpoints |
 | Pairing sheet        | `Modules/PolkadotSignIn/SignIn/`                 | Consent screen, device limit screen    |
 | Linked devices       | `Modules/PolkadotSignIn/LinkedDevices/`, `DeviceDetails/` | List, details, removal        |
 | Statement slots      | `Modules/PolkadotSignIn/Services/PairedHostSlots.swift` | Slot allocation for a paired host |

@@ -1,8 +1,10 @@
 import Foundation
 import MessageExchangeKit
+import TrUAPIHost
 
 struct DeviceSyncExchangePeer {
     let statementAccountId: Data
+    let pairingId: PairingId
     let initialCheckpoint: UInt64?
 }
 
