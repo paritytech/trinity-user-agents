@@ -18,9 +18,12 @@ final class FundingAmountViewController: FundingScreenController<FundingAmountVi
     override var topBarButtons: [TopBarItem.Button] {
         guard history != .hidden else { return [] }
 
-        return [.fundingHistory(isRunning: history == .running) { [weak self] in
-            self?.presenter.showHistory()
-        }]
+        return [
+            .fundingHistory(
+                isRunning: history == .running,
+                action: { [weak presenter] in presenter?.showHistory() }
+            )
+        ]
     }
 
     init(presenter: FundingAmountPresenterProtocol) {
