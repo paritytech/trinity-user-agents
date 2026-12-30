@@ -13,7 +13,7 @@ protocol AlarmCancelling {
 }
 
 extension AlarmCancelling {
-    /// Only logs a failure, so the caller can go on.
+    /// A failure is only logged, so the caller can go on.
     func cancel(id: UUID, logger: LoggerProtocol) {
         do {
             try cancel(id: id)

@@ -23,7 +23,7 @@
             chainSync: ChainSyncService,
             initializer: AppSharedInitializing,
             mnemonicBackupHelper: MnemonicBackupHelperProtocol,
-            reminders: StackReminderCanceller = .makeDefault(),
+            reminders: StackReminderCanceller,
             logger: LoggerProtocol
         ) {
             self.remoteConfig = remoteConfig
