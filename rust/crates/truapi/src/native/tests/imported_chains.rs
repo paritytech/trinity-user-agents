@@ -12,9 +12,11 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use trinity_stack::{Chain, Descriptor};
 
-use super::*;
+use super::{config::ParsedStack, *};
 use crate::{
 	chain::Node,
+	chain_runtime::encode_hex,
+	native::platform::StackFetcherHost,
 	stack::{ChainFacts, HeldAsset},
 	test_support::{PEOPLE_METADATA, local_node, test_chain, test_chains, test_descriptor_chain},
 };
@@ -90,15 +92,6 @@ async fn answer(stream: TcpStream, mut node: Node) {
 	}
 }
 
-/// The descriptor of a stack that pays in [`ISSUED_ASSET`].
-pub fn paying_descriptor() -> Value {
-	let mut descriptor = importable_descriptor("testnet");
-	descriptor["assets"] = serde_json::json!([
-		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": ISSUED_ASSET },
-	]);
-	descriptor
-}
-
 /// What the app gets of the stack imported into `directory`, by role, when no
 /// core ever ran it.
 fn facts_before_the_first_start(directory: &Path) -> HashMap<String, ChainFacts> {
@@ -116,7 +109,7 @@ fn facts_before_the_first_start(directory: &Path) -> HashMap<String, ChainFacts>
 fn an_imported_stack_is_described_before_its_first_start() {
 	let directory = tempfile::tempdir().expect("a temporary directory");
 
-	import_paying(&directory, paying_descriptor()).expect("the stack imports");
+	import_paying(&directory, importable_descriptor("testnet")).expect("the stack imports");
 
 	let chain = |address_prefix| ChainFacts {
 		native_token: Some(stack::token("TST", 10)),
@@ -168,14 +161,16 @@ fn with_nodes(mut descriptor: Value, role: &str, rpc: Vec<String>) -> Value {
 /// An app that started without the payment asset would have no wallet until it
 /// is restarted, and nothing would tell the person why. So the import says which
 /// chain it could not read and stores nothing, and trying again later works. An
-/// asset that is not on its chain is the stack's fault, which trying again does
-/// not fix.
+/// asset that is not on its chain is the stack's fault, and so is a chain with
+/// another genesis hash. Trying again does not fix either.
 #[test]
 fn a_stack_whose_chains_cannot_be_read_is_not_imported() {
 	let directory = tempfile::tempdir().expect("a temporary directory");
-	let people_down = with_nodes(paying_descriptor(), "People", vec![refusing_url()]);
-	let mut paying_in_nothing = paying_descriptor();
+	let people_down = with_nodes(importable_descriptor("testnet"), "People", vec![refusing_url()]);
+	let mut paying_in_nothing = importable_descriptor("testnet");
 	paying_in_nothing["assets"][0]["id"] = (ISSUED_ASSET + 1).into();
+	let mut with_old_people = importable_descriptor("testnet");
+	test_chain(&mut with_old_people, "People")["genesisHash"] = encode_hex(&[0x77; 32]).into();
 
 	std::assert_matches!(
 		import_paying(&directory, people_down),
@@ -185,8 +180,9 @@ fn a_stack_whose_chains_cannot_be_read_is_not_imported() {
 	assert_eq!(
 		(
 			import_paying(&directory, paying_in_nothing),
+			import_paying(&directory, with_old_people),
 			start_failure(&directory),
-			import_paying(&directory, paying_descriptor()).map(|_| ()),
+			import_paying(&directory, importable_descriptor("testnet")).map(|_| ()),
 			start_failure(&directory),
 		),
 		(
@@ -194,6 +190,13 @@ fn a_stack_whose_chains_cannot_be_read_is_not_imported() {
 				reason:
 					"the payment asset cannot be read: Assets holds no asset 1985 with a symbol"
 						.to_owned(),
+			}),
+			Err(StackImportError::Refused {
+				reason: format!(
+					"the People chain gave genesis hash {}, not {}",
+					encode_hex(&[0xa3; 32]),
+					encode_hex(&[0x77; 32]),
+				),
 			}),
 			Some(NativeRuntimeConfigError::NotImported),
 			Ok(()),
@@ -213,8 +216,11 @@ fn an_import_moves_on_from_nodes_that_are_down() {
 	};
 	let bulletin = with_down(node("Bulletin"));
 	let people = with_down(node("People"));
-	let descriptor =
-		with_nodes(with_nodes(paying_descriptor(), "Bulletin", bulletin), "People", people);
+	let descriptor = with_nodes(
+		with_nodes(importable_descriptor("testnet"), "Bulletin", bulletin),
+		"People",
+		people,
+	);
 
 	import_paying(&directory, descriptor).expect("each chain has a node that works");
 }
@@ -224,7 +230,7 @@ fn an_import_moves_on_from_nodes_that_are_down() {
 /// A chain that issues or holds the payment asset can, whatever its role.
 #[test]
 fn only_a_chain_the_app_needs_can_stop_an_import() {
-	let mut descriptor = paying_descriptor();
+	let mut descriptor = importable_descriptor("testnet");
 	let tools = test_descriptor_chain("Web3Storage", [0x3b; 32], Some(3000));
 	test_chains(&mut descriptor).push(tools);
 	let descriptor = ["Relay", "Web3Storage"]
@@ -258,10 +264,10 @@ fn an_import_that_cannot_store_everything_leaves_no_stack_to_start() {
 	let import_with_full = |fill: &str| {
 		let directory = tempfile::tempdir().expect("a temporary directory");
 		alter_core_db(directory.path(), fill);
-		let failed = import_paying(&directory, paying_descriptor()).err();
+		let failed = import_paying(&directory, importable_descriptor("testnet")).err();
 		let start = start_failure(&directory);
 		alter_core_db(directory.path(), "DROP TRIGGER full");
-		import_paying(&directory, paying_descriptor()).expect("the disk works again");
+		import_paying(&directory, importable_descriptor("testnet")).expect("the disk works again");
 		(failed, start, asset_hub_symbol(&directory))
 	};
 
@@ -298,7 +304,7 @@ fn an_import_that_cannot_store_everything_leaves_no_stack_to_start() {
 fn an_interrupted_import_leaves_no_stack_to_start() {
 	let directory = tempfile::tempdir().expect("a temporary directory");
 	let (silent, silent_url) = local_node();
-	let waiting = with_nodes(paying_descriptor(), "People", vec![silent_url]);
+	let waiting = with_nodes(importable_descriptor("testnet"), "People", vec![silent_url]);
 	let fetcher =
 		Arc::new(ImportHost { served: serde_json::to_vec(&waiting).expect("a JSON value") });
 	let stack = importing_stack(true, Some(unsigned_link()));
@@ -313,7 +319,7 @@ fn an_interrupted_import_leaves_no_stack_to_start() {
 
 	assert!(given_up, "the import waits for the People chain until the person gives up");
 	assert_eq!(start_failure(&directory), Some(NativeRuntimeConfigError::NotImported));
-	import_paying(&directory, paying_descriptor()).expect("the next import works");
+	import_paying(&directory, importable_descriptor("testnet")).expect("the next import works");
 	assert_eq!(asset_hub_symbol(&directory), Some("TST".to_owned()));
 }
 
@@ -327,10 +333,11 @@ fn importing_again_reads_the_chains_only_when_it_has_to() {
 	let directory = tempfile::tempdir().expect("a temporary directory");
 	let import_again_after = |sql: &str| {
 		alter_core_db(directory.path(), sql);
-		import_paying(&directory, paying_descriptor()).expect("the stack imports again");
+		import_paying(&directory, importable_descriptor("testnet"))
+			.expect("the stack imports again");
 		asset_hub_symbol(&directory)
 	};
-	import_paying(&directory, paying_descriptor()).expect("the stack imports");
+	import_paying(&directory, importable_descriptor("testnet")).expect("the stack imports");
 
 	let renamed = r#"
 		UPDATE imported_chain_facts
@@ -364,4 +371,70 @@ fn importing_again_reads_the_chains_only_when_it_has_to() {
 		symbols,
 		["OLD", "TST", "TST", "TST", "TST", "TST"].map(|symbol| Some(symbol.to_owned()))
 	);
+}
+
+/// A stored copy can name chains from before they restarted, or nodes that have
+/// moved, and an import takes such a copy without a fetch. So when a chain
+/// cannot be read, the import fetches the descriptor before it fails. Otherwise
+/// every later try would fail on the same copy.
+#[test]
+fn a_stored_copy_whose_chains_cannot_be_read_is_renewed_before_the_import_fails() {
+	let mut old = importable_descriptor("testnet");
+	test_chain(&mut old, "People")["genesisHash"] = encode_hex(&[0x77; 32]).into();
+	let mut renewed = importable_descriptor("testnet");
+	renewed["sequence"] = 2.into();
+	let on_moved_nodes = with_nodes(old.clone(), "People", vec![refusing_url()]);
+	let import_over = |stored: &Value, served: &Value| {
+		let directory = tempfile::tempdir().expect("a temporary directory");
+		store_unread(&directory, stored);
+		import_paying(&directory, served.clone()).map(|_| asset_hub_symbol(&directory))
+	};
+
+	assert_eq!(
+		(import_over(&old, &renewed), import_over(&on_moved_nodes, &renewed)),
+		(Ok(Some("TST".to_owned())), Ok(Some("TST".to_owned())))
+	);
+	std::assert_matches!(
+		import_over(&old, &old),
+		Err(StackImportError::Refused { reason })
+			if reason.starts_with("the People chain gave genesis hash ")
+	);
+}
+
+/// The person already waited for these chains, and the same descriptor would get
+/// the same answer.
+#[test]
+fn chains_are_not_read_again_when_the_server_has_no_other_descriptor() {
+	use std::sync::atomic::{AtomicUsize, Ordering};
+
+	let directory = tempfile::tempdir().expect("a temporary directory");
+	let (listener, url) = local_node();
+	let dials = Arc::new(AtomicUsize::new(0));
+	let counted = dials.clone();
+	std::thread::spawn(move || {
+		while let Ok(_hung_up) = listener.accept() {
+			counted.fetch_add(1, Ordering::SeqCst);
+		}
+	});
+	let descriptor = with_nodes(importable_descriptor("testnet"), "People", vec![url]);
+	store_unread(&directory, &descriptor);
+
+	std::assert_matches!(
+		import_paying(&directory, descriptor),
+		Err(StackImportError::Unreachable { .. })
+	);
+	assert_eq!(dials.load(Ordering::SeqCst), 3, "one read dials a chain's node three times");
+}
+
+/// Stores `descriptor` in `directory` as the imported stack's copy, without
+/// reading its chains.
+fn store_unread(directory: &TempDir, descriptor: &Value) {
+	let stack = importing_stack(true, Some(unsigned_link()));
+	let ParsedStack { config, imported } = stack.parse().expect("the test config parses");
+	let pointer = imported.expect("the link names another stack than the build's");
+	let served = serde_json::to_vec(descriptor).expect("a JSON value serialises");
+	let fetcher = StackFetcherHost { fetcher: Arc::new(ImportHost { served }) };
+	let db = config::open_core_db(directory.path()).expect("the core creates its database");
+	let import = config.import(&stack.descriptor, pointer, &db, &fetcher);
+	futures::executor::block_on(import).expect("the copy is stored");
 }

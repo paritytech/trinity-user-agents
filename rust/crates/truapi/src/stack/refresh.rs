@@ -20,8 +20,8 @@ use truapi::latest::GenericError;
 #[cfg(not(target_arch = "wasm32"))]
 use super::StackServices;
 use super::{
-	AppIds, ReservedValuesPolicy, Stack, StackError, StackFetchRequest, StackFetchResponse,
-	StackRecords, StackStatus,
+	PaymentAssetIds, ReservedValuesPolicy, Stack, StackError, StackFetchRequest,
+	StackFetchResponse, StackRecords, StackStatus,
 	fetcher::{self, StackFetcher},
 	records::RecordWrite,
 	source::{Listing, StackSource},
@@ -140,7 +140,7 @@ impl StackRefresh {
 		pointer: Pointer,
 		bundled: &[u8],
 		reserved_values: ReservedValuesPolicy,
-		app_ids: AppIds,
+		payment_asset_ids: PaymentAssetIds,
 		records: Box<dyn StackRecords>,
 		timer: Arc<dyn Timer>,
 		clock: Box<dyn Clock>,
@@ -149,7 +149,7 @@ impl StackRefresh {
 			pointer,
 			bundled,
 			reserved_values,
-			app_ids,
+			payment_asset_ids,
 			Some(records.as_ref()),
 			timer.as_ref(),
 			clock.as_ref(),
@@ -167,12 +167,12 @@ impl StackRefresh {
 		pointer: Pointer,
 		bundled: &[u8],
 		reserved_values: ReservedValuesPolicy,
-		app_ids: AppIds,
+		payment_asset_ids: PaymentAssetIds,
 		records: Option<&dyn StackRecords>,
 		timer: &dyn Timer,
 		clock: &dyn Clock,
 	) -> Result<StackServices, StackError> {
-		start_source(pointer, bundled, reserved_values, app_ids, records, timer, clock)
+		start_source(pointer, bundled, reserved_values, payment_asset_ids, records, timer, clock)
 			.await?
 			.launch_services()
 	}
@@ -206,16 +206,21 @@ impl StackRefresh {
 		let stack_id = pointer.stack_id();
 		let stored = stored_record(records.as_ref(), &stack_id, timer.as_ref()).await;
 		let now = unix_now(clock.as_ref());
-		let app_ids = AppIds::default();
-		let imported =
-			StackSource::import(&pointer, stored.as_deref(), &reserved_values, &app_ids, now)?;
+		let payment_asset_ids = PaymentAssetIds::default();
+		let imported = StackSource::import(
+			&pointer,
+			stored.as_deref(),
+			&reserved_values,
+			&payment_asset_ids,
+			now,
+		)?;
 		let source = match imported {
 			Some(source) => source,
 			None => {
 				let (mut source, first) = fetch_first_copy(
 					pointer,
 					reserved_values,
-					app_ids,
+					payment_asset_ids,
 					host,
 					timer.as_ref(),
 					clock.as_ref(),
@@ -236,8 +241,9 @@ impl StackRefresh {
 	///
 	/// An import stored that copy, and nothing is fetched before the stack
 	/// starts. On native the refresh refuses a newer copy that lacks a service
-	/// the host's own features need. `reserved_values` and `app_ids` are the
-	/// build's, and the stack runs under [`ReservedValuesPolicy::for_imports`].
+	/// or payment asset the host's own features need. `reserved_values` and
+	/// `payment_asset_ids` are the build's, and the stack runs under
+	/// [`ReservedValuesPolicy::for_imports`].
 	///
 	/// Fails with [`StackError::RecordUnreadable`] or
 	/// [`StackError::NotImported`], and as [`Self::import`] does for a stored
@@ -245,7 +251,7 @@ impl StackRefresh {
 	pub async fn open_imported(
 		pointer: Pointer,
 		reserved_values: ReservedValuesPolicy,
-		app_ids: AppIds,
+		payment_asset_ids: PaymentAssetIds,
 		records: Box<dyn StackRecords>,
 		timer: Arc<dyn Timer>,
 		clock: Box<dyn Clock>,
@@ -254,9 +260,14 @@ impl StackRefresh {
 		reserved_values.refuse_extras_that_reserve_nothing()?;
 		let stored = read_record(records.as_ref(), &pointer.stack_id(), timer.as_ref()).await?;
 		let now = unix_now(clock.as_ref());
-		let source =
-			StackSource::import(&pointer, stored.as_deref(), &reserved_values, &app_ids, now)?
-				.ok_or(StackError::NotImported)?;
+		let source = StackSource::import(
+			&pointer,
+			stored.as_deref(),
+			&reserved_values,
+			&payment_asset_ids,
+			now,
+		)?
+		.ok_or(StackError::NotImported)?;
 		#[cfg(not(target_arch = "wasm32"))]
 		let source = source.requiring_host_services();
 		Ok(Self::running(source, records, timer, clock))
@@ -296,7 +307,7 @@ impl StackRefresh {
 	/// Call it before [`Self::start`].
 	///
 	/// Fails with [`StackError::MissingService`] when the running copy lacks a
-	/// service the host needs.
+	/// service the host needs, or for an imported stack the payment asset.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn hold_host_to(&self, launch_services: StackServices) -> Result<(), StackError> {
 		self.shared.source().hold_host_to(launch_services)
@@ -340,7 +351,8 @@ impl StackRefresh {
 	/// The [`StackServices`] of the copy the core runs.
 	///
 	/// Fails with [`StackError::MissingService`] when that copy lacks a
-	/// service or contract the host needs.
+	/// service or contract the host needs, or for an imported stack the payment
+	/// asset.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn launch_services(&self) -> Result<StackServices, StackError> {
 		self.shared.source().launch_services()
@@ -537,7 +549,7 @@ async fn start_source(
 	pointer: Pointer,
 	bundled: &[u8],
 	reserved_values: ReservedValuesPolicy,
-	app_ids: AppIds,
+	payment_asset_ids: PaymentAssetIds,
 	records: Option<&dyn StackRecords>,
 	timer: &dyn Timer,
 	clock: &dyn Clock,
@@ -553,7 +565,7 @@ async fn start_source(
 		bundled,
 		stored.as_deref(),
 		reserved_values,
-		app_ids,
+		payment_asset_ids,
 		unix_now(clock),
 	)
 }
@@ -619,7 +631,7 @@ pub async fn read_record(
 pub async fn fetch_first_copy(
 	pointer: Pointer,
 	reserved_values: ReservedValuesPolicy,
-	app_ids: AppIds,
+	payment_asset_ids: PaymentAssetIds,
 	fetcher: &dyn StackFetcher,
 	timer: &dyn Timer,
 	clock: &dyn Clock,
@@ -629,7 +641,7 @@ pub async fn fetch_first_copy(
 	let (source, record) = StackSource::first_fetched(
 		pointer,
 		reserved_values,
-		app_ids,
+		payment_asset_ids,
 		served(&response),
 		unix_now(clock),
 	)?;

@@ -8,7 +8,8 @@ use super::*;
 use crate::{
 	chain_runtime::RuntimeFailure,
 	host_logic::sso::pairing::{self, PairingStackRefusal},
-	stack::{AppIds, POLKADOT_PEOPLE_GENESIS, StackFetchAnswer, StackFetchRequest},
+	stack::{POLKADOT_PEOPLE_GENESIS, PaymentAssetIds, StackFetchAnswer, StackFetchRequest},
+	store::open_memory_core_db,
 	test_support::{
 		IMPORTED_STACK_SECRET, MemoryStackRecords, TEST_STACK_PEOPLE, expired, pairing_deeplink_on,
 		published_test_descriptor, published_test_descriptor_at, reserved_test_descriptor,
@@ -241,7 +242,7 @@ fn testnet_build() -> serde_json::Value {
 /// copy.
 fn build(reserved_values: serde_json::Value) -> (BuildConfig, Vec<u8>) {
 	let (link, bundled) = sign_test_descriptor(&published_test_descriptor_at(1));
-	let config = test_build_config(&link, reserved_values, &AppIds::default());
+	let config = test_build_config(&link, reserved_values, &PaymentAssetIds::default());
 	(BuildConfig::parse(&config).expect("the test config reads"), bundled)
 }
 
@@ -548,4 +549,31 @@ fn a_build_that_reserves_a_tld_no_stack_can_have_opens_no_imported_stack() {
 		open_stored(build, &launchable(TEST_STACK_PEOPLE)),
 		Err(StackError::UnsupportedReservedTld { tld: "li".to_owned() })
 	);
+}
+
+/// A person waits on an import, and a database that is stuck never answers, so
+/// the import has to end by itself there too.
+#[test]
+fn an_import_gives_up_on_a_database_that_does_not_store_the_facts() {
+	let db = open_memory_core_db();
+	let (release, released) = std::sync::mpsc::channel::<()>();
+	let stuck = db.write(move |_| {
+		// Fails once the test drops the sender, which ends the write.
+		let _ = released.recv();
+		Ok(())
+	});
+	assert!(Box::pin(stuck).as_mut().now_or_never().is_none(), "the write waits for the test");
+	let facts = StackChainFacts::parse(br#"{ "stack": "0xkey", "chains": {} }"#)
+		.expect("a facts file parses");
+	let timer = ManualTimer::default();
+	let mut store = Box::pin(store_facts(&facts, &db, &timer));
+
+	assert_eq!(store.as_mut().now_or_never(), None);
+	timer.advance(refresh::STORE_TIMEOUT);
+
+	assert_eq!(
+		store.now_or_never(),
+		Some(Err(StackImportError::NotStored { reason: "not stored within 30s".to_owned() }))
+	);
+	drop(release);
 }

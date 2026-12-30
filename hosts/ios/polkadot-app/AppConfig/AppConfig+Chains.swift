@@ -1,7 +1,8 @@
 import ChainRegistry
 
 extension AppConfig {
-    /// The ids of the chains the app uses. A chain's id is its role in the Trinity stack, the same in every environment.
+    /// The ids of the chains the app uses. A chain's id is its role in the Trinity stack, the same in every
+    /// environment.
     enum Chains {
         static let chatChain: ChainModel.Id = peopleChain
         static let relayChain: ChainModel.Id = "Relay"

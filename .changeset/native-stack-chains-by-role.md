@@ -18,4 +18,5 @@ Breaking: the core refuses a build config that has `chainIds`, so remove the fie
 it used `HostChain.chainId` or `BundledStack.chainId(role)`. `StaleChainCaches.roles` replaces `chainIds`, and
 `PaymentAsset.chain` and `issuerChain` replace `chainId` and `issuerChainId`.
 `StackServices.chainFacts(databaseDirectory:bundled:)` gives its facts by role. A host that stored data under the old
-ids moves it to the roles or drops it.
+ids moves it to the roles or drops it. An imported stack's publisher chooses its roles, which can be any text, such as
+`../x`. So a host that names files after chains has to make a role safe first.

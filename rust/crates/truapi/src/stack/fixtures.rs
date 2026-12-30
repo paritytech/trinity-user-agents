@@ -2,9 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use parity_scale_codec::Encode;
-
-use super::{AppIds, HeldAsset, HostChain, PaymentAsset, StackServices, Token};
+use super::{HeldAsset, HostChain, PaymentAsset, PaymentAssetIds, StackServices, Token};
 use crate::{
 	chain::Node,
 	test_support::{ASSET_HUB_METADATA_BYTES, AssetMetadata, asset_metadata_key},
@@ -68,9 +66,10 @@ pub fn nightly_pusd() -> PaymentAsset {
 }
 
 /// The ids the nightly build's config gives, with [`nightly_pusd`]'s on People.
-pub fn nightly_app_ids() -> AppIds {
-	AppIds::try_new(BTreeMap::from([("People".to_owned(), 1)]))
-		.expect("1 is not the native token's id")
+pub fn nightly_payment_asset_ids() -> PaymentAssetIds {
+	let PaymentAsset { chain, asset_id, .. } = nightly_pusd();
+	PaymentAssetIds::try_new(BTreeMap::from([(chain, asset_id)]))
+		.expect("pUSD is not kept under the native token's id")
 }
 
 /// What Asset Hub holds for [`nightly_pusd`] in `Assets.Metadata`.
@@ -87,6 +86,8 @@ pub fn pusd_metadata() -> AssetMetadata {
 /// Makes `node` an Asset Hub that issues pUSD as asset `id` of its `Assets`
 /// pallet, which has index 50.
 pub fn issue_pusd(node: &mut Node, id: u32) {
+	use parity_scale_codec::Encode;
+
 	node.metadata = ASSET_HUB_METADATA_BYTES;
 	node.store_at_every_block(asset_metadata_key(id), pusd_metadata().encode());
 }

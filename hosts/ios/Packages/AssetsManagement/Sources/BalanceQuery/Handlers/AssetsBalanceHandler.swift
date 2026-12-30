@@ -11,25 +11,21 @@ struct AssetsBalanceHandler {
 
     func queryBalance(
         for accountId: AccountId,
-        chainAssetId: ChainAssetId,
-        assetId: String
+        chainId: ChainId,
+        assetId: UInt32
     ) async throws -> AssetBalance {
-        let runtimeProvider = try chainResource.getRuntimeCodingServiceOrError(
-            for: chainAssetId.chainId
-        )
-        let connection = try chainResource.getRpcConnectionOrError(
-            for: chainAssetId.chainId
-        )
+        let runtimeProvider = try chainResource.getRuntimeCodingServiceOrError(for: chainId)
+        let connection = try chainResource.getRpcConnectionOrError(for: chainId)
 
         async let account = queryAssetsAccount(
             for: accountId,
-            assetId: assetId,
+            assetId: String(assetId),
             connection: connection,
             runtimeProvider: runtimeProvider
         )
 
         async let details = queryAssetsDetails(
-            assetId: assetId,
+            assetId: String(assetId),
             connection: connection,
             runtimeProvider: runtimeProvider
         )
@@ -37,7 +33,7 @@ struct AssetsBalanceHandler {
         return try await AssetBalance(
             assetsAccount: account,
             assetsDetails: details,
-            chainAssetId: chainAssetId,
+            chainAssetId: ChainAssetId(chainId: chainId, assetId: AssetId(assetId)),
             accountId: accountId
         )
     }

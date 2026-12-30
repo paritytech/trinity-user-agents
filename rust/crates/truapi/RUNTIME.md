@@ -374,6 +374,13 @@ failed, and in the browser the error's `kind` does. Any text it quotes from the
 link, the descriptor, the server or a chain's node is filtered like the prompt's
 `name`, so a host can show it.
 
+On native the descriptor also has to name every service the app needs and, when
+the build config sets `paymentAssetIds`, a payment asset the app can use, as
+[`PaymentAsset::of_stack`](src/stack/payment_asset.rs) finds it. The app's wallet
+does not work without one. A build's own stack still starts without a payment
+asset, and `truapi-host stack verify --config` checks that the copy a build ships
+has one.
+
 The host keeps the prompt's `name` with the link so it can show the stack later.
 A native or browser host reads a running stack's name from
 `StackStatus::descriptor`, as the publisher wrote it. A Rust host reads
@@ -390,10 +397,9 @@ imported stack, so a native import reads them from the chains and stores them
 for `StackServices::chain_facts`.
 
 It reads only the chains an app cannot run without: Asset Hub, People, Bulletin,
-and those that issue and hold the payment asset, if
-[`PaymentAsset::of_stack`](src/stack/payment_asset.rs) finds one. The others,
-such as the relay, can be down. A running core reads their tokens later, but not
-their address prefixes.
+and those that issue and hold the payment asset, if the stack has one. The
+others, such as the relay, can be down. A running core reads their tokens later,
+but not their address prefixes.
 
 The stack's RPC nodes see the device's address before the person confirms the
 prompt. A descriptor can name `ws` nodes on private addresses, and a node can
@@ -405,8 +411,14 @@ a chain still cannot be read, the import stores nothing and fails with:
 
 - `Unreachable`, if no node could be read or 60 seconds passed. Trying again
   later may work.
-- `Refused`, if every node of the chain that issues the payment asset answered
-  and none has one the core can use. The core does not try those nodes again.
+- `Refused`, if every node of a chain answered and none fits the descriptor. It
+  gave another genesis hash than the descriptor names, or it should issue the
+  payment asset and has none the core can use. The core does not try those nodes
+  again.
+
+If the import used the stored descriptor, it fetches the descriptor again before
+it fails. If the server gives another one, the core reads the chains once more,
+for up to 60 seconds again.
 
 The descriptor is stored last, so an interrupted first import never leaves a
 stack without its facts.
@@ -427,14 +439,23 @@ stored one. The address prefixes stay as the import read them.
 ##### Importing a stack again
 
 An import uses the stored copy without a fetch when the core can run it. If that
-copy expired or, on native, lacks a service the app needs, the core fetches the
-descriptor again. A newer copy without these problems replaces the stored one,
-on native once the core has again read the chains the app needs. Otherwise the
-stored copy stays and the import fails.
+copy expired or, on native, lacks a service or payment asset the app needs, the
+core fetches the descriptor again. A newer copy without these problems replaces
+the stored one, on native once the core has again read the chains the app needs.
+Otherwise the stored copy stays and the import fails. A native import also fetches
+the descriptor again when it
+[cannot read the stored copy's chains](#reading-the-chains-during-a-native-import).
 
-If the newer copy is also expired or lacks a service, the error is about that
-copy. If the core got no newer copy it accepts, the error is about the stored
-one, even when the server could not be reached or gave a copy on another TLD.
+If the newer copy has one of these problems too, the error is about that copy.
+If the core got no newer copy it accepts, the error is about the stored one, even
+when the server could not be reached or gave a copy on another TLD.
+
+A signed stack stays the same stack when its publisher moves its descriptor to
+another URL. A native host asks `BundledStack::is_at` whether a link names the
+stack it runs, at the URL it has. If the link gives another URL, the host imports
+the stack from it and asks the person before it keeps the new link. That import
+too uses the stored copy when the core can run it, so it does not show that
+anything answers at the new URL.
 
 An expired copy is fetched again on each try. The `renewal` in `Expired` says
 whether another try can work:
@@ -465,8 +486,8 @@ start fails, the error tells the host what to do:
 - `DatabaseUnavailable`: the stored copy could not be read, which does not say
   whether the stack was imported.
 - `Invalid` from `launch_services`, for instance after an app update that needs
-  a service the stored copy lacks: import the stack again to fetch a newer copy,
-  or run the bundled stack.
+  a service or payment asset the stored copy lacks: import the stack again to
+  fetch a newer copy, or run the bundled stack.
 
 An imported stack may not name a reserved value, even in a build whose own stack
 may. Its payment asset keeps the `assetId` the config's `paymentAssetIds` gives.
@@ -516,8 +537,8 @@ its `sequence`. After a refused or failed fetch, `last_refresh` reports that
 fetch even if writing the record fails.
 
 For a stack a native host imported, the refresh also refuses a descriptor that
-lacks a service the app needs, as the import does. An imported stack has no
-bundled copy to take that service from, so the next start would fail.
+lacks a service or payment asset the app needs, as the import does. An imported
+stack has no bundled copy to fill the gap, so the next start would fail.
 
 On a stack whose build allows it reserved values the core pins more of the
 bundled copy, as `ReservedValuesPolicy` in [`src/stack.rs`](src/stack.rs)
@@ -552,7 +573,7 @@ one comes from. `StackServices::chain_facts` gives what the core last read from
 those chains, each one's native token and the payment asset
 ([`src/stack/chain_facts.rs`](src/stack/chain_facts.rs)). What it has not read
 comes from the file a build can ship beside its copy of the stack
-([`src/stack/bundled_chain_facts.rs`](src/stack/bundled_chain_facts.rs)), which
+([`src/stack/stack_chain_facts.rs`](src/stack/stack_chain_facts.rs)), which
 also gives each chain's address prefix. An imported stack takes nothing from
 that file, and its [import](#reading-the-chains-during-a-native-import) stored
 the same facts for the chains the app needs. The core reads the tokens and the

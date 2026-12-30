@@ -624,6 +624,15 @@ pub fn with_host_services(mut descriptor: serde_json::Value) -> serde_json::Valu
 	descriptor
 }
 
+/// `descriptor` naming asset `id` of Asset Hub's `Assets` pallet as the one
+/// payments are made in.
+pub fn paying_in(mut descriptor: serde_json::Value, id: u32) -> serde_json::Value {
+	descriptor["assets"] = serde_json::json!([
+		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": id },
+	]);
+	descriptor
+}
+
 /// `descriptor` moved to the `testnet` TLD.
 pub fn on_testnet(mut descriptor: serde_json::Value) -> serde_json::Value {
 	descriptor["tld"] = "testnet".into();
@@ -785,19 +794,19 @@ pub fn sign_test_descriptor_with(
 }
 
 /// The build config a host build ships for the stack at `link`, with
-/// `reserved_values` as its `reservedValues` and `app_ids` as its
+/// `reserved_values` as its `reservedValues` and `payment_asset_ids` as its
 /// `paymentAssetIds`.
 pub fn test_build_config(
 	link: &str,
 	reserved_values: serde_json::Value,
-	app_ids: &crate::stack::AppIds,
+	payment_asset_ids: &crate::stack::PaymentAssetIds,
 ) -> Vec<u8> {
 	let config = serde_json::json!({
 		"$v": 1,
 		"name": "test",
 		"link": link,
 		"reservedValues": reserved_values,
-		"paymentAssetIds": app_ids.payment_asset(),
+		"paymentAssetIds": payment_asset_ids.by_role(),
 	});
 	serde_json::to_vec(&config).expect("a JSON value serialises")
 }

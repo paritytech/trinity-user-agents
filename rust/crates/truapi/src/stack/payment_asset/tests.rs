@@ -26,16 +26,14 @@ fn descriptor(edit: impl FnOnce(&mut Descriptor)) -> Descriptor {
 
 /// The payment asset of `descriptor`, paid in on People, where the build
 /// config gives it the id in `asset_ids`.
-fn payment_asset(
-	descriptor: &Descriptor,
-	asset_ids: &BTreeMap<String, u32>,
-) -> Option<PaymentAsset> {
+fn payment_asset(descriptor: &Descriptor, asset_ids: &PaymentAssetIds) -> Option<PaymentAsset> {
 	PaymentAsset::of_stack(descriptor, "People", asset_ids)
 }
 
-/// The id the apps keep the asset under on People.
-fn asset_ids(people: u32) -> BTreeMap<String, u32> {
-	BTreeMap::from([("People".to_owned(), people)])
+/// A build config's ids that give the chain with role `chain` the id `asset_id`.
+fn asset_ids(chain: &str, asset_id: u32) -> PaymentAssetIds {
+	PaymentAssetIds::try_new(BTreeMap::from([(chain.to_owned(), asset_id)]))
+		.expect("the test id is not the native token's")
 }
 
 /// The asset of the test descriptor, kept as `asset_id` on People.
@@ -50,7 +48,7 @@ fn the_asset_keeps_the_id_its_build_config_lists() {
 	let descriptor = descriptor(|_| {});
 
 	assert_eq!(
-		[65, 1].map(|id| payment_asset(&descriptor, &asset_ids(id))),
+		[65, 1].map(|id| payment_asset(&descriptor, &asset_ids("People", id))),
 		[Some(asset(65)), Some(asset(1))]
 	);
 }
@@ -73,18 +71,17 @@ fn no_asset_is_described_without_a_copy_to_pay_in_or_an_id_to_keep_it_under() {
 	let without_para_id = descriptor(|descriptor| {
 		descriptor.chains.iter_mut().for_each(|chain| chain.para_id = None);
 	});
-	let only_asset_hub = BTreeMap::from([("AssetHub".to_owned(), 3)]);
 	let without_people =
 		descriptor(|descriptor| descriptor.chains.retain(|chain| chain.role != "People"));
 
 	assert_eq!(
 		[
-			payment_asset(&without_assets, &asset_ids(1)),
-			payment_asset(&issued_on_people, &asset_ids(1)),
-			payment_asset(&without_para_id, &asset_ids(1)),
-			payment_asset(&without_people, &asset_ids(1)),
-			payment_asset(&paying, &only_asset_hub),
-			payment_asset(&paying, &BTreeMap::new()),
+			payment_asset(&without_assets, &asset_ids("People", 1)),
+			payment_asset(&issued_on_people, &asset_ids("People", 1)),
+			payment_asset(&without_para_id, &asset_ids("People", 1)),
+			payment_asset(&without_people, &asset_ids("People", 1)),
+			payment_asset(&paying, &asset_ids("AssetHub", 3)),
+			payment_asset(&paying, &PaymentAssetIds::default()),
 		],
 		[None, None, None, None, None, None]
 	);

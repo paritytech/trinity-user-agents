@@ -16,7 +16,7 @@ use crate::{
 		ProductContext, ProductId, RuntimeConfigValidationError, StackError, StackImport,
 		StackImportError, StackRefresh, StackServices,
 	},
-	stack::{self, BundledChainFacts, ChainFacts},
+	stack::{self, ChainFacts, StackChainFacts},
 	store::{Db, DbError, core_db_config},
 	time::{RealTimer, SystemClock},
 };
@@ -114,10 +114,10 @@ impl BundledStack {
 	/// Blocks while it opens the database.
 	///
 	/// Fails with `Invalid` when the build config, the link or the stack's copy
-	/// is refused or a service the host needs is missing. An imported stack can
-	/// also fail with `ImportsNotAccepted` or `NotImported`, or with
-	/// `DatabaseUnavailable` when it has no `database_directory` or its database
-	/// cannot be read.
+	/// is refused or a service the host needs is missing, or for an imported
+	/// stack the payment asset. An imported stack can also fail with
+	/// `ImportsNotAccepted` or `NotImported`, or with `DatabaseUnavailable` when
+	/// it has no `database_directory` or its database cannot be read.
 	pub fn launch_services(
 		&self,
 		database_directory: Option<String>,
@@ -139,7 +139,7 @@ impl BundledStack {
 			config.pointer().clone(),
 			&self.descriptor,
 			config.reserved_values().clone(),
-			config.app_ids().clone(),
+			config.payment_asset_ids().clone(),
 			core_db.as_ref().map(|core_db| core_db as &dyn StackRecords),
 			&RealTimer,
 			&SystemClock,
@@ -163,13 +163,36 @@ impl BundledStack {
 		Ok(pointer.map(|pointer| stack::stack_storage_name(&pointer.stack_id())))
 	}
 
+	/// Whether `link` names this stack, at the URL the core has for it.
+	///
+	/// `false` for a signed stack that `link` gives another URL. "Importing a
+	/// stack again" in `RUNTIME.md` says what a host does with such a link. The
+	/// build's own stack always keeps the URL in the build config, so any link
+	/// that names it gives `true`.
+	///
+	/// Fails with `Invalid` when the build config is refused, or when `link` or
+	/// the imported link is not a stack link.
+	pub fn is_at(&self, link: String) -> Result<bool, NativeRuntimeConfigError> {
+		let config = BuildConfig::parse(&self.config)?;
+		let running = config.other_stack_pointer(self.imported.as_deref())?;
+		let linked = config.other_stack_pointer(Some(&link))?;
+		Ok(match (running, linked) {
+			(Some(running), Some(linked)) => {
+				let moved = running.key().is_some() && running.url() != linked.url();
+				running.same_stack(&linked) && !moved
+			},
+			(None, None) => true,
+			(Some(_), None) | (None, Some(_)) => false,
+		})
+	}
+
 	/// Imports the stack [`Self::imported`] links to, before its first run.
 	///
 	/// Stores the descriptor in the core database in `database_directory`, with
 	/// what the chains an app needs say of themselves for
 	/// [`StackServices::chain_facts`], and returns what the host shows the
-	/// person. [`BuildConfig::import`] says when it fetches the descriptor
-	/// through `fetcher` and when it refuses the stack.
+	/// person. [`BuildConfig::import_with_chain_facts`] says when it fetches
+	/// the descriptor through `fetcher` and when it refuses the stack.
 	/// "Reading the chains during a native import" in `RUNTIME.md` says which
 	/// chains it reads and when, and how long it waits for them. The core dials
 	/// them itself. A link to the build's own stack, or no link, returns
@@ -271,12 +294,11 @@ impl StackServices {
 		bundled: Option<Vec<u8>>,
 	) -> Result<HashMap<String, ChainFacts>, NativeRuntimeConfigError> {
 		let bundled =
-			bundled
-				.map(|file| BundledChainFacts::parse(&file))
-				.transpose()
-				.map_err(|error| NativeRuntimeConfigError::Invalid {
+			bundled.map(|file| StackChainFacts::parse(&file)).transpose().map_err(|error| {
+				NativeRuntimeConfigError::Invalid {
 					reason: format!("the bundled chain facts: {error}"),
-				})?;
+				}
+			})?;
 		let read = |directory: String| {
 			let directory = Path::new(&directory);
 			let db = open_core_db(directory)?;
@@ -367,7 +389,7 @@ pub struct NativeResolvedHostRuntimeConfig {
 pub enum NativeRuntimeConfigError {
 	/// A configuration field is invalid, or the stack's copy is refused. An
 	/// imported stack's stored copy is refused when it names a reserved value or
-	/// lacks a service the host needs.
+	/// lacks a service or payment asset the host needs.
 	#[error("{reason}")]
 	Invalid {
 		/// Which field was refused, and why.

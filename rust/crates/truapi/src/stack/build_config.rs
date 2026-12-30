@@ -14,7 +14,8 @@ const VERSION: u32 = 1;
 /// A host build config.
 ///
 /// It holds the link of the stack the build runs, the build's policy on
-/// reserved values, whether it accepts imported stacks, and the [`AppIds`].
+/// reserved values, whether it accepts imported stacks, and the
+/// [`PaymentAssetIds`].
 ///
 /// Its `name` is lowercase letters, digits and hyphens, starting with a letter
 /// or digit, so [`Self::descriptor_file_name`] is a bare file name that stays
@@ -24,7 +25,7 @@ pub struct BuildConfig {
 	pointer: Pointer,
 	reserved_values: ReservedValuesPolicy,
 	accepts_imports: bool,
-	app_ids: AppIds,
+	payment_asset_ids: PaymentAssetIds,
 }
 
 /// The ids a build's apps keep the stack's payment asset under, by the
@@ -33,34 +34,34 @@ pub struct BuildConfig {
 /// The apps keep them in their stored data. Empty without a build config, as
 /// for a stack a tool runs from its link.
 #[derive(Clone, Default)]
-pub struct AppIds {
-	payment_asset: BTreeMap<String, u32>,
+pub struct PaymentAssetIds {
+	by_role: BTreeMap<String, u32>,
 }
 
-impl AppIds {
+impl PaymentAssetIds {
 	/// The `assetId` the apps keep a chain's native token under, which
 	/// `paymentAssetIds` may not give the payment asset.
 	pub const NATIVE_ASSET_ID: u32 = 0;
 
-	/// The payment asset ids `payment_asset` gives, by role.
+	/// The ids in `by_role`, the config's `paymentAssetIds`.
 	///
 	/// Fails with [`BuildConfigError::NativeAssetId`] when it gives a chain
 	/// [`Self::NATIVE_ASSET_ID`].
-	pub fn try_new(payment_asset: BTreeMap<String, u32>) -> Result<Self, BuildConfigError> {
-		let native = payment_asset.iter().find(|(_, id)| **id == Self::NATIVE_ASSET_ID);
+	pub fn try_new(by_role: BTreeMap<String, u32>) -> Result<Self, BuildConfigError> {
+		let native = by_role.iter().find(|(_, id)| **id == Self::NATIVE_ASSET_ID);
 		if let Some((role, _)) = native {
 			return Err(BuildConfigError::NativeAssetId { role: role.clone() });
 		}
-		Ok(Self { payment_asset })
+		Ok(Self { by_role })
 	}
 
-	/// The `assetId` the apps keep the payment asset under on a chain, from
-	/// the config's `paymentAssetIds`. None of them is
-	/// [`Self::NATIVE_ASSET_ID`].
+	/// The ids by the chain's role.
+	///
+	/// None of them is [`Self::NATIVE_ASSET_ID`].
 	/// [`PaymentAsset::of_stack`](super::PaymentAsset::of_stack) needs the one
 	/// for the chain that runs Coinage and reads no other.
-	pub fn payment_asset(&self) -> &BTreeMap<String, u32> {
-		&self.payment_asset
+	pub fn by_role(&self) -> &BTreeMap<String, u32> {
+		&self.by_role
 	}
 }
 
@@ -92,7 +93,7 @@ pub enum BuildConfigError {
 	#[display("build config link is not a stack link: {_0}")]
 	Link(#[error(not(source))] trinity_stack::Error),
 	/// `paymentAssetIds` gives a chain's payment asset the `assetId` its
-	/// native token is kept under, [`AppIds::NATIVE_ASSET_ID`].
+	/// native token is kept under, [`PaymentAssetIds::NATIVE_ASSET_ID`].
 	#[display("paymentAssetIds gives {role} assetId 0, which its native token is kept under")]
 	NativeAssetId {
 		/// The role of the chain the config gives that id.
@@ -154,7 +155,7 @@ impl BuildConfig {
 			return Err(BuildConfigError::InvalidName { name: file.name });
 		}
 		let pointer = Pointer::from_link(&file.link).map_err(BuildConfigError::Link)?;
-		let app_ids = AppIds::try_new(file.payment_asset_ids)?;
+		let payment_asset_ids = PaymentAssetIds::try_new(file.payment_asset_ids)?;
 		let extra_genesis_hashes = file
 			.reserved_values
 			.extra_genesis_hashes
@@ -171,7 +172,7 @@ impl BuildConfig {
 			pointer,
 			reserved_values,
 			accepts_imports: file.imports,
-			app_ids,
+			payment_asset_ids,
 		})
 	}
 
@@ -219,8 +220,8 @@ impl BuildConfig {
 	}
 
 	/// The ids the build's apps keep the stack's payment asset under.
-	pub fn app_ids(&self) -> &AppIds {
-		&self.app_ids
+	pub fn payment_asset_ids(&self) -> &PaymentAssetIds {
+		&self.payment_asset_ids
 	}
 
 	/// The file name of the stack's descriptor copy, `<name>.json`, which a

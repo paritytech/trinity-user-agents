@@ -8,7 +8,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use truapi::{
-	platform::{BuildConfig, BundledChainFacts, Stack, StackRefresh, StackServices},
+	platform::{BuildConfig, Stack, StackChainFacts, StackRefresh, StackServices},
 	time::{RealTimer, SystemClock},
 };
 
@@ -32,7 +32,7 @@ pub fn launch_services(config: &BuildConfig, copy: &[u8]) -> Result<StackService
 		config.pointer().clone(),
 		copy,
 		config.reserved_values().clone(),
-		config.app_ids().clone(),
+		config.payment_asset_ids().clone(),
 		None,
 		&RealTimer,
 		&SystemClock,
@@ -74,7 +74,7 @@ pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<StackServices> {
 			 bundled copy"
 		);
 	}
-	let payment_asset_ids = config.app_ids().payment_asset();
+	let payment_asset_ids = config.payment_asset_ids().by_role();
 	if let Some(role) = payment_asset_ids.keys().find(|role| descriptor.chain(role).is_none()) {
 		bail!("paymentAssetIds names the role {role}, but {copy_name} has no chain with it");
 	}
@@ -95,7 +95,7 @@ pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<StackServices> {
 /// would then lack a token or the payment asset until the core has read the
 /// chains, and never get that chain's address prefix. An entry without a token
 /// or a prefix passes, since not every chain names them.
-pub fn check_chain_facts(services: &StackServices, bundled: &BundledChainFacts) -> Result<()> {
+pub fn check_chain_facts(services: &StackServices, bundled: &StackChainFacts) -> Result<()> {
 	if !bundled.cover(services) {
 		bail!(
 			"the chain facts are another stack's, or lack one of the stack's chains or the asset it \

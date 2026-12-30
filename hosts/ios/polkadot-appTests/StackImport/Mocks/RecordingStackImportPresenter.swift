@@ -6,6 +6,7 @@ import TrUAPIHost
 final class RecordingStackImportPresenter: StackImportInteractorOutputProtocol {
     enum Event: Equatable {
         case offer(StackImport)
+        case newAddress(StackImport)
         case runningStack
         case failure
     }
@@ -17,7 +18,10 @@ final class RecordingStackImportPresenter: StackImportInteractorOutputProtocol {
         await changes.wait { !events.isEmpty }
     }
 
-    func didOffer(_ stack: StackImport) { record(.offer(stack)) }
+    func didOffer(_ stack: StackImport, isNewAddress: Bool) {
+        record(isNewAddress ? .newAddress(stack) : .offer(stack))
+    }
+
     func didFindRunningStack() { record(.runningStack) }
     func didFail(with _: Error) { record(.failure) }
 

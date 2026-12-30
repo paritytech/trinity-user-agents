@@ -2,8 +2,8 @@ use serde_json::json;
 
 use super::*;
 use crate::{
-	stack::{AppIds, ReservedValuesPolicy, Stack, StackError, fixtures},
-	test_support::{TEST_STACK_ID, TEST_STACK_PEOPLE, published_test_descriptor},
+	stack::{PaymentAssetIds, ReservedValuesPolicy, Stack, StackError, fixtures},
+	test_support::{TEST_STACK_ID, TEST_STACK_PEOPLE, paying_in, published_test_descriptor},
 };
 
 fn address(byte: u8) -> String {
@@ -33,7 +33,7 @@ fn held(edit: impl FnOnce(&mut serde_json::Value), bundled: &NamedServices) -> H
 	)
 	.expect("the test stack's descriptor names a stack");
 	let services = NamedServices::from(&descriptor).filled_from(bundled);
-	HeldCopy { descriptor, stack, services, app_ids: AppIds::default() }
+	HeldCopy { descriptor, stack, services, payment_asset_ids: PaymentAssetIds::default() }
 }
 
 /// A bundled copy that names everything a host needs.
@@ -150,15 +150,8 @@ fn a_service_neither_copy_names_fails_naming_it() {
 /// copy, as it does the Coinage instance.
 #[test]
 fn the_payment_asset_is_paid_in_on_the_chain_that_runs_coinage() {
-	let mut stored = held(
-		|descriptor| {
-			descriptor["assets"] = json!([
-				{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 7 },
-			]);
-		},
-		&bundled(),
-	);
-	stored.app_ids = fixtures::nightly_app_ids();
+	let mut stored = held(|descriptor| *descriptor = paying_in(descriptor.take(), 7), &bundled());
+	stored.payment_asset_ids = fixtures::nightly_payment_asset_ids();
 
 	let services = StackServices::try_from(&stored).expect("the bundled copy fills the rest");
 	assert_eq!(

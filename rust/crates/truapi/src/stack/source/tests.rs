@@ -4,7 +4,8 @@ use super::*;
 use crate::{
 	stack::fixtures,
 	test_support::{
-		TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, on_testnet, published_test_descriptor,
+		TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, on_testnet, paying_in,
+		published_test_descriptor, published_test_descriptor_at,
 		redeployed_reserved_test_descriptor, refused_for_pinned, reserved_test_descriptor,
 		sign_test_descriptor, stack_status, stored_test_record, test_chain, test_light_spec,
 		with_host_services, without_bulletin,
@@ -33,7 +34,7 @@ fn load_reserving(
 ) -> StackSource {
 	let (link, bytes) = sign_test_descriptor(bundled);
 	let pointer = Pointer::from_link(&link).expect("test link reads");
-	StackSource::load(pointer, &bytes, stored, reserved_values, AppIds::default(), START)
+	StackSource::load(pointer, &bytes, stored, reserved_values, PaymentAssetIds::default(), START)
 		.expect("bundled copy is valid")
 }
 
@@ -401,7 +402,7 @@ fn a_bundled_copy_the_policy_refuses_fails_the_start_with_or_without_a_stored_co
 			&bytes,
 			stored,
 			reserved_values,
-			AppIds::default(),
+			PaymentAssetIds::default(),
 			START,
 		)
 		.err()
@@ -1183,22 +1184,24 @@ fn the_suffix_is_listed_after_the_chains_and_as_text() {
 /// is not.
 #[test]
 fn a_changed_payment_asset_asks_only_a_host_held_to_its_launch_services_to_restart() {
-	let paying_in = |sequence, asset_id: u32| {
-		let mut descriptor =
-			with_host_services(published_test_descriptor(sequence, "first", TEST_STACK_PEOPLE));
-		descriptor["assets"] = serde_json::json!([
-			{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": asset_id },
-		]);
-		descriptor
+	let published = |sequence, asset_id| {
+		paying_in(with_host_services(published_test_descriptor_at(sequence)), asset_id)
 	};
-	let bundled = paying_in(1, 7);
-	let changed = paying_in(2, 8);
+	let bundled = published(1, 7);
+	let changed = published(2, 8);
 	let load_paying = || {
 		let (link, bytes) = sign_test_descriptor(&bundled);
 		let pointer = Pointer::from_link(&link).expect("test link reads");
-		let app_ids = fixtures::nightly_app_ids();
-		StackSource::load(pointer, &bytes, None, ReservedValuesPolicy::default(), app_ids, START)
-			.expect("bundled copy is valid")
+		let payment_asset_ids = fixtures::nightly_payment_asset_ids();
+		StackSource::load(
+			pointer,
+			&bytes,
+			None,
+			ReservedValuesPolicy::default(),
+			payment_asset_ids,
+			START,
+		)
+		.expect("bundled copy is valid")
 	};
 	let mut took_none = load_paying();
 	serve_stored(&mut took_none, &changed, START);
