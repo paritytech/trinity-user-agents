@@ -128,9 +128,8 @@ impl BundledChainFacts {
 		json.expect("maps with string keys serialize; qed") + "\n"
 	}
 
-	/// Reads the facts of every chain of `services`, those of the stack
-	/// `stack_id`, and of its payment asset, over the RPC nodes `services`
-	/// lists, on `spawner`'s runtime.
+	/// Reads the facts of every chain of `services`, and of their payment
+	/// asset, over the RPC nodes `services` lists, on `spawner`'s runtime.
 	///
 	/// Asks the nodes of each chain in a random order, so the hosts on a stack
 	/// spread over them. A chain whose node fails is read from its next one,
@@ -146,11 +145,10 @@ impl BundledChainFacts {
 	///
 	/// # Panics
 	///
-	/// If a chain of `services` lists no node or one whose URL does not parse,
-	/// which no descriptor does, or if `spawner`'s runtime shuts down before the
-	/// read ends.
+	/// If `services` lists no chain, or a chain with no node or one whose URL
+	/// does not parse, which no stack the core runs does, or if `spawner`'s
+	/// runtime shuts down before the read ends.
 	pub async fn read_from_nodes(
-		stack_id: String,
 		mut services: StackServices,
 		limit: Duration,
 		spawner: Spawner,
@@ -170,7 +168,7 @@ impl BundledChainFacts {
 			let provider = Arc::new(HostChainProvider::new(Arc::new(provider)));
 			ChainRuntime::new(provider, connections.clone())
 		};
-		let read = async move { Self::read(stack_id, &services, limit, &RealTimer, connect).await };
+		let read = async move { Self::read(&services, limit, &RealTimer, connect).await };
 		// Dialing needs a Tokio runtime, and a native host polls from outside one.
 		let (task, facts) = read.remote_handle();
 		spawner.spawn(task);
@@ -180,7 +178,6 @@ impl BundledChainFacts {
 	/// [`Self::read_from_nodes`], pausing on `timer`, with `connect` giving the
 	/// runtime to read a chain over from the chain and the number of its node.
 	async fn read(
-		stack_id: String,
 		services: &StackServices,
 		limit: Duration,
 		timer: &dyn Timer,
@@ -196,7 +193,8 @@ impl BundledChainFacts {
 		});
 		let (chains, assets): (BTreeMap<String, BundledChain>, Vec<_>) =
 			futures::future::try_join_all(reads).await?.into_iter().unzip();
-		Ok(Self { stack: stack_id, chains, payment_asset: assets.into_iter().flatten().next() })
+		let stack = services.stack_id().expect("a stack the core runs has chains; qed").to_owned();
+		Ok(Self { stack, chains, payment_asset: assets.into_iter().flatten().next() })
 	}
 
 	/// The facts `db` keeps for the stack of `services`, which its import
@@ -205,20 +203,21 @@ impl BundledChainFacts {
 	/// `None` for a stack no import stored facts for. Facts that no longer parse
 	/// are logged and count as none.
 	pub async fn stored(db: &Db, services: &StackServices) -> Result<Option<Self>, DbError> {
-		let files = db
-			.read(|conn| {
-				let mut statement = conn.prepare(STORED_FACTS)?;
-				let files = statement.query_map([], |row| row.get(0))?;
-				let files: rusqlite::Result<Vec<String>> = files.collect();
-				Ok(files?)
+		use rusqlite::OptionalExtension;
+
+		let Some(stack_id) = services.stack_id().map(str::to_owned) else {
+			return Ok(None);
+		};
+		let file: Option<String> = db
+			.read(move |conn| {
+				Ok(conn.query_row(STORED_FACTS, [stack_id], |row| row.get(0)).optional()?)
 			})
 			.await?;
-		let mut facts = files.iter().filter_map(|file| {
+		Ok(file.and_then(|file| {
 			Self::parse(file.as_bytes())
 				.inspect_err(|error| tracing::warn!("ignoring an import's chain facts: {error}"))
 				.ok()
-		});
-		Ok(facts.find(|facts| facts.is_of_stack(services)))
+		}))
 	}
 
 	/// Keeps these facts in `db`, in place of any it keeps for their stack.
@@ -245,7 +244,7 @@ impl BundledChainFacts {
 	}
 
 	fn is_of_stack(&self, services: &StackServices) -> bool {
-		services.chains.iter().any(|chain| chain.stack_id == self.stack)
+		services.stack_id() == Some(&self.stack)
 	}
 
 	/// What these facts say of the chains of `services`, by
@@ -275,6 +274,7 @@ impl BundledChainFacts {
 const STORED_FACTS: &str = r#"
 	SELECT facts
 	FROM imported_chain_facts
+	WHERE stack_id = ?1
 "#;
 
 const STORE_FACTS: &str = r#"

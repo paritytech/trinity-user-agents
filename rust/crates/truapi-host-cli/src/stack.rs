@@ -277,9 +277,8 @@ async fn write_chain_facts(path: &Path, out: &Path) -> Result<()> {
 	let (_, copy) = read_copy(path, &config)?;
 	let services = build_config::launch_services(&config, &copy)?;
 	let chains = services.chains.len();
-	let stack_id = config.pointer().stack_id();
 	let spawner = Spawner::new(Handle::current());
-	let facts = BundledChainFacts::read_from_nodes(stack_id, services, CHAIN_READ_TIMEOUT, spawner)
+	let facts = BundledChainFacts::read_from_nodes(services, CHAIN_READ_TIMEOUT, spawner)
 		.await
 		.map_err(|error| anyhow!("{error}, so {} is unchanged", out.display()))?;
 	file_access::write_atomically(out, facts.to_file().as_bytes(), FileAccess::Shared)?;
