@@ -40,8 +40,7 @@ final class StackImportWireframe: StackImportWireframeProtocol, AlertPresentable
     }
 
     func closeApp() {
-        logger.flush()
-        exit(0)
+        logger.flushAndExit()
     }
 }
 

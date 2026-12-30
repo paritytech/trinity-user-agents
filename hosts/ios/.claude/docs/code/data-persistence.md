@@ -36,10 +36,8 @@ The app writes the running stack's name to the app group at launch, before it op
 extension opens the same stack's stores. The system can keep the extension's process through an app relaunch. When the
 name has changed since that process started, the extension shows the generic message and leaves the database alone.
 
-When the app changes stacks, `StackReminderCanceller` cancels every alarm and notification. The old stack keeps its
-reminders in its own settings and database, and `ProductGameReminderCenter` and `ProductNotificationScheduler` set them
-again once the app is back on it, except those whose time has passed. Code that adds another kind of reminder has to do
-the same, or a stack change loses it.
+Code that adds a kind of reminder has to store it with the stack and set it again at launch, or a stack change loses it.
+See `StackReminderCanceller`.
 
 ## CoreData
 
