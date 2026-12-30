@@ -9,7 +9,7 @@ use crate::{
 	platform::PairedSsoPeer,
 	runtime::{
 		authority::{AuthorityError, AuthoritySession},
-		sso_responder_service::prepare_handshake_answer,
+		sso_responder_service::{PairingCode, prepare_handshake_answer},
 	},
 };
 
@@ -55,11 +55,11 @@ impl WalletAccountHolder {
 	pub fn pairing_answer(
 		&self,
 		session: &AuthoritySession,
-		peer: PairedSsoPeer,
-		version: u8,
+		code: &PairingCode,
 		device_enc_pub_key: [u8; 32],
 	) -> Result<Vec<u8>, AuthorityError> {
 		self.with_keys(session, |keys| {
+			let peer = code.peer();
 			let (identity, chat_private_key) = keys.responder_identity()?;
 			let transport = establish_responder_session_info(
 				&identity,
@@ -75,7 +75,7 @@ impl WalletAccountHolder {
 				device_enc_pub_key,
 				root_entropy_source: keys.root_entropy_source(),
 			}));
-			prepare_handshake_answer(&transport, peer, version, &response)
+			prepare_handshake_answer(&transport, code, &response)
 				.map_err(|reason| AuthorityError::Unknown { reason })
 		})
 	}

@@ -106,6 +106,8 @@ pub use paired_hosts::{
 	PairHostError, PairHostOutcome, PairedHost, PairedHostChange, PairedHostRemoval,
 	ServePairedHostsError, UnpairHostError, Unpaired, serving_pauses,
 };
+#[cfg(test)]
+pub use sso_responder_service::encrypt_handshake_response;
 pub use sso_responder_service::{MAX_PAIRING_METADATA_CHARS, PairingCode};
 use versioning::version;
 #[cfg(all(target_arch = "wasm32", feature = "test-host"))]

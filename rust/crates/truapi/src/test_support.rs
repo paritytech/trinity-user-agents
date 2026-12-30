@@ -1324,15 +1324,9 @@ fn wallet_handshake_statement_with_response(
 	deeplink: &str,
 	answer: pairing::v2::EncryptedResponse,
 ) -> Vec<u8> {
-	use truapi::versioned::{FromLatest, IntoLatest, Versioned};
-
-	let proposal = pairing::decode_pairing_deeplink(deeplink).unwrap();
-	let version = proposal.version();
-	let peer = proposal.into_latest().device;
-	let sealed = pairing::encrypt_v2_handshake_response(peer.encryption_public_key, &answer)
+	let code = PairingCode::from_deeplink(deeplink).unwrap();
+	let handshake = crate::runtime::encrypt_handshake_response(&code, &answer)
 		.expect("wallet handshake response should encrypt");
-	let handshake = pairing::VersionedHandshakeResponse::from_latest(sealed, version);
-
 	signed_test_statement(handshake.encode())
 }
 

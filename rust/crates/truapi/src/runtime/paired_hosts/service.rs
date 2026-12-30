@@ -21,9 +21,7 @@ use super::{
 };
 use crate::{
 	host_logic::sso::pairing::PairingDeeplinkDecodeError,
-	platform::{
-		PairHostReview, PairedHostSlotError, PairedHostSlots, PairedSsoPeer, UserConfirmationReview,
-	},
+	platform::{PairedHostSlotError, PairedHostSlots, PairedSsoPeer, UserConfirmationReview},
 	runtime::{
 		AccountHolder,
 		authority::AuthoritySession,
@@ -289,14 +287,10 @@ impl PairedHosts {
 		let slots = self.slots.get().cloned().ok_or_else(|| PairHostError::SlotAllocation {
 			reason: "the host allocates no statement slots".to_string(),
 		})?;
-		let review = UserConfirmationReview::PairHost(PairHostReview {
-			peer: code.peer(),
-			metadata: code.metadata().clone(),
-		});
 		let approved = self
 			.services
 			.platform
-			.confirm_user_action(review)
+			.confirm_user_action(UserConfirmationReview::from(&code))
 			.await
 			.map_err(|error| PairHostError::Prompt { reason: error.reason })?;
 		if !approved {

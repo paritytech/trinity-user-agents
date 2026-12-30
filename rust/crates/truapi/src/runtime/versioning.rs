@@ -1,4 +1,4 @@
-//! One conversion boundary around each product-facing runtime method.
+//! Capture a request's wire version once for all replies to it.
 
 use core::future::Future;
 
@@ -11,8 +11,10 @@ use crate::{
 
 /// A request in the terms its handler reads, paired with the version its
 /// caller understands.
+#[derive(Debug, PartialEq, Eq)]
 pub struct VersionedRequest<Request> {
-	request: Request,
+	/// The normalized request.
+	pub request: Request,
 	version: u8,
 }
 
@@ -38,6 +40,16 @@ pub fn version_into<Request: Versioned, Upgraded: From<Request>>(
 }
 
 impl<Request> VersionedRequest<Request> {
+	/// Keep the caller's version while preparing the request for its handler.
+	pub fn map<Mapped>(self, prepare: impl FnOnce(Request) -> Mapped) -> VersionedRequest<Mapped> {
+		VersionedRequest { request: prepare(self.request), version: self.version }
+	}
+
+	/// Wrap one of several replies sent separately during a request.
+	pub fn reply<Response: FromLatest>(&self, response: Response::Latest) -> Response {
+		Response::from_latest(response, self.version)
+	}
+
 	/// Convert every handler outcome, including early exits, to the caller's version.
 	pub async fn exec<Output: VersionedOutput, Fut: Future<Output = Output::Latest>>(
 		self,

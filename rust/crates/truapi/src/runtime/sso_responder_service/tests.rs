@@ -37,7 +37,8 @@ fn the_advertised_chat_key_is_the_one_the_responder_serves() {
 		statement_account_id: host.statement_store_public_key,
 		encryption_public_key: host.encryption_public_key,
 	};
-	let answer = responder.wallet.pairing_answer(&session, peer, 2, [0; 32]).unwrap();
+	let code = PairingCode::from_deeplink(&test_support::pairing_deeplink(peer)).unwrap();
+	let answer = responder.wallet.pairing_answer(&session, &code, [0; 32]).unwrap();
 	let verified = decode_verified_statement_data(&answer, session.identity_account_id).unwrap();
 	let v2::Response { public_key, encrypted_message } =
 		decode_app_handshake_data(&verified.data).unwrap().into_latest();
@@ -181,36 +182,52 @@ fn the_pairing_notices_decode_on_the_pairing_host() {
 	}
 }
 
-/// The pairing host waits on the failure notice with no deadline, so a
-/// wallet change between the two notices must not silence it.
+fn pairing_codes() -> [PairingCode; 2] {
+	let device = paired_peer();
+	[
+		VersionedHandshakeProposal::V2(v2::Proposal { device, metadata: Vec::new() }),
+		VersionedHandshakeProposal::V3(v3::Proposal { device, metadata: v3::Metadata(Vec::new()) }),
+	]
+	.map(test_support::pairing_code)
+}
+
+/// The pairing host waits on the failure notice with no deadline of its own, so a
+/// wallet switch must preserve the signer and the version of the pending notice.
 #[test]
 fn a_pairing_failure_is_sent_after_the_wallet_changes() {
-	let platform = Arc::new(StubPlatform {
-		rpc_method_responses: test_support::statement_submissions(&["new"; 2]),
-		..Default::default()
-	});
-	let (_, signing_host) = signing_fixture(platform.clone());
-	let responder = signing_host.sso_responder();
-	let session = responder.wallet.current_session().unwrap();
-	let code = PairingCode::from_deeplink(&test_support::pairing_deeplink(paired_peer())).unwrap();
-	let announced =
-		futures::executor::block_on(responder.notify_pairing_allowance_allocation(&session, &code))
-			.expect("the allocation is announced");
+	for (version, code) in [2, 3].into_iter().zip(pairing_codes()) {
+		let platform = Arc::new(StubPlatform {
+			rpc_method_responses: test_support::statement_submissions(&["new"; 2]),
+			..Default::default()
+		});
+		let (_, signing_host) = signing_fixture(platform.clone());
+		let responder = signing_host.sso_responder();
+		let session = responder.wallet.current_session().unwrap();
+		let announced = futures::executor::block_on(
+			responder.notify_pairing_allowance_allocation(&session, &code),
+		)
+		.expect("the allocation is announced");
 
-	futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new([0xCD; 16])))
+		futures::executor::block_on(
+			signing_host.activate_local_session(RootEntropy::new([0xCD; 16])),
+		)
 		.expect("another wallet activates");
 
-	futures::executor::block_on(
-		responder.notify_pairing_failed(&announced, "no free StatementStore slot".to_string()),
-	)
-	.expect("the failure notice is still sent");
+		futures::executor::block_on(
+			responder.notify_pairing_failed(&announced, "no free StatementStore slot".to_string()),
+		)
+		.expect("the failure notice is still sent");
 
-	let signers: Vec<_> = platform
-		.submitted_statements()
-		.into_iter()
-		.map(|statement| statement.signer)
-		.collect();
-	assert_eq!(signers, [session.identity_account_id.unwrap(); 2]);
+		let notices: Vec<_> = platform
+			.submitted_statements()
+			.into_iter()
+			.map(|statement| {
+				let reply = decode_app_handshake_data(&statement.data).unwrap();
+				(statement.signer, reply.version())
+			})
+			.collect();
+		assert_eq!(notices, [(session.identity_account_id.unwrap(), version); 2]);
+	}
 }
 
 /// The peer writes what the pairing prompt calls it. Rendering that as
@@ -231,8 +248,8 @@ fn proposal_metadata_is_sanitized_before_a_host_prompts_with_it() {
 	});
 
 	assert_eq!(
-		test_support::pairing_code(proposal).metadata,
-		PairingProposalMetadata {
+		test_support::pairing_code(proposal).metadata(),
+		&PairingProposalMetadata {
 			host_name: Some("Wallettrebo".to_string()),
 			host_version: Some("n".repeat(MAX_PAIRING_METADATA_CHARS)),
 			// Nothing renderable survived, so the host has no platform to
@@ -250,22 +267,14 @@ fn proposal_metadata_is_sanitized_before_a_host_prompts_with_it() {
 /// an answer in the newest version would leave a V2 host on its QR screen.
 #[test]
 fn a_pairing_code_is_answered_in_its_own_version() {
-	let host = generate_pairing_device_identity().unwrap();
-	let device = PairedSsoPeer {
-		statement_account_id: host.statement_store_public_key,
-		encryption_public_key: host.encryption_public_key,
-	};
-	let codes = [
-		VersionedHandshakeProposal::V2(v2::Proposal { device, metadata: Vec::new() }),
-		VersionedHandshakeProposal::V3(v3::Proposal { device, metadata: v3::Metadata(Vec::new()) }),
-	];
 	let (_, signing_host) = signing_fixture(Arc::new(StubPlatform::default()));
 	let responder = signing_host.sso_responder();
 	let session = responder.wallet.current_session().unwrap();
 
+	let codes = pairing_codes();
+	assert_ne!(codes[0], codes[1], "the same keys in different versions require different replies");
 	let answered = codes.map(|code| {
-		let PairingCode { peer, version, .. } = test_support::pairing_code(code);
-		let answer = responder.wallet.pairing_answer(&session, peer, version, [0; 32]).unwrap();
+		let answer = responder.wallet.pairing_answer(&session, &code, [0; 32]).unwrap();
 		let verified =
 			decode_verified_statement_data(&answer, session.identity_account_id).unwrap();
 		decode_app_handshake_data(&verified.data).unwrap().version()
@@ -288,16 +297,15 @@ fn a_v3_code_names_the_stack_its_host_runs() {
 	});
 
 	assert_eq!(
-		test_support::pairing_code(code),
-		PairingCode {
+		UserConfirmationReview::from(&test_support::pairing_code(code)),
+		UserConfirmationReview::PairHost(PairHostReview {
 			peer: paired_peer(),
 			metadata: PairingProposalMetadata {
 				host_name: Some("Polkadot Web".to_string()),
 				stack: Some("paseo-next".to_string()),
 				..PairingProposalMetadata::default()
 			},
-			version: 3,
-		}
+		})
 	);
 }
 
@@ -306,7 +314,9 @@ fn pairing_deeplink_exposes_the_public_material_needed_to_resume() {
 	let peer = paired_peer();
 
 	assert_eq!(
-		PairingCode::from_deeplink(&test_support::pairing_deeplink(peer)).unwrap().peer,
+		PairingCode::from_deeplink(&test_support::pairing_deeplink(peer))
+			.unwrap()
+			.peer(),
 		peer
 	);
 }
