@@ -8,20 +8,22 @@ use crate::runtime::membership::{
 };
 
 impl MembershipProver {
-	/// The index of the ring of `ring` whose root commits to the signer's key, or none when no
-	/// root does. The key can have a place in a ring whose root is not built yet.
+	/// The index of the ring in the collection of `selector` whose root commits to the signer's
+	/// key, or none when no root does. The key can have a place in a ring whose root is not built
+	/// yet.
 	///
 	/// [`Self::member_ring`] also reads all keys of the ring. This one does not.
 	pub async fn find_ring_index(
 		&self,
 		signer: &dyn RingVrfSigner,
-		ring: RingSelector,
+		selector: RingSelector,
 	) -> Result<Option<u32>, MembershipProofError> {
-		let member = CollectionMember { collection: ring.collection, key: signer.member_key()? };
-		let at = self.block_to_read(ring).await?;
+		let member =
+			CollectionMember { collection: selector.collection, key: signer.member_key()? };
+		let at = self.block_to_read(selector).await?;
 		let members = [member];
-		let read_inclusion = self.members.member_inclusions(ring.chain, at, &members);
-		let read_page_size = self.members.page_size(ring.chain);
+		let read_inclusion = self.members.member_inclusions(selector.chain, at, &members);
+		let read_page_size = self.members.page_size(selector.chain);
 		let (inclusions, page_size) =
 			try_join(read_inclusion.map_err(MembersReadError::from), read_page_size).await?;
 		let inclusion = inclusions.into_iter().flatten().next();

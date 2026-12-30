@@ -42,7 +42,8 @@ pub fn classify_shown_coin<'a>(coin: &Asset, read: &'a CoinRead, view: &Snapshot
 		// The ledger takes over this value. A reorganisation can still take back a success in a
 		// best block, so that is not enough.
 		CoinRead::Present(shown) if is_finally_created => ShownCoin::OtherValue(shown),
-		// Nothing is stored for such a coin. The next read decides again after a reorganisation.
+		// This changes no value in the ledger, so a success in a best block is enough. The next
+		// read decides again after a reorganisation.
 		CoinRead::OtherInstance if is_created => ShownCoin::Worthless,
 		CoinRead::Present(_) | CoinRead::OtherInstance => ShownCoin::Foreign,
 	}
