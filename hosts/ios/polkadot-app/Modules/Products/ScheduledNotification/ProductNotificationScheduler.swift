@@ -159,7 +159,9 @@ private extension ProductNotificationScheduler {
 
         let entry = ScheduledNotificationEntry(
             productId: productId,
-            notificationId: notificationId
+            notificationId: notificationId,
+            title: title,
+            request: request
         )
 
         try await reporting(.addFailed, productId: productId, notificationId: notificationId) {
@@ -292,6 +294,8 @@ private extension ProductNotificationScheduler {
         }
     }
 
+    /// Goes through the entries iOS does not hold. One whose time is ahead is set again, since `StackReminderCanceller`
+    /// may have cancelled it. The others are pruned.
     func sweep() async throws {
         let repository = createRepository()
         let dbEntries = try await repository.fetchAllOperation(with: .init()).asyncExecute()
@@ -300,13 +304,29 @@ private extension ProductNotificationScheduler {
         let pendingRequests = await notificationCenter.pendingNotificationRequests()
         let pendingIdentifiers = Set(pendingRequests.map(\.identifier))
 
-        let staleEntries = dbEntries.filter { !pendingIdentifiers.contains($0.unIdentifier) }
+        var staleEntries: [ScheduledNotificationEntry] = []
+        for entry in dbEntries where !pendingIdentifiers.contains(entry.unIdentifier) {
+            if let request = entry.request, delay(until: request.scheduledAtMs) != nil {
+                await setAgain(entry, request: request)
+            } else {
+                staleEntries.append(entry)
+            }
+        }
 
         guard !staleEntries.isEmpty else { return }
 
         try await repository.saveOperation({ [] }, { staleEntries.map(\.identifier) }).asyncExecute()
 
         logger.debug("Pruned \(staleEntries.count) stale scheduled notification entries")
+    }
+
+    /// A failure is only logged, so it stops neither a booking nor the other entries. The next sweep tries again.
+    func setAgain(_ entry: ScheduledNotificationEntry, request: ScheduledNotificationRequest) async {
+        do {
+            try await notificationCenter.add(makeRequest(entry: entry, title: entry.title, request: request))
+        } catch {
+            logger.warning("Failed to set notification \(entry.identifier) again: \(error)")
+        }
     }
 
     func generateUniqueId(productId: ProductId) async throws -> UInt32 {
@@ -334,17 +354,15 @@ private extension ProductNotificationScheduler {
     }
 
     func makeTrigger(scheduledAtMs: UInt64?) -> UNNotificationTrigger {
-        guard let scheduledAtMs, scheduledAtMs > 0 else {
-            return UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
-        }
+        UNTimeIntervalNotificationTrigger(timeInterval: delay(until: scheduledAtMs) ?? 1, repeats: false)
+    }
 
+    /// Nil without a time, or when it has passed.
+    func delay(until scheduledAtMs: UInt64?) -> TimeInterval? {
         let nowMs = UInt64(Date().timeIntervalSince1970.milliseconds)
-
-        guard scheduledAtMs > nowMs else {
-            return UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
+        guard let scheduledAtMs, scheduledAtMs > nowMs else {
+            return nil
         }
-
-        let deltaSeconds = TimeInterval(scheduledAtMs - nowMs).seconds
-        return UNTimeIntervalNotificationTrigger(timeInterval: deltaSeconds, repeats: false)
+        return TimeInterval(scheduledAtMs - nowMs).seconds
     }
 }

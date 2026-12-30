@@ -39,7 +39,6 @@
             // The process survives the reset; the services must not outlive the data they were built on.
             await DashboardServices.manager.reset()
 
-            reminders.cancelAll()
             deleteAllKeychainItems()
             eraseAllUserDefaults()
             await remoteConfig.discardAppliedConfig()
@@ -51,6 +50,8 @@
             }
             deleteCloudBackup()
             deleteCoreDataDatabases()
+            // After the wipe, because `ProductNotificationScheduler` sets the notifications in the database again.
+            reminders.cancelAll()
             await StackDataEraser(logger: logger).erase()
             await clearSDKCaches()
             // Last: applying a config syncs the chain registry, which must not write into stores being deleted.

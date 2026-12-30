@@ -14,24 +14,18 @@ struct StackReminderCancellerTests {
     private let settings = InMemorySettingsManager()
 
     @available(iOS 26.1, *)
-    @Test("changing stacks cancels the alarms, the notifications and the old stack's game reminders")
+    @Test("changing stacks cancels the alarms and the notifications")
     func changingStacks() async throws {
         let alarms = MockGameAlarmManager()
         try await alarms.scheduleGameAlarm(id: UUID(), at: startsAt, playIntent: GameAlarmPlayIntent())
         try await alarms.scheduleGameAlarm(id: UUID(), at: startsAt, playIntent: GameAlarmPlayIntent())
         notifications.simulateScheduled("product_game_start.game.dot", "product:game.dot:1")
-        let old = makeCenter(on: .imported)
-        let new = makeCenter(on: .bundled)
-        await old.schedule(productId: product, startsAt: startsAt, addCalendarEvent: false)
-        await new.schedule(productId: product, startsAt: startsAt, addCalendarEvent: false)
 
-        StackReminderCanceller(notifications: notifications, alarms: alarms, settings: settings)
+        StackReminderCanceller(notifications: notifications, alarms: alarms)
             .cancelReminders(of: .imported, switchingTo: .bundled)
 
         #expect(try alarms.alarmIds() == [])
         #expect(notifications.scheduledIdentifiers == [])
-        #expect(old.slots == [])
-        #expect(new.slots.map(\.productId) == [product])
     }
 
     @available(iOS 26.1, *)
@@ -43,7 +37,7 @@ struct StackReminderCancellerTests {
         try await alarms.scheduleGameAlarm(id: refused, at: startsAt, playIntent: GameAlarmPlayIntent())
         try await alarms.scheduleGameAlarm(id: UUID(), at: startsAt, playIntent: GameAlarmPlayIntent())
 
-        StackReminderCanceller(notifications: notifications, alarms: alarms, settings: settings)
+        StackReminderCanceller(notifications: notifications, alarms: alarms)
             .cancelAll()
 
         #expect(try alarms.alarmIds() == [refused])
@@ -56,18 +50,15 @@ struct StackReminderCancellerTests {
         let alarms = MockGameAlarmManager()
         try await alarms.scheduleGameAlarm(id: UUID(), at: startsAt, playIntent: GameAlarmPlayIntent())
         notifications.simulateScheduled("reminder")
-        let center = makeCenter(on: .imported)
-        await center.schedule(productId: product, startsAt: startsAt, addCalendarEvent: false)
 
-        StackReminderCanceller(notifications: notifications, alarms: alarms, settings: settings)
+        StackReminderCanceller(notifications: notifications, alarms: alarms)
             .cancelReminders(of: .imported, switchingTo: .imported)
 
         #expect(try alarms.alarmIds().count == 1)
         #expect(notifications.scheduledIdentifiers == ["reminder"])
-        #expect(center.slots.map(\.productId) == [product])
     }
 
-    /// The product asks for the same start again once the app is back on its stack.
+    /// The app sets it again once it is back on the reminder's stack.
     @Test("a cancelled game notification can be set again for the same start")
     func settingTheSameReminderAgain() async {
         var schedules = notifications.schedules.stream.makeAsyncIterator()
@@ -77,7 +68,7 @@ struct StackReminderCancellerTests {
         )
         services.makeNotification(for: product).scheduleReminder(gameDate: startsAt, productId: product)
         await schedules.next()
-        StackReminderCanceller(notifications: notifications, settings: settings)
+        StackReminderCanceller(notifications: notifications)
             .cancelReminders(of: .bundled, switchingTo: .imported)
 
         services.makeNotification(for: product).scheduleReminder(gameDate: startsAt, productId: product)
@@ -85,13 +76,27 @@ struct StackReminderCancellerTests {
         await schedules.next()
         #expect(notifications.scheduledIdentifiers == ["product_game_start.game.dot"])
     }
-}
 
-private extension StackReminderCancellerTests {
-    func makeCenter(on stack: StackStorage) -> ProductGameReminderCenter {
-        GameReminderCenterFakes.makeCenter(
-            now: startsAt.addingTimeInterval(-3_600),
-            settings: StackSettingsManager(settingsManager: settings, stack: stack)
-        ).center
+    /// The reminder skips a start it has already set, unless its alarm is gone.
+    @available(iOS 26.1, *)
+    @Test("a cancelled alarm can be set again for the same start")
+    func settingTheSameAlarmAgain() async throws {
+        let alarms = MockGameAlarmManager()
+        var schedules = alarms.schedules.stream.makeAsyncIterator()
+        let reminder = AlarmKitGameReminder(
+            alarmManger: alarms,
+            settingsManager: settings,
+            keys: .product(product)
+        )
+        reminder.scheduleReminder(gameDate: startsAt, productId: product)
+        await schedules.next()
+        StackReminderCanceller(notifications: notifications, alarms: alarms)
+            .cancelReminders(of: .bundled, switchingTo: .imported)
+
+        reminder.scheduleReminder(gameDate: startsAt, productId: product)
+
+        await schedules.next()
+        #expect(try alarms.alarmIds().count == 1)
+        #expect(alarms.scheduled.map(\.date) == [startsAt, startsAt])
     }
 }

@@ -48,12 +48,6 @@ final class StackImportInteractorTests {
             ? makeInteractor(running: bundled.importing(link), importer: StubStackImporter { .bundled })
             : makeInteractor()
         notifications.simulateScheduled("reminder")
-        let key = SettingsKey.productGameReminders.rawValue
-        let imported = StackSettingsManager(settingsManager: settings, stack: storage)
-        let (old, new): (SettingsManagerProtocol, SettingsManagerProtocol) =
-            isReturning ? (imported, settings) : (settings, imported)
-        old.set(value: "old", for: key)
-        new.set(value: "new", for: key)
         try interactor.importStack(link: isReturning ? bundledLink : link)
         await presenter.waitForEvent()
         #expect(notifications.scheduledIdentifiers == ["reminder"])
@@ -61,7 +55,6 @@ final class StackImportInteractorTests {
         #expect(try interactor.confirm())
 
         #expect(notifications.scheduledIdentifiers == [])
-        #expect([old.string(for: key), new.string(for: key)] == [nil, "new"])
     }
 
     @Test("a declined switch keeps the reminders")
@@ -364,7 +357,7 @@ private extension StackImportInteractorTests {
             running: .success(running ?? bundled),
             importer: importer,
             settings: settings,
-            reminders: StackReminderCanceller(notifications: notifications, settings: settings),
+            reminders: StackReminderCanceller(notifications: notifications),
             logger: StubLogger()
         )
         interactor.presenter = presenter

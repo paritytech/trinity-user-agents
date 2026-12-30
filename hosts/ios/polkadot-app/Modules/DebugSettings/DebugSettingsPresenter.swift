@@ -119,7 +119,7 @@ extension DebugSettingsPresenter: DebugSettingsPresenterProtocol {
         let viewModel = AlertPresentableViewModel(
             title: "Run This Build's Stack?",
             message: "The app closes. Open it again to run this build's own stack. "
-                + "Reminders set on an imported stack are cancelled.",
+                + "Reminders set on an imported stack won't go off while another one runs.",
             actions: [
                 AlertPresentableAction(title: "Close App") { [weak self] in
                     self?.interactor.pickBundledStack()

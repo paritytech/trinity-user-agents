@@ -81,11 +81,6 @@ final class ProductGameReminderCenter: ProductGameReminderScheduling, ProductGam
         dateProvider = dependencies.dateProvider
     }
 
-    /// Drops every reminder `settings` holds, so none opens its game. The alarms and notifications stay.
-    nonisolated static func forgetReminders(in settings: SettingsManagerProtocol) {
-        settings.removeValue(for: .productGameReminders)
-    }
-
     /// Held reminders, soonest first.
     var slots: [Slot] {
         guard let data = settingsManager.anyValue(for: SettingsKey.productGameReminders.rawValue) as? Data,
@@ -103,7 +98,12 @@ final class ProductGameReminderCenter: ProductGameReminderScheduling, ProductGam
         pillSubject.value
     }
 
+    /// Also sets the held reminders again, because `StackReminderCanceller` cancels them when the app changes stacks.
     func start() {
+        let now = dateProvider.now
+        for slot in slots where slot.startsAt > now {
+            deliver(slot)
+        }
         observeBecomingActive()
         refresh()
     }
@@ -253,7 +253,7 @@ private extension ProductGameReminderCenter {
 
     func store(_ slots: [Slot]) {
         guard !slots.isEmpty, let data = try? JSONEncoder().encode(slots) else {
-            Self.forgetReminders(in: settingsManager)
+            settingsManager.removeValue(for: .productGameReminders)
             return
         }
         settingsManager.set(anyValue: data, for: SettingsKey.productGameReminders.rawValue)

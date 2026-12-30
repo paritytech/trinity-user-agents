@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ScheduledNotificationRequest: Decodable {
+public struct ScheduledNotificationRequest: Decodable, Equatable {
     public let text: String
     public let deeplink: String?
     public let scheduledAtMs: UInt64?
