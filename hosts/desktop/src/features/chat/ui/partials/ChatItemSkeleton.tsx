@@ -1,0 +1,15 @@
+import { List } from '@/shared/components';
+
+export const ChatItemSkeleton = () => (
+  <List.Item>
+    <List.Icon>
+      <span className="size-8 animate-pulse rounded-full bg-chrome-fill" />
+    </List.Icon>
+    <List.Label>
+      <span className="block h-5 w-24 animate-pulse rounded bg-chrome-fill" />
+    </List.Label>
+    <List.Description>
+      <span className="h-4 w-32 animate-pulse rounded bg-chrome-fill" />
+    </List.Description>
+  </List.Item>
+);

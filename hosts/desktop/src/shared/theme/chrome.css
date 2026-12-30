@@ -1,0 +1,333 @@
+/*
+ * The app's colours, layer 2 of two. Each chrome-* token is a layer-1 token of designSystem.css, that token see-through
+ * at --chrome-see-through by relative colour syntax, or at a fixed alpha, or, for a neutral role, with its chroma
+ * scaled by --chrome-calm, or a mix of them, and never a colour literal, primitive or ramp step. --chrome-calm is 1 on
+ * :root, so light mode is not calmed. The :root.dark block holds this file's only per-mode values: the dark
+ * --chrome-calm and the dark --chrome-indicator, since the light indicator's tinted white would sink below a dark
+ * track. A var() resolves on :root, so the tokens follow the app's palette and mode, and keep the app's theme inside
+ * a [data-ds-theme] pin. The floating layers draw on --chrome-surface (anchored layers) and --chrome-glass (dialogs,
+ * toasts), and keep a 0.01 ms exit animation under reduced motion because Radix unmounts a closing layer on
+ * animationend.
+ */
+
+:root {
+  --chrome-see-through: 0.8;
+  --chrome-calm: 1;
+  --chrome-top: oklch(from var(--ds-bg-surface-container) l calc(c * var(--chrome-calm)) h);
+  --chrome-bottom: oklch(from var(--ds-bg-surface-main) l calc(c * var(--chrome-calm)) h);
+  --chrome-text: var(--ds-fg-primary);
+  --chrome-text-muted: oklch(from var(--ds-fg-secondary) l calc(c * var(--chrome-calm)) h);
+  --chrome-text-faint: oklch(from var(--ds-fg-disabled) l calc(c * var(--chrome-calm)) h);
+  --chrome-fill: oklch(from var(--ds-bg-action-tertiary) l calc(c * var(--chrome-calm)) h / var(--chrome-see-through));
+  --chrome-fill-strong: oklch(from var(--ds-bg-action-secondary) l calc(c * var(--chrome-calm)) h / var(--chrome-see-through));
+  --chrome-line: oklch(from var(--ds-stroke-primary) l calc(c * var(--chrome-calm)) h / var(--chrome-see-through));
+  --chrome-ring: oklch(from var(--ds-stroke-secondary) l calc(c * var(--chrome-calm)) h / var(--chrome-see-through));
+  --chrome-ring-strong: oklch(from var(--ds-stroke-tertiary) l calc(c * var(--chrome-calm)) h / var(--chrome-see-through));
+  --chrome-rim-line: oklch(from var(--ds-bg-surface-container-inverted) l calc(c * var(--chrome-calm)) h / 0.12);
+  --chrome-inset-line: oklch(from var(--ds-bg-surface-container-inverted) l calc(c * var(--chrome-calm)) h / 0.06);
+  --chrome-sheen: oklch(from var(--ds-fg-static-white) l c h / 0.12);
+  --chrome-focus: var(--ds-fg-link);
+  --chrome-ok: var(--ds-fg-success);
+  --chrome-warn: var(--ds-fg-warning);
+  --chrome-idle: oklch(from var(--ds-fg-tertiary) l calc(c * var(--chrome-calm)) h);
+  --chrome-action-dim: oklch(from var(--ds-bg-action-disabled) l calc(c * var(--chrome-calm)) h);
+  --chrome-warn-text: var(--ds-fg-warning);
+  --chrome-err-text: var(--ds-fg-error);
+  --chrome-glass: linear-gradient(180deg, var(--chrome-top) 0%, var(--chrome-bottom) 100%);
+  --chrome-shadow-raised:
+    inset 0 1px 0 var(--chrome-sheen), inset 0 0 0 1px var(--chrome-rim-line),
+    0 1px 3px oklch(from var(--ds-shadow-soft) l c h / calc(alpha * 0.5));
+  --chrome-shadow-inset:
+    inset 0 1px 2px oklch(from var(--ds-shadow-soft) l c h / calc(alpha * 0.25)), inset 0 0 0 1px var(--chrome-inset-line);
+  --chrome-shadow-pill: inset 0 0 0 1px var(--chrome-ring), var(--chrome-shadow-inset);
+  --chrome-shadow-edge: inset 0 1px 0 var(--chrome-sheen), inset 0 -1px 0 var(--chrome-line);
+  --chrome-shadow-track: var(--chrome-shadow-inset), inset 0 0 0 1px var(--chrome-line);
+  --chrome-shadow-field-focus: inset 0 0 0 1px var(--chrome-ring-strong), var(--chrome-shadow-inset);
+  --chrome-danger-fill: var(--ds-bg-status-error);
+  --chrome-danger-fill-strong: var(--ds-bg-status-error-hover);
+  --chrome-danger-ring: var(--ds-bg-status-error-hover);
+  --chrome-danger-text: var(--ds-fg-static-white);
+  --chrome-switch-track: oklch(from var(--ds-bg-action-secondary) l calc(c * var(--chrome-calm)) h / var(--chrome-see-through));
+  --chrome-knob: var(--ds-fg-static-white);
+  --chrome-primary-top: color-mix(in oklab, var(--ds-bg-action-primary) 84%, var(--ds-fg-static-white));
+  --chrome-primary-bottom: var(--ds-bg-action-primary);
+  --chrome-on-primary: var(--ds-fg-primary-inverted);
+  --chrome-primary: linear-gradient(180deg, var(--chrome-primary-top) 0%, var(--chrome-primary-bottom) 100%);
+  --chrome-primary-hover: linear-gradient(180deg, var(--chrome-primary-top) 0%, var(--chrome-primary-top) 100%);
+  --chrome-avatar: linear-gradient(160deg, var(--ds-bg-action-tertiary) 0%, var(--ds-bg-action-secondary) 100%);
+  --chrome-shadow-primary:
+    inset 0 1px 0 oklch(from var(--ds-fg-static-white) l c h / 0.16),
+    0 1px 3px oklch(from var(--ds-shadow-soft) l c h / calc(alpha * 0.75));
+  --chrome-shadow-knob: 0 1px 2px var(--ds-shadow-soft);
+  --chrome-shadow-card: 0 1px 2px var(--ds-shadow-soft);
+  --chrome-shadow-ring: inset 0 0 0 1px var(--chrome-ring);
+  --chrome-shadow-line: inset 0 0 0 1px var(--chrome-line);
+  --chrome-shadow-danger: inset 0 0 0 1px var(--chrome-danger-ring);
+  --chrome-surface: color-mix(in srgb, color-mix(in srgb, var(--chrome-top) 75%, var(--chrome-bottom)) 90%, transparent);
+  --chrome-surface-inverted: oklch(from var(--ds-bg-surface-container-inverted) l c h / 0.9);
+  --chrome-surface-nested: oklch(from var(--ds-bg-surface-nested) l calc(c * var(--chrome-calm)) h);
+  --chrome-scrim: var(--ds-bg-surface-overlay);
+  --chrome-danger-ink: var(--ds-fg-error);
+  --chrome-err: var(--ds-fg-error);
+  --chrome-info: var(--ds-bg-accent);
+  --chrome-shadow-rim: inset 0 1px 0 var(--chrome-sheen), inset 0 0 0 1px var(--chrome-rim-line);
+  --chrome-shadow-pop:
+    0 24px 48px oklch(from var(--ds-shadow-soft) l c h / calc(alpha * 0.75)),
+    0 2px 8px oklch(from var(--ds-shadow-soft) l c h / calc(alpha * 0.5));
+  --chrome-text-subtle: oklch(from var(--ds-fg-tertiary) l calc(c * var(--chrome-calm)) h);
+  --chrome-on-inverted: var(--ds-fg-primary-inverted);
+  --chrome-on-inverted-muted: var(--ds-fg-secondary-inverted);
+  --chrome-field: oklch(from var(--ds-bg-action-tertiary) l calc(c * var(--chrome-calm)) h / var(--chrome-see-through));
+  --chrome-field-hover: oklch(from var(--ds-bg-action-secondary) l calc(c * var(--chrome-calm)) h / var(--chrome-see-through));
+  --chrome-group: oklch(from var(--ds-bg-surface-container) l calc(c * var(--chrome-calm)) h / var(--chrome-see-through));
+  --chrome-track: oklch(from var(--ds-bg-surface-nested) l calc(c * var(--chrome-calm)) h / var(--chrome-see-through));
+  --chrome-row-hover: oklch(
+    from var(--ds-bg-selection-container-hover) l calc(c * var(--chrome-calm)) h / var(--chrome-see-through)
+  );
+  --chrome-row-selected: oklch(
+    from var(--ds-bg-selection-container-active) l calc(c * var(--chrome-calm)) h / var(--chrome-see-through)
+  );
+  --chrome-fill-disabled: oklch(from var(--ds-bg-action-disabled) l calc(c * var(--chrome-calm)) h / var(--chrome-see-through));
+  --chrome-checked: var(--ds-bg-action-primary);
+  --chrome-switch-track-on: var(--ds-fg-success);
+  --chrome-surface-nested-inverted: var(--ds-bg-surface-nested-inverted);
+  --chrome-on-inverted-subtle: var(--ds-fg-tertiary-inverted);
+  --chrome-badge: var(--ds-bg-illustration-dark);
+  /* Not --chrome-see-through: chrome-text, white in a dark mode, must read on the highlight. */
+  --chrome-mark: oklch(from var(--ds-bg-status-warning) l c h / 0.24);
+  --chrome-success-fill: var(--ds-bg-status-success);
+  --chrome-success-fill-strong: var(--ds-bg-status-success-hover);
+  --chrome-success-text: var(--ds-fg-static-white);
+  --chrome-fade: var(--ds-gradient-navigation-overlay-start);
+  --chrome-fade-end: var(--ds-gradient-navigation-overlay-end);
+  /* Not --chrome-see-through: a wash behind chrome-text, half the mark's so a banner reads quieter than a match. */
+  --chrome-warn-tint: oklch(from var(--ds-bg-status-warning) l c h / 0.12);
+  /* Not --chrome-see-through: the thumb keeps its quiet 60 %, so it never competes with what it scrolls. */
+  --chrome-scrollbar: oklch(from var(--ds-stroke-tertiary) l calc(c * var(--chrome-calm)) h / 0.6);
+  --chrome-indicator: oklch(from var(--ds-bg-surface-container) l calc(c * var(--chrome-calm)) h);
+}
+
+:root.dark {
+  --chrome-calm: 0.7;
+  --chrome-indicator: oklch(from var(--ds-bg-action-secondary) l calc(c * var(--chrome-calm)) h);
+}
+
+@theme inline {
+  --color-chrome-top: var(--chrome-top);
+  --color-chrome-bottom: var(--chrome-bottom);
+  --color-chrome-fill: var(--chrome-fill);
+  --color-chrome-fill-strong: var(--chrome-fill-strong);
+  --color-chrome-line: var(--chrome-line);
+  --color-chrome-ring: var(--chrome-ring);
+  --color-chrome-text: var(--chrome-text);
+  --color-chrome-muted: var(--chrome-text-muted);
+  --color-chrome-faint: var(--chrome-text-faint);
+  --color-chrome-focus: var(--chrome-focus);
+  --color-chrome-ok: var(--chrome-ok);
+  --color-chrome-warn: var(--chrome-warn);
+  --color-chrome-idle: var(--chrome-idle);
+  --color-chrome-action-dim: var(--chrome-action-dim);
+  --color-chrome-warn-text: var(--chrome-warn-text);
+  --color-chrome-err-text: var(--chrome-err-text);
+  --color-chrome-ring-strong: var(--chrome-ring-strong);
+  --color-chrome-danger-fill: var(--chrome-danger-fill);
+  --color-chrome-danger-fill-strong: var(--chrome-danger-fill-strong);
+  --color-chrome-danger-text: var(--chrome-danger-text);
+  --color-chrome-switch-track: var(--chrome-switch-track);
+  --color-chrome-knob: var(--chrome-knob);
+  --color-chrome-on-primary: var(--chrome-on-primary);
+  --color-chrome-surface: var(--chrome-surface);
+  --color-chrome-surface-inverted: var(--chrome-surface-inverted);
+  --color-chrome-scrim: var(--chrome-scrim);
+  --color-chrome-danger-ink: var(--chrome-danger-ink);
+  --color-chrome-err: var(--chrome-err);
+  --color-chrome-info: var(--chrome-info);
+  --color-chrome-subtle: var(--chrome-text-subtle);
+  --color-chrome-on-inverted: var(--chrome-on-inverted);
+  --color-chrome-on-inverted-muted: var(--chrome-on-inverted-muted);
+  --color-chrome-field: var(--chrome-field);
+  --color-chrome-field-hover: var(--chrome-field-hover);
+  --color-chrome-group: var(--chrome-group);
+  --color-chrome-track: var(--chrome-track);
+  --color-chrome-row-hover: var(--chrome-row-hover);
+  --color-chrome-row-selected: var(--chrome-row-selected);
+  --color-chrome-fill-disabled: var(--chrome-fill-disabled);
+  --color-chrome-checked: var(--chrome-checked);
+  --color-chrome-switch-track-on: var(--chrome-switch-track-on);
+  --color-chrome-surface-nested-inverted: var(--chrome-surface-nested-inverted);
+  --color-chrome-on-inverted-subtle: var(--chrome-on-inverted-subtle);
+  --color-chrome-badge: var(--chrome-badge);
+  --color-chrome-mark: var(--chrome-mark);
+  --color-chrome-success-fill: var(--chrome-success-fill);
+  --color-chrome-success-fill-strong: var(--chrome-success-fill-strong);
+  --color-chrome-success-text: var(--chrome-success-text);
+  --color-chrome-fade: var(--chrome-fade);
+  --color-chrome-fade-end: var(--chrome-fade-end);
+  --color-chrome-warn-tint: var(--chrome-warn-tint);
+  --color-chrome-indicator: var(--chrome-indicator);
+  --color-chrome-surface-nested: var(--chrome-surface-nested);
+  --shadow-chrome-raised: var(--chrome-shadow-raised);
+  --shadow-chrome-inset: var(--chrome-shadow-inset);
+  --shadow-chrome-field-focus: var(--chrome-shadow-field-focus);
+  --shadow-chrome-pill: var(--chrome-shadow-pill);
+  --shadow-chrome-edge: var(--chrome-shadow-edge);
+  --shadow-chrome-track: var(--chrome-shadow-track);
+  --shadow-chrome-primary: var(--chrome-shadow-primary);
+  --shadow-chrome-knob: var(--chrome-shadow-knob);
+  --shadow-chrome-card: var(--chrome-shadow-card);
+  --shadow-chrome-ring: var(--chrome-shadow-ring);
+  --shadow-chrome-line: var(--chrome-shadow-line);
+  --shadow-chrome-danger: var(--chrome-shadow-danger);
+  --shadow-chrome-pop: var(--chrome-shadow-pop);
+}
+
+/*
+ * The 1px rim of every surface: floating layers and the panes in the page. It is the surface's inset shadow, painted on
+ * an overlay above the content instead of under it: underneath, a sticky header's backdrop blur or a webview filling a
+ * widget covers it. A border is no substitute: it adds a pixel of layout, and a top edge coloured apart from the sides
+ * meets them on the corner's diagonal, a seam halfway round the curve. z-index 10 puts the overlay over a sticky header
+ * (z-10, earlier in tree order).
+ */
+@utility chrome-rim {
+  &::after {
+    position: absolute;
+    z-index: 10;
+    inset: 0;
+    box-shadow: var(--chrome-shadow-rim);
+    border-radius: inherit;
+    pointer-events: none;
+    content: '';
+  }
+}
+
+/*
+ * Press feedback for a button-sized control: it shrinks while pressed, unless disabled or the user asked for reduced
+ * motion. The press should move the edge by a few pixels, so the amount depends on size: 0.97 suits a button, and
+ * `pressable-compact` gives a small control a deeper press. A wide row or surface does not take it at all, as 3% of its
+ * width is far more than a few pixels; its pressed background is its feedback. The utility owns the element's
+ * transition list, the state colours and shadows plus scale, because a list set by another class would leave scale out
+ * and the press would snap instead of easing.
+ */
+@utility pressable {
+  transition-duration: var(--tw-duration, var(--default-transition-duration));
+  transition-property:
+    color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, opacity, box-shadow, scale;
+  transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
+
+  @media (prefers-reduced-motion: no-preference) {
+    &:active:not(:disabled, [aria-disabled='true'], [data-disabled]) {
+      scale: var(--pressable-scale, 0.97);
+    }
+  }
+}
+
+/* A control of about 32 px or less, where 3% is a pixel: 0.9 moves its edge as far as 0.97 moves a button's. */
+@utility pressable-compact {
+  --pressable-scale: 0.9;
+}
+
+/* A list row's content, nearly as wide as the row, where 3% moves its ends by around 10 px. */
+@utility pressable-row {
+  --pressable-scale: 0.99;
+}
+
+/*
+ * The same press for a control whose own box must hold still, such as a segmented control's item, which the sliding
+ * indicator measures: the control keeps its size and this element, its one child, shrinks while the control is pressed.
+ */
+@utility pressable-content {
+  transition-duration: var(--tw-duration, var(--default-transition-duration));
+  transition-property: scale;
+  transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
+
+  @media (prefers-reduced-motion: no-preference) {
+    :active:not(:disabled, [aria-disabled='true'], [data-disabled]) > & {
+      scale: var(--pressable-scale, 0.97);
+    }
+  }
+}
+
+/*
+ * Scroll margin on the content below a sticky header, not scroll padding on the container: padding also covers the
+ * header, so a header control taking focus would scroll the container. The header MUST be the container's first child.
+ * The `:where()` keeps the specificity at the class's own.
+ */
+@utility scroll-below-header-* {
+  & > :where(:not(:first-child)),
+  & > :where(:not(:first-child)) * {
+    scroll-margin-top: --spacing(--value(integer));
+  }
+}
+
+/*
+ * The overlay's containing block. In the base layer, so a surface's own `fixed` or `absolute` utility, in the
+ * utilities layer, always wins over it.
+ */
+@layer base {
+  .chrome-rim {
+    position: relative;
+  }
+}
+
+@theme {
+  /* backwards, not both: a finished animation that still fills opacity keeps the surface a backdrop root (FloatingSurface). */
+  --animate-float-in: float-in 260ms cubic-bezier(0.2, 0.9, 0.25, 1.08) backwards;
+  --animate-float-out: float-out 150ms ease-out both;
+  --animate-dialog-in: dialog-in 260ms cubic-bezier(0.2, 0.9, 0.25, 1.08) both;
+  --animate-dialog-out: dialog-out 150ms ease-out both;
+  --animate-scrim-in: scrim-in 260ms ease-out both;
+  --animate-scrim-out: scrim-out 150ms ease-out both;
+  --animate-toast-in: toast-in 260ms cubic-bezier(0.2, 0.9, 0.25, 1.08) both;
+  --animate-surface-header-scroll: surface-header-scroll linear both;
+
+  @keyframes float-in {
+    from {
+      translate: 0 var(--float-slide, -0.5rem);
+      scale: 0.97;
+      opacity: 0;
+    }
+  }
+  @keyframes float-out {
+    to {
+      scale: 0.97;
+      opacity: 0;
+    }
+  }
+  @keyframes dialog-in {
+    from {
+      translate: 0 0.5rem;
+      scale: 0.96;
+      opacity: 0;
+    }
+  }
+  @keyframes dialog-out {
+    to {
+      scale: 0.98;
+      opacity: 0;
+    }
+  }
+  @keyframes scrim-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes scrim-out {
+    to {
+      opacity: 0;
+    }
+  }
+  @keyframes toast-in {
+    from {
+      translate: 0 -0.75rem;
+      opacity: 0;
+    }
+  }
+  @keyframes surface-header-scroll {
+    from {
+      box-shadow: inset 0 -1px 0 transparent;
+    }
+    to {
+      box-shadow: inset 0 -1px 0 var(--chrome-line);
+    }
+  }
+}

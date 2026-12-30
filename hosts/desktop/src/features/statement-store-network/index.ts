@@ -1,0 +1,1 @@
+export { statementStoreNetworkFeature } from './feature';

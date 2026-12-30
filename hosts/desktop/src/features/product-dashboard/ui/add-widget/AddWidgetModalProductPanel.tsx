@@ -1,0 +1,188 @@
+import { useEffect, useMemo, useState } from 'react';
+
+import { ScrollArea, toast } from '@/shared/components';
+import { useTranslation } from '@/shared/translation';
+import { type WidgetSizeIconVariant, dashboardLayoutService } from '@/domains/application';
+import { type Product, productService, resolveProductUseCase } from '@/domains/product';
+import {
+  AddWidgetFavoritesButton,
+  AddWidgetModalCard,
+  PLACEHOLDER_WIDGET_CARDS,
+  WIDGET_SIZE_CONFIG,
+  useWidgetAddedToast,
+} from '@/features/dashboard';
+import { ProductDialogHeader } from '@/widgets/ProductDialogHeader';
+
+import { getProductWidgetCardCopy } from './productWidgetCardCopy';
+
+export type AddWidgetModalProductPanelProps = {
+  selectedProduct: Product;
+  /** True while the chain product, and so its widget manifest, is still loading: `selectedProduct` is the catalog preview. */
+  isProductPending: boolean;
+  favoriteProductIds: ReadonlySet<string>;
+  /** Grid size of this product's widget on the board, when present. */
+  dashboardWidgetSize?: { w: number; h: number } | null;
+  onSelectProduct: (product: Product, size: { w: number; h: number }) => Promise<{ ok: boolean }>;
+  onViewDashboard: VoidFunction;
+};
+
+export const AddWidgetModalProductPanel = ({
+  selectedProduct,
+  isProductPending,
+  favoriteProductIds,
+  dashboardWidgetSize = null,
+  onSelectProduct,
+  onViewDashboard,
+}: AddWidgetModalProductPanelProps) => {
+  const { t } = useTranslation();
+
+  const [selectedVariants, setSelectedVariants] = useState<Record<string, WidgetSizeIconVariant>>({});
+
+  const isWidgetAlreadyOnDashboard = dashboardWidgetSize !== null;
+
+  // An `unsupported` card still renders, but its size picker + Add button become an
+  // info block (and the developer hint is logged below). `null` → nothing to render.
+  const widgetCard = useMemo(() => {
+    const isChat = selectedProduct.baseName === 'chat';
+    const placeholder = PLACEHOLDER_WIDGET_CARDS.find(card => card.id === (isChat ? 'chat-widget' : 'product-widget'));
+    if (!placeholder) return null;
+
+    if (isChat) return { card: placeholder, sizeStatus: 'supported' as const };
+
+    const support = dashboardLayoutService.sizeHintsToSupport(selectedProduct.executables.widget?.dimensions, isProductPending);
+    if (support.status !== 'supported') return { card: placeholder, sizeStatus: support.status };
+
+    // Always offer every size declared in the manifest. When the widget is
+    // already on the dashboard the current size is highlighted (see the effect
+    // below) and switching is disabled, but all sizes stay visible.
+    return {
+      card: { ...placeholder, sizeVariants: support.sizes, previewVariant: support.sizes[0] ?? placeholder.previewVariant },
+      sizeStatus: support.status,
+    };
+  }, [selectedProduct, isProductPending]);
+
+  useEffect(() => {
+    if (widgetCard?.sizeStatus === 'unsupported') {
+      console.error(
+        `The widget doesn't have any supported sizes for adding. If you're developer of this widget please declare its heights in quarters of the screen in the Manifest widget dimensions: "height": [1] for small, [2] for medium, [3] for 3/4, [4] or more for large.`,
+        selectedProduct.baseName,
+      );
+    }
+  }, [widgetCard, selectedProduct.baseName]);
+
+  useEffect(() => {
+    if (widgetCard?.sizeStatus !== 'supported') return;
+
+    const { card } = widgetCard;
+
+    // Already on the dashboard → preselect (highlight) the current size; otherwise
+    // default to the first supported size.
+    if (dashboardWidgetSize) {
+      const dashboardSizeVariant = dashboardLayoutService.getVariantFromHeight(dashboardWidgetSize.h);
+      const selected = card.sizeVariants.includes(dashboardSizeVariant)
+        ? dashboardSizeVariant
+        : (card.sizeVariants[0] ?? 'small');
+      setSelectedVariants({ [card.id]: selected });
+      return;
+    }
+
+    setSelectedVariants({ [card.id]: card.sizeVariants[0] ?? 'small' });
+  }, [widgetCard, dashboardWidgetSize]);
+
+  const isProductInFavorites = useMemo(() => {
+    return favoriteProductIds.has(selectedProduct.baseName);
+  }, [selectedProduct.baseName, favoriteProductIds]);
+
+  const showSuccessToastWithView = useWidgetAddedToast(onViewDashboard);
+
+  // Prefer the product the panel already resolved through the 60s-cached chain
+  // resolver (`useDisplayedProduct`); only hit the chain directly when it hasn't
+  // resolved yet. `fetchProductFromChain` rejects on any RPC failure, so the
+  // fallback is guarded — an unhandled rejection here would leave the Add button
+  // a silent no-op (the handler is fire-and-forget).
+  const resolveWidgetProduct = async (): Promise<Product | null> => {
+    if (productService.hasWidget(selectedProduct)) return selectedProduct;
+    try {
+      return await resolveProductUseCase.fetchProductFromChain(selectedProduct.baseName);
+    } catch {
+      return null;
+    }
+  };
+
+  const handleAddWidget = async (cardId: string) => {
+    const variant = selectedVariants[cardId];
+    if (!variant) return;
+
+    const resolved = await resolveWidgetProduct();
+    if (!resolved || !productService.hasWidget(resolved)) {
+      toast.error({ title: t('feature.dashboard.addWidget.toast.widgetAddFailed') });
+      return;
+    }
+
+    const outcome = await onSelectProduct(resolved, WIDGET_SIZE_CONFIG[variant].size);
+    if (!outcome.ok) {
+      toast.error({ title: t('feature.dashboard.addWidget.toast.widgetAddFailed') });
+      return;
+    }
+
+    const card = PLACEHOLDER_WIDGET_CARDS.find(c => c.id === cardId);
+    if (!card) return;
+
+    showSuccessToastWithView(
+      t('feature.dashboard.addWidget.toast.widgetAddedProduct', {
+        widgetTitle: selectedProduct.displayName,
+        sizeLabel: t(WIDGET_SIZE_CONFIG[variant].labelKey).toLowerCase(),
+      }),
+    );
+  };
+
+  const handleAddToFavorites = async () => {
+    if (isProductInFavorites) return;
+
+    const outcome = await onSelectProduct(selectedProduct, { w: 1, h: 1 });
+    if (!outcome.ok) {
+      toast.error({ title: t('feature.dashboard.addWidget.toast.favoritesAddFailed') });
+      return;
+    }
+
+    showSuccessToastWithView(
+      t('feature.dashboard.addWidget.toast.addedToFavorites', { productName: selectedProduct.displayName }),
+    );
+  };
+
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <ProductDialogHeader product={selectedProduct} icon={undefined} />
+
+      <div className="flex shrink-0 justify-start pt-8 pb-4">
+        <AddWidgetFavoritesButton isInFavorites={isProductInFavorites} onAdd={handleAddToFavorites} />
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-hidden pt-4">
+        <ScrollArea>
+          <div className="flex flex-col gap-4">
+            {widgetCard ? (
+              <AddWidgetModalCard
+                key={widgetCard.card.id}
+                card={widgetCard.card}
+                sizeStatus={widgetCard.sizeStatus}
+                copy={
+                  widgetCard.card.id === 'product-widget'
+                    ? getProductWidgetCardCopy(selectedProduct, widgetCard.card.descriptionKey, t)
+                    : undefined
+                }
+                selectedVariant={selectedVariants[widgetCard.card.id] ?? widgetCard.card.sizeVariants[0] ?? 'small'}
+                isWidgetAlreadyOnDashboard={isWidgetAlreadyOnDashboard}
+                onSelectSize={variant => {
+                  setSelectedVariants(prev => ({ ...prev, [widgetCard.card.id]: variant }));
+                }}
+                onAdd={() => handleAddWidget(widgetCard.card.id)}
+                onOpen={onViewDashboard}
+              />
+            ) : null}
+          </div>
+        </ScrollArea>
+      </div>
+    </div>
+  );
+};
