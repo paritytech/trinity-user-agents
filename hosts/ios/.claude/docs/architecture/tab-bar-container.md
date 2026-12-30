@@ -431,17 +431,14 @@ The left-edge swipe works on these screens although the system navigation bar is
 
 **Order.** `installTopBar()` runs before `installChromeController()`, so the Docklet and its panels stay above the Top bar. Mounted children insert at index 0, so they sit below it.
 
-**Stacks outside the container.** A sheet or a full-screen flow covers the container, so its `AppNavigationController` owns a `StackTopBar` (`AppNavigationController+TopBar.swift`). It is the same `TopBarView` without the Status button. An item change during a push or a pop waits for its end here too.
+**Stacks outside the container.** The `AppNavigationController` of a sheet or a full-screen flow owns a `StackTopBar` (`AppNavigationController+TopBar.swift`): the same `TopBarView`, without the Status button. Its content changes with a push, a pop or a back swipe as in the container.
 
-- A screen needs only its title. It supplies an item through `TopBarItemProviding` for buttons, a title that changes while it is open, or its own way out.
-- The first screen of a presented stack has Close where deeper screens have Back. Close is a `TopBarItem.Back` with the `close` style, and it dismisses the stack.
-- In a page sheet the bar starts 10 pt below the top of the sheet and has no tint behind it. In a full-screen stack it sits as on a Tab.
-- The stack makes its bar in `viewWillAppear`, because only then is it known how the stack is presented. Set `modalPresentationStyle` and `bar` before presenting it. The insets of screens pushed earlier are corrected at the same time, before the first layout.
-- A first screen with no title, buttons or Close has no bar and no inset. The start of onboarding is such a screen.
-- The content fades with a push or a pop, and crossfades under the finger during a back swipe. A cancelled swipe restores it.
-- A scanner's stack comes from `AppNavigationController.scanner(root:title:)`, which keeps the bar dark over the camera in every theme. Before iOS 26 its status bar has no wash.
-- A flow that turns off the back swipe calls `setSystemBackSwipesEnabled(false)`, which also covers the iOS 26 swipe on the content.
-- In funding every way back goes through the screen's presenter, because Back can do more than pop, such as stop a session that has not started. `FundingScreenController` runs the presenter's `back` from the bar, and the back swipes are off. SwiftUI's `navigationTitle` and `toolbar` do not reach the bar.
+- A screen needs only its title. It adopts `TopBarItemProviding` for buttons, a title that changes while it is open, or its own way out. SwiftUI's `navigationTitle` and `toolbar` do not reach the bar.
+- The first screen of a presented stack has Close, which dismisses the stack. A first screen with no title, buttons or Close, as in onboarding, has no bar and no inset.
+- In a page sheet the bar starts 10 pt below the top and has no tint behind it.
+- Set `modalPresentationStyle` and `bar` before presenting the stack. It makes its bar and corrects the insets in `viewWillAppear`, when it knows how it is presented.
+- `AppNavigationController.scanner(root:title:)` makes a scanner's stack, whose bar is dark in every theme.
+- To turn off the back swipes, call `setSystemBackSwipesEnabled(false)`. Funding does, because its Back runs the presenter's `back`, which can do more than pop.
 
 **Presented product.** A full-screen Presented product covers the container, so `SPASimplifiedViewController` holds a second `TopBarView`. It shows the same logo, name, menu and Status button as a Mounted product, and adds the same `TopBarView.safeAreaHeight` to its top safe area. Close app in the menu dismisses the product.
 
