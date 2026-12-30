@@ -1281,14 +1281,14 @@ pub fn pairing_device_from_deeplink(deeplink: &str) -> ([u8; 32], [u8; 32]) {
 pub fn wallet_handshake_statement(deeplink: &str) -> Vec<u8> {
 	wallet_handshake_statement_with_response(
 		deeplink,
-		pairing::v2::EncryptedResponse::Success(Box::new(wallet_handshake_success())),
+		pairing::latest::HandshakeAnswer::Success(Box::new(wallet_handshake_success())),
 	)
 }
 
 fn pending_wallet_handshake_statement(deeplink: &str) -> Vec<u8> {
 	wallet_handshake_statement_with_response(
 		deeplink,
-		pairing::v2::EncryptedResponse::Pending(pairing::v2::Status::AllowanceAllocation),
+		pairing::latest::HandshakeAnswer::Pending(pairing::latest::Status::AllowanceAllocation),
 	)
 }
 
@@ -1296,7 +1296,7 @@ fn pending_wallet_handshake_statement(deeplink: &str) -> Vec<u8> {
 pub fn failed_wallet_handshake_statement(deeplink: &str, reason: &str) -> Vec<u8> {
 	wallet_handshake_statement_with_response(
 		deeplink,
-		pairing::v2::EncryptedResponse::Failed(reason.to_string()),
+		pairing::latest::HandshakeAnswer::Failed(reason.to_string()),
 	)
 }
 
@@ -1307,10 +1307,10 @@ pub fn wallet_device_encryption_public_key() -> [u8; 32] {
 	crate::host_logic::x25519_seal::X25519PrivateKey::from([9; 32]).public_key().0
 }
 
-fn wallet_handshake_success() -> pairing::v2::Success {
+fn wallet_handshake_success() -> pairing::latest::Success {
 	let wallet_persistent_secret = X25519SecretKey::from([2; 32]);
 	let wallet_persistent_public = X25519PublicKey::from(&wallet_persistent_secret).to_bytes();
-	pairing::v2::Success {
+	pairing::latest::Success {
 		identity_account_id: peer_statement_keypair().1,
 		root_account_id: session_info().public_key,
 		identity_chat_private_key: [0x77; 32],
@@ -1322,12 +1322,13 @@ fn wallet_handshake_success() -> pairing::v2::Success {
 
 fn wallet_handshake_statement_with_response(
 	deeplink: &str,
-	answer: pairing::v2::EncryptedResponse,
+	answer: pairing::latest::HandshakeAnswer,
 ) -> Vec<u8> {
 	let code = PairingCode::from_deeplink(deeplink).unwrap();
-	let handshake = crate::runtime::encrypt_handshake_response(&code, &answer)
-		.expect("wallet handshake response should encrypt");
-	signed_test_statement(handshake.encode())
+	let mut transport = sso_session_info().sso.unwrap();
+	(transport.ss_secret, transport.ss_public_key) = peer_statement_keypair();
+	crate::runtime::prepare_handshake_answer(&transport, &code, answer)
+		.expect("wallet handshake answer should encrypt and sign")
 }
 
 /// SSO signing response message for the given request id.

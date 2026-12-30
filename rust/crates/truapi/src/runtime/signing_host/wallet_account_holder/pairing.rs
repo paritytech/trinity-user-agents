@@ -4,7 +4,7 @@ use super::WalletAccountHolder;
 use crate::{
 	host_logic::{
 		session::SsoSessionInfo,
-		sso::pairing::{establish_responder_session_info, v2},
+		sso::pairing::{establish_responder_session_info, latest},
 	},
 	platform::PairedSsoPeer,
 	runtime::{
@@ -67,7 +67,7 @@ impl WalletAccountHolder {
 				peer.encryption_public_key,
 			)
 			.map_err(|reason| AuthorityError::Unknown { reason })?;
-			let response = v2::EncryptedResponse::Success(Box::new(v2::Success {
+			let answer = latest::HandshakeAnswer::Success(Box::new(latest::Success {
 				identity_account_id: identity.statement_public_key,
 				root_account_id: session.public_key,
 				identity_chat_private_key: chat_private_key,
@@ -75,7 +75,7 @@ impl WalletAccountHolder {
 				device_enc_pub_key,
 				root_entropy_source: keys.root_entropy_source(),
 			}));
-			prepare_handshake_answer(&transport, code, &response)
+			prepare_handshake_answer(&transport, code, answer)
 				.map_err(|reason| AuthorityError::Unknown { reason })
 		})
 	}

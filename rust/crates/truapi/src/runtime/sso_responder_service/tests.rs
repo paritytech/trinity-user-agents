@@ -13,8 +13,7 @@ use crate::{
 		sso::pairing::{
 			ResponderIdentity, SsoStatementData, VersionedHandshakeProposal,
 			decode_app_handshake_data, decrypt_session_statement_data,
-			decrypt_v2_handshake_response, encrypt_v2_handshake_response,
-			establish_responder_session_info, generate_pairing_device_identity,
+			establish_responder_session_info, generate_pairing_device_identity, latest, v2, v3,
 		},
 		statement_store::build_signed_statement,
 	},
@@ -22,7 +21,6 @@ use crate::{
 	runtime::{signing_host::SigningHost, sso_service::SsoWithdrawals},
 };
 use parity_scale_codec::Encode;
-use truapi::versioned::{IntoLatest, Versioned};
 
 /// The key a host advertises on chain must be the one it serves over
 /// pairing. These derive independently, so a test that asks only one of
@@ -40,11 +38,9 @@ fn the_advertised_chat_key_is_the_one_the_responder_serves() {
 	let code = PairingCode::from_deeplink(&test_support::pairing_deeplink(peer)).unwrap();
 	let answer = responder.wallet.pairing_answer(&session, &code, [0; 32]).unwrap();
 	let verified = decode_verified_statement_data(&answer, session.identity_account_id).unwrap();
-	let v2::HandshakeResponse { public_key, encrypted_message } =
-		decode_app_handshake_data(&verified.data).unwrap().into_latest();
-	let v2::EncryptedResponse::Success(served) =
-		decrypt_v2_handshake_response(host.encryption_secret_key, public_key, &encrypted_message)
-			.unwrap()
+	let response = decode_app_handshake_data(&verified.data).unwrap();
+	let latest::HandshakeAnswer::Success(served) =
+		response.decrypt(host.encryption_secret_key).unwrap()
 	else {
 		panic!("expected pairing success")
 	};
@@ -149,39 +145,6 @@ fn advertised_device_key_is_independent_of_the_identity() {
 	assert_ne!(advertised, sso_public);
 }
 
-/// Both handshake notices the signing host sends outside `Success` must be
-/// readable by the host that advertised the keys, or the pairing host is
-/// left on a screen no later message can move it off.
-#[test]
-fn the_pairing_notices_decode_on_the_pairing_host() {
-	// Encrypt to the key a pairing host actually advertises, so each notice
-	// is decrypted with the secret that host kept rather than one the test
-	// chose for both sides.
-	let pairing_identity = generate_pairing_device_identity().unwrap();
-	let peer = PairedSsoPeer {
-		statement_account_id: pairing_identity.statement_store_public_key,
-		encryption_public_key: pairing_identity.encryption_public_key,
-	};
-
-	for response in [
-		v2::EncryptedResponse::Pending(v2::Status::AllowanceAllocation),
-		v2::EncryptedResponse::Failed("no free StatementStore slot".to_string()),
-	] {
-		let v2::HandshakeResponse { encrypted_message, public_key } =
-			encrypt_v2_handshake_response(peer.encryption_public_key, &response).unwrap();
-
-		assert_eq!(
-			decrypt_v2_handshake_response(
-				pairing_identity.encryption_secret_key,
-				public_key,
-				&encrypted_message,
-			)
-			.unwrap(),
-			response,
-		);
-	}
-}
-
 fn pairing_codes() -> [PairingCode; 2] {
 	let device = paired_peer();
 	[
@@ -195,7 +158,7 @@ fn pairing_codes() -> [PairingCode; 2] {
 /// wallet switch must preserve the signer and the version of the pending notice.
 #[test]
 fn a_pairing_failure_is_sent_after_the_wallet_changes() {
-	for (version, code) in [2, 3].into_iter().zip(pairing_codes()) {
+	for (tag, code) in [0x01, 0x02].into_iter().zip(pairing_codes()) {
 		let platform = Arc::new(StubPlatform {
 			rpc_method_responses: test_support::statement_submissions(&["new"; 2]),
 			..Default::default()
@@ -223,10 +186,17 @@ fn a_pairing_failure_is_sent_after_the_wallet_changes() {
 			.into_iter()
 			.map(|statement| {
 				let reply = decode_app_handshake_data(&statement.data).unwrap();
-				(statement.signer, reply.version())
+				(statement.signer, statement.data[0], reply.decrypt(PEER_ENCRYPTION_SECRET).unwrap())
 			})
 			.collect();
-		assert_eq!(notices, [(session.identity_account_id.unwrap(), version); 2]);
+		let signer = session.identity_account_id.unwrap();
+		assert_eq!(
+			notices,
+			[
+				(signer, tag, latest::HandshakeAnswer::Pending(latest::Status::AllowanceAllocation)),
+				(signer, tag, latest::HandshakeAnswer::Failed("no free StatementStore slot".to_string())),
+			]
+		);
 	}
 }
 
@@ -273,14 +243,21 @@ fn a_pairing_code_is_answered_in_its_own_version() {
 
 	let codes = pairing_codes();
 	assert_ne!(codes[0], codes[1], "the same keys in different versions require different replies");
+	let device_key = test_support::wallet_device_encryption_public_key();
 	let answered = codes.map(|code| {
-		let answer = responder.wallet.pairing_answer(&session, &code, [0; 32]).unwrap();
+		let answer = responder.wallet.pairing_answer(&session, &code, device_key).unwrap();
 		let verified =
 			decode_verified_statement_data(&answer, session.identity_account_id).unwrap();
-		decode_app_handshake_data(&verified.data).unwrap().version()
+		let reply = decode_app_handshake_data(&verified.data).unwrap();
+		let latest::HandshakeAnswer::Success(success) =
+			reply.decrypt(PEER_ENCRYPTION_SECRET).unwrap()
+		else {
+			panic!("expected pairing success")
+		};
+		(verified.data[0], success.device_enc_pub_key)
 	});
 
-	assert_eq!(answered, [2, 3]);
+	assert_eq!(answered, [(0x01, device_key), (0x02, device_key)]);
 }
 
 /// Only a V3 code says which stack its host runs, and the pairing prompt is
@@ -819,10 +796,12 @@ fn a_failing_subscription_lets_the_request_being_served_finish() {
 	);
 }
 
+const PEER_ENCRYPTION_SECRET: [u8; 32] = [0x42; 32];
+
 fn paired_peer() -> PairedSsoPeer {
 	PairedSsoPeer {
 		statement_account_id: [0x31; 32],
-		encryption_public_key: X25519PrivateKey::from([0x42; 32]).public_key().0,
+		encryption_public_key: X25519PrivateKey::from(PEER_ENCRYPTION_SECRET).public_key().0,
 	}
 }
 

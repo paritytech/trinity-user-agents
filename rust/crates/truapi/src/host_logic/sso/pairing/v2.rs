@@ -44,15 +44,15 @@ pub enum MetadataKey {
 /// <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/spec/B-inter-host.md?plain=1#L62-L83>
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct HandshakeResponse {
-	/// Nonce-prefixed ChaCha20-Poly1305 ciphertext of an [`EncryptedResponse`].
+	/// Nonce-prefixed ChaCha20-Poly1305 ciphertext of a [`HandshakeAnswer`].
 	pub encrypted_message: Vec<u8>,
 	/// Wallet's ephemeral X25519 public key for the ECDH key agreement.
 	pub public_key: [u8; 32],
 }
 
-/// Plaintext wallet response after decrypting the pairing statement.
+/// Plaintext answer to the host's pairing proposal.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-pub enum EncryptedResponse {
+pub enum HandshakeAnswer {
 	/// Wallet accepted the proposal but is still preparing the session.
 	Pending(Status),
 	/// Wallet approved pairing and shares the session establishment material.

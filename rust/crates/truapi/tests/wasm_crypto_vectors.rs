@@ -15,8 +15,7 @@ use truapi::{
 			self, PairingBootstrap, SsoStatementData, VersionedHandshakeProposal,
 			VersionedHandshakeResponse, bootstrap_topic, build_pairing_deeplink,
 			decode_app_handshake_data, decrypt_session_statement_data,
-			decrypt_v2_handshake_response, encrypt_session_statement_data_with_nonce,
-			encrypt_v2_handshake_response, establish_sso_session_info,
+			encrypt_session_statement_data_with_nonce, establish_sso_session_info, v2,
 		},
 		statement_store::{build_signed_session_request_statement, decode_verified_statement_data},
 		x25519_seal::AEAD_NONCE_LEN,
@@ -144,7 +143,7 @@ fn pairing_deeplink_topic_and_scale_vectors_match_mobile() {
 fn x25519_chacha20_poly1305_vectors_work_on_wasm() {
 	let core_secret = X25519SecretKey::from([1; 32]);
 	let core_public = X25519PublicKey::from(&core_secret).to_bytes();
-	let sensitive = pairing::v2::EncryptedResponse::Success(Box::new(pairing::v2::Success {
+	let answer = v2::HandshakeAnswer::Success(Box::new(v2::Success {
 		identity_account_id: [8; 32],
 		root_account_id: [7; 32],
 		identity_chat_private_key: [6; 32],
@@ -152,14 +151,8 @@ fn x25519_chacha20_poly1305_vectors_work_on_wasm() {
 		device_enc_pub_key: encryption_public(4),
 		root_entropy_source: [5; 32],
 	}));
-	let pairing::v2::HandshakeResponse { encrypted_message, public_key } =
-		encrypt_v2_handshake_response(core_public, &sensitive).unwrap();
-
-	assert_eq!(
-		decrypt_v2_handshake_response(core_secret.to_bytes(), public_key, &encrypted_message)
-			.unwrap(),
-		sensitive
-	);
+	let response = VersionedHandshakeResponse::V2(answer.encrypt(core_public).unwrap());
+	assert_eq!(response.decrypt(core_secret.to_bytes()).unwrap(), answer);
 }
 
 #[wasm_bindgen_test]

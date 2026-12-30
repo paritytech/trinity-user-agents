@@ -11,7 +11,7 @@ use crate::{
 	PairingCode,
 	host_logic::{
 		root_entropy::RootEntropy,
-		sso::pairing::{self, PairingDeviceIdentity, VersionedHandshakeProposal, v2, v3},
+		sso::pairing::{self, PairingDeviceIdentity, VersionedHandshakeProposal, latest, v3},
 		statement_store::SUBMIT_STATEMENT_METHOD,
 	},
 	platform::{PairHostReview, PairingProposalMetadata},
@@ -181,25 +181,19 @@ impl Fixture {
 
 	/// What the pairing host reads from each statement the wallet submitted,
 	/// oldest first.
-	fn handshake_answers(&self) -> Vec<HandshakeAnswer> {
-		use truapi::versioned::IntoLatest;
-
+	fn handshake_answers(&self) -> Vec<HandshakeOutcome> {
 		self.platform
 			.submitted_statements()
 			.into_iter()
 			.map(|verified| {
-				let v2::HandshakeResponse { public_key, encrypted_message } =
-					pairing::decode_app_handshake_data(&verified.data).unwrap().into_latest();
-				let answer = pairing::decrypt_v2_handshake_response(
-					self.pairing_host.encryption_secret_key,
-					public_key,
-					&encrypted_message,
-				)
-				.unwrap();
+				let answer = pairing::decode_app_handshake_data(&verified.data)
+					.unwrap()
+					.decrypt(self.pairing_host.encryption_secret_key)
+					.unwrap();
 				match answer {
-					v2::EncryptedResponse::Pending(_) => HandshakeAnswer::Pending,
-					v2::EncryptedResponse::Success(_) => HandshakeAnswer::Paired,
-					v2::EncryptedResponse::Failed(reason) => HandshakeAnswer::Failed(reason),
+					latest::HandshakeAnswer::Pending(_) => HandshakeOutcome::Pending,
+					latest::HandshakeAnswer::Success(_) => HandshakeOutcome::Paired,
+					latest::HandshakeAnswer::Failed(reason) => HandshakeOutcome::Failed(reason),
 				}
 			})
 			.collect()
@@ -230,7 +224,7 @@ impl Fixture {
 
 /// What a pairing host reads from one handshake answer.
 #[derive(Debug, PartialEq, Eq)]
-enum HandshakeAnswer {
+enum HandshakeOutcome {
 	Pending,
 	Paired,
 	Failed(String),
@@ -272,7 +266,7 @@ fn an_approved_host_gets_its_slot_before_its_answer() {
 			Fixture::metadata(),
 			vec![PairHostReview { peer: fixture.peer(), metadata: Fixture::metadata() }],
 			vec![SlotCall::Allocate { peer: fixture.peer(), statements_submitted: 1 }],
-			vec![HandshakeAnswer::Pending, HandshakeAnswer::Paired],
+			vec![HandshakeOutcome::Pending, HandshakeOutcome::Paired],
 			vec![host.clone()],
 			Some(Some(PairedHostChange::Added(host.clone()))),
 		)
@@ -315,7 +309,7 @@ fn an_approved_pairing_finishes_without_its_caller() {
 		(
 			Some(fixture.peer()),
 			vec![fixture.peer()],
-			vec![HandshakeAnswer::Pending, HandshakeAnswer::Paired],
+			vec![HandshakeOutcome::Pending, HandshakeOutcome::Paired],
 		)
 	);
 }
@@ -384,7 +378,7 @@ fn pairing_again_answers_again_and_keeps_the_first_record() {
 		),
 		(
 			Ok(PairHostOutcome::AlreadyPaired { host: host.clone() }),
-			vec![HandshakeAnswer::Pending, HandshakeAnswer::Paired],
+			vec![HandshakeOutcome::Pending, HandshakeOutcome::Paired],
 			vec![host],
 			vec![SlotCall::Allocate { peer: fixture.peer(), statements_submitted: 1 }],
 			None,
@@ -470,7 +464,7 @@ fn a_wallet_out_of_slots_tells_the_pairing_host() {
 		(fixture.pair(), fixture.handshake_answers(), fixture.paired()),
 		(
 			Err(PairHostError::NoFreeSlot),
-			vec![HandshakeAnswer::Pending, HandshakeAnswer::Failed(NO_FREE_SLOT_NOTICE.to_string())],
+			vec![HandshakeOutcome::Pending, HandshakeOutcome::Failed(NO_FREE_SLOT_NOTICE.to_string())],
 			Vec::new(),
 		)
 	);
@@ -498,9 +492,9 @@ fn a_host_whose_answer_never_landed_leaves_nothing_behind() {
 		(
 			Err(PairHostError::Unanswered { reason: ANSWER_NOT_ACCEPTED.to_string() }),
 			vec![
-				HandshakeAnswer::Pending,
-				HandshakeAnswer::Paired,
-				HandshakeAnswer::Failed(PAIRING_FAILED_NOTICE.to_string()),
+				HandshakeOutcome::Pending,
+				HandshakeOutcome::Paired,
+				HandshakeOutcome::Failed(PAIRING_FAILED_NOTICE.to_string()),
 			],
 			Vec::new(),
 			vec![

@@ -1,6 +1,8 @@
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::*;
+use crate::host_logic::x25519_seal::SealedBox;
+use crate::versioned::IntoLatest;
 use crate::host_logic::{
 	root_entropy::RootEntropy, statement_store::statement_public_key_from_secret,
 };
@@ -31,8 +33,8 @@ fn runtime_config() -> PairingHostConfig {
 	.expect("test runtime config is valid")
 }
 
-fn response(public_key: [u8; 32]) -> v2::EncryptedResponse {
-	v2::EncryptedResponse::Success(Box::new(v2::Success {
+fn success(public_key: [u8; 32]) -> v2::HandshakeAnswer {
+	v2::HandshakeAnswer::Success(Box::new(v2::Success {
 		identity_account_id: [8; 32],
 		root_account_id: [7; 32],
 		identity_chat_private_key: [6; 32],
@@ -116,10 +118,8 @@ fn device_bytes() -> Vec<u8> {
 	[SS_PUBLIC, [0xee; 32]].concat()
 }
 
-/// Installed hosts and wallets read and write V2, so declaring the envelopes
-/// with the versioning macro must not move a byte of it.
 #[test]
-fn v2_proposal_and_answer_keep_their_bytes() {
+fn v2_proposal_keeps_its_bytes() {
 	let proposal = VersionedHandshakeProposal::V2(v2::HandshakeProposal {
 		device: device(),
 		metadata: vec![
@@ -138,13 +138,7 @@ fn v2_proposal_and_answer_keep_their_bytes() {
 	]
 	.concat();
 
-	let answer = VersionedHandshakeResponse::V2(v2::HandshakeResponse {
-		encrypted_message: vec![0xde, 0xad],
-		public_key: [0x0a; 32],
-	});
-	let answer_bytes = [&[0x01, 0x08, 0xde, 0xad][..], &[0x0a; 32]].concat();
-
-	assert_eq!((proposal.encode(), answer.encode()), (proposal_bytes, answer_bytes));
+	assert_eq!(proposal.encode(), proposal_bytes);
 }
 
 #[test]
@@ -245,47 +239,66 @@ fn v2_proposal_upgrades_to_v3_without_its_icon_and_custom_keys() {
 	);
 }
 
-/// A pairing host that wrote a V2 code reads only a V2 answer, so the answer
-/// follows the version of the code and not the newest one.
 #[test]
-fn an_answer_is_written_in_the_version_of_its_proposal() {
-	use truapi::versioned::Versioned;
+fn both_reply_versions_carry_the_same_ciphertext_layout() {
+	let body = v2::HandshakeResponse { encrypted_message: vec![0xde, 0xad], public_key: [0x0a; 32] };
+	let replies = [
+		VersionedHandshakeResponse::V2(body.clone()),
+		VersionedHandshakeResponse::V3(body),
+	];
 
-	let sealed = v2::HandshakeResponse { encrypted_message: vec![0xde, 0xad], public_key: [0x0a; 32] };
-	let answers = [2, 3].map(|version| {
-		let answer = VersionedHandshakeResponse::from_latest(sealed.clone(), version);
-		(answer.version(), answer.encode()[0], answer.into_latest())
-	});
-
-	assert_eq!(answers, [(2, 0x01, sealed.clone()), (3, 0x02, sealed)]);
+	assert_eq!(
+		replies.map(|reply| reply.encode()),
+		[0x01, 0x02].map(|tag| [&[tag, 0x08, 0xde, 0xad][..], &[0x0a; 32]].concat())
+	);
 }
 
 #[test]
 fn handshake_x25519_chacha_round_trip_and_authentication() {
 	let (host_secret, host_public) = x25519_keypair(1);
-	let sensitive = response(x25519_keypair(2).1);
-	let v2::HandshakeResponse { mut encrypted_message, public_key } =
-		encrypt_v2_handshake_response(host_public, &sensitive).unwrap();
+	let answer = success(x25519_keypair(2).1);
+	let mut sealed = answer.encrypt(host_public).unwrap();
+	let response = VersionedHandshakeResponse::V2(sealed.clone());
 
-	assert_eq!(
-		decrypt_v2_handshake_response(host_secret, public_key, &encrypted_message).unwrap(),
-		sensitive
-	);
-	let last = encrypted_message.len() - 1;
-	encrypted_message[last] ^= 1;
-	assert!(decrypt_v2_handshake_response(host_secret, public_key, &encrypted_message).is_err());
+	assert_eq!(response.decrypt(host_secret).unwrap(), answer);
+	let last = sealed.encrypted_message.len() - 1;
+	sealed.encrypted_message[last] ^= 1;
+	assert!(VersionedHandshakeResponse::V2(sealed).decrypt(host_secret).is_err());
+}
+
+#[test]
+fn pairing_hosts_read_one_plaintext_answer_without_an_inner_version_tag() {
+	let (secret, public) = x25519_keypair(1);
+	let answer = v2::HandshakeAnswer::Pending(v2::Status::AllowanceAllocation);
+	let response = answer.encrypt(public).unwrap();
+	let sealed = SealedBox {
+		ephemeral_public: X25519PublicKey(response.public_key),
+		encrypted: response.encrypted_message,
+	};
+	assert_eq!(sealed.open(&X25519PrivateKey::from(secret)).unwrap(), [0x00, 0x00]);
+
+	let trailing = SealedBox::seal(X25519PublicKey(public), &[0x00, 0x00, 0xff]).unwrap();
+	let response = VersionedHandshakeResponse::V3(v2::HandshakeResponse {
+		public_key: trailing.ephemeral_public.0,
+		encrypted_message: trailing.encrypted,
+	});
+	std::assert_matches!(response.decrypt(secret), Err(HandshakeDecryptionError::Decode(_)));
 }
 
 #[test]
 fn rejects_short_handshake_ciphertext_and_small_order_key() {
-	assert!(
-		decrypt_v2_handshake_response([1; 32], x25519_keypair(2).1, &[0; AEAD_NONCE_LEN + 15],)
-			.unwrap_err()
-			.contains("too short")
-	);
-	assert_eq!(
-		shared_secret([1; 32], [0; 32]).err().unwrap(),
-		format!("invalid X25519 public key {}: a low-order point", hex::encode([0; 32]))
+	let reply = VersionedHandshakeResponse::V2(v2::HandshakeResponse {
+		encrypted_message: vec![0; AEAD_NONCE_LEN + 15],
+		public_key: x25519_keypair(2).1,
+	});
+	std::assert_matches!(reply.decrypt([1; 32]), Err(HandshakeDecryptionError::TooShort));
+	let invalid_key = VersionedHandshakeResponse::V3(v2::HandshakeResponse {
+		encrypted_message: vec![0; AEAD_NONCE_LEN + 16],
+		public_key: [0; 32],
+	});
+	std::assert_matches!(
+		invalid_key.decrypt([1; 32]),
+		Err(HandshakeDecryptionError::Decrypt(SealError::LowOrderKey(_)))
 	);
 }
 

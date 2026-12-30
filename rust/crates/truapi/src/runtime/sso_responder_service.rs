@@ -11,7 +11,10 @@
 //! same seam browser hosts use for their confirmation modals; a headless host
 //! implements it with its approval policy.
 
+mod handshake;
 mod replay;
+
+pub use handshake::prepare_handshake_answer;
 
 use crate::runtime::{
 	AccountHolder, SsoAccountHolderService, authority::AuthoritySession, keyed_locks::KeyedLocks,
@@ -30,7 +33,6 @@ use futures::{
 	future::{Fuse, FusedFuture},
 	pin_mut,
 };
-use parity_scale_codec::Encode;
 use tracing::{debug, instrument, warn};
 
 use crate::{
@@ -44,11 +46,8 @@ use crate::{
 	},
 	host_logic::{
 		session::SsoSessionInfo,
-		sso::pairing::{
-			PairingDeeplinkDecodeError, VersionedHandshakeResponse, bootstrap_topic,
-			decode_pairing_deeplink, encrypt_v2_handshake_response, v2, v3,
-		},
-		statement_store::{build_signed_statement, parse_new_statements_result},
+		sso::pairing::{PairingDeeplinkDecodeError, decode_pairing_deeplink, latest},
+		statement_store::parse_new_statements_result,
 		x25519_seal::X25519PrivateKey,
 	},
 	platform::{PairHostReview, PairedSsoPeer, PairingProposalMetadata, UserConfirmationReview},
@@ -176,14 +175,18 @@ impl PairedSsoPeer {
 pub const MAX_PAIRING_METADATA_CHARS: usize = 512;
 
 impl PairingCode {
+	fn review(&self) -> &PairHostReview {
+		self.0.request()
+	}
+
 	/// The two public keys for which the host needs a statement slot.
 	pub fn peer(&self) -> PairedSsoPeer {
-		self.0.request.peer
+		self.review().peer
 	}
 
 	/// The peer's description, sanitized for a pairing prompt.
 	pub fn metadata(&self) -> &PairingProposalMetadata {
-		&self.0.request.metadata
+		&self.review().metadata
 	}
 
 	/// Decode a pairing deeplink of any version this host reads.
@@ -195,22 +198,22 @@ impl PairingCode {
 
 impl From<&PairingCode> for UserConfirmationReview {
 	fn from(code: &PairingCode) -> Self {
-		Self::PairHost(code.0.request.clone())
+		Self::PairHost(code.review().clone())
 	}
 }
 
-impl From<v3::HandshakeProposal> for PairHostReview {
-	fn from(proposal: v3::HandshakeProposal) -> Self {
-		let v3::HandshakeProposal { device, metadata: v3::Metadata(entries) } = proposal;
+impl From<latest::HandshakeProposal> for PairHostReview {
+	fn from(proposal: latest::HandshakeProposal) -> Self {
+		let latest::HandshakeProposal { device, metadata: latest::Metadata(entries) } = proposal;
 		let mut metadata = PairingProposalMetadata::default();
-		for v3::MetadataEntry { key, value } in entries {
+		for latest::MetadataEntry { key, value } in entries {
 			let value = sanitize_pairing_metadata(value);
 			match key {
-				v3::MetadataKey::HostName => metadata.host_name = value,
-				v3::MetadataKey::HostVersion => metadata.host_version = value,
-				v3::MetadataKey::PlatformType => metadata.platform_type = value,
-				v3::MetadataKey::PlatformVersion => metadata.platform_version = value,
-				v3::MetadataKey::Stack => metadata.stack = value,
+				latest::MetadataKey::HostName => metadata.host_name = value,
+				latest::MetadataKey::HostVersion => metadata.host_version = value,
+				latest::MetadataKey::PlatformType => metadata.platform_type = value,
+				latest::MetadataKey::PlatformVersion => metadata.platform_version = value,
+				latest::MetadataKey::Stack => metadata.stack = value,
 			}
 		}
 		Self { peer: device, metadata }
@@ -393,8 +396,8 @@ impl SsoResponderService {
 			.wallet
 			.sso_session(wallet_session, code.peer())
 			.map_err(|error| error.to_string())?;
-		let pending = v2::EncryptedResponse::Pending(v2::Status::AllowanceAllocation);
-		let statement = prepare_handshake_answer(&transport, code, &pending)?;
+		let pending = latest::HandshakeAnswer::Pending(latest::Status::AllowanceAllocation);
+		let statement = prepare_handshake_answer(&transport, code, pending)?;
 		submit_handshake_answer(&self.services, &statement, "sso-responder allowance allocation")
 			.await?;
 		debug!("told pairing host that allowance allocation started");
@@ -411,7 +414,7 @@ impl SsoResponderService {
 		let statement = prepare_handshake_answer(
 			&announced.transport,
 			announced.code,
-			&v2::EncryptedResponse::Failed(reason),
+			latest::HandshakeAnswer::Failed(reason),
 		)?;
 		submit_handshake_answer(&self.services, &statement, "sso-responder pairing failure")
 			.await?;
@@ -439,27 +442,6 @@ impl SsoResponderService {
 pub struct AnnouncedPairing<'code> {
 	transport: SsoSessionInfo,
 	code: &'code PairingCode,
-}
-
-/// Encrypt and sign one reply in the version of the pairing code.
-pub fn prepare_handshake_answer(
-	transport: &SsoSessionInfo,
-	code: &PairingCode,
-	response: &v2::EncryptedResponse,
-) -> Result<Vec<u8>, String> {
-	let peer = code.peer();
-	let handshake = encrypt_handshake_response(code, response)?;
-	let topic = bootstrap_topic(peer.statement_account_id, peer.encryption_public_key);
-	build_signed_statement(transport, topic, topic, handshake.encode(), fresh_statement_expiry())
-}
-
-/// Seal a handshake reply for the peer that presented the code.
-pub fn encrypt_handshake_response(
-	code: &PairingCode,
-	response: &v2::EncryptedResponse,
-) -> Result<VersionedHandshakeResponse, String> {
-	let sealed = encrypt_v2_handshake_response(code.peer().encryption_public_key, response)?;
-	Ok(code.0.reply(sealed))
 }
 
 /// Post a signed handshake answer, resending it briefly while the People

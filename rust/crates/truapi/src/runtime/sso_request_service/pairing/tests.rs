@@ -2,7 +2,7 @@ use super::{super::tests::CleanupStorage, *};
 use crate::{
 	host_logic::{
 		session_times::{SessionTimes, StoredSessionTimes},
-		sso::pairing::VersionedHandshakeResponse,
+		sso::pairing::{VersionedHandshakeResponse, v2},
 	},
 	host_rpc_client::HostRpcClient,
 	platform::{AuthState, ChainProvider, CoreStorage, CoreStorageKey},
@@ -737,7 +737,7 @@ fn pairing_result_skips_last_processed_statement() {
 		},
 	});
 
-	let ignored = handle_v2_pairing_result(
+	let ignored = handle_pairing_result(
 		&page,
 		bootstrap.encryption_secret_key,
 		Some(statement.as_slice()),
@@ -745,7 +745,7 @@ fn pairing_result_skips_last_processed_statement() {
 	.unwrap();
 	assert!(ignored.is_none());
 
-	let accepted = handle_v2_pairing_result(&page, bootstrap.encryption_secret_key, None)
+	let accepted = handle_pairing_result(&page, bootstrap.encryption_secret_key, None)
 		.unwrap()
 		.expect("unmarked statement should be accepted");
 	let PairingProgress::Success(accepted) = accepted else {
