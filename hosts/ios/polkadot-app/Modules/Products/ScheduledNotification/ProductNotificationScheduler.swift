@@ -145,8 +145,8 @@ private extension ProductNotificationScheduler {
     ) async throws -> UInt32 {
         let repository = createRepository()
         try await reporting(.sweepFailed, productId: productId) { try await sweep() }
-        // iOS has one limit for the whole app, and the store has only the bookings of the stack that runs. The app's
-        // own game reminders are not counted.
+        // iOS has one limit for the whole app, and the store has only the bookings of the stack that runs. Game
+        // reminders are not counted.
         let currentCount = await notificationCenter.pendingNotificationRequests()
             .count { $0.identifier.hasPrefix(ScheduledNotificationEntry.unIdentifierPrefix) }
         let notificationId = try await reporting(.readFailed, productId: productId) {

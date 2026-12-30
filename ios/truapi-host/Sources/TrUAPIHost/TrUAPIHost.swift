@@ -41,7 +41,7 @@ public protocol HostStorageBackend: AnyObject, Sendable {
     /// Every stored key that starts with `prefix`, in any order. `prefix`
     /// names one product. A backend that keeps one store per product looks in
     /// that product's store and leaves out keys without the prefix, which hold
-    /// the product's values on other stacks.
+    /// the product's other values, such as those on other stacks.
     func keys(prefix: String) throws -> [String]
 }
 
