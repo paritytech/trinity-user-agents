@@ -27,6 +27,21 @@ pub trait RuntimeApiCaller: Send {
 }
 
 #[async_trait::async_trait]
+impl<Runtime: RuntimeApiCaller> RuntimeApiCaller for &mut Runtime {
+	async fn call(&mut self, function: &str, input: &[u8]) -> Result<Vec<u8>, subxt::Error> {
+		(**self).call(function, input).await
+	}
+
+	async fn call_batch(
+		&mut self,
+		function: &str,
+		inputs: Vec<Vec<u8>>,
+	) -> Vec<Result<Vec<u8>, subxt::Error>> {
+		(**self).call_batch(function, inputs).await
+	}
+}
+
+#[async_trait::async_trait]
 impl RuntimeApiCaller for RpcClient {
 	async fn call(&mut self, function: &str, input: &[u8]) -> Result<Vec<u8>, subxt::Error> {
 		Ok(state_call(self, function, input, None).await?)
