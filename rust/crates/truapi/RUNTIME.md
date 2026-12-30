@@ -397,8 +397,8 @@ for `StackServices::chain_facts`.
 
 It reads only the chains an app cannot run without: Asset Hub, People, Bulletin,
 and those that issue and hold the payment asset, if the stack has one. The
-others, such as the relay, can be down. A running core reads their tokens later, but not
-their address prefixes.
+others, such as the relay, can be down. A running core reads their tokens later,
+but not their address prefixes.
 
 The stack's RPC nodes see the device's address before the person confirms the
 prompt. A descriptor can name `ws` nodes on private addresses, and a node can
@@ -436,12 +436,13 @@ stored one. The address prefixes stay as the import read them.
 
 An import uses the stored copy without a fetch when the core can run it. If that
 copy expired or, on native, lacks a service or payment asset the app needs, the
-core fetches the descriptor again. A newer copy without these problems replaces the stored one,
-on native once the core has again read the chains the app needs. Otherwise the
-stored copy stays and the import fails.
+core fetches the descriptor again. A newer copy without these problems replaces
+the stored one, on native once the core has again read the chains the app needs.
+Otherwise the stored copy stays and the import fails.
 
-If the newer copy has one of these problems too, the error is about that copy. If the core got no newer copy it accepts, the error is about the stored
-one, even when the server could not be reached or gave a copy on another TLD.
+If the newer copy has one of these problems too, the error is about that copy.
+If the core got no newer copy it accepts, the error is about the stored one, even
+when the server could not be reached or gave a copy on another TLD.
 
 An expired copy is fetched again on each try. The `renewal` in `Expired` says
 whether another try can work:
@@ -472,8 +473,8 @@ start fails, the error tells the host what to do:
 - `DatabaseUnavailable`: the stored copy could not be read, which does not say
   whether the stack was imported.
 - `Invalid` from `launch_services`, for instance after an app update that needs
-  a service or payment asset the stored copy lacks: import the stack again to fetch a newer copy,
-  or run the bundled stack.
+  a service or payment asset the stored copy lacks: import the stack again to
+  fetch a newer copy, or run the bundled stack.
 
 An imported stack may not name a reserved value, even in a build whose own stack
 may. Its payment asset keeps the `assetId` the config's `paymentAssetIds` gives.
