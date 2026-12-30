@@ -13,7 +13,7 @@ use std::{
 
 use derive_more::Display;
 
-use truapi_worker_guest::{LogLevel, StartError};
+use truapi_worker_abi::{LogLevel, StartError};
 
 use crate::session::{self, Command, GuestEngine, Session};
 

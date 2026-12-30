@@ -3,9 +3,7 @@
 // Every import is a foreign function, which only unsafe code can call.
 #![allow(unsafe_code)]
 
-use truapi_worker_guest::{GuestHost, LogLevel};
-
-use crate::abi;
+use truapi_worker_abi::{GuestHost, LogLevel, NO_MODULE};
 
 #[link(wasm_import_module = "host")]
 unsafe extern "C" {
@@ -50,7 +48,7 @@ impl GuestHost for Imports {
 	fn load_module(&self, name: &str) -> Option<Vec<u8>> {
 		// SAFETY: the pointer and length describe `name`, which outlives the call.
 		let len = unsafe { module_len(name.as_ptr(), name.len()) };
-		if len == abi::NO_MODULE {
+		if len == NO_MODULE {
 			return None;
 		}
 		let mut source = vec![0; usize::try_from(len).ok()?];
@@ -80,14 +78,8 @@ impl GuestHost for Imports {
 	}
 
 	fn log(&self, level: LogLevel, message: &str) {
-		let level = match level {
-			LogLevel::Debug => abi::LOG_DEBUG,
-			LogLevel::Info => abi::LOG_INFO,
-			LogLevel::Warn => abi::LOG_WARN,
-			LogLevel::Error => abi::LOG_ERROR,
-		};
 		// SAFETY: the pointer and length describe `message`, which outlives the call.
-		unsafe { log(level, message.as_ptr(), message.len()) }
+		unsafe { log(level as u32, message.as_ptr(), message.len()) }
 	}
 
 	fn entry_failed(&self, error: &str) {

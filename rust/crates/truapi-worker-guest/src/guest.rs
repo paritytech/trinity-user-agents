@@ -7,8 +7,9 @@ use rquickjs::{
 	Value, function::This, promise::PromiseState,
 };
 
+use truapi_worker_abi::{GuestHost, GuestLimits, LogLevel, StartError};
+
 use crate::{
-	GuestHost, GuestLimits, LogLevel, StartError,
 	environment::{self, Entrypoints},
 	modules::{self, HostLoader, ModuleResolver},
 	rejections::{self, UnhandledRejections},

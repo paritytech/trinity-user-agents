@@ -10,8 +10,7 @@
 use core::{cell::RefCell, ffi::c_void, ptr::NonNull, slice};
 use std::{borrow::Cow, rc::Rc, sync::Once};
 
-use truapi_worker_guest::{GuestHost, GuestLimits, LogLevel, StartError};
-use truapi_worker_module::abi;
+use truapi_worker_abi::{GuestHost, GuestLimits, LogLevel, NO_MODULE, StartError, StartOutcome};
 
 use crate::{
 	Trap, WorkerStop,
@@ -102,7 +101,7 @@ impl<G: GuestHost + 'static> GuestEngine<G> for Sandbox {
 		})?;
 		let sandbox = Self { instance, context };
 
-		let mut outcome = abi::START_ENGINE;
+		let mut outcome = StartOutcome::Engine as u32;
 		// SAFETY: the instance is live, `entry` and `outcome` outlive the call, and the
 		// length is `entry`'s.
 		let trap = unsafe {
@@ -117,12 +116,9 @@ impl<G: GuestHost + 'static> GuestEngine<G> for Sandbox {
 		};
 		Trap::from_code(trap).map_or(Ok(()), |trap| Err(WorkerStop::Trapped(trap)))?;
 		let reported = sandbox.context.start_error.take().unwrap_or_default();
-		match outcome {
-			abi::STARTED => Ok(sandbox),
-			abi::START_INVALID_ENTRY => Err(WorkerStop::StartFailed(StartError::InvalidEntry)),
-			abi::START_ENTRY => Err(WorkerStop::StartFailed(StartError::Entry(reported))),
-			_ => Err(WorkerStop::StartFailed(StartError::Engine(reported))),
-		}
+		// A number no outcome has comes from a guest that is not the one built here.
+		let outcome = StartOutcome::try_from(outcome).unwrap_or(StartOutcome::Engine);
+		outcome.into_result(reported).map(|()| sandbox).map_err(WorkerStop::StartFailed)
 	}
 
 	fn deliver_frame(&self, frame: Vec<u8>) -> Result<(), Trap> {
@@ -225,9 +221,9 @@ extern "C" fn truapi_worker_sandbox_module_len(
 	let announced = source
 		.as_ref()
 		.and_then(|source| u32::try_from(source.len()).ok())
-		.filter(|len| *len != abi::NO_MODULE);
+		.filter(|len| *len != NO_MODULE);
 	host.module.replace(announced.and(source));
-	announced.unwrap_or(abi::NO_MODULE)
+	announced.unwrap_or(NO_MODULE)
 }
 
 #[unsafe(no_mangle)]
@@ -283,12 +279,7 @@ extern "C" fn truapi_worker_sandbox_log(
 	let host = unsafe { context(host) };
 	// SAFETY: `shim.c` checked that the range lies inside the guest's memory.
 	let message = unsafe { guest_bytes(message, len) };
-	let level = match level {
-		abi::LOG_DEBUG => LogLevel::Debug,
-		abi::LOG_INFO => LogLevel::Info,
-		abi::LOG_WARN => LogLevel::Warn,
-		_ => LogLevel::Error,
-	};
+	let level = LogLevel::try_from(level).unwrap_or(LogLevel::Error);
 	host.host.log(level, &guest_text(message));
 }
 

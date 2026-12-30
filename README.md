@@ -162,6 +162,7 @@ rust/crates/
   truapi-worker/         Runs a product worker's ES modules in QuickJS on a thread of its own,
                          with QuickJS as a wasm module translated to C on iOS and Android,
                          and elsewhere with its `sandbox` feature
+  truapi-worker-abi/     What a worker guest and the code that runs it agree on; links no QuickJS
   truapi-worker-guest/   QuickJS and the worker's JavaScript environment, which use their host through one interface
   truapi-worker-module/  truapi-worker-guest as a WebAssembly module, built by `make worker-module`
   trinity-stack/         Trinity stack descriptors: parse, verify, sign, links, reader state,

@@ -13,7 +13,7 @@ use std::{
 	time::Instant,
 };
 
-use truapi_worker_guest::{GuestHost, GuestLimits, LogLevel};
+use truapi_worker_abi::{GuestHost, GuestLimits, LogLevel};
 
 use crate::{
 	Trap, WorkerHost, WorkerLimits, WorkerScript, WorkerStop, archive::Archive,

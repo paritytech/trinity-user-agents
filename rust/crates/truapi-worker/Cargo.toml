@@ -16,12 +16,11 @@ sandbox = []
 derive_more = { workspace = true, features = ["display"] }
 getrandom.workspace = true
 libc.workspace = true
-truapi-worker-guest = { path = "../truapi-worker-guest", default-features = false }
-truapi-worker-module = { path = "../truapi-worker-module" }
+truapi-worker-abi = { path = "../truapi-worker-abi" }
 
 # QuickJS is linked into the process only where the worker may run outside the sandbox.
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
-truapi-worker-guest = { path = "../truapi-worker-guest", default-features = false, features = ["quickjs"] }
+truapi-worker-guest = { path = "../truapi-worker-guest" }
 
 [build-dependencies]
 cc.workspace = true

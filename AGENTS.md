@@ -99,13 +99,16 @@ rust/crates/
                          `build.rs` compiles the translation from the ignored `generated/`,
                          which `make worker-module` writes. `tests/suites/` runs once per
                          engine
+  truapi-worker-abi/     what a worker guest and the code that runs it agree on: the
+                         `GuestHost` trait, where a sandbox can enforce its boundary, and the
+                         values that cross it, with the numbers a wasm guest exchanges for
+                         them. It links no QuickJS, and is all of the guest that a build for
+                         a phone links outside the sandbox
   truapi-worker-guest/   QuickJS and the worker's JavaScript environment; everything else they
-                         use comes through the `GuestHost` trait, where a sandbox can enforce
-                         its boundary. Without its default `quickjs` feature it is that
-                         trait alone, which is what a build for a phone links
+                         use comes through `GuestHost`
   truapi-worker-module/  truapi-worker-guest built for wasm32-wasip1: `GuestHost` is the
                          imports of the wasm module `host` and the guest's methods are
-                         exports; on other targets only `abi`, the numbers both sides share
+                         exports; empty on other targets
   truapi-host-cli/       CLI pairing/signing hosts; Bun scripts share the container web API gates
   trinity-stack/         Trinity stack descriptors (parse, verify, sign, links, reader state, when
                          a reader refreshes); no I/O, the caller fetches and
@@ -568,7 +571,7 @@ cargo test --workspace
 or Android. It translates with WABT at
 the version the Makefile pins as `WABT_VERSION`: the installed one when it is that
 version, and otherwise a download that `scripts/install-wabt.sh` checks against its
-pinned checksums. Rerun it after changing `truapi-worker-guest` or
+pinned checksums. Rerun it after changing `truapi-worker-abi`, `truapi-worker-guest` or
 `truapi-worker-module`. To move the version, change it in the Makefile and the
 checksums in that script.
 

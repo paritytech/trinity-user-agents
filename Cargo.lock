@@ -6291,8 +6291,15 @@ dependencies = [
  "getrandom 0.2.17",
  "libc",
  "tempfile",
+ "truapi-worker-abi",
  "truapi-worker-guest",
- "truapi-worker-module",
+]
+
+[[package]]
+name = "truapi-worker-abi"
+version = "0.1.0"
+dependencies = [
+ "derive_more 2.1.1",
 ]
 
 [[package]]
@@ -6300,6 +6307,7 @@ name = "truapi-worker-guest"
 version = "0.1.0"
 dependencies = [
  "rquickjs",
+ "truapi-worker-abi",
 ]
 
 [[package]]
@@ -6307,6 +6315,7 @@ name = "truapi-worker-module"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "truapi-worker-abi",
  "truapi-worker-guest",
 ]
 

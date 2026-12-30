@@ -2,6 +2,8 @@
 
 use core::fmt;
 
+use derive_more::TryFrom;
+
 /// What QuickJS enforces on the script from inside.
 pub struct GuestLimits {
 	/// Largest size of the QuickJS heap. Past it an allocation throws an out-of-memory
@@ -40,3 +42,46 @@ impl fmt::Display for StartError {
 		}
 	}
 }
+
+/// How starting a guest ended, as the number a wasm guest's `guest_start` returns.
+///
+/// The number carries no error text. A wasm guest passes that to its `start_error`
+/// import before it returns.
+#[derive(TryFrom)]
+#[try_from(repr)]
+#[repr(u32)]
+pub enum StartOutcome {
+	/// The entry module and its promise jobs have run.
+	Started = 0,
+	/// [`StartError::InvalidEntry`].
+	InvalidEntry = 1,
+	/// [`StartError::Engine`].
+	Engine = 2,
+	/// [`StartError::Entry`].
+	Entry = 3,
+}
+
+impl From<&StartError> for StartOutcome {
+	fn from(error: &StartError) -> Self {
+		match error {
+			StartError::InvalidEntry => Self::InvalidEntry,
+			StartError::Engine(_) => Self::Engine,
+			StartError::Entry(_) => Self::Entry,
+		}
+	}
+}
+
+impl StartOutcome {
+	/// The result this outcome stands for, with `error` as the text of a failure.
+	pub fn into_result(self, error: String) -> Result<(), StartError> {
+		match self {
+			Self::Started => Ok(()),
+			Self::InvalidEntry => Err(StartError::InvalidEntry),
+			Self::Engine => Err(StartError::Engine(error)),
+			Self::Entry => Err(StartError::Entry(error)),
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests;

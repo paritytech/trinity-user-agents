@@ -6,9 +6,10 @@
 use core::cell::RefCell;
 use std::rc::Rc;
 
-use truapi_worker_guest::{Guest, GuestLimits, LogLevel, StartError};
+use truapi_worker_abi::{GuestLimits, LogLevel, StartError, StartOutcome};
+use truapi_worker_guest::Guest;
 
-use crate::{abi, imports::Imports};
+use crate::imports::Imports;
 
 thread_local! {
 	/// The one guest of this instance. A host makes an instance per worker.
@@ -33,7 +34,7 @@ fn owned(bytes: *mut u8, len: usize) -> Vec<u8> {
 
 /// Start the guest on the entry module named by the `len` bytes at `entry`.
 ///
-/// Returns one of the `START` numbers in [`abi`].
+/// Returns the number of a [`StartOutcome`].
 #[unsafe(no_mangle)]
 pub extern "C" fn guest_start(
 	heap_bytes: usize,
@@ -41,7 +42,7 @@ pub extern "C" fn guest_start(
 	entry: *mut u8,
 	len: usize,
 ) -> u32 {
-	use truapi_worker_guest::GuestHost;
+	use truapi_worker_abi::GuestHost;
 
 	// Standard error goes nowhere, so without this a panic reaches the host as a trap
 	// alone.
@@ -49,24 +50,22 @@ pub extern "C" fn guest_start(
 		Imports.log(LogLevel::Error, &format!("the worker engine {panic}"));
 	}));
 	let Ok(entry) = String::from_utf8(owned(entry, len)) else {
-		return abi::START_INVALID_ENTRY;
+		return StartOutcome::InvalidEntry as u32;
 	};
 	let limits = GuestLimits { heap_bytes, stack_bytes };
-	match Guest::start(Rc::new(Imports), &limits, &entry) {
+	let outcome = match Guest::start(Rc::new(Imports), &limits, &entry) {
 		Ok(guest) => {
 			GUEST.with(|slot| slot.replace(Some(guest)));
-			abi::STARTED
+			StartOutcome::Started
 		},
-		Err(StartError::InvalidEntry) => abi::START_INVALID_ENTRY,
-		Err(StartError::Engine(error)) => {
-			Imports::start_error(&error);
-			abi::START_ENGINE
+		Err(error) => {
+			if let StartError::Engine(text) | StartError::Entry(text) = &error {
+				Imports::start_error(text);
+			}
+			StartOutcome::from(&error)
 		},
-		Err(StartError::Entry(error)) => {
-			Imports::start_error(&error);
-			abi::START_ENTRY
-		},
-	}
+	};
+	outcome as u32
 }
 
 /// Hand the script the frame in the `len` bytes at `frame`.

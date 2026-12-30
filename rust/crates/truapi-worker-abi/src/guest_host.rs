@@ -1,16 +1,22 @@
 //! What a guest asks of the code that runs it.
 
+use derive_more::TryFrom;
+
 /// Severity of a line the worker logged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// Each has the number a wasm guest passes its `log` import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TryFrom)]
+#[try_from(repr)]
+#[repr(u32)]
 pub enum LogLevel {
 	/// `console.debug`.
-	Debug,
+	Debug = 0,
 	/// `console.log` and `console.info`.
-	Info,
+	Info = 1,
 	/// `console.warn`.
-	Warn,
+	Warn = 2,
 	/// `console.error`, and errors the guest caught from the script.
-	Error,
+	Error = 3,
 }
 
 /// Everything a guest uses outside its own JavaScript state.
