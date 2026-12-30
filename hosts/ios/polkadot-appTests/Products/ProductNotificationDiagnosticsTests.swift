@@ -16,8 +16,8 @@ struct ProductNotificationDiagnosticsTests {
 
     private let productId = try! ProductId("example.dot")
 
-    /// Counts what the store held, which the scheduler's own slot limit cannot stand in for.
-    @Test func aRefusedBookingNamesTheProductAndHowManyTheStoreHeld() {
+    /// Counts the pending bookings, which the scheduler's own slot limit cannot stand in for.
+    @Test func aRefusedBookingNamesTheProductAndHowManyWerePending() {
         diagnostics.refused(productId: productId, booked: 70)
 
         #expect(recorder.events == [expectedLimitReachedMarkerEvent(productId: "example.dot", booked: 70)])

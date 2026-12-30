@@ -120,16 +120,13 @@ one the wallet's reserved identities derive under. An invalid stack makes
 `ImportsNotAccepted` when the build does not accept imports.
 
 The app calls `BundledStack.importStack(databaseDirectory:fetcher:)` before an
-imported stack's first run. The call fetches the stack's descriptor through a
-`NativeStackFetcher`, reads the chains the app needs, saves both in that stack's
-database directory and returns what to show in the confirmation prompt. It can
-wait up to 60 seconds for chains that do not answer. If the import fails, the
-`StackImportError` says why.
+imported stack's first run, with a `NativeStackFetcher` that gets the stack's
+descriptor. The call returns what to show in the confirmation prompt, or throws a
+`StackImportError` that says why the import failed.
 
-`BundledStack.storageName()` gives the directory's name. The app creates it
-before the import, and deletes it when the person declines a stack they never
-confirmed. [RUNTIME.md](../../rust/crates/truapi/RUNTIME.md#imported-stacks) has
-the import rules.
+`BundledStack.storageName()` gives the name of the stack's own directory.
+[RUNTIME.md](../../rust/crates/truapi/RUNTIME.md#importing-a-stack) says which
+directory to import into, and when to move or delete it.
 
 The app uses the same `storage`, `coreStorage` and encrypted storage on every
 stack, because
