@@ -11,8 +11,8 @@ import TrUAPIHost
 
 @Suite(.timeLimit(.minutes(1)))
 struct ChainSyncServiceCachesTests {
-    /// The app may hold metadata under a stack chain's id from before it read chains from the stack, and it may belong
-    /// to a different chain than the stack's. With no key to compare, the app drops it once.
+    /// With no key recorded for a stack chain, nothing says which chain the metadata under its id belongs to, so the
+    /// app drops it once.
     @Test
     func aChainWithNoKeyYetLosesWhatTheAppCachedUnderItsId() async throws {
         let caches = Fixture()
