@@ -35,8 +35,11 @@ The app scans the pairing code and passes its text to `pair_host`. The core runs
 
 ```rust
 impl HostRuntime<SigningHost> {
-    /// Pair with the host behind `deeplink` and start serving it.
+    /// Pair with the host behind `deeplink`.
     pub async fn pair_host(&self, deeplink: &str) -> Result<PairHostOutcome, PairHostError>;
+
+    /// Serve the paired hosts of the active wallet until dropped.
+    pub async fn serve_paired_hosts(&self) -> Result<Infallible, ServePairedHostsError>;
 
     /// End a pairing: tell the paired host, stop serving it, forget it.
     pub async fn unpair_host(&self, peer: PairedSsoPeer) -> Result<Unpaired, UnpairHostError>;
@@ -55,6 +58,8 @@ pub enum UserConfirmationReview {
     PairHost(PairHostReview),
 }
 ```
+
+The app calls `serve_paired_hosts` at launch and keeps it running. The core listens for requests from every paired host in its database and answers them. If a connection drops, the core opens it again. A host that pairs later is served too.
 
 ```rust
 /// A paired host, as the core stores it.
