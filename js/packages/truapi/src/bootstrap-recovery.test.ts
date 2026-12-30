@@ -31,7 +31,8 @@ function installHost(initialStatus: ConnectionStatus = "connecting") {
     let status = initialStatus;
     let frameSubscriptions = 0;
     let statusSubscriptions = 0;
-    Object.defineProperty(win, "__HOST_API_TRANSPORT__", {
+    Object.defineProperty(globalThis, "__HOST_API_TRANSPORT__", {
+        configurable: true,
         value: Object.freeze({
             postMessage(frame: Uint8Array) {
                 sent.push(frame);
@@ -94,6 +95,7 @@ function installHost(initialStatus: ConnectionStatus = "connecting") {
             for (const listener of [...listeners]) listener(next);
         },
         restore() {
+            delete (globalThis as { __HOST_API_TRANSPORT__?: unknown }).__HOST_API_TRANSPORT__;
             if (priorWindow === undefined) delete (globalThis as { window?: unknown }).window;
             else globalThis.window = priorWindow;
         },
