@@ -165,8 +165,8 @@ impl BundledStack {
 
 	/// Whether `link` names this stack, at the URL the core has for it.
 	///
-	/// `false` for a signed stack that `link` gives another URL. "Imported
-	/// stacks" in `RUNTIME.md` says what a host does with such a link. The
+	/// `false` for a signed stack that `link` gives another URL. "Importing a
+	/// stack again" in `RUNTIME.md` says what a host does with such a link. The
 	/// build's own stack always keeps the URL in the build config, so any link
 	/// that names it gives `true`.
 	///
@@ -181,7 +181,8 @@ impl BundledStack {
 				let moved = running.key().is_some() && running.url() != linked.url();
 				running.same_stack(&linked) && !moved
 			},
-			(running, linked) => running.is_none() && linked.is_none(),
+			(None, None) => true,
+			(Some(_), None) | (None, Some(_)) => false,
 		})
 	}
 
