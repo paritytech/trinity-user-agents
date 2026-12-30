@@ -9,7 +9,7 @@ enum StackPick: Equatable {
     /// The app runs its own stack instead.
     case notOpened(name: String)
 
-    /// The name every screen shows. `nil` while the app runs its own stack.
+    /// The imported stack the app runs. `nil` while it runs its own.
     var runningName: String? {
         guard case let .running(name) = self else { return nil }
         return name

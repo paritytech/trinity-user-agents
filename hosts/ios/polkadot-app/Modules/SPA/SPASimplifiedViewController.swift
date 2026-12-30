@@ -15,10 +15,11 @@ final class SPASimplifiedViewController: UIViewController, ViewHolder {
     let presenter: SPAPresenterProtocol
     let configuration: SPAConfiguration
     let hostProvider: ProductHostProviding
+    /// The imported stack the app runs, for the title strip. Set before the view loads.
+    var stackName: String?
 
     private let schemeHandlerProxy: SchemeHandlerProxy
     private let logger: LoggerProtocol
-    private let stackName: String?
 
     private var titleObservation: NSKeyValueObservation?
     private var didSetupWebViewLayout = false
@@ -36,15 +37,13 @@ final class SPASimplifiedViewController: UIViewController, ViewHolder {
         configuration: SPAConfiguration,
         schemeHandlerProxy: SchemeHandlerProxy,
         logger: LoggerProtocol,
-        hostProvider: ProductHostProviding,
-        stackName: String?
+        hostProvider: ProductHostProviding
     ) {
         self.presenter = presenter
         self.configuration = configuration
         self.schemeHandlerProxy = schemeHandlerProxy
         self.logger = logger
         self.hostProvider = hostProvider
-        self.stackName = stackName
         super.init(nibName: nil, bundle: nil)
     }
 

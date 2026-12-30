@@ -35,7 +35,6 @@ final class MainTabBarViewController: UIViewController {
     private var statusTitleLeading: Constraint?
     private var statusTitleCenterY: Constraint?
 
-    private let stackName: String?
     private let statusBarTitleButton: StatusBarTitleButton
     private let statusStripContainer = StatusStripContainerView()
 
@@ -70,9 +69,11 @@ final class MainTabBarViewController: UIViewController {
         self.viewFactory = viewFactory
         self.browserCoordinator = browserCoordinator
         self.flowStateProvider = flowStateProvider
-        self.stackName = stackName
         statusBarTitleButton = StatusBarTitleButton(stackName: stackName)
         super.init(nibName: nil, bundle: nil)
+        #if !FEATURE_PRODUCTS
+            chromeController.barModel.stackName = stackName
+        #endif
     }
 
     @available(*, unavailable)
@@ -460,7 +461,7 @@ extension MainTabBarViewController: MainTabBarViewProtocol {
         let width = max(1, ChainConnectionStatusBarView.ringsWidth(count: models.count))
         chainStatusAnchorWidth?.update(offset: width)
         #if !FEATURE_PRODUCTS
-            chromeController.setChainStatus(models, stackName: stackName)
+            chromeController.setChainStatus(models)
         #endif
     }
 

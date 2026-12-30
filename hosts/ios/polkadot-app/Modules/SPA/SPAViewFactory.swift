@@ -136,9 +136,9 @@ private extension SPAViewFactory {
                 configuration: configuration,
                 schemeHandlerProxy: schemeHandlerProxy,
                 logger: Logger.shared,
-                hostProvider: hostProvider,
-                stackName: TrUAPIBundledStack.pick.runningName
+                hostProvider: hostProvider
             )
+            controller.stackName = TrUAPIBundledStack.pick.runningName
             controller.modalPresentationStyle = configuration.presentation == .fullScreen ? .fullScreen : .pageSheet
             return controller
         case .pushed,

@@ -382,7 +382,7 @@ Adopters: `WalletMainViewController` and `ThemeSelectionHostingController` (Sett
 
 A fixed-height strip sits at the top of the container. It shows one ring per connection row. Each ring's accessibility label is the chain title and its state. No chain name is drawn. The strip has no tap handling, does not fold, and does not hide.
 
-While the app runs an imported Trinity stack, `StatusBarTitleButton` shows the stack's name after every title, as in "Wallet · Fork". A long name is cut short there. `ConnectionStatusPanelView` shows it in full under its heading. Both take the name from `TrUAPIBundledStack.pick` through their view factories.
+While the app runs an imported Trinity stack, `StatusBarTitleButton` shows the stack's name after every title, as in "Pocket · Fork". A name that does not fit is cut short there. `ConnectionStatusPanelView` shows it in full under its heading. Both take the name from `TrUAPIBundledStack.pick` through their view factories.
 
 - `installStatusBar()` sets `additionalSafeAreaInsets.top` to the strip height once, in `viewDidLoad`. Every mounted navigation controller passes that inset to the screens it pushes, so a pushed screen's top safe area already includes the strip.
 - The strip paints no fill. The container's background shows behind the system status bar and the strip.

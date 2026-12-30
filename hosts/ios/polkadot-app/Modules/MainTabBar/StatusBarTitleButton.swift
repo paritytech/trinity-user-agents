@@ -1,5 +1,6 @@
 import UIKit
 import DesignSystem
+import FoundationExt
 import PolkadotUI
 import SnapKit
 
@@ -55,13 +56,14 @@ final class StatusBarTitleButton: UIButton {
 
     func bind(viewModel: StatusBarTitleViewModel) {
         showTitle(viewModel.title)
-        stackNameLabel.text = stackName.map { viewModel.title.isEmpty ? $0 : "· \($0)" }
+        // Isolated, so a right-to-left name does not move the dot to its other side.
+        stackNameLabel.text = stackName.map { viewModel.title.isEmpty ? $0 : "· \u{2068}\($0)\u{2069}" }
         logoView.isHidden = !viewModel.showsLogo
         menu = viewModel.menu
         showsMenuAsPrimaryAction = viewModel.menu != nil
         backAction = viewModel.backAction
         isUserInteractionEnabled = viewModel.menu != nil || viewModel.backAction != nil
-        accessibilityLabel = [viewModel.title, stackName ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")
+        accessibilityLabel = [viewModel.title.nilIfEmpty, stackName].compactMap(\.self).joined(separator: ", ")
         accessibilityHint = viewModel.backAction == nil ? nil : String(localized: .walletMainBackToPocket)
         accessibilityTraits = isUserInteractionEnabled ? .button : .staticText
     }
@@ -106,7 +108,7 @@ private extension StatusBarTitleButton {
         static let logoSize: CGFloat = 16
         static let logoSpacing = DSSpacings.smallIncreased
         static let stackNameSpacing = DSSpacings.tiny
-        static let stackNameMaxWidth: CGFloat = 120
+        static let stackNameMinWidth: CGFloat = 120
         static let pressedAlpha: CGFloat = 0.5
         static let titleFadeDuration: TimeInterval = 0.25
     }
@@ -117,8 +119,9 @@ private extension StatusBarTitleButton {
             return
         }
 
+        // The whole row, since a title of another width moves the stack's name.
         UIView.transition(
-            with: nameLabel,
+            with: contentStackView,
             duration: Constants.titleFadeDuration,
             options: .transitionCrossDissolve
         ) {
@@ -131,11 +134,13 @@ private extension StatusBarTitleButton {
             make.size.equalTo(Constants.logoSize)
         }
 
-        // A product picks its title and the stack's publisher picks the name, so neither may push the other out.
         stackNameLabel.isHidden = stackName == nil
-        stackNameLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        // A product picks its title and the stack's publisher picks the name, so neither may push the other out:
+        // a long name takes the room the title leaves, and a long title leaves it `stackNameMinWidth`.
+        stackNameLabel.setContentHuggingPriority(.required, for: .horizontal)
+        stackNameLabel.setContentCompressionResistancePriority(.defaultHigh - 1, for: .horizontal)
         stackNameLabel.snp.makeConstraints { make in
-            make.width.lessThanOrEqualTo(Constants.stackNameMaxWidth)
+            make.width.greaterThanOrEqualTo(Constants.stackNameMinWidth).priority(999)
         }
 
         contentStackView.axis = .horizontal
