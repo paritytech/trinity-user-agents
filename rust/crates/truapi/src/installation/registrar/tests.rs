@@ -197,9 +197,9 @@ fn nothing_is_registered_before_a_user_signs_in() {
 	assert!(setup.session_state.current().is_some(), "the write was stored without a user");
 }
 
-/// Each write costs a deposit and a fee, so the user would pay twice.
+/// Each write costs a deposit and a fee, and each claim uses up one of the few claims of a day.
 #[test]
-fn a_stored_write_is_not_registered_twice() {
+fn a_stored_write_is_neither_registered_nor_claimed_for_twice() {
 	let setup = Setup::new();
 	let _first_start = setup.start();
 	setup.wait_for_ended_jobs(1);
@@ -207,10 +207,13 @@ fn a_stored_write_is_not_registered_twice() {
 	setup.wait_for_ended_jobs(2);
 	assert_eq!(setup.writes().len(), 1);
 
-	set_status(&setup.db, setup.writes()[0].id, "FINALIZED_SUCCESS", None);
+	let write = setup.writes()[0];
+	set_status(&setup.db, write.claim, "FINALIZED_SUCCESS", None);
+	set_status(&setup.db, write.id, "FINALIZED_SUCCESS", None);
 	let _start_after_success = setup.start();
 	setup.wait_for_ended_jobs(3);
 	assert_eq!(setup.writes().len(), 1);
+	assert_eq!(setup.active_claim(PAYER), None);
 }
 
 /// A write ends for good only when the core cannot decode what it stored. Coinage would
