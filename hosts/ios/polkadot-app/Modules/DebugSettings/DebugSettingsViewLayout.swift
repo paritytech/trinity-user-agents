@@ -119,7 +119,7 @@ final class DebugSettingsViewLayout: UIView {
         view.lineBreakMode = .byTruncatingMiddle
         let people = TrUAPIBundledStack.openedServices?.services.chains
             .first { $0.role == AppConfig.Chains.peopleChain }
-        view.text = "Chain ID: \(people?.genesisHash.toHex() ?? "unknown")"
+        view.text = "People genesis hash: \(people?.genesisHash.toHex() ?? "unknown")"
     }
 
     let truapiHostVersionLabel: Label = .create { (view: Label) in

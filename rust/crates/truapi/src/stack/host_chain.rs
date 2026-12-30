@@ -16,6 +16,8 @@ pub struct HostChain {
 	pub stack_id: String,
 	/// The chain's role in the descriptor, such as `People`. No other chain of
 	/// the stack has it, so a host keeps the chain under it in its stored data.
+	/// An imported stack's publisher can put any text here, such as `../x`, so
+	/// it is not safe as a file name.
 	pub role: String,
 	/// The chain's genesis hash.
 	pub genesis_hash: [u8; 32],

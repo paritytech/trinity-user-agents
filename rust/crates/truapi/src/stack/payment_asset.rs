@@ -1,8 +1,8 @@
 //! The asset a stack pays in, as a host's own features keep it.
 
-use std::collections::BTreeMap;
-
 use trinity_stack::Descriptor;
+
+use super::PaymentAssetIds;
 
 /// The `role` of the asset a stack pays in.
 const PAYMENT_ROLE: &str = "payment";
@@ -45,7 +45,7 @@ impl PaymentAsset {
 	pub fn of_stack(
 		descriptor: &Descriptor,
 		coinage_chain: &str,
-		asset_ids: &BTreeMap<String, u32>,
+		asset_ids: &PaymentAssetIds,
 	) -> Option<Self> {
 		let asset = descriptor.assets.iter().flatten().find(|asset| asset.role == PAYMENT_ROLE)?;
 		if asset.chain == coinage_chain {
@@ -53,7 +53,7 @@ impl PaymentAsset {
 		}
 		Some(Self {
 			chain: descriptor.chain(coinage_chain)?.role.clone(),
-			asset_id: *asset_ids.get(coinage_chain)?,
+			asset_id: *asset_ids.by_role().get(coinage_chain)?,
 			issuer_chain: asset.chain.clone(),
 			issuer_para_id: descriptor.chain(&asset.chain)?.para_id?,
 			pallet: asset.pallet.clone(),

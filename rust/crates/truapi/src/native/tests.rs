@@ -1,7 +1,7 @@
 use super::*;
 use crate::{WorkerAttempt, WorkerEngine, WorkerLaunch};
 use std::{
-	collections::{BTreeMap, HashMap},
+	collections::{BTreeMap, BTreeSet, HashMap},
 	path::Path,
 	sync::{Arc, Mutex, atomic::Ordering, mpsc},
 };
@@ -5595,8 +5595,9 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 		.launch_services(Some(database_directory.clone()))
 		.expect("the imported stack gives launch services")
 		.chains
-		.iter()
-		.all(|chain| chain.stack_id == stack_id);
+		.into_iter()
+		.map(|chain| chain.stack_id)
+		.collect::<BTreeSet<_>>();
 	let opened = Stack::open_bundled(stack.clone(), Some(database_directory))
 		.expect("the imported stack opens from its database");
 	let without_a_directory = Stack::open_bundled(stack.clone(), None).err();
@@ -5618,7 +5619,7 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 		),
 		(
 			"imported".to_owned(),
-			true,
+			BTreeSet::from([stack_id.clone()]),
 			"testnet".to_owned(),
 			true,
 			Some(NativeRuntimeConfigError::no_database_directory()),
