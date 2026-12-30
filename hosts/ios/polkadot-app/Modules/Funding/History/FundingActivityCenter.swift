@@ -56,6 +56,12 @@ final class FundingActivityCenter: FundingActivityCenterProtocol {
         self.logger = logger
     }
 
+    /// The service outlives this center, so a follow left running would never end.
+    deinit {
+        followingTask?.cancel()
+        longerTask?.cancel()
+    }
+
     func attach(router: FundingFlowRouting) {
         self.router = router
         follow()

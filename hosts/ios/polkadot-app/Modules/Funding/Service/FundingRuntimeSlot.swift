@@ -27,6 +27,10 @@ final class FundingRuntimeSlot: Sendable {
         }
     }
 
+    func clear() {
+        state.withLock { $0.runtime = nil }
+    }
+
     /// The runtime, once it is filled. Throws `CancellationError` when the
     /// calling task is cancelled first.
     func built() async throws -> FundingRuntime {

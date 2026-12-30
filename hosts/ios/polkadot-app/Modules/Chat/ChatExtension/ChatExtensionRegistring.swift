@@ -8,6 +8,9 @@ protocol ChatExtensionsRegistering {
 
     func discover()
 
+    /// Ends the product bots for good; `discover()` does not bring them back.
+    func stop()
+
     func getExtensions(for chatId: Chat.Id) -> [ChatExtending]
     func getChatExtensionBot(for extensionId: ChatExtension.Id) -> ChatExtensionBotProtocol?
 
@@ -169,6 +172,10 @@ extension ChatExtensionsRegistry: ChatExtensionsRegistering {
         }
 
         extensionStore.startObserving()
+    }
+
+    func stop() {
+        extensionStore.stop()
     }
 
     func getExtensions(for chatId: Chat.Id) -> [ChatExtending] {

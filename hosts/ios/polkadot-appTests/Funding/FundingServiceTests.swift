@@ -291,14 +291,14 @@ struct FundingServiceTests {
             )
         }
         let opened = try await firstEvent(of: service)
-        guard case let .presentFrame(frame) = opened else {
-            Issue.record("expected the frame, got \(opened)")
+        guard case let .presentProviderScreen(screen) = opened else {
+            Issue.record("expected the screen, got \(opened)")
             return
         }
 
         service.closeProviderFrame(providerId: provider("ramp"), intent: intent)
 
-        #expect(frame.entryId == intent)
+        #expect(screen.entryId == intent)
         #expect(await outcome.value == .closed)
     }
 
@@ -313,12 +313,12 @@ struct FundingServiceTests {
                 target: .app(route: "/kyc")
             )
         }
-        guard case let .presentFrame(frame) = try await firstEvent(of: service) else {
-            Issue.record("expected the frame")
+        guard case let .presentProviderScreen(screen) = try await firstEvent(of: service) else {
+            Issue.record("expected the screen")
             return
         }
 
-        service.answer(frame: frame.id, with: .dismissed)
+        service.answer(screen: screen.id, with: .dismissed)
 
         #expect(await outcome.value == .dismissed)
     }
@@ -326,14 +326,15 @@ struct FundingServiceTests {
     @Test
     func aProvidersAskForAScreenReachesTheApp() async throws {
         let service = makeService(MockFundingRuntime())
+        var events = service.subscribeEvents().makeAsyncIterator()
 
         service.providerFrameRequested(intent: intent, providerId: provider("ramp"))
 
-        guard case let .frameRequested(request) = try await firstEvent(of: service) else {
+        guard case let .providerScreenRequested(request) = try await events.next() else {
             Issue.record("expected the ask")
             return
         }
-        #expect(request == FundingFrameRequest(entryId: intent, providerId: provider("ramp")))
+        #expect(request == FundingProviderScreenRequest(entryId: intent, providerId: provider("ramp")))
     }
 
     @Test
@@ -370,10 +371,10 @@ extension FundingServiceTests {
     func openingAProvidersScreenAsksTheCore() async throws {
         let runtime = MockFundingRuntime()
         let service = makeService(runtime)
-        runtime.holdFrame(intent)
+        runtime.holdScreen(intent)
 
-        service.openProviderFrame(FundingFrameRequest(entryId: intent, providerId: provider("ramp")))
-        try await waitUntil { runtime.openedFrames == [intent] }
+        service.allowProviderScreen(FundingProviderScreenRequest(entryId: intent, providerId: provider("ramp")))
+        try await waitUntil { runtime.openedScreens == [intent] }
 
         #expect(!runtime.fundingFrameWaiting(intent: intent))
     }
@@ -382,14 +383,15 @@ extension FundingServiceTests {
     func aScreenTheCoreDroppedTakesItsNoticeDown() async throws {
         let runtime = MockFundingRuntime()
         let service = makeService(runtime)
-        runtime.holdFrame(intent)
+        var events = service.subscribeEvents().makeAsyncIterator()
+        runtime.holdScreen(intent)
         service.providerFrameRequested(intent: intent, providerId: provider("ramp"))
-        _ = try await firstEvent(of: service)
+        _ = try await events.next()
 
-        runtime.holdFrame(intent, waiting: false)
+        runtime.holdScreen(intent, waiting: false)
         service.fundingChanged(intent: intent, kind: .session)
 
-        guard case let .frameClosed(entryId) = try await firstEvent(of: service) else {
+        guard case let .providerScreenClosed(entryId) = try await events.next() else {
             Issue.record("expected the notice to go")
             return
         }
@@ -437,7 +439,7 @@ private extension FundingServiceTests {
     }
 
     func firstEvent(of service: FundingService) async throws -> FundingEvent {
-        var iterator = service.events.makeAsyncIterator()
+        var iterator = service.subscribeEvents().makeAsyncIterator()
         return try #require(await iterator.next())
     }
 

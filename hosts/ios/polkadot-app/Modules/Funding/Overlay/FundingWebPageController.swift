@@ -13,8 +13,8 @@ import WebKit
 /// origins and the bar follows it. The page and every window it opens stay on
 /// https: a navigation anywhere else is refused, and the bar's padlock shows
 /// only while the page on screen loaded entirely over https. The page reaching
-/// the return URL closes the frame and answers `Returned` with the full URL
-/// navigated to. Closing it, or the frame going off screen any other way,
+/// the return URL closes the screen and answers `Returned` with the full URL
+/// navigated to. Closing it, or the page going off screen any other way,
 /// answers `Dismissed`.
 final class FundingWebPageController: UIViewController {
     let providerId: ProductId
@@ -101,7 +101,7 @@ final class FundingWebPageController: UIViewController {
         origin.isSecure = webView.url?.scheme?.lowercased() == "https" && webView.hasOnlySecureContent
     }
 
-    /// Answers the core once and takes the frame down, then runs `dismissed`.
+    /// Answers the core once and takes the screen down, then runs `dismissed`.
     func finish(_ outcome: FundingFrameOutcome, dismissed: (() -> Void)? = nil) {
         guard let completion else { return }
         self.completion = nil

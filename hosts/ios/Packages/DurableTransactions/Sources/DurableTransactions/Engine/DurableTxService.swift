@@ -102,8 +102,8 @@ public extension DurableTxServicing {
 ///
 /// Not an actor: most stored properties are `let` and every method suspends on its first statement, so
 /// actor isolation would protect nothing. Registration is serialized by the store's transaction, and
-/// ``DurableTxOwnershipSet`` carries its own lock. The head-driven task handle is the one mutable piece of
-/// state, guarded by a lock.
+/// ``DurableTxOwnershipSet`` carries its own lock. The head-driven task handle and the last change to the
+/// executor, which has to reach it in call order, are the mutable state, each guarded by a lock.
 public final class DurableTxService: DurableTxServicing, @unchecked Sendable {
     /// Kept to resolve a domain's chain at submission time; registration of oracles is
     /// ``DurableTxServices``' job, not this service's.
@@ -120,6 +120,7 @@ public final class DurableTxService: DurableTxServicing, @unchecked Sendable {
     private let logger: SDKLoggerProtocol?
 
     private let triggerTask = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+    private let executorChange = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
 
     public init(
         store: any DurableTxRepositoryProtocol,
@@ -321,8 +322,9 @@ public extension DurableTxService {
     }
 
     func startRecoveryPass() {
-        Task { [pass, executor] in
-            await executor.ensureStarted()
+        let opened = changeExecutor { await $0.ensureStarted() }
+        Task { [pass] in
+            await opened.value
             await pass.run()
         }
     }
@@ -330,10 +332,11 @@ public extension DurableTxService {
     func start() {
         let chainIds = oracles.chainIds
 
-        let task = Task { [pass, chainFactory, executor] in
-            // A relaunch reaches here with nothing having started the executor, and the loop would keep
-            // a transaction waiting to be built alive without anyone building it.
-            await executor.ensureStarted()
+        // A relaunch reaches here with nothing having started the executor, and the loop would keep
+        // a transaction waiting to be built alive without anyone building it.
+        let opened = changeExecutor { await $0.ensureStarted() }
+        let task = Task { [pass, chainFactory] in
+            await opened.value
 
             await pass.run()
 
@@ -364,7 +367,27 @@ public extension DurableTxService {
         }
         task?.cancel()
 
-        Task { [executor] in await executor.close() }
+        changeExecutor { await $0.close() }
+    }
+}
+
+// MARK: - Executor
+
+private extension DurableTxService {
+    /// Applies `change` after the changes asked before it, so the close of a `stop` cannot land on the
+    /// executor a later `start` opened.
+    @discardableResult
+    func changeExecutor(
+        _ change: @escaping @Sendable (DurableSubmissionExecutor) async -> Void
+    ) -> Task<Void, Never> {
+        executorChange.withLock { last in
+            let next = Task { [previous = last, executor] in
+                await previous?.value
+                await change(executor)
+            }
+            last = next
+            return next
+        }
     }
 }
 

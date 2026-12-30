@@ -23,8 +23,8 @@ final class MockFundingRuntime: FundingRuntime, Sendable {
         var refusesSelection = false
         var heldSelection: CheckedContinuation<Void, Never>?
         var quoteList: FundingQuoteList?
-        var waitingFrames: Set<String> = []
-        var openedFrames: [String] = []
+        var waitingScreens: Set<String> = []
+        var openedScreens: [String] = []
         var cancels: [String] = []
         var cancelOutcome: CancelOutcome = .cancelled
         var dropsPresentation: (@Sendable () -> Void)?
@@ -63,7 +63,7 @@ final class MockFundingRuntime: FundingRuntime, Sendable {
     var autoStarts: [AutoStart] { state.withLock { $0.autoStarts } }
     var selectedProviders: [ProductId] { state.withLock { $0.selectedProviders } }
     var acknowledged: [String] { state.withLock { $0.acknowledged } }
-    var openedFrames: [String] { state.withLock { $0.openedFrames } }
+    var openedScreens: [String] { state.withLock { $0.openedScreens } }
     var cancels: [String] { state.withLock { $0.cancels } }
 
     /// Answers each cancel with `outcome`, after running `dropPresentation`,
@@ -78,12 +78,12 @@ final class MockFundingRuntime: FundingRuntime, Sendable {
 
     /// Holds a provider's screen for session `intent` until the app opens it,
     /// or drops it when `waiting` is false.
-    func holdFrame(_ intent: String, waiting: Bool = true) {
+    func holdScreen(_ intent: String, waiting: Bool = true) {
         state.withLock { state in
             if waiting {
-                state.waitingFrames.insert(intent)
+                state.waitingScreens.insert(intent)
             } else {
-                state.waitingFrames.remove(intent)
+                state.waitingScreens.remove(intent)
             }
         }
     }
@@ -216,13 +216,13 @@ final class MockFundingRuntime: FundingRuntime, Sendable {
 
     func openProviderFrame(intent: String) -> Bool {
         state.withLock { state in
-            state.openedFrames.append(intent)
-            return state.waitingFrames.remove(intent) != nil
+            state.openedScreens.append(intent)
+            return state.waitingScreens.remove(intent) != nil
         }
     }
 
     func fundingFrameWaiting(intent: String) -> Bool {
-        state.withLock { $0.waitingFrames.contains(intent) }
+        state.withLock { $0.waitingScreens.contains(intent) }
     }
 
     func acknowledgeFundingSession(intent: String) async throws -> Bool {

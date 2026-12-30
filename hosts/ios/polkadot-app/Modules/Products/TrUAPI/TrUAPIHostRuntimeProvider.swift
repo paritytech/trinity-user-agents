@@ -1,4 +1,5 @@
 import AsyncExtensions
+import Coinage
 import Foundation
 import UIKit
 import UIKitExt
@@ -12,7 +13,7 @@ import SubstrateSdk
 import KeyDerivation
 import Keystore_iOS
 
-/// Shares one ``TrUAPIHostRuntime`` across the dashboard session's products.
+/// Shares one ``TrUAPIHostRuntime`` across the app's products.
 protocol TrUAPIHostRuntimeProviding: AnyObject, Sendable, ProductWorkerReloading {
     /// Return the shared runtime, building and activating its local session on
     /// first use. Subsequent calls return the cached instance.
@@ -21,15 +22,12 @@ protocol TrUAPIHostRuntimeProviding: AnyObject, Sendable, ProductWorkerReloading
     /// Anchor the host's core confirmations (signing, permission prompts) to
     /// the given view. Until it is attached, host-level prompts deny.
     @MainActor func setPresentationView(_ view: ControllerBackedProtocol)
-
-    /// Stop this session's workers even when a consumer outlives sign-out.
-    func shutdownProductWorkers()
 }
 
 /// Builds one ``TrUAPIHostRuntime`` from host identity + the stack the build
-/// bundles + the local session secret, activates the local session once, and
-/// caches it. Built off the main thread by ``setup()``, or on first use
-/// before that, so startup is not blocked.
+/// bundles + the local session secret, activates the local session, and caches
+/// it until ``shutDown()``. A build that fails is tried again by the next
+/// caller.
 final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Sendable {
     private let chainRegistry: ChainRegistryProtocol
     private let entropyManager: RootEntropyManaging
@@ -37,26 +35,26 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let coreStorage: TrUAPILocalStoring
     private let confirmationRouterFacade: ProductRoutersFacadeProtocol
     private let workerEngine: any WorkerEngine
-    private let backedUpInstallation = TrUAPIBackedUpInstallation()
     private let fundingHandler: FundingCoreEventHandling
+    private let paymentsBridge: RustPaymentsBridge
+    private let backedUpInstallation = TrUAPIBackedUpInstallation()
     private let coreRemoteConfig: CoreRemoteConfigStore
     private let remoteConfig: RemoteConfigObserving?
     private let appliedConfig: () -> RemoteAppConfig?
     private let deviceEncryptionKeys: DeviceEncryptionKeyManager
     private let launchServices: StackServices?
     private let stackNotices: StackStatusReceiving
+    private let contacts: AppContactsHostBridge
+    private let contactsDataProviderFactory: ChatContactDataProviderMaking
+    private let databaseDirectory: CoreDatabaseDirectoryProviding
     private let eventCenter: EventCenterProtocol
     private let logger: CoreEventLoggerProtocol
 
     private let lock = NSLock()
     private var cachedRuntime: TrUAPIHostRuntime?
-    private var sessionEnded = false
+    private var isShutDown = false
     private var contactsSnapshotObserver: ContactsSnapshotObserver?
     private var fundingProvidersObservation: Task<Void, Never>?
-
-    /// Set once at startup, after the payment engines are assembled. Installed on the runtime when
-    /// it is built, or right away if it already is.
-    private var paymentsBridge: RustPaymentsBridge?
 
     init(
         chainRegistry: ChainRegistryProtocol,
@@ -66,12 +64,17 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         confirmationRouterFacade: ProductRoutersFacadeProtocol,
         workerEngine: any WorkerEngine,
         fundingHandler: FundingCoreEventHandling,
+        payments: any ProductPaymentServing,
+        backedUpInstallation: any CoinageBackedUpInstallationProviding,
         coreRemoteConfig: CoreRemoteConfigStore,
         remoteConfig: RemoteConfigObserving? = nil,
         appliedConfig: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
         deviceEncryptionKeys: DeviceEncryptionKeyManager = .shared,
         launchServices: StackServices?,
         stackNotices: StackStatusReceiving,
+        contacts: AppContactsHostBridge,
+        contactsDataProviderFactory: ChatContactDataProviderMaking,
+        databaseDirectory: CoreDatabaseDirectoryProviding = CoreDatabaseDirectory(),
         eventCenter: EventCenterProtocol,
         logger: CoreEventLoggerProtocol
     ) {
@@ -88,8 +91,13 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         self.deviceEncryptionKeys = deviceEncryptionKeys
         self.launchServices = launchServices
         self.stackNotices = stackNotices
+        self.contacts = contacts
+        self.contactsDataProviderFactory = contactsDataProviderFactory
+        self.databaseDirectory = databaseDirectory
         self.eventCenter = eventCenter
         self.logger = logger
+        paymentsBridge = RustPaymentsBridge(payments: payments, logger: logger)
+        self.backedUpInstallation.attach(backedUpInstallation)
     }
 
     deinit {
@@ -106,48 +114,21 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         runtime?.reloadWorker(productId: productId)
     }
 
-    func shutdownProductWorkers() {
+    /// For a factory reset: stops the runtime and lets go of it, and builds no other. Blocks, and
+    /// waits for a build that is running.
+    func shutDown() {
         let runtime = lock.withLock {
-            sessionEnded = true
-            return cachedRuntime
+            isShutDown = true
+            fundingProvidersObservation?.cancel()
+            fundingProvidersObservation = nil
+            contactsSnapshotObserver = nil
+            let runtime = cachedRuntime
+            cachedRuntime = nil
+            return runtime
         }
         runtime?.shutdownProductWorkers()
-    }
-
-    /// Serve top-ups, payments and balance to the core from `paymentsSupport`. Approvals and
-    /// privacy warnings are presented like the core's own host-level prompts.
-    func attach(paymentsSupport: PaymentsSupport) {
-        backedUpInstallation.attach(paymentsSupport.coinageService.backedUpInstallationProvider)
-        let productsRouter = confirmationRouterFacade.productsRouter
-        let bridge = RustPaymentsBridge(
-            payments: ProductPayments(
-                support: paymentsSupport,
-                approvalRequester: PaymentApprovalRequesterFactory.create(
-                    router: productsRouter,
-                    paymentsSupport: paymentsSupport,
-                    chainRegistry: chainRegistry
-                ),
-                privacyConfirmer: PaymentPrivacyConfirmer(router: productsRouter),
-                recyclingStrategy: CoinageRecyclingStrategyStore.shared
-            ),
-            logger: logger
-        )
-
-        lock.lock()
-        defer { lock.unlock() }
-
-        guard paymentsBridge == nil else { return }
-        paymentsBridge = bridge
-        if let cachedRuntime {
-            bridge.install(on: cachedRuntime)
-        }
-    }
-
-    /// Builds the runtime now, off the caller's thread, rather than on first
-    /// use: the core resumes the funding sessions a provider was still working
-    /// on when it starts. Called once, after payments are attached.
-    func setup() async throws -> TrUAPIHostRuntime {
-        try await Task.detached { [self] in try sharedRuntime() }.value
+        runtime?.disconnect()
+        fundingHandler.detach()
     }
 
     func sharedRuntime() throws -> TrUAPIHostRuntime {
@@ -157,7 +138,17 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         if let cachedRuntime {
             return cachedRuntime
         }
+        guard !isShutDown else { throw CancellationError() }
 
+        let runtime = try buildRuntime()
+        cachedRuntime = runtime
+        fundingHandler.attach(runtime: runtime)
+        return runtime
+    }
+}
+
+private extension TrUAPIHostRuntimeProvider {
+    func buildRuntime() throws -> TrUAPIHostRuntime {
         let secret = try entropyManager.fetchRootEntropy()
         let handedOverKey = try deviceEncryptionKeys.keyToHandOver()
         let runtimeConfig = try Self.makeRuntimeConfig(
@@ -166,7 +157,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
                 liteUsername: settingsManager.string(for: .username),
                 deviceEncryptionKey: handedOverKey
             ),
-            databaseDirectory: Self.coreDatabaseDirectory(),
+            databaseDirectory: databaseDirectory.directory(),
             launchServices: launchServices
         )
 
@@ -192,48 +183,40 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             remoteConfig: coreRemoteConfig,
             workerEngine: workerEngine
         )
-        // A runtime built after the session ended still serves its other
-        // callers, with no workers.
-        if sessionEnded {
-            runtime.shutdownProductWorkers()
-        }
         if handedOverKey != nil {
             deviceEncryptionKeys.forgetHandedOverKey()
         }
         bridge.attach(runtime)
+        installHostBridges(on: runtime, hostBridge: bridge)
+        contactsSnapshotObserver = ContactsSnapshotObserver(
+            dataProviderFactory: contactsDataProviderFactory,
+            logger: logger,
+            onSnapshot: { [weak contacts] snapshot in
+                contacts?.update(contacts: snapshot)
+            }
+        )
+        try runtime.activateLocalSession(secret: secret, liteUsername: settingsManager.string(for: .username))
+        return runtime
+    }
+
+    func installHostBridges(on runtime: TrUAPIHostRuntime, hostBridge: RustHostRuntimeBridge) {
         // Before any product execution opens, so a product never sees the
         // window where the host lists no contacts.
-        let contactsBridge = AppContactsHostBridge(
-            repositoryFactory: ChatContactRepositoryFactory(),
-            operationQueue: OperationManagerFacade.sharedDefaultQueue,
-            routerFacade: confirmationRouterFacade
-        )
-        runtime.setContacts(contactsBridge)
+        runtime.setContacts(contacts)
         runtime.setScanner(AppScannerHostBridge(
             routerFacade: confirmationRouterFacade,
             visibility: ProductVisibility(application: UIApplication.shared)
         ))
         runtime.setStack(AppStackHostBridge(notices: stackNotices, eventCenter: eventCenter))
-        paymentsBridge?.install(on: runtime)
+        paymentsBridge.install(on: runtime)
         // Also before any execution opens, so a product's Funding request
         // never answers unsupported. The core offers only the providers the
         // host lists: the ones `funding_config` names.
         runtime.setFunding(AppFundingHostBridge(handler: fundingHandler))
-        bridge.onWorkerCrashing { [weak fundingHandler] productId in
+        hostBridge.onWorkerCrashing { [weak fundingHandler] productId in
             fundingHandler?.workerCrashing(productId: productId)
         }
         listFundingProviders(on: runtime)
-        contactsSnapshotObserver = ContactsSnapshotObserver(
-            dataProviderFactory: ChatContactDataProviderFactory(),
-            logger: logger,
-            onSnapshot: { [weak contactsBridge] contacts in
-                contactsBridge?.update(contacts: contacts)
-            }
-        )
-        try runtime.activateLocalSession(secret: secret, liteUsername: settingsManager.string(for: .username))
-
-        cachedRuntime = runtime
-        return runtime
     }
 }
 
@@ -264,27 +247,14 @@ extension TrUAPIHostRuntimeProvider {
             platformVersion: UIDevice.current.systemVersion,
             stack: TrUAPIBundledStack.loaded.get(),
             databaseDirectory: databaseDirectory,
-            // The app does not report its installation status to the core yet. Any other status would block purse calls.
+            // The app does not report its installation status to the core yet. Any other status would block purse
+            // calls.
             installationStatus: .active,
             localSessionSecret: session.secret,
             localSessionLiteUsername: session.liteUsername,
             deviceEncryptionKey: session.deviceEncryptionKey,
             launchServices: launchServices
         )
-    }
-
-    /// The core database directory under Application Support, created if
-    /// needed and excluded from backup: a durable-transaction ledger restored
-    /// onto another device would act on transactions that already settled.
-    static func coreDatabaseDirectory(fileManager: FileManager = .default) throws -> String {
-        var directory = try fileManager
-            .url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-            .appendingPathComponent("truapi", isDirectory: true)
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try directory.setResourceValues(values)
-        return directory.path
     }
 }
 

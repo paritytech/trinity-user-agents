@@ -26,6 +26,33 @@ Central hub managing the app's long-lived services. Created in MainTabBar module
 - `accountManager` — product account management
 - `allowanceManagerFacade` — transaction allowances
 
+### The Core outlives the coordinator
+
+`ServiceCoordinator` lives for one Dashboard session: from the start of the dashboard's services until they all
+stop. The TrUAPI core lives for the whole app process. `DashboardServices.coreModuleProvider` assembles one
+`CoreModule` on first ask and hands it to every coordinator through `ServiceCoordinatorFactory`. The module holds
+the runtime provider and what must live as long as the core: coinage, the durable transaction engine, the
+allowance managers, the worker engine, the per-product worker contexts, the router for the core's own prompts,
+the stack notices, the game reminders and `FundingService`.
+
+- Coinage needs a wallet, so `coreModule()` returns `nil` without one (or without the chain or keys). `nil` is not
+  cached.
+- `RootInteractor` starts the core through `CoreStarting` when it decides on the dashboard, and for no other
+  destination: the core is told this phone is active, and would recover NFTs on one that is not.
+- `createDefault` calls `core.start()` too, because a background launch never reaches the root. Starting twice is
+  harmless.
+- The coordinator sets coinage up and starts the engine, and `stopAll()` stops the engine and throttles coinage
+  through `core.throttleCoinage`. The next setup awaits that throttle, so a late one cannot undo it. The core keeps
+  calling while coinage is throttled: payments that need the denomination context wait for the next setup, and
+  nothing may write coin rows meanwhile (a device transfer reads them).
+- `stopInteractive()` and `stopAll()` dismiss the funding screens: the tab bar that read their events is gone.
+- A factory reset keeps the process, so it calls `coreModuleProvider.dropCore()` once the services stopped and
+  before it erases anything. That shuts the runtime down, releases the module and removes the core database. The
+  next ask assembles a new one. Whatever else holds the runtime (`RootDependencyLocator`,
+  `CoreDurableRecoveryTask`) must be let go there.
+- Never capture a session's service in an object of the module.
+- Ask for the module only after launch readiness. It reads the chains and the bundled stack's services.
+
 ## Module Assembly (Wireframe)
 
 Each VIPER module is assembled in its Wireframe:
@@ -82,7 +109,7 @@ Services are set up on app launch via ServiceCoordinator, throttled when backgro
 
 1. `AppDelegate.didFinishLaunching` — issue monitoring, background tasks, push registration, analytics
 2. `SceneDelegate.scene(_:willConnectTo:)` — RootWindow, ThemeManager, TypographyManager, RootPresenter
-3. `RootInteractor.setup()` — determines app state (onboarding, restore, dashboard, broken, jailbroken)
+3. `RootInteractor.setup()` — determines app state (onboarding, restore, dashboard, broken, jailbroken) and starts the core for the dashboard
 4. `MainTabBar` — initializes ServiceCoordinator, starts service subscriptions
 
 ### Build Configuration Guards

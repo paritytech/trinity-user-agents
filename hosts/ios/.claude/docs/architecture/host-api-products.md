@@ -77,8 +77,13 @@ Rules:
    (`TrUAPIChatHandler`) are built by `ProductBotFactory.create(resolved:)`, which builds no
    bot while the Pocket's workers are not running. There is no session/handle
    entity: each creation assembles core + bridge + connection pool + ws-bridge via a
-   fresh `RustRuntimeEnvironment`. Nothing rust-related is built at app startup except the core's
-   Remote Config store, which is opened there (rule 9).
+   fresh `RustRuntimeEnvironment`. The core underneath is one per app process: `TrUAPIHostRuntimeProvider`,
+   held by `CoreModule`, builds it off the main thread and keeps it, with the payments, the backed-up
+   installation and the contacts observer it was made with, until a factory reset drops the core. Payment calls
+   made while no Dashboard session runs reach the throttled coinage: those that need its denomination context wait
+   for the next setup. Never call the core's `shutdownProductWorkers()` between sessions: it is permanent, so no
+   worker could start in the next one. A session gives its workers back by stopping its chat bots and the Pocket. At app startup, before any core exists, only the core's
+   Remote Config store is opened (rule 9).
 2. **The runtime owns setup and teardown.** `SPARuntimeProtocol.start(with engine:)`
    activates the local session and starts the localhost ws-bridge
    (`CoreModel.startSession()` — creation via `makeRustCore` is side-effect free), resolves
@@ -127,8 +132,8 @@ Rules:
    `setPresentationView`, and prompts deliver denial/rejection when no view is attached.
    The SPA runtime factory receives the view (`setPresentationView`) and anchors the
    routers on every `createRuntime` — interactors never see the view; chat runtimes
-   forward `attach(presentationView:)` to their facade; the SSO facade is owned by the
-   TrUAPI runtime provider, and `SSOTruAPICoordinator` binds its view when
+   forward `attach(presentationView:)` to their facade; the SSO facade is owned by
+   `CoreModule`'s runtime provider, and `SSOTruAPICoordinator` binds its view when
    `MainTabBarViewFactory` attaches one through `serviceCoordinator.signInHostCoordinator`
    (prompts arriving before the tab bar exists deny).
 7. **Scripts come from `RustRuntimeScriptsFactory`** (`TrUAPI/`), which loads the TrUAPI
@@ -170,7 +175,7 @@ Rules:
 | Seam                          | Where                                    | When to touch                        |
 |-------------------------------|------------------------------------------|--------------------------------------|
 | Payment approval              | `Modules/Products/PaymentRequest/`       | Changing who sees the payment sheet |
-| Funding overlay and history   | `Modules/Funding/`                       | The Add/Withdraw sheet the core's funding sessions start from, provider frames, the CASH card's funding history (read from the core with `fundingHistory()`) |
+| Funding overlay and history   | `Modules/Funding/`                       | The Add/Withdraw sheet the core's funding sessions start from, provider screens, the CASH card's funding history (read from the core with `fundingHistory()`) |
 | Product module sub-modules    | `polkadot-app/Modules/Products/`         | Adding new product screens           |
 | Deep link handlers            | `AppConfig/AppConfig.swift`              | Adding product deep links            |
 | SPA module                    | `polkadot-app/Modules/SPA/`             | Smart Proposal Agent changes         |

@@ -617,7 +617,7 @@
         }
       }
     },
-    "frame.sentFunds" : {
+    "screen.sentFunds" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -672,7 +672,7 @@
         }
       }
     },
-    "providerFrameRequested" : {
+    "providerScreenRequested" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -683,7 +683,7 @@
         }
       }
     },
-    "providerFrameShow" : {
+    "providerScreenShow" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {

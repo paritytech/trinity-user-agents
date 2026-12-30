@@ -17,7 +17,7 @@ enum FundingScreensFactory {
         let screens = FundingScreens(
             service: serviceCoordinator.fundingService,
             environment: AppFundingEnvironment(router: router),
-            notice: FundingFrameNoticePresenter(application: UIApplication.shared),
+            notice: FundingProviderScreenNoticePresenter(application: UIApplication.shared),
             tracker: activityCenter,
             logger: Logger.shared
         )

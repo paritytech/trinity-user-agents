@@ -16,13 +16,13 @@ import TrUAPIHost
 /// The core decides which ids and when the balance to follow, and keeps the latest status of each.
 /// A follow call streams the engine's statuses to the runtime until a final one or the stream's end.
 final class RustPaymentsBridge: TopUpHostBridge, PaymentHostBridge, BalanceHostBridge, @unchecked Sendable {
-    private let payments: ProductPayments
+    private let payments: any ProductPaymentServing
     private let logger: LoggerProtocol
     private let diagnostics: ProductPaymentDiagnostics
     private let target: RuntimeTarget
 
     init(
-        payments: ProductPayments,
+        payments: any ProductPaymentServing,
         logger: LoggerProtocol,
         diagnostics: ProductPaymentDiagnostics = ProductPaymentDiagnostics(
             recorder: IssueMonitoringFactory.createHostEventRecorder(),
@@ -59,6 +59,8 @@ final class RustPaymentsBridge: TopUpHostBridge, PaymentHostBridge, BalanceHostB
 
         do {
             try await payments.acceptTopUp(productId: productId, id: request.id, amount: amount, source: source)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             logger.error("[truapi] top-up could not be registered: \(error)")
             throw Self.codedTopUpError(error, productId: productId, diagnostics: diagnostics)
@@ -113,6 +115,8 @@ final class RustPaymentsBridge: TopUpHostBridge, PaymentHostBridge, BalanceHostB
             throw error
         } catch ExternalPaymentError.alreadyExists {
             throw HostPaymentError.AlreadyExists
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             logger.error("[truapi] payment could not be started: \(error)")
             diagnostics.requestFailed(productId: productId, request: .payment, error: error)

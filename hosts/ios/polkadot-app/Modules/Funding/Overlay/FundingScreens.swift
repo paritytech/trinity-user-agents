@@ -7,8 +7,8 @@ import TrUAPIHost
 @MainActor
 final class FundingScreens {
     let router: FundingFlowRouter
-    private let frames: FundingFramePresenter
-    private let notice: FundingFrameNoticePresenting
+    private let providerScreens: FundingProviderScreenPresenter
+    private let notice: FundingProviderScreenNoticePresenting
     private let environment: FundingOverlayEnvironment
     /// The session whose provider's notice is on screen.
     private var noticeEntryId: String?
@@ -16,12 +16,12 @@ final class FundingScreens {
     init(
         service: FundingServiceProtocol,
         environment: FundingOverlayEnvironment,
-        notice: FundingFrameNoticePresenting,
+        notice: FundingProviderScreenNoticePresenting,
         tracker: FundingFlowTracking,
         logger: LoggerProtocol
     ) {
         router = FundingFlowRouter(service: service, environment: environment, tracker: tracker, logger: logger)
-        frames = FundingFramePresenter(service: service, environment: environment)
+        providerScreens = FundingProviderScreenPresenter(service: service, environment: environment)
         self.notice = notice
         self.environment = environment
     }
@@ -30,18 +30,18 @@ final class FundingScreens {
         router.present(entry)
     }
 
-    func present(_ frame: FundingFrame) {
-        Task { await frames.present(frame) }
+    func present(_ screen: FundingProviderScreen) {
+        Task { await providerScreens.present(screen) }
     }
 
     /// Takes down the provider's screens for session `entryId`, or its notice,
     /// and shows the session in their place when a screen was up.
-    func closeFrames(entryId: String) {
+    func closeProviderScreens(entryId: String) {
         if noticeEntryId == entryId {
             noticeEntryId = nil
             notice.hide()
         }
-        frames.close(entryId: entryId) { [router] in
+        providerScreens.close(entryId: entryId) { [router] in
             router.showProgress(entryId: entryId)
         }
     }
@@ -49,7 +49,7 @@ final class FundingScreens {
     /// Tells the user the provider of `request` wants to show a screen, in
     /// place of any notice already up. The screen keeps waiting in the core
     /// when the notice is closed.
-    func showFrameNotice(for request: FundingFrameRequest, onShow: @escaping () -> Void) {
+    func showProviderScreenNotice(for request: FundingProviderScreenRequest, onShow: @escaping () -> Void) {
         Task {
             let brand = await environment.branding.brand(for: request.providerId)
             noticeEntryId = request.entryId

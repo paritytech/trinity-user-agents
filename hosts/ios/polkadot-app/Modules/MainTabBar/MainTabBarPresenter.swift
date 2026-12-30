@@ -65,12 +65,12 @@ extension MainTabBarPresenter: MainTabBarInteractorOutputProtocol {
         switch fundingEvent {
         case let .presentationRequested(entry):
             wireframe.presentFunding(entry)
-        case let .frameRequested(request):
+        case let .providerScreenRequested(request):
             openWhenOnScreen(request)
-        case let .presentFrame(frame):
-            wireframe.presentProviderFrame(frame)
-        case let .frameClosed(entryId):
-            wireframe.closeProviderFrames(entryId: entryId)
+        case let .presentProviderScreen(screen):
+            wireframe.presentProviderScreen(screen)
+        case let .providerScreenClosed(entryId):
+            wireframe.closeProviderScreens(entryId: entryId)
         case let .providerNotWorking(providerId):
             wireframe.showProviderNotWorking(providerId)
         }
@@ -154,12 +154,12 @@ private extension MainTabBarPresenter {
     /// Opens the screen a provider asked for at once while its session is on
     /// screen, and otherwise after the user taps the notice about it. A
     /// closed notice leaves the screen waiting in the core.
-    func openWhenOnScreen(_ request: FundingFrameRequest) {
+    func openWhenOnScreen(_ request: FundingProviderScreenRequest) {
         if fundingActivity.isShowingFlow(entryId: request.entryId) {
-            interactor.openProviderFrame(request)
+            interactor.allowProviderScreen(request)
         } else {
-            wireframe.showProviderFrameNotice(for: request) { [interactor] in
-                interactor.openProviderFrame(request)
+            wireframe.showProviderScreenNotice(for: request) { [interactor] in
+                interactor.allowProviderScreen(request)
             }
         }
     }

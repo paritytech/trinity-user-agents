@@ -56,6 +56,9 @@ extension ServiceCoordinator {
 
     @MainActor
     func stopInteractive() {
+        // The tab bar is gone, and the funding events it read are not sent again.
+        core.fundingService.dismissPendingRequests()
+
         guard let interactiveStart else { return }
 
         cancelInteractiveStart(interactiveStart)
@@ -67,22 +70,21 @@ extension ServiceCoordinator {
     /// being driven. Runs even without an interactive start, since a headless boot can be reset too.
     @MainActor
     func stopAll() {
+        isStopped = true
         interactiveStart.map(cancelInteractiveStart)
+        core.fundingService.dismissPendingRequests()
         throttleSynchronousServices()
         durableTransactionEngine.txService.stop()
 
-        // The workers and the product behind an opened card belong to this
-        // session's runtime provider, so they go with the coordinator. Here
+        // The core outlives this session, so the chat bots and the Pocket give
+        // back the workers they hold there. The Pocket stops here
         // rather than in stopInteractive, because the Pocket is started once
         // when the coordinator is built and a coordinator kept alive by a
         // background run is started again when the dashboard returns.
+        chatExtensionsRegistry.stop()
         pocket.stop()
-        truapiRuntimeProvider.shutdownProductWorkers()
 
-        Task {
-            await throttleAsyncServices()
-            await coinageService.throttle()
-        }
+        core.throttleCoinage { [self] in await throttleAsyncServices() }
     }
 }
 
@@ -115,6 +117,7 @@ private extension ServiceCoordinator {
         await signInHostCoordinator.throttle()
     }
 
+    @MainActor
     func runDurabilityStart() async -> Bool {
         let chainRegistry = ChainRegistryFacade.sharedRegistry
         let mainAssetId = AppConfig.Assets.mainAsset
@@ -127,12 +130,18 @@ private extension ServiceCoordinator {
             return false
         }
 
+        // The coinage is shared, so the last coordinator's throttle must not land on this setup.
+        await core.awaitCoinageThrottle()
+        guard !isStopped else { return false }
+
         do {
             try await coinageService.setup(with: asset)
         } catch {
             logger.error("Coinage service setup failed: \(error)")
             return false
         }
+
+        guard !isStopped else { return false }
 
         // After coinage setup, which releases uncommitted handoffs the first pass must not see.
         durableTransactionEngine.txService.start()

@@ -45,7 +45,7 @@ extension TrUAPIBundledStack {
         {
             let directory: String?
             do {
-                directory = try TrUAPIHostRuntimeProvider.coreDatabaseDirectory()
+                directory = try CoreDatabaseDirectory().directory()
             } catch {
                 Logger.shared.warning("[truapi] taking the services from the bundled stack: \(error)")
                 directory = nil

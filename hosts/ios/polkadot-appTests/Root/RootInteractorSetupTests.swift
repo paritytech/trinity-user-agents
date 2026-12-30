@@ -414,6 +414,7 @@ private extension RootInteractorSetupTests {
             tokenManager: MockJWTTokenManager(),
             remoteConfigManager: remoteConfigManager,
             productPrewarmer: MockProductContentPrewarmer(),
+            coreStarter: CoreStarterSpy(),
             observer: RootSetupObserver(pathMonitor: pathMonitor),
             clock: clock
         )

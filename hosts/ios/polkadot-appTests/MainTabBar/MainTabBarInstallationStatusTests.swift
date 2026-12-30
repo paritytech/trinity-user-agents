@@ -34,7 +34,7 @@ struct MainTabBarInstallationStatusTests {
 
 private final class IdleTabBarInteractor: MainTabBarInteractorInputProtocol {
     func setup() {}
-    func openProviderFrame(_: FundingFrameRequest) {}
+    func allowProviderScreen(_: FundingProviderScreenRequest) {}
 }
 
 @MainActor
@@ -54,9 +54,9 @@ private final class TabBarWireframeSpy: MainTabBarWireframeProtocol {
     func showDeviceTransferRequest(_: DeviceTransferRequest, from _: MainTabBarViewProtocol?) {}
     func attachFunding(view _: MainTabBarViewProtocol?) {}
     func presentFunding(_: FundingEntry) {}
-    func presentProviderFrame(_: FundingFrame) {}
-    func closeProviderFrames(entryId _: String) {}
-    func showProviderFrameNotice(for _: FundingFrameRequest, onShow _: @escaping () -> Void) {}
+    func presentProviderScreen(_: FundingProviderScreen) {}
+    func closeProviderScreens(entryId _: String) {}
+    func showProviderScreenNotice(for _: FundingProviderScreenRequest, onShow _: @escaping () -> Void) {}
     func showProviderNotWorking(_: ProductId) {}
     func showBackupSettings(from _: MainTabBarViewProtocol?) {}
 }

@@ -26,7 +26,9 @@ actor ExternalPaymentContext {
         paymentId: String,
         onExecute: @escaping @Sendable () -> Task<Void, Never>
     ) {
-        guard paymentId != currentPaymentId,
+        // A throttle cancels the observing task, which may still be handing over the batch it read.
+        guard !Task.isCancelled,
+              paymentId != currentPaymentId,
               !pendingTasks.contains(where: { $0.paymentId == paymentId })
         else {
             return

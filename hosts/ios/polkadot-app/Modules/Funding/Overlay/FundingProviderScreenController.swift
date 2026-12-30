@@ -8,12 +8,12 @@ import UIKit
 /// provider needs it.
 ///
 /// The session is already running, so leaving the screen only hides it. A
-/// provider takes a frame that answers before the user acted on it as the user
-/// giving up, so a hidden frame stays unanswered and the CASH card can show it
+/// provider takes a screen that answers before the user acted on it as the user
+/// giving up, so a hidden screen stays unanswered and the CASH card can show it
 /// again. It answers `Closed` when the user says they sent the transfer the
 /// session waits on, or when the core closes it once the payment moved, and
 /// `Dismissed` only when it could not be shown at all.
-final class FundingProviderFrameController: UIViewController {
+final class FundingProviderScreenController: UIViewController {
     let providerId: ProductId
     private let page: UIViewController
     private let showsSentFunds: Bool
@@ -42,7 +42,7 @@ final class FundingProviderFrameController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .bgSurfaceMain
 
-        let topBar = hosted(FundingFrameTopBar { [weak self] in self?.hide() })
+        let topBar = hosted(FundingProviderScreenTopBar { [weak self] in self?.hide() })
         embed(page)
         embed(topBar)
 
@@ -57,7 +57,7 @@ final class FundingProviderFrameController: UIViewController {
         ]
 
         if showsSentFunds {
-            let bottomBar = hosted(FundingFrameSentFundsBar { [weak self] in self?.finish(.closed) })
+            let bottomBar = hosted(FundingProviderScreenSentFundsBar { [weak self] in self?.finish(.closed) })
             embed(bottomBar)
             constraints += [
                 bottomBar.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -73,13 +73,13 @@ final class FundingProviderFrameController: UIViewController {
         NSLayoutConstraint.activate(constraints)
     }
 
-    /// Takes the frame off screen without answering the core.
+    /// Hides the screen without answering the core.
     func hide() {
         guard presentingViewController != nil, !isBeingDismissed else { return }
         dismiss(animated: true)
     }
 
-    /// Answers the core once and takes the frame down, then runs `dismissed`.
+    /// Answers the core once and takes the screen down, then runs `dismissed`.
     func finish(_ outcome: FundingFrameOutcome, dismissed: (() -> Void)? = nil) {
         guard let completion else { return }
         self.completion = nil
@@ -93,7 +93,7 @@ final class FundingProviderFrameController: UIViewController {
     }
 }
 
-private extension FundingProviderFrameController {
+private extension FundingProviderScreenController {
     static let topBarHeight: CGFloat = 56
     static let bottomBarHeight: CGFloat = 76
 
@@ -111,7 +111,7 @@ private extension FundingProviderFrameController {
     }
 }
 
-private struct FundingFrameTopBar: View {
+private struct FundingProviderScreenTopBar: View {
     let onBack: () -> Void
 
     var body: some View {
@@ -129,11 +129,11 @@ private struct FundingFrameTopBar: View {
 }
 
 /// A bank transfer happens outside the app, so the user says when it is done.
-private struct FundingFrameSentFundsBar: View {
+private struct FundingProviderScreenSentFundsBar: View {
     let onSentFunds: () -> Void
 
     var body: some View {
-        DSButton(.Funding.frameSentFunds, expands: true, action: onSentFunds)
+        DSButton(.Funding.screenSentFunds, expands: true, action: onSentFunds)
             .padding(.horizontal, DSSpacings.mediumIncreased)
             .frame(maxHeight: .infinity)
     }

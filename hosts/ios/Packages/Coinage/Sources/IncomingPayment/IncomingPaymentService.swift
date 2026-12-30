@@ -90,20 +90,16 @@ public extension IncomingPaymentService {
         }
     }
 
-    func setup(with denomination: DenominationBreakdownContext) {
-        Task { [weak self, paymentContext] in
-            await paymentContext.setup {
-                self?.runSetup(denomination: denomination)
-            }
+    func setup(with denomination: DenominationBreakdownContext) async {
+        await paymentContext.setup { [weak self] in
+            self?.runSetup(denomination: denomination)
         }
     }
 }
 
 public extension IncomingPaymentService {
-    func throttle() {
-        Task { [paymentContext] in
-            await paymentContext.throttleIfNeeded()
-        }
+    func throttle() async {
+        await paymentContext.throttleIfNeeded()
     }
 }
 
@@ -200,8 +196,11 @@ private extension IncomingPaymentService {
 
     func drive(payment: IncomingPayment, denomination: DenominationBreakdownContext) async {
         defer {
-            Task { [paymentContext, groupId = payment.groupId] in
-                await paymentContext.finish(groupId: groupId)
+            // A throttle cancels and forgets the run; finishing late would drop its successor.
+            if !Task.isCancelled {
+                Task { [paymentContext, groupId = payment.groupId] in
+                    await paymentContext.finish(groupId: groupId)
+                }
             }
         }
 

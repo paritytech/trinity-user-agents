@@ -131,13 +131,56 @@ struct ChatExtensionStoreTests {
             try await opening.value
         }
     }
+
+    /// A device transfer reads the user's data once the session stopped, so a bot something else
+    /// still holds must let go of its worker too.
+    @Test
+    @MainActor
+    func stoppingDisposesABotThatIsStillHeld() async throws {
+        let registry = makeRegistry()
+        let changes = ChangeFeed(registry)
+        let runtime = IdleChatRuntime()
+        let bot = makeBot(runtime: runtime)
+
+        provider.emit(.listed([product]))
+        _ = try await changes.next()
+        provider.emit(.botBuilt(bot))
+        _ = try await changes.next()
+        registry.stop()
+
+        try await expectDisposal(of: runtime)
+        #expect(registry.getChatExtensionBot(for: product.extensionId) == nil)
+        #expect(!registry.hasChatExtension(for: product.extensionId))
+        withExtendedLifetime(bot) {}
+    }
+
+    @Test
+    @MainActor
+    func aBotDeliveredAfterTheStopIsDisposed() async throws {
+        let lateProvider = LateBotProvider(base: provider)
+        let registry = makeRegistry(lateProvider)
+        let changes = ChangeFeed(registry)
+        let runtime = IdleChatRuntime()
+        let bot = makeBot(runtime: runtime)
+
+        provider.emit(.listed([product]))
+        _ = try await changes.next()
+        provider.emit(.botBuilt(bot))
+        try await withTimeout(.hangGuard) { await lateProvider.waitUntilBotIsHeld() }
+        registry.stop()
+        lateProvider.releaseBot()
+
+        try await expectDisposal(of: runtime)
+        #expect(registry.getChatExtensionBot(for: product.extensionId) == nil)
+        withExtendedLifetime(bot) {}
+    }
 }
 
 private extension ChatExtensionStoreTests {
     @MainActor
-    func makeRegistry() -> ChatExtensionsRegistering {
+    func makeRegistry(_ botProvider: ProductBotProviding? = nil) -> ChatExtensionsRegistering {
         let registry = ChatExtensionsRegistry(
-            extensionStore: ChatExtensionStore(staticExtensions: [], productBotProvider: provider),
+            extensionStore: ChatExtensionStore(staticExtensions: [], productBotProvider: botProvider ?? provider),
             storageFacade: UserDataStorageTestFacade(),
             settingsManager: InMemorySettingsManager()
         )
@@ -145,13 +188,60 @@ private extension ChatExtensionStoreTests {
         return registry
     }
 
-    func makeBot() -> ProductBot {
+    func makeBot(runtime: IdleChatRuntime = IdleChatRuntime()) -> ProductBot {
         ProductBot(
             product: product,
             description: nil,
-            runtime: IdleChatRuntime(),
+            runtime: runtime,
             resolveImage: WidgetImageResolver { _ in nil }
         )
+    }
+
+    func expectDisposal(of runtime: IdleChatRuntime) async throws {
+        try await withTimeout(.hangGuard) {
+            for await _ in runtime.disposals {
+                return
+            }
+        }
+    }
+}
+
+/// Holds a built bot after the store took it off the stream, so a test can stop the store before
+/// the bot is applied.
+private final class LateBotProvider: ProductBotProviding, @unchecked Sendable {
+    private let base: ProductBotProviding
+    private let held = AsyncStream<Void>.makeStream()
+    private let released = AsyncStream<Void>.makeStream()
+
+    init(base: ProductBotProviding) {
+        self.base = base
+    }
+
+    func observeBots() -> AnyAsyncSequence<ProductBotEvent> {
+        base.observeBots()
+            .map { [held, released] event in
+                guard case .botBuilt = event else { return event }
+
+                held.continuation.yield()
+                // Waited for in its own task: the store cancels the one that reads this stream.
+                await Task {
+                    for await _ in released.stream {
+                        return
+                    }
+                }.value
+                return event
+            }
+            .eraseToAnyAsyncSequence()
+    }
+
+    func waitUntilBotIsHeld() async {
+        for await _ in held.stream {
+            return
+        }
+    }
+
+    func releaseBot() {
+        released.continuation.yield()
     }
 }
 

@@ -90,7 +90,7 @@ enum SPAViewFactory {
 
 extension SPAViewFactory {
     /// The shared ``TrUAPIHostRuntime`` is sourced from the process-wide provider registered by
-    /// `ServiceCoordinator`; nil, logged, when the session has none.
+    /// `CoreModuleProvider`; nil, logged, before the first dashboard.
     @MainActor
     static func makeRustEnvironment(hostProvider: ProductHostProviding) -> RustRuntimeEnvironment? {
         guard let runtimeProvider: TrUAPIHostRuntimeProviding = RootDependencyLocator.getDependency() else {

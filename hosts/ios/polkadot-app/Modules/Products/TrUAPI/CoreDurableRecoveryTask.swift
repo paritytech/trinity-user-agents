@@ -53,6 +53,14 @@ final class CoreDurableRecoveryTask: @unchecked Sendable {
         pending?.start(on: runtimeProvider)
     }
 
+    /// Lets go of the runtime. A task delivered from now on waits for the next one.
+    func detach() {
+        state.withLock { state in
+            state.runtimeProvider = nil
+            state.foreground = nil
+        }
+    }
+
     /// Asks the system for a run with network access.
     func schedule() {
         let request = BGProcessingTaskRequest(identifier: Self.identifier)

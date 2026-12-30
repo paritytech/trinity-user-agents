@@ -26,8 +26,8 @@ public protocol IncomingPaymentServicing: Sendable {
     /// context. Idempotent across restarts. Driven by `CoinageService.setup(with:)` once the context is available,
     /// mirroring
     /// `ExternalPaymentServicing`.
-    func setup(with denomination: DenominationBreakdownContext)
+    func setup(with denomination: DenominationBreakdownContext) async
 
     /// Records stay active, so the next `setup` claims again.
-    func throttle()
+    func throttle() async
 }

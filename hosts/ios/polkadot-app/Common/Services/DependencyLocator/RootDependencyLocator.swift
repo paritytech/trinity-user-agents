@@ -12,4 +12,8 @@ enum RootDependencyLocator {
         let key = String(describing: T.self) as NSString
         locators.setObject(dependency as AnyObject, forKey: key)
     }
+
+    static func removeDependency<T>(_: T.Type) {
+        locators.removeObject(forKey: String(describing: T.self) as NSString)
+    }
 }
