@@ -189,12 +189,15 @@ impl BundledChainFacts {
 			let timed_out =
 				|| ChainFactsReadError::TimedOut { role: chain.role.clone(), waited: limit };
 			let read = time::within(limit, read).await.ok_or_else(timed_out)??;
-			Ok::<_, ChainFactsReadError>(((chain.role.clone(), read.chain), read.payment_asset))
+			Ok::<_, ChainFactsReadError>((chain.role.clone(), read))
 		});
-		let (chains, assets): (BTreeMap<String, BundledChain>, Vec<_>) =
-			futures::future::try_join_all(reads).await?.into_iter().unzip();
 		let stack = services.stack_id().expect("a stack the core runs has chains; qed").to_owned();
-		Ok(Self { stack, chains, payment_asset: assets.into_iter().flatten().next() })
+		let mut facts = Self { stack, chains: BTreeMap::new(), payment_asset: None };
+		for (role, read) in futures::future::try_join_all(reads).await? {
+			facts.chains.insert(role, read.chain);
+			facts.payment_asset = facts.payment_asset.or(read.payment_asset);
+		}
+		Ok(facts)
 	}
 
 	/// The facts `db` keeps for the stack of `services`, which its import
@@ -234,17 +237,14 @@ impl BundledChainFacts {
 	/// asset, if it has one.
 	pub fn describes(&self, services: &StackServices) -> bool {
 		let is_paid_in = |asset| self.payment_asset.as_ref().is_some_and(|own| own.is(asset));
-		self.is_of_stack(services) && services.payment_asset.as_ref().is_none_or(is_paid_in)
+		services.stack_id() == Some(&self.stack) &&
+			services.payment_asset.as_ref().is_none_or(is_paid_in)
 	}
 
 	/// Whether these facts are all that a read of `services` gives.
 	pub fn cover(&self, services: &StackServices) -> bool {
 		let has_facts = |chain: &HostChain| self.chains.contains_key(&chain.role);
 		self.describes(services) && services.chains.iter().all(has_facts)
-	}
-
-	fn is_of_stack(&self, services: &StackServices) -> bool {
-		services.stack_id() == Some(&self.stack)
 	}
 
 	/// What these facts say of the chains of `services`, by

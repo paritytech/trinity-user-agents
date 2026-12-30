@@ -271,12 +271,18 @@ fn an_import_that_cannot_store_everything_leaves_no_stack_to_start() {
 	};
 
 	let facts_full = import_with_full(
-		"CREATE TRIGGER full BEFORE INSERT ON imported_chain_facts
-		 BEGIN SELECT RAISE(ABORT, 'imported_chain_facts is full'); END",
+		r#"
+			CREATE TRIGGER full
+			BEFORE INSERT ON imported_chain_facts
+			BEGIN SELECT RAISE(ABORT, 'imported_chain_facts is full'); END
+		"#,
 	);
 	let records_full = import_with_full(
-		"CREATE TRIGGER full BEFORE INSERT ON stack_record
-		 BEGIN SELECT RAISE(ABORT, 'stack_record is full'); END",
+		r#"
+			CREATE TRIGGER full
+			BEFORE INSERT ON stack_record
+			BEGIN SELECT RAISE(ABORT, 'stack_record is full'); END
+		"#,
 	);
 
 	let not_imported = || Some(NativeRuntimeConfigError::NotImported);
@@ -331,17 +337,31 @@ fn importing_again_reads_the_chains_only_when_it_has_to() {
 	};
 	import_paying(&directory, paying_descriptor()).expect("the stack imports");
 
-	let renamed = "UPDATE imported_chain_facts SET facts = replace(facts, 'TST', 'OLD')";
+	let renamed = r#"
+		UPDATE imported_chain_facts
+		SET facts = replace(facts, 'TST', 'OLD')
+	"#;
 	let symbols = [
 		import_again_after(renamed),
 		import_again_after("DELETE FROM stack_record"),
-		import_again_after("UPDATE imported_chain_facts SET facts = '{}'"),
+		import_again_after(
+			r#"
+				UPDATE imported_chain_facts
+				SET facts = '{}'
+			"#,
+		),
 		import_again_after("DELETE FROM imported_chain_facts"),
 		import_again_after(
-			"UPDATE imported_chain_facts SET facts = replace(replace(facts, 'TST', 'OLD'), '1984', '7')",
+			r#"
+				UPDATE imported_chain_facts
+				SET facts = replace(replace(facts, 'TST', 'OLD'), '1984', '7')
+			"#,
 		),
 		import_again_after(
-			"UPDATE imported_chain_facts SET facts = replace(replace(facts, 'TST', 'OLD'), 'People', 'Web3Storage')",
+			r#"
+				UPDATE imported_chain_facts
+				SET facts = replace(replace(facts, 'TST', 'OLD'), 'People', 'Web3Storage')
+			"#,
 		),
 	];
 

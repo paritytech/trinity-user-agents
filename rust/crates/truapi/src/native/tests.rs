@@ -5463,7 +5463,8 @@ fn bundled_test_stack() -> BundledStack {
 
 /// [`bundled_test_stack`] running the stack at `imported` when given, in a
 /// build whose config sets `imports` to `accepts_imports`. The config keeps
-/// People under `nightly-people` and the payment asset under 65 there.
+/// People under `nightly-people`, and the payment asset under 65 there and
+/// under 66 on Web3Storage.
 fn importing_stack(accepts_imports: bool, imported: Option<String>) -> BundledStack {
 	let bundled = bundled_test_stack();
 	let mut config: serde_json::Value =
