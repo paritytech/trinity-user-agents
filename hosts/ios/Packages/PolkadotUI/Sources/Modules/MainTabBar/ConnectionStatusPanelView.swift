@@ -18,13 +18,13 @@ public struct ConnectionStatusPanelView: View, Hashable {
             VStack(alignment: .leading, spacing: DSSpacings.zero) {
                 Text(.Common.connectionStatusPanelTitle)
                     .typography(.titleLarge)
-                    .foregroundStyle(Color.fgPrimary)
+                    .foregroundStyle(.fgPrimary)
                     .lineLimit(1)
 
                 if let stackName {
                     Text(verbatim: stackName)
                         .typography(.bodyMedium)
-                        .foregroundStyle(Color.fgSecondary)
+                        .foregroundStyle(.fgSecondary)
                 }
             }
 

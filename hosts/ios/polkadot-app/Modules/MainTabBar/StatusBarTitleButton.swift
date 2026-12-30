@@ -140,7 +140,7 @@ private extension StatusBarTitleButton {
         stackNameLabel.setContentHuggingPriority(.required, for: .horizontal)
         stackNameLabel.setContentCompressionResistancePriority(.defaultHigh - 1, for: .horizontal)
         stackNameLabel.snp.makeConstraints { make in
-            make.width.greaterThanOrEqualTo(Constants.stackNameMinWidth).priority(999)
+            make.width.greaterThanOrEqualTo(Constants.stackNameMinWidth).priority(UILayoutPriority.defaultHigh + 1)
         }
 
         contentStackView.axis = .horizontal
