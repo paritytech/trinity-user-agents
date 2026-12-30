@@ -23,6 +23,8 @@ use crate::{
 	test_support::{self, StubPlatform, recorded_rpc_method_count},
 };
 
+mod device_sync;
+
 const OTHER_ENTROPY: [u8; 16] = [0xcd; 16];
 
 /// One call the service made for a paired host's statement slot.
@@ -220,12 +222,17 @@ impl Fixture {
 			host_name: Some("Polkadot Web, as first paired".to_string()),
 			..PairingProposalMetadata::default()
 		};
-		let host = PairedHost { peer, metadata, paired_at };
-		let stored = host.clone();
 		let db = self.hosts().services.core_db().unwrap();
-		db.write(move |tx| Ok(store::save(tx, &wallet, &stored)?))
+		db.write(move |tx| Ok(store::insert(tx, &wallet, peer, metadata, paired_at)?))
 			.await
-			.expect("the host is stored");
+			.expect("the host is stored")
+	}
+
+	async fn store_synced_host(&self, peer: PairedSsoPeer) -> PairedHost {
+		let host = self.store_host(ENTROPY, peer, 10).await;
+		let id = host.pairing_id;
+		self.hosts().advance_device_sync_checkpoint(id, 42).await.unwrap();
+		self.hosts().save_device_sync_offer(id, "original".to_string()).await.unwrap();
 		host
 	}
 }
@@ -840,6 +847,25 @@ fn a_host_is_served_from_its_pairing_until_it_is_unpaired() {
 	);
 }
 
+#[test]
+fn the_same_keys_start_a_new_session_even_if_the_removal_was_not_observed() {
+	let fixture = Fixture::accepting(&[]);
+	let peer = fixture.peer();
+	let (events, mut serving) = mpsc::unbounded();
+
+	let served = while_serving(&fixture, reporting_server(events, None), async {
+		fixture.store_host(ENTROPY, peer, 10).await;
+		let started = serving.next().await;
+		fixture.store_host(ENTROPY, peer, 10).await;
+		[started, serving.next().await, serving.next().await]
+	});
+
+	assert_eq!(
+		served,
+		[Some(Serving::Started(peer)), Some(Serving::Stopped(peer)), Some(Serving::Started(peer))]
+	);
+}
+
 /// A host that ended the session from its side is no longer a device of this
 /// wallet: it leaves the list, the user's contacts can be told, and its slot
 /// is free again.
@@ -1106,21 +1132,27 @@ fn a_queued_approval_cannot_pair_another_wallet() {
 fn an_unanswered_replacement_keeps_the_original_host_and_its_slot() {
 	let fixture = Fixture::accepting(&["new", "ignored", "new"]);
 	let previous = PairedSsoPeer { encryption_public_key: [0x62; 32], ..fixture.peer() };
-	let original = futures::executor::block_on(fixture.store_host(ENTROPY, previous, 10));
-	let mut changes = fixture.hosts().observe();
+	let hosts = fixture.hosts();
+	let original = futures::executor::block_on(fixture.store_synced_host(previous));
+	let mut changes = hosts.observe();
 
 	let outcome = fixture.pair();
 
 	assert_eq!(
 		(
 			outcome,
-			futures::executor::block_on(fixture.hosts().list()).unwrap(),
+			futures::executor::block_on(hosts.list()).unwrap(),
+			futures::executor::block_on(hosts.device_sync_checkpoint(original.pairing_id)),
 			fixture.slot_calls(),
 			changes.next().now_or_never()
 		),
 		(
 			Err(PairHostError::Unanswered { reason: ANSWER_NOT_ACCEPTED.to_string() }),
 			vec![original],
+			Ok(DeviceSyncCheckpoint {
+				outgoing_update_time: Some(42),
+				last_sync_offer_id: Some("original".to_string()),
+			}),
 			vec![SlotCall::Allocate { peer: fixture.peer(), statements_submitted: 1 }],
 			None,
 		)

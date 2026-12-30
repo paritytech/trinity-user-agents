@@ -5,13 +5,14 @@ use rusqlite_migration::M;
 /// Creates `paired_host`, one row for each host paired with a wallet.
 ///
 /// `wallet` is the wallet's root public key, so the hosts of another wallet
-/// are neither listed nor served. The two peer keys are what the session is
-/// established and resumed on, the text columns are what the host called
-/// itself when it paired, and `paired_at` is in seconds since the Unix epoch.
+/// are neither listed nor served. A pairing id is never reused, even if the
+/// same keys pair again. Late sync acknowledgements can only advance the
+/// pairing that sent the updates.
 pub fn create_paired_hosts() -> M<'static> {
 	M::up(
 		r#"
 		CREATE TABLE paired_host (
+			pairing_id INTEGER PRIMARY KEY AUTOINCREMENT,
 			wallet BLOB NOT NULL,
 			statement_account_id BLOB NOT NULL,
 			encryption_public_key BLOB NOT NULL,
@@ -21,7 +22,9 @@ pub fn create_paired_hosts() -> M<'static> {
 			platform_version TEXT,
 			stack TEXT,
 			paired_at INTEGER NOT NULL,
-			PRIMARY KEY (wallet, statement_account_id)
+			outgoing_update_time INTEGER,
+			last_sync_offer_id TEXT,
+			UNIQUE (wallet, statement_account_id)
 		);
 		"#,
 	)

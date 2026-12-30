@@ -109,12 +109,15 @@ import uniffi.truapi.WorkerState
 import uniffi.truapi.WorkerExecution
 import uniffi.truapi.WorkerObserver
 import uniffi.truapi.NativePairedHostObserver
+import uniffi.truapi.DeviceSyncCheckpoint
+import uniffi.truapi.DeviceSyncException
 import uniffi.truapi.PairHostException
 import uniffi.truapi.PairHostOutcome
 import uniffi.truapi.PairedHost
 import uniffi.truapi.PairedHostChange
 import uniffi.truapi.PairedHostSlotException
 import uniffi.truapi.PairedSsoPeer
+import uniffi.truapi.PairingId
 import uniffi.truapi.UnpairHostException
 import uniffi.truapi.Unpaired
 import uniffi.truapi.SsoAccountHolderService
@@ -1638,6 +1641,25 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     /** The hosts paired with the active wallet, oldest first. */
     @Throws(NativeCoreDatabaseException::class)
     suspend fun pairedHosts(): List<PairedHost> = inner.pairedHosts()
+
+    /**
+     * Read progress for the pairing that started this session. Throws
+     * [DeviceSyncException.NotPaired] if it no longer belongs to the active wallet.
+     */
+    @Throws(DeviceSyncException::class)
+    suspend fun deviceSyncCheckpoint(id: PairingId): DeviceSyncCheckpoint = inner.deviceSyncCheckpoint(id)
+
+    /**
+     * Advance through a completed outgoing scan, in milliseconds since the Unix epoch.
+     * A late acknowledgement cannot rewind progress or update a replacement pairing.
+     */
+    @Throws(DeviceSyncException::class)
+    suspend fun advanceDeviceSyncCheckpoint(id: PairingId, throughMs: ULong) =
+        inner.advanceDeviceSyncCheckpoint(id, throughMs)
+
+    /** Record the pairing's last offer independently of outgoing progress. */
+    @Throws(DeviceSyncException::class)
+    suspend fun saveDeviceSyncOffer(id: PairingId, offerId: String) = inner.saveDeviceSyncOffer(id, offerId)
 
     /** Every pairing added or removed from the moment the flow is collected. */
     fun pairedHostChanges(): Flow<PairedHostChange> = observedFlow(Channel.UNLIMITED) { observePairedHosts() }

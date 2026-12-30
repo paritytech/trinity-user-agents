@@ -397,6 +397,15 @@ it and removes it, also when the peer could not be told. `pairedHosts()` lists
 the active wallet's hosts and `pairedHostChanges()` reports each one added or
 removed, including a host that ended the session from its side.
 
+For device sync, keep the `PairedHost.pairingId` the session started with.
+`deviceSyncCheckpoint(id:)` reads both the outgoing scan time and the last
+offer id. Call `saveDeviceSyncOffer(id:offerId:)` for a new offer and
+`advanceDeviceSyncCheckpoint(id:throughMs:)` after an empty scan or once all
+its updates are acknowledged. The scan time is in milliseconds since the
+Unix epoch and can only advance. All three calls throw
+`DeviceSyncError.NotPaired` if that pairing no longer belongs to the active
+wallet. A new pairing starts with both fields unset.
+
 Before prompting the user or sending anything to the peer, `pairHost` checks
 the stack named in the code, if any. If `PairHostError.StackRefused` carries
 `.otherStack(name:link:)`, show the signing host's stack name and link

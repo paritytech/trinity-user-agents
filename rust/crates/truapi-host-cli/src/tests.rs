@@ -561,9 +561,10 @@ async fn pgas_check_refuses_to_submit_on_the_light_client() {
 
 #[test]
 fn paired_device_list_is_sorted_and_includes_available_display_metadata() {
-	use truapi::platform::PairingProposalMetadata;
+	use truapi::{PairingId, platform::PairingProposalMetadata};
 
 	let host = |byte: u8, metadata| PairedHost {
+		pairing_id: PairingId(i64::from(byte)),
 		peer: PairedSsoPeer {
 			statement_account_id: [byte; 32],
 			encryption_public_key: [byte + 10; 32],

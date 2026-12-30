@@ -21,8 +21,8 @@ use truapi::v01;
 
 use super::ws_bridge::WsBridgeStartError;
 use crate::{
-	CoreRemoteConfig, CoreRemoteConfigRawValue, PairHostError, PairedHostSlotError,
-	PairedHostSlots, PairedSsoPeer, UnpairHostError,
+	CoreRemoteConfig, CoreRemoteConfigRawValue, DeviceSyncError, PairHostError,
+	PairedHostSlotError, PairedHostSlots, PairedSsoPeer, PairingId, UnpairHostError,
 	host_internal::bulletin::preimage_key,
 	installation::{InstallationStatus},
 	reported_value::ReportedValue,
@@ -984,6 +984,27 @@ fn the_paired_host_entry_points_need_an_active_wallet() {
 		),
 		(Err(PairHostError::NoActiveWallet), Err(UnpairHostError::NoActiveWallet), Vec::new())
 	);
+}
+
+#[test]
+fn device_sync_requires_an_active_wallet() {
+	let host = native_host_runtime_no_session();
+	let id = PairingId(1);
+
+	futures::executor::block_on(async {
+		assert_eq!(
+			(
+				host.device_sync_checkpoint(id).await,
+				host.advance_device_sync_checkpoint(id, 20).await,
+				host.save_device_sync_offer(id, "late".to_string()).await,
+			),
+			(
+				Err(DeviceSyncError::NotPaired),
+				Err(DeviceSyncError::NotPaired),
+				Err(DeviceSyncError::NotPaired),
+			)
+		);
+	});
 }
 
 /// The core allocates nothing itself, so a slot request that stops at the
