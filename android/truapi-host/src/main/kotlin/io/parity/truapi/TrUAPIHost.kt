@@ -191,7 +191,9 @@ interface HostStorage {
 
     /**
      * Every stored key that starts with [prefix], in any order. [prefix] names
-     * one product, so a store kept per product lists that product's store.
+     * one product. A host that keeps one store per product looks in that
+     * product's store and leaves out keys without the prefix, which hold the
+     * product's values on other stacks.
      */
     @Throws(HostLocalStorageReadException::class)
     suspend fun keys(prefix: String): List<String>

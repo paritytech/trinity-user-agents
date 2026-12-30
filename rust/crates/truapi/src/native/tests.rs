@@ -183,7 +183,7 @@ impl WorkerEngine for mpsc::Sender<Arc<WorkerAttempt>> {
 }
 
 #[derive(Default)]
-struct TestCoreStorage(Mutex<HashMap<Vec<u8>, Vec<u8>>>);
+pub struct TestCoreStorage(Mutex<HashMap<Vec<u8>, Vec<u8>>>);
 
 impl HostCoreStorage for TestCoreStorage {
 	fn read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
@@ -259,7 +259,7 @@ pub struct EventCallbacks {
 	pub core_storage: Arc<dyn HostCoreStorage>,
 	/// Product storage, by the key the core gave.
 	pub product_values: Mutex<BTreeMap<String, Vec<u8>>>,
-	pub encrypted_storage: Arc<dyn HostCoreStorage>,
+	pub encrypted_storage: TestCoreStorage,
 	/// Disclosure consent is distinct from boolean action confirmation.
 	pub permission_confirmation_result: PermissionDecision,
 	/// Counts prompts across the execution's separate connections.
@@ -331,7 +331,7 @@ impl EventCallbacks {
 			remote_permission_reply: Mutex::new(None),
 			core_storage: Arc::new(TestCoreStorage::default()),
 			product_values: Mutex::default(),
-			encrypted_storage: Arc::new(TestCoreStorage::default()),
+			encrypted_storage: TestCoreStorage::default(),
 			permission_confirmation_result: PermissionDecision::Deny,
 			remote_permission_calls: std::sync::atomic::AtomicUsize::new(0),
 			device_permission_calls: std::sync::atomic::AtomicUsize::new(0),
