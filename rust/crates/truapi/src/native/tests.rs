@@ -23,12 +23,12 @@ use super::ws_bridge::WsBridgeStartError;
 use crate::{
 	CoreRemoteConfig, CoreRemoteConfigRawValue, PairedSsoPeer, PairingError, PairingProposal,
 	host_internal::bulletin::preimage_key,
-	installation::{InstallationStatus},
-	reported_value::ReportedValue,
+	installation::InstallationStatus,
 	markers::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
+	reported_value::ReportedValue,
 	stack,
 	store::CORE_DB_FILE,
 	test_support::paired_peer,
@@ -881,7 +881,7 @@ pub fn native_bundled_stack(
 	let config = crate::test_support::test_build_config(
 		&link,
 		reserved_values,
-		&crate::stack::AppIds::default(),
+		&crate::stack::PaymentAssetIds::default(),
 	);
 	crate::native::BundledStack { config, descriptor, imported: None }
 }
@@ -2950,14 +2950,14 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_
 	bundled["assets"] = serde_json::json!([
 		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 7 },
 	]);
-	let app_ids = crate::stack::nightly_app_ids();
+	let payment_asset_ids = crate::stack::nightly_payment_asset_ids();
 	let (link, signed_bundled) = crate::test_support::sign_test_descriptor(&bundled);
 	let config = HostRuntimeConfig {
 		stack: BundledStack {
 			config: crate::test_support::test_build_config(
 				&link,
 				serde_json::json!({ "allowed": false }),
-				&app_ids,
+				&payment_asset_ids,
 			),
 			descriptor: signed_bundled,
 			imported: None,
@@ -3052,7 +3052,7 @@ fn runtime_config_takes_an_unsigned_stack_only_without_reserved_values() {
 				config: crate::test_support::test_build_config(
 					&crate::test_support::test_stack_link(None),
 					reserved_values,
-					&crate::stack::AppIds::default(),
+					&crate::stack::PaymentAssetIds::default(),
 				),
 				descriptor: serde_json::to_vec(&descriptor).expect("a JSON value serialises"),
 				imported: None,
@@ -5461,7 +5461,14 @@ pub fn importable_descriptor(tld: &str) -> serde_json::Value {
 /// [`importable_descriptor`] with nodes that nothing serves.
 fn unserved_descriptor(tld: &str) -> serde_json::Value {
 	let descriptor = crate::test_support::test_descriptor(tld, [0xa3; 32], [0xbd; 32], [0xce; 32]);
-	crate::test_support::with_host_services(descriptor)
+	let mut descriptor = crate::test_support::with_host_services(descriptor);
+	descriptor["assets"] = serde_json::json!([{
+		"role": "payment",
+		"chain": "AssetHub",
+		"pallet": "Assets",
+		"id": imported_chains::ISSUED_ASSET,
+	}]);
+	descriptor
 }
 
 /// Imports `stack` into `directory`, its stack server serving `served`, an
@@ -5489,7 +5496,8 @@ fn import_served(
 /// stack needs no prompt and stores nothing. Any other stack, signed or not,
 /// needs a build that accepts imports and a person who confirms the prompt. A
 /// stack that expired or that the app could not launch on is refused before the
-/// prompt, and leaves no record a later start could open.
+/// prompt, and leaves no record a later start could open. So is one without a
+/// payment asset the app can use, where the wallet would open and do nothing.
 #[test]
 fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 	use crate::platform::StackImportPrompt;
@@ -5497,6 +5505,8 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 	let runnable = importable_descriptor("paseo");
 	let mut without_services = runnable.clone();
 	without_services["services"] = serde_json::json!([]);
+	let mut paying_in_nothing = runnable.clone();
+	paying_in_nothing["assets"] = serde_json::json!([]);
 	let expired = crate::test_support::expired(runnable.clone());
 	let (signed_link, signed) = crate::test_support::sign_test_descriptor_with(
 		&runnable,
@@ -5519,6 +5529,7 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 		import(importing_stack(false, Some(own_link)), &never_created, runnable.clone()),
 		import(importing_stack(false, Some(unsigned_link())), unused.path(), runnable.clone()),
 		import(importing_stack(true, Some(unsigned_link())), refused.path(), without_services),
+		import(importing_stack(true, Some(unsigned_link())), refused.path(), paying_in_nothing),
 		import(importing_stack(true, Some(unsigned_link())), expired_into.path(), expired),
 		import(importing_stack(true, Some(unsigned_link())), imported_into.path(), runnable),
 		import_served(importing_stack(true, Some(signed_link)), signed_into.path(), signed),
@@ -5538,6 +5549,9 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 				Err(StackImportError::Refused {
 					reason: "stack descriptor names no dub service together with a turn service"
 						.to_owned(),
+				}),
+				Err(StackImportError::Refused {
+					reason: "stack descriptor names no payment asset the app can use".to_owned(),
 				}),
 				Err(StackImportError::Expired { renewal: RenewalFailure::NoUsableCopy }),
 				Ok(StackImport::Imported {
@@ -5645,7 +5659,7 @@ fn an_imported_stack_pays_in_its_own_asset() {
 
 	let stack = importing_stack(true, Some(unsigned_link()));
 	let directory = tempfile::tempdir().expect("a temporary directory");
-	import(stack.clone(), directory.path(), imported_chains::paying_descriptor())
+	import(stack.clone(), directory.path(), importable_descriptor("testnet"))
 		.expect("the stack imports");
 
 	let services = stack
@@ -5661,6 +5675,15 @@ fn an_imported_stack_pays_in_its_own_asset() {
 			..crate::stack::nightly_pusd()
 		})
 	);
+}
+
+/// An app whose own stack stops naming a payment asset still opens the person's
+/// chats, so only an imported stack has to name one.
+#[test]
+fn a_builds_own_stack_starts_without_a_payment_asset() {
+	let services = importing_stack(true, None).launch_services(None);
+
+	assert_eq!(services.expect("the bundled stack gives launch services").payment_asset, None);
 }
 
 /// A record the core database cannot read does not say whether the person
@@ -5692,15 +5715,19 @@ fn a_host_tells_a_broken_database_or_build_from_a_stack_to_import() {
 
 #[test]
 fn the_runtime_and_config_store_share_the_native_backend() {
-	use crate::CoreRemoteConfigValue;
-	use crate::platform::{CoreStorage, CoreStorageKey};
+	use crate::{
+		CoreRemoteConfigValue,
+		platform::{CoreStorage, CoreStorageKey},
+	};
 
 	let (callbacks, _, platform) = event_platform();
 	let storage: Arc<dyn HostCoreStorage> = callbacks.core_storage();
 	let store = CoreRemoteConfigStore::open(Some(storage.clone()));
 	let key = CoreStorageKey::RemoteConfigOverrides;
 
-	store.set_override(CoreRemoteConfig::MaterialsEnabled, CoreRemoteConfigValue::Bool(true)).unwrap();
+	store
+		.set_override(CoreRemoteConfig::MaterialsEnabled, CoreRemoteConfigValue::Bool(true))
+		.unwrap();
 	futures::executor::block_on(async {
 		let saved = platform.read_core_storage(key.clone()).await.unwrap().unwrap();
 		storage.clear_core_storage(key.clone()).await.unwrap();
@@ -5708,5 +5735,8 @@ fn the_runtime_and_config_store_share_the_native_backend() {
 		platform.write_core_storage(key, saved).await.unwrap();
 	});
 	let reopened = CoreRemoteConfigStore::open(Some(storage));
-	assert_eq!(reopened.value(CoreRemoteConfig::MaterialsEnabled), CoreRemoteConfigValue::Bool(true));
+	assert_eq!(
+		reopened.value(CoreRemoteConfig::MaterialsEnabled),
+		CoreRemoteConfigValue::Bool(true)
+	);
 }

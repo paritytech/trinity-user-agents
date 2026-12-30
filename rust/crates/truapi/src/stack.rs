@@ -16,8 +16,6 @@
 
 mod build_config;
 #[cfg(not(target_arch = "wasm32"))]
-mod bundled_chain_facts;
-#[cfg(not(target_arch = "wasm32"))]
 mod chain_facts;
 mod fetcher;
 #[cfg(test)]
@@ -37,6 +35,8 @@ mod records;
 mod refresh;
 mod services;
 mod source;
+#[cfg(not(target_arch = "wasm32"))]
+mod stack_chain_facts;
 mod storage_name;
 
 use parity_scale_codec::{Decode, Encode};
@@ -49,14 +49,12 @@ use crate::{
 	CallError, ProductId, display_text, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX,
 };
 
-pub use build_config::{AppIds, BuildConfig, BuildConfigError};
-#[cfg(not(target_arch = "wasm32"))]
-pub use bundled_chain_facts::{BundledChainFacts, ChainFactsReadError};
+pub use build_config::{BuildConfig, BuildConfigError, PaymentAssetIds};
 #[cfg(not(target_arch = "wasm32"))]
 pub use chain_facts::{ChainFacts, HeldAsset, Token};
 pub use fetcher::StackFetcher;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-pub use fixtures::{held_pusd, issue_pusd, nightly_app_ids, nightly_pusd, token};
+pub use fixtures::{held_pusd, issue_pusd, nightly_payment_asset_ids, nightly_pusd, token};
 pub use host_chain::{HostChain, StaleChainCaches, stale_chain_caches};
 pub use import::{RenewalFailure, StackImport, StackImportError, StackImportPrompt};
 #[cfg(not(target_arch = "wasm32"))]
@@ -74,6 +72,8 @@ pub use source::{
 	StackAnswerError, StackFetchAnswer, StackFetchRequest, StackFetchResponse, StackMismatch,
 	StackRefreshOutcome, StackStatus,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use stack_chain_facts::{ChainFactsReadError, StackChainFacts};
 pub use storage_name::stack_storage_name;
 #[cfg(not(target_arch = "wasm32"))]
 pub use storage_name::{stack_key_prefix, without_stack_key_prefix};
@@ -493,7 +493,8 @@ pub enum StackError {
 		reason: String,
 	},
 	/// Neither the starting copy nor the bundled copy names a service or
-	/// contract the host needs.
+	/// contract the host needs, or an imported stack names no payment asset the
+	/// host can use.
 	#[display("stack descriptor names no {service}")]
 	MissingService {
 		/// What is missing, such as `ipfs-gateway service` or

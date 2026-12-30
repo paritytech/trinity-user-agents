@@ -12,9 +12,11 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use trinity_stack::{Chain, Descriptor};
 
-use super::*;
+use super::{config::ParsedStack, *};
 use crate::{
 	chain::Node,
+	chain_runtime::encode_hex,
+	native::platform::StackFetcherHost,
 	stack::{ChainFacts, HeldAsset},
 	test_support::{PEOPLE_METADATA, local_node, test_chain, test_chains, test_descriptor_chain},
 };
@@ -90,13 +92,9 @@ async fn answer(stream: TcpStream, mut node: Node) {
 	}
 }
 
-/// The descriptor of a stack that pays in [`ISSUED_ASSET`].
-pub fn paying_descriptor() -> Value {
-	let mut descriptor = importable_descriptor("testnet");
-	descriptor["assets"] = serde_json::json!([
-		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": ISSUED_ASSET },
-	]);
-	descriptor
+/// [`importable_descriptor`] on a TLD of its own.
+fn paying_descriptor() -> Value {
+	importable_descriptor("testnet")
 }
 
 /// What the app gets of the stack imported into `directory`, by role, when no
@@ -168,14 +166,16 @@ fn with_nodes(mut descriptor: Value, role: &str, rpc: Vec<String>) -> Value {
 /// An app that started without the payment asset would have no wallet until it
 /// is restarted, and nothing would tell the person why. So the import says which
 /// chain it could not read and stores nothing, and trying again later works. An
-/// asset that is not on its chain is the stack's fault, which trying again does
-/// not fix.
+/// asset that is not on its chain is the stack's fault, and so is a chain with
+/// another genesis hash. Trying again does not fix either.
 #[test]
 fn a_stack_whose_chains_cannot_be_read_is_not_imported() {
 	let directory = tempfile::tempdir().expect("a temporary directory");
 	let people_down = with_nodes(paying_descriptor(), "People", vec![refusing_url()]);
 	let mut paying_in_nothing = paying_descriptor();
 	paying_in_nothing["assets"][0]["id"] = (ISSUED_ASSET + 1).into();
+	let mut with_old_people = paying_descriptor();
+	test_chain(&mut with_old_people, "People")["genesisHash"] = encode_hex(&[0x77; 32]).into();
 
 	std::assert_matches!(
 		import_paying(&directory, people_down),
@@ -185,6 +185,7 @@ fn a_stack_whose_chains_cannot_be_read_is_not_imported() {
 	assert_eq!(
 		(
 			import_paying(&directory, paying_in_nothing),
+			import_paying(&directory, with_old_people),
 			start_failure(&directory),
 			import_paying(&directory, paying_descriptor()).map(|_| ()),
 			start_failure(&directory),
@@ -194,6 +195,13 @@ fn a_stack_whose_chains_cannot_be_read_is_not_imported() {
 				reason:
 					"the payment asset cannot be read: Assets holds no asset 1985 with a symbol"
 						.to_owned(),
+			}),
+			Err(StackImportError::Refused {
+				reason: format!(
+					"the People chain gave genesis hash {}, not {}",
+					encode_hex(&[0xa3; 32]),
+					encode_hex(&[0x77; 32]),
+				),
 			}),
 			Some(NativeRuntimeConfigError::NotImported),
 			Ok(()),
@@ -364,4 +372,40 @@ fn importing_again_reads_the_chains_only_when_it_has_to() {
 		symbols,
 		["OLD", "TST", "TST", "TST", "TST", "TST"].map(|symbol| Some(symbol.to_owned()))
 	);
+}
+
+/// A stored copy can name chains from before they restarted, and an import takes
+/// such a copy without a fetch. So when a chain does not fit it, the import
+/// fetches the descriptor before it refuses the stack.
+#[test]
+fn a_stored_copy_that_its_chains_do_not_fit_is_renewed_before_it_is_refused() {
+	let mut old = paying_descriptor();
+	test_chain(&mut old, "People")["genesisHash"] = encode_hex(&[0x77; 32]).into();
+	let mut renewed = paying_descriptor();
+	renewed["sequence"] = 2.into();
+	let import_over_the_old_copy = |served: Value| {
+		let directory = tempfile::tempdir().expect("a temporary directory");
+		store_unread(&directory, &old);
+		import_paying(&directory, served).map(|_| asset_hub_symbol(&directory))
+	};
+
+	assert_eq!(import_over_the_old_copy(renewed), Ok(Some("TST".to_owned())));
+	std::assert_matches!(
+		import_over_the_old_copy(old.clone()),
+		Err(StackImportError::Refused { reason })
+			if reason.starts_with("the People chain gave genesis hash ")
+	);
+}
+
+/// Stores `descriptor` in `directory` as the imported stack's copy, without
+/// reading its chains.
+fn store_unread(directory: &TempDir, descriptor: &Value) {
+	let stack = importing_stack(true, Some(unsigned_link()));
+	let ParsedStack { config, imported } = stack.parse().expect("the test config parses");
+	let pointer = imported.expect("the link names another stack than the build's");
+	let served = serde_json::to_vec(descriptor).expect("a JSON value serialises");
+	let fetcher = StackFetcherHost { fetcher: Arc::new(ImportHost { served }) };
+	let db = config::open_core_db(directory.path()).expect("the core creates its database");
+	let import = config.import(&stack.descriptor, pointer, &db, &fetcher);
+	futures::executor::block_on(import).expect("the copy is stored");
 }

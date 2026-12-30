@@ -16,7 +16,7 @@ use crate::{
 		ProductContext, ProductId, RuntimeConfigValidationError, StackError, StackImport,
 		StackImportError, StackRefresh, StackServices,
 	},
-	stack::{self, BundledChainFacts, ChainFacts},
+	stack::{self, ChainFacts, StackChainFacts},
 	store::{Db, DbError, core_db_config},
 	time::{RealTimer, SystemClock},
 };
@@ -139,7 +139,7 @@ impl BundledStack {
 			config.pointer().clone(),
 			&self.descriptor,
 			config.reserved_values().clone(),
-			config.app_ids().clone(),
+			config.payment_asset_ids().clone(),
 			core_db.as_ref().map(|core_db| core_db as &dyn StackRecords),
 			&RealTimer,
 			&SystemClock,
@@ -271,12 +271,11 @@ impl StackServices {
 		bundled: Option<Vec<u8>>,
 	) -> Result<HashMap<String, ChainFacts>, NativeRuntimeConfigError> {
 		let bundled =
-			bundled
-				.map(|file| BundledChainFacts::parse(&file))
-				.transpose()
-				.map_err(|error| NativeRuntimeConfigError::Invalid {
+			bundled.map(|file| StackChainFacts::parse(&file)).transpose().map_err(|error| {
+				NativeRuntimeConfigError::Invalid {
 					reason: format!("the bundled chain facts: {error}"),
-				})?;
+				}
+			})?;
 		let read = |directory: String| {
 			let directory = Path::new(&directory);
 			let db = open_core_db(directory)?;

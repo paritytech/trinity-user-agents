@@ -2,7 +2,7 @@ use serde_json::json;
 
 use super::*;
 use crate::{
-	stack::{AppIds, ReservedValuesPolicy, Stack, StackError, fixtures},
+	stack::{PaymentAssetIds, ReservedValuesPolicy, Stack, StackError, fixtures},
 	test_support::{TEST_STACK_ID, TEST_STACK_PEOPLE, published_test_descriptor},
 };
 
@@ -33,7 +33,7 @@ fn held(edit: impl FnOnce(&mut serde_json::Value), bundled: &NamedServices) -> H
 	)
 	.expect("the test stack's descriptor names a stack");
 	let services = NamedServices::from(&descriptor).filled_from(bundled);
-	HeldCopy { descriptor, stack, services, app_ids: AppIds::default() }
+	HeldCopy { descriptor, stack, services, payment_asset_ids: PaymentAssetIds::default() }
 }
 
 /// A bundled copy that names everything a host needs.
@@ -158,7 +158,7 @@ fn the_payment_asset_is_paid_in_on_the_chain_that_runs_coinage() {
 		},
 		&bundled(),
 	);
-	stored.app_ids = fixtures::nightly_app_ids();
+	stored.payment_asset_ids = fixtures::nightly_payment_asset_ids();
 
 	let services = StackServices::try_from(&stored).expect("the bundled copy fills the rest");
 	assert_eq!(

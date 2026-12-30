@@ -3,13 +3,15 @@
 //! A [`HeldCopy`] is a copy that passed [`CopyRules`]. Start, fetch and the
 //! record store all ask the same rules, so they agree on which copies count.
 //! A fetch for a stack a native host imported asks one more: the copy has to
-//! name every service the host needs.
+//! name every service, and the payment asset, the host needs.
 
 use trinity_stack::{Descriptor, Pointer, Refresh, StackReader, Verified, open};
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::StackServices;
 use super::{
-	AppIds, ReservedValuesPolicy, Stack, StackError, host_chain::HostChain, pinned::Pinned,
-	services::NamedServices,
+	PaymentAssetIds, ReservedValuesPolicy, Stack, StackError, host_chain::HostChain,
+	pinned::Pinned, services::NamedServices,
 };
 
 /// One verified copy of the descriptor, and the stack it names.
@@ -22,7 +24,7 @@ pub struct HeldCopy {
 	/// build ships one.
 	pub services: NamedServices,
 	/// The ids the build's apps keep its payment asset under.
-	pub app_ids: AppIds,
+	pub payment_asset_ids: PaymentAssetIds,
 }
 
 impl HeldCopy {
@@ -54,13 +56,14 @@ pub struct CopyRules {
 	/// What the bundled copy names, to fill what a held copy lacks. `None` when
 	/// the build ships no copy.
 	bundled_services: Option<NamedServices>,
-	app_ids: AppIds,
+	payment_asset_ids: PaymentAssetIds,
 }
 
 impl CopyRules {
 	/// The rules for `pointer`'s stack, pinned to `bundled`, the copy the
 	/// build ships, under `reserved_values`, the build's policy, already
-	/// checked. Each copy held keeps its payment asset under `app_ids`.
+	/// checked. Each copy held keeps its payment asset under
+	/// `payment_asset_ids`.
 	///
 	/// Fails when `bundled` does not verify under the pointer or is not a
 	/// stack the core can run under `reserved_values`, even when a newer stored
@@ -69,13 +72,13 @@ impl CopyRules {
 		pointer: Pointer,
 		bundled: &[u8],
 		reserved_values: ReservedValuesPolicy,
-		app_ids: AppIds,
+		payment_asset_ids: PaymentAssetIds,
 	) -> Result<Self, StackError> {
 		let bundled = open(bundled, &pointer).map_err(StackError::Descriptor)?;
 		Stack::from_descriptor(pointer.stack_id(), &bundled.descriptor, &reserved_values)?;
 		Ok(Self {
 			bundled_services: Some(NamedServices::from(&bundled.descriptor)),
-			..Self::pinned_to(pointer, &bundled.descriptor, reserved_values, app_ids)
+			..Self::pinned_to(pointer, &bundled.descriptor, reserved_values, payment_asset_ids)
 		})
 	}
 
@@ -83,7 +86,7 @@ impl CopyRules {
 	///
 	/// `first` is the copy of `pointer`'s stack the core held first, and
 	/// `reserved_values` a policy already checked. Each copy held keeps its
-	/// payment asset under `app_ids`.
+	/// payment asset under `payment_asset_ids`.
 	///
 	/// Checks nothing: [`Self::hold`] refuses `first` when the core cannot run
 	/// it.
@@ -91,20 +94,37 @@ impl CopyRules {
 		pointer: Pointer,
 		first: &Descriptor,
 		reserved_values: ReservedValuesPolicy,
-		app_ids: AppIds,
+		payment_asset_ids: PaymentAssetIds,
 	) -> Self {
 		Self {
 			pointer,
 			reserved_values,
 			pinned: Pinned::new(first),
 			bundled_services: None,
-			app_ids,
+			payment_asset_ids,
 		}
 	}
 
 	/// The stack's pointer.
 	pub fn pointer(&self) -> &Pointer {
 		&self.pointer
+	}
+
+	/// The [`StackServices`] of `copy`, a copy [`Self::hold`] gave.
+	///
+	/// Fails with [`StackError::MissingService`] for one `copy` lacks. When the
+	/// build ships no copy of the stack but keeps payment assets under ids of
+	/// its own, that includes a payment asset. `truapi-host stack verify` checks
+	/// that the copy a build ships has one.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn launch_services(&self, copy: &HeldCopy) -> Result<StackServices, StackError> {
+		let services = StackServices::try_from(copy)?;
+		let pays_in_nothing =
+			services.payment_asset.is_none() && !self.payment_asset_ids.by_role().is_empty();
+		if self.bundled_services.is_none() && pays_in_nothing {
+			return Err(StackError::MissingService { service: "payment asset the app can use" });
+		}
+		Ok(services)
 	}
 
 	/// Checks `verified`, a copy already verified under the pointer.
@@ -121,7 +141,12 @@ impl CopyRules {
 			Some(bundled) => named.filled_from(bundled),
 			None => named,
 		};
-		Ok(HeldCopy { descriptor, stack, services, app_ids: self.app_ids.clone() })
+		Ok(HeldCopy {
+			descriptor,
+			stack,
+			services,
+			payment_asset_ids: self.payment_asset_ids.clone(),
+		})
 	}
 
 	/// The copy in `record`, a record from the stack's store.

@@ -20,7 +20,7 @@ use crate::{
 		services::RuntimeServices,
 		statement_allowance::{self, ChainClient, StatementAllowanceError, slot::SlotError},
 	},
-	stack::{StackFetchAnswer, StackMismatch, StackRefreshOutcome},
+	stack::{StackFetchAnswer, StackMismatch, StackRefreshOutcome, fixtures},
 	test_support::{
 		MemoryStackRecords, StubPlatform, TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, finish,
 		on_testnet, published_test_descriptor, published_test_descriptor_at,
@@ -202,7 +202,7 @@ fn load_stack(
 		Pointer::from_link(&link).expect("test link is a stack link"),
 		&bundled,
 		reserved_values,
-		AppIds::default(),
+		PaymentAssetIds::default(),
 		Box::new(records),
 		timer,
 		Box::new(clock),
@@ -296,7 +296,7 @@ fn a_policy_fault_is_reported_before_the_pointer() {
 		crate::test_support::test_stack_pointer(None),
 		b"not a descriptor",
 		policy,
-		AppIds::default(),
+		PaymentAssetIds::default(),
 		Box::new(Arc::<MemoryStackRecords>::default()),
 		Arc::new(ManualTimer::default()),
 		Box::new(manual_clock()),
@@ -602,7 +602,7 @@ fn a_record_read_that_never_finishes_starts_from_the_bundled_copy() {
 		Pointer::from_link(&link).expect("test link is a stack link"),
 		&bundled,
 		ReservedValuesPolicy::default(),
-		AppIds::default(),
+		PaymentAssetIds::default(),
 		Box::new(records),
 		timer.clone(),
 		Box::new(manual_clock()),
@@ -1410,7 +1410,7 @@ fn an_opened_imported_stack_runs_only_from_its_stored_copy() {
 		let mut open = Box::pin(StackRefresh::open_imported(
 			Pointer::from_link(&link).expect("test link is a stack link"),
 			ReservedValuesPolicy::default(),
-			AppIds::default(),
+			PaymentAssetIds::default(),
 			Box::new(records),
 			timer.clone(),
 			Box::new(manual_clock()),
@@ -1441,56 +1441,76 @@ fn an_opened_imported_stack_runs_only_from_its_stored_copy() {
 }
 
 /// An app launches only on a copy that names every service its own features
-/// need, and an imported stack has no bundled copy to take a missing one from.
-/// A newer copy that drops one would make the host restart into a launch that
-/// fails. The refresh therefore refuses it, and the next start still launches.
-/// The CLI needs none of those services, so a stack it imported follows its
-/// publisher.
+/// need, and a payment asset if its build keeps one. An imported stack has no
+/// bundled copy to take a missing one from. A newer copy that drops one would
+/// make the host restart into a launch that fails. The refresh therefore refuses
+/// it, and the next start still launches. The CLI needs none of those, so a
+/// stack it imported follows its publisher.
 #[test]
 fn a_host_keeps_its_imported_stack_when_a_newer_copy_drops_a_service() {
-	let held = with_host_services(published_test_descriptor_at(2));
-	let mut without_gateway = with_host_services(published_test_descriptor_at(3));
+	let paying = |sequence: u32| {
+		let mut descriptor = with_host_services(published_test_descriptor_at(sequence));
+		descriptor["assets"] = serde_json::json!([
+			{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 1984 },
+		]);
+		descriptor
+	};
+	let held = paying(2);
+	let mut without_gateway = paying(3);
 	without_gateway["services"]
 		.as_array_mut()
 		.expect("the test descriptor lists services")
 		.retain(|service| service["kind"] != "ipfs-gateway");
+	let mut paying_in_nothing = paying(3);
+	paying_in_nothing["assets"] = serde_json::json!([]);
 	let (link, _) = sign_test_descriptor(&held);
 	let hour_ago = START as i64 - 3600;
 	let open = |records: Arc<MemoryStackRecords>| {
 		futures::executor::block_on(StackRefresh::open_imported(
 			Pointer::from_link(&link).expect("test link is a stack link"),
 			ReservedValuesPolicy::default(),
-			AppIds::default(),
+			fixtures::nightly_payment_asset_ids(),
 			Box::new(records),
 			Arc::new(ManualTimer::default()),
 			Box::new(manual_clock()),
 		))
 		.expect("the stored copy opens")
 	};
-	let after_the_fetch = |refresh: StackRefresh, records: Arc<MemoryStackRecords>| {
-		let served = vec![published(&without_gateway)];
-		let started = start_loaded(refresh, Arc::default(), manual_clock(), served);
-		let _at_start = started.next_status();
-		let StackStatus { restart_required, last_refresh, .. } = started.next_status();
-		let next_start = open(records);
-		(restart_required, last_refresh, next_start.launch_services().is_ok())
+	let after_fetching =
+		|copy: &serde_json::Value, refresh: StackRefresh, records: Arc<MemoryStackRecords>| {
+			let served = vec![published(copy)];
+			let started = start_loaded(refresh, Arc::default(), manual_clock(), served);
+			let _at_start = started.next_status();
+			let StackStatus { restart_required, last_refresh, .. } = started.next_status();
+			let next_start = open(records);
+			(restart_required, last_refresh, next_start.launch_services().is_ok())
+		};
+	let on_a_host = |copy: &serde_json::Value| {
+		let records = holding(stored_test_record(&held, hour_ago));
+		after_fetching(copy, open(records.clone()), records)
 	};
-	let hosts = holding(stored_test_record(&held, hour_ago));
-	let clis = holding(stored_test_record(&held, hour_ago));
-	let cli = import(&link, clis.clone(), &fetching_host(vec![]).0).expect("the stored copy runs");
+	let on_the_cli = |copy: &serde_json::Value| {
+		let records = holding(stored_test_record(&held, hour_ago));
+		let cli =
+			import(&link, records.clone(), &fetching_host(vec![]).0).expect("the stored copy runs");
+		after_fetching(copy, cli, records)
+	};
+	let refused_without = |service| {
+		let reason = StackError::MissingService { service }.to_string();
+		(false, Some(StackRefreshOutcome::Refused { reason }), true)
+	};
 
 	assert_eq!(
-		[after_the_fetch(open(hosts.clone()), hosts), after_the_fetch(cli, clis)],
+		[&without_gateway, &paying_in_nothing].map(|copy| (on_a_host(copy), on_the_cli(copy))),
 		[
 			(
-				false,
-				Some(StackRefreshOutcome::Refused {
-					reason: StackError::MissingService { service: "ipfs-gateway service" }
-						.to_string(),
-				}),
-				true
+				refused_without("ipfs-gateway service"),
+				(true, Some(StackRefreshOutcome::Current), false),
 			),
-			(true, Some(StackRefreshOutcome::Current), false),
+			(
+				refused_without("payment asset the app can use"),
+				(false, Some(StackRefreshOutcome::Current), false),
+			),
 		]
 	);
 }
@@ -1693,7 +1713,7 @@ fn an_unsigned_server_below_the_bundled_copy_asks_for_one_restart() {
 			crate::test_support::test_stack_pointer(None),
 			&bundled,
 			ReservedValuesPolicy::default(),
-			AppIds::default(),
+			PaymentAssetIds::default(),
 			Box::new(records.clone()),
 			Arc::new(ManualTimer::default()),
 			Box::new(manual_clock()),

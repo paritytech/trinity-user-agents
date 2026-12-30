@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{
-	StackServices, bundled_chain_facts::BundledChainFacts, native_token::NativeToken,
-	payment_asset_reads::IssuedPaymentAsset,
+	StackServices, native_token::NativeToken, payment_asset_reads::IssuedPaymentAsset,
+	stack_chain_facts::StackChainFacts,
 };
 use crate::{
 	host_logic::funding::DECIMALS_LIMIT,
@@ -116,10 +116,10 @@ impl StackServices {
 	pub async fn known_chain_facts(
 		&self,
 		db: &Db,
-		bundled: Option<&BundledChainFacts>,
+		bundled: Option<&StackChainFacts>,
 	) -> Result<HashMap<String, ChainFacts>, DbError> {
 		let mut facts = self.stored_chain_facts(db).await?;
-		let imported = BundledChainFacts::stored(db, self).await?;
+		let imported = StackChainFacts::stored(db, self).await?;
 		for earlier in bundled.into_iter().chain(&imported) {
 			for (role, earlier) in earlier.facts_of(self) {
 				let newer = facts.remove(&role).unwrap_or_default();

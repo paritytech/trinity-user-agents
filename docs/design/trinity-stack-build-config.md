@@ -103,7 +103,8 @@ The design has five parts:
 - `paymentAssetIds` is optional and maps a chain's role in the descriptor to the `assetId` the build's apps keep the
   stack's payment asset under on that chain. The core gives a native host the asset only when the map lists the chain
   that runs Coinage, and it reads no other role. `assetId` 0 is the chain's native token, so the core refuses a map that
-  gives it to the payment asset. An imported stack's payment asset gets the same `assetId`.
+  gives it to the payment asset. An imported stack's payment asset gets the same `assetId`. A build that
+  sets the map can only import a stack with a payment asset.
 - The core refuses a config with an unknown field or a `$v` other than 1. It reads `$v` first, so a config in a newer
   format gets a version error instead of an unknown-field error.
 
@@ -223,8 +224,8 @@ An app update does not touch an imported stack's link or stored copy, but it can
   wants to delete it has to have kept that name.
 - If the new config reserves a value the stored copy names, the stack can no longer start or be imported, and the host
   runs the bundled stack.
-- If a native app now needs a service the stored copy lacks, `launch_services` fails. The host imports the stack again
-  to fetch a newer copy, or runs the bundled stack.
+- If a native app now needs a service or payment asset the stored copy lacks, `launch_services` fails. The host imports
+  the stack again to fetch a newer copy, or runs the bundled stack.
 
 ## Checking a config
 

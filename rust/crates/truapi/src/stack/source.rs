@@ -15,7 +15,7 @@ use trinity_stack::{
 #[cfg(not(target_arch = "wasm32"))]
 use super::StackServices;
 use super::{
-	AppIds, RenewalFailure, ReplaceCheck, ReservedValuesPolicy, Stack, StackError,
+	PaymentAssetIds, RenewalFailure, ReplaceCheck, ReservedValuesPolicy, Stack, StackError,
 	held::{CopyRules, HeldCopy},
 	records::RecordWrite,
 };
@@ -323,7 +323,7 @@ impl StackSource {
 	/// picks.
 	/// `reserved_values` is the build's policy, already checked. Every copy,
 	/// bundled, stored or fetched, is held to it, and gives the payment asset
-	/// the id `app_ids` names.
+	/// the id `payment_asset_ids` names.
 	///
 	/// Fails when `bundled` is not a stack the core can run, or does not
 	/// verify under the pointer's key when the pointer carries one. A stored
@@ -334,10 +334,10 @@ impl StackSource {
 		bundled: &[u8],
 		stored: Option<&[u8]>,
 		reserved_values: ReservedValuesPolicy,
-		app_ids: AppIds,
+		payment_asset_ids: PaymentAssetIds,
 		now_unix_seconds: i64,
 	) -> Result<Self, StackError> {
-		let rules = CopyRules::new(pointer, bundled, reserved_values, app_ids)?;
+		let rules = CopyRules::new(pointer, bundled, reserved_values, payment_asset_ids)?;
 		let stored = stored.filter(|record| match rules.stored_copy(record) {
 			Ok(copy) => copy.is_some(),
 			Err(error) => {
@@ -369,7 +369,7 @@ impl StackSource {
 		pointer: &Pointer,
 		stored: Option<&[u8]>,
 		reserved_values: &ReservedValuesPolicy,
-		app_ids: &AppIds,
+		payment_asset_ids: &PaymentAssetIds,
 		now_unix_seconds: i64,
 	) -> Result<Option<Self>, StackError> {
 		let mut reader = StackReader::new(Refresh::MaxAge(REFRESH_MAX_AGE_SECS));
@@ -383,7 +383,7 @@ impl StackSource {
 		match Self::imported(
 			pointer.clone(),
 			reserved_values.clone(),
-			app_ids.clone(),
+			payment_asset_ids.clone(),
 			reader,
 			current,
 			read.fetch,
@@ -408,7 +408,7 @@ impl StackSource {
 	pub fn first_fetched(
 		pointer: Pointer,
 		reserved_values: ReservedValuesPolicy,
-		app_ids: AppIds,
+		payment_asset_ids: PaymentAssetIds,
 		answer: Result<Served, String>,
 		now_unix_seconds: i64,
 	) -> Result<(Self, Vec<u8>), StackError> {
@@ -420,24 +420,27 @@ impl StackSource {
 		let record = refreshed.stored.expect("a reader stores the first copy it accepts");
 		let Accepted { stack, stale, expired, .. } = refreshed.accepted;
 		let current = CurrentStack { stack, stale, expired };
-		let mut source = Self::imported(pointer, reserved_values, app_ids, reader, current, None)?;
+		let mut source =
+			Self::imported(pointer, reserved_values, payment_asset_ids, reader, current, None)?;
 		source.last_refresh = Some(StackRefreshOutcome::Current);
 		Ok((source, record))
 	}
 
 	/// A stack its build ships no copy of, running `current`, the first copy
-	/// the core holds, which pins the fields later copies must keep. `app_ids`
-	/// are the build's. `first_fetch` is the fetch `reader` handed out, if any.
+	/// the core holds, which pins the fields later copies must keep.
+	/// `payment_asset_ids` are the build's. `first_fetch` is the fetch `reader`
+	/// handed out, if any.
 	fn imported(
 		pointer: Pointer,
 		reserved_values: ReservedValuesPolicy,
-		app_ids: AppIds,
+		payment_asset_ids: PaymentAssetIds,
 		reader: StackReader,
 		current: CurrentStack,
 		first_fetch: Option<FetchRequest>,
 	) -> Result<Self, StackError> {
 		let CurrentStack { stack, stale, expired } = current;
-		let rules = CopyRules::pinned_to(pointer, &stack.descriptor, reserved_values, app_ids);
+		let rules =
+			CopyRules::pinned_to(pointer, &stack.descriptor, reserved_values, payment_asset_ids);
 		let running = rules.hold(stack)?;
 		Ok(Self::running(rules, reader, running, first_fetch, stale, expired))
 	}
@@ -474,11 +477,11 @@ impl StackSource {
 		}
 	}
 
-	/// This source, refusing each fetched copy that lacks a service the host
-	/// needs.
+	/// This source, refusing each fetched copy that lacks a service or payment
+	/// asset the host needs.
 	///
-	/// An imported stack has no bundled copy to take that service from, so the
-	/// host's own features could not launch on such a copy.
+	/// An imported stack has no bundled copy to fill the gap, so the host's own
+	/// features could not launch on such a copy.
 	#[cfg(not(target_arch = "wasm32"))]
 	#[must_use]
 	pub fn requiring_host_services(self) -> Self {
@@ -507,7 +510,7 @@ impl StackSource {
 	/// Fails with [`StackError::MissingService`] when one is still missing.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn launch_services(&self) -> Result<StackServices, StackError> {
-		StackServices::try_from(&self.running)
+		self.rules.launch_services(&self.running)
 	}
 
 	/// Tells the source the host runs on `launch_services` until it restarts.
@@ -695,7 +698,7 @@ impl StackSource {
 	/// store is done. Until then [`Self::status`] is from before this fetch.
 	///
 	/// Refuses a copy the core cannot run, that changes a pinned field or that
-	/// lacks a service `Self::requiring_host_services` asks for. After a
+	/// lacks what `Self::requiring_host_services` asks for. After a
 	/// refused or failed fetch the record is the copy the core already had,
 	/// without its `ETag`.
 	#[must_use = "the record is the copy the next start reads"]
@@ -860,7 +863,7 @@ impl StackSource {
 		#[cfg(not(target_arch = "wasm32"))]
 		let taken = taken.and_then(|copy| {
 			if self.requires_host_services {
-				StackServices::try_from(&copy)?;
+				self.rules.launch_services(&copy)?;
 			}
 			Ok(copy)
 		});

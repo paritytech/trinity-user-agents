@@ -19,7 +19,7 @@ use trinity_stack::{
 };
 use truapi::{
 	Spawner,
-	platform::{BuildConfig, BundledChainFacts},
+	platform::{BuildConfig, StackChainFacts},
 	time::Backoff,
 };
 use zeroize::Zeroizing;
@@ -275,7 +275,7 @@ fn verify_config(path: &Path, chain_facts: Option<&Path>) -> Result<()> {
 	if let Some(facts_path) = chain_facts {
 		let file =
 			fs::read(facts_path).with_context(|| format!("read {}", facts_path.display()))?;
-		let facts = BundledChainFacts::parse(&file).with_context(|| {
+		let facts = StackChainFacts::parse(&file).with_context(|| {
 			format!("{} is not a file `stack chain-facts` writes", facts_path.display())
 		})?;
 		build_config::check_chain_facts(&services, &facts).with_context(|| {
@@ -300,14 +300,10 @@ async fn write_chain_facts(path: &Path, out: &Path) -> Result<()> {
 	let services = build_config::launch_services(&config, &copy)?;
 	let chains = services.chains.len();
 	let spawner = Spawner::new(Handle::current());
-	let facts = BundledChainFacts::read_from_nodes(
-		services,
-		CHAIN_READ_TIMEOUT,
-		CHAIN_READ_PAUSES,
-		spawner,
-	)
-	.await
-	.map_err(|error| anyhow!("{error}, so {} is unchanged", out.display()))?;
+	let facts =
+		StackChainFacts::read_from_nodes(services, CHAIN_READ_TIMEOUT, CHAIN_READ_PAUSES, spawner)
+			.await
+			.map_err(|error| anyhow!("{error}, so {} is unchanged", out.display()))?;
 	file_access::write_atomically(out, facts.to_file().as_bytes(), FileAccess::Shared)?;
 	println!("wrote {}, {chains} chains", out.display());
 	Ok(())
