@@ -1,7 +1,6 @@
 use std::{collections::BTreeSet, sync::Mutex};
 
 use futures::{
-	StreamExt,
 	executor::block_on,
 	future::{Either, select},
 };
@@ -391,6 +390,8 @@ fn node_runtime() -> tokio::runtime::Runtime {
 /// stack's users. So each read starts at a random one.
 #[test]
 fn a_read_can_start_at_any_node_of_a_chain() {
+	use futures::StreamExt;
+
 	let (dialled, dials) = futures::channel::mpsc::unbounded();
 	let [first_url, second_url] = ["first", "second"].map(|node| {
 		let (listener, url) = local_node();

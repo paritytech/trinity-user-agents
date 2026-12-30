@@ -246,14 +246,14 @@ pub enum StackImport {
 	},
 }
 
-/// What an import does with a stored copy a host can offer.
+/// When an import fetches the descriptor.
 #[derive(PartialEq)]
-enum StoredCopy {
-	/// Takes it without a fetch.
-	Keep,
-	/// Fetches a newer one first, because its chains do not fit it.
+enum Fetch {
+	/// Only if no stored copy can be offered.
+	IfNeeded,
+	/// Also if one can, because its chains could not be read.
 	#[cfg(not(target_arch = "wasm32"))]
-	Renew,
+	Always,
 }
 
 /// The copy an import settled on, before it stores anything.
@@ -339,7 +339,8 @@ impl BuildConfig {
 	/// `StackServices::chain_facts` then has their facts before the core first
 	/// runs the stack. Also fails if one of these chains or the payment asset
 	/// cannot be read over the descriptor's RPC nodes within 60 seconds, and
-	/// then stores nothing.
+	/// then stores nothing. If the descriptor was a stored copy, the import
+	/// first fetches it again, and reads the chains once more if it changed.
 	///
 	/// "Reading the chains during a native import" in `RUNTIME.md` says which
 	/// chains these are and when an import reads them again.
@@ -357,12 +358,19 @@ impl BuildConfig {
 		spawner: Spawner,
 	) -> Result<StackImportPrompt, StackImportError> {
 		let timer = &RealTimer;
-		let find = |stored| self.find(bundled, pointer.clone(), db, fetcher, timer, stored);
-		let mut found = find(StoredCopy::Keep).await?;
+		let find = |fetch| self.find(bundled, pointer.clone(), db, fetcher, timer, fetch);
+		let mut found = find(Fetch::IfNeeded).await?;
 		let mut facts = found.read_missing_facts(db, spawner.clone()).await;
-		if found.fetched.is_none() && matches!(facts, Err(StackImportError::Refused { .. })) {
-			found = find(StoredCopy::Renew).await?;
-			facts = found.read_missing_facts(db, spawner).await;
+		let chains_failed = matches!(
+			facts,
+			Err(StackImportError::Refused { .. } | StackImportError::Unreachable { .. })
+		);
+		if found.fetched.is_none() && chains_failed {
+			let served = find(Fetch::Always).await?;
+			if served.source.descriptor() != found.source.descriptor() {
+				found = served;
+				facts = found.read_missing_facts(db, spawner).await;
+			}
 		}
 		if let Some(facts) = facts? {
 			store_facts(&facts, db, timer).await?;
@@ -379,7 +387,7 @@ impl BuildConfig {
 		fetcher: &dyn StackFetcher,
 		timer: &dyn Timer,
 	) -> Result<StackImportPrompt, StackImportError> {
-		self.find(bundled, pointer, records, fetcher, timer, StoredCopy::Keep)
+		self.find(bundled, pointer, records, fetcher, timer, Fetch::IfNeeded)
 			.await?
 			.store(records, timer)
 			.await
@@ -393,7 +401,7 @@ impl BuildConfig {
 		records: &dyn StackRecords,
 		fetcher: &dyn StackFetcher,
 		timer: &dyn Timer,
-		usable_copy: StoredCopy,
+		fetch: Fetch,
 	) -> Result<FoundStack, StackImportError> {
 		let bundled = Stack::bundled(self.pointer(), bundled, self.reserved_values())
 			.map_err(|error| StackImportError::Invalid { reason: error.to_string() })?;
@@ -405,9 +413,7 @@ impl BuildConfig {
 			StackSource::import(&pointer, record, &policy, self.payment_asset_ids(), now)
 		};
 		let (source, fetched) = match open(stored.as_deref())? {
-			Some(source)
-				if usable_copy == StoredCopy::Keep && refuse_unoffered(&source).is_ok() =>
-			{
+			Some(source) if fetch == Fetch::IfNeeded && refuse_unoffered(&source).is_ok() => {
 				(source, None)
 			},
 			Some(mut source) => {
