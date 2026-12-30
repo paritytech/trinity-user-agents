@@ -74,9 +74,7 @@ pub use product_archive::{ArchiveFile, archive_files};
 pub use product_source::{ProductSource, product_source};
 pub use product_storage::product_storage_key_owner;
 pub use public_profile::NativePublicProfileObserver;
-pub use runtime::{
-	NativeAnnouncedPairing, NativePairingError, NativeProductExecution, NativeTrUApiHostRuntime,
-};
+pub use runtime::{NativeAnnouncedPairing, NativeProductExecution, NativeTrUApiHostRuntime};
 pub use sso::SsoRequestOutcome;
 pub use subscription::NativeSubscription;
 pub use ws_bridge::{WsBridgeEndpoint, WsBridgeStartError};
@@ -89,7 +87,7 @@ use truapi::latest;
 
 use self::config::ParsedStack;
 use crate::{
-	PairingProposal, PrivilegedProductEntry, ProductId, ProductIdError,
+	PairingError, PairingProposal, PrivilegedProductEntry, ProductId, ProductIdError,
 	host_logic::dotns,
 	platform::UserConfirmationReview,
 	stack::Stack,
@@ -221,6 +219,28 @@ impl Stack {
 	pub fn personhood_product_id(&self) -> ProductId {
 		crate::host_logic::product_account::personhood_product_id(self.tld())
 	}
+
+	/// Read what a pairing deeplink offers, refusing one that a runtime on this
+	/// stack cannot answer.
+	///
+	/// A host calls this first. The peer's `statement_account_id` has to be a
+	/// tracked renewal target by the time the session opens, or the peer has no
+	/// allowance for its own session statements, and no other call gives the id
+	/// in time.
+	///
+	/// The core shows no prompt, so the host shows one, naming the peer by its
+	/// [`crate::PairingProposalMetadata`]. That is safe to render but
+	/// unverified: nothing signs it, so it only says what the peer calls itself.
+	///
+	/// Fails with [`PairingError::UndecodableDeeplink`] when the deeplink does
+	/// not decode, and with [`PairingError::StackRefused`] when its handshake
+	/// names a stack this one cannot pair with.
+	pub fn check_pairing_deeplink(
+		&self,
+		deeplink: String,
+	) -> Result<PairingProposal, PairingError> {
+		PairingProposal::answerable_on(&deeplink, self)
+	}
 }
 
 /// The canonical app scheme used for deeplinks and native handoffs.
@@ -328,39 +348,6 @@ pub fn parse_dev_server(input: String) -> Result<DevServerProduct, DevServerErro
 #[uniffi::export]
 pub fn localhost_bridge_bootstrap_script(port: u16, token: String) -> String {
 	crate::bootstrap::script(&format!("ws://127.0.0.1:{port}/?t={token}"))
-}
-
-/// Read what a pairing deeplink offers: the peer it advertises, and how that
-/// peer describes itself.
-///
-/// A host needs the peer's `statement_account_id` before it answers: the
-/// peer's device statement account has to be a tracked renewal target by the
-/// time the session opens, or the peer has no allowance to author its own
-/// session statements under. It is also what a failed pairing untracks again,
-/// unless the device was already paired. Neither the notice, the answer, nor
-/// [`HostCallbacks::device_paired`] yields it in time for that, so the host
-/// reads it here first.
-///
-/// The core prompts for nothing here, so the pairing prompt is the host's, and
-/// [`crate::PairingProposalMetadata`] is what it names the peer by. It arrives
-/// sanitized for rendering but unverified: nothing signs it, so it says what
-/// the peer calls itself and not who it is.
-///
-/// Pure and stateless, and the same decoder the responder itself runs, so a
-/// deeplink this rejects is one no pairing call would have accepted either.
-#[uniffi::export]
-pub fn parse_pairing_deeplink(deeplink: String) -> Result<PairingProposal, NativePairingError> {
-	PairingProposal::from_deeplink(&deeplink)
-		.map_err(|error| NativePairingError::UndecodableDeeplink { reason: error.to_string() })
-}
-
-/// Refuse a deeplink the core's decoder would refuse anyway, so the caller
-/// hears [`NativePairingError::UndecodableDeeplink`] rather than the
-/// [`NativePairingError::Rejected`] every later failure shares.
-fn reject_undecodable_deeplink(deeplink: &str) -> Result<(), NativePairingError> {
-	PairingProposal::from_deeplink(deeplink)
-		.map(|_| ())
-		.map_err(|error| NativePairingError::UndecodableDeeplink { reason: error.to_string() })
 }
 
 /// Largest nesting a face may carry, counted as the core's decoder counts it:

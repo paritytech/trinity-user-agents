@@ -17,9 +17,6 @@ use crate::{
 	time::{RealTimer, SystemClock, Timer},
 };
 
-/// Longest stack name a prompt shows; the rest is dropped.
-const MAX_PROMPT_NAME_CHARS: usize = 128;
-
 /// Longest reason a [`StackImportError`] takes from a [`StackError`]; the rest
 /// is dropped.
 const MAX_REASON_CHARS: usize = 512;
@@ -65,8 +62,7 @@ impl StackImportPrompt {
 		let service_urls = descriptor.services.iter().flat_map(|service| &service.urls);
 		let mut descriptor_urls = chain_urls.chain(service_urls);
 		Self {
-			name: display_text::sanitize_for_display(&descriptor.name, MAX_PROMPT_NAME_CHARS)
-				.unwrap_or_default(),
+			name: super::display_name(&descriptor.name),
 			unsigned: pointer.key().is_none(),
 			local_unencrypted: unencrypted(pointer.url()) ||
 				descriptor_urls.any(|url| Url::parse(url).is_ok_and(|url| unencrypted(&url))),

@@ -205,7 +205,8 @@ fn keep_shipped_copy(state: &std::path::Path, network: Network) {
 /// A built-in network starts from the copy this build ships, without
 /// waiting on its descriptor's server while that copy is fresh, and a product sees the network,
 /// TLD, chains and contracts an app bundling the same copy shows, without the
-/// relay, which the CLI does not serve.
+/// relay, which the CLI does not serve. The stack keeps the network's pointer,
+/// which pairing names it by.
 #[tokio::test]
 async fn a_built_in_network_runs_the_stack_an_app_bundling_it_runs() {
 	for network in Network::value_variants() {
@@ -214,16 +215,15 @@ async fn a_built_in_network_runs_the_stack_an_app_bundling_it_runs() {
 		let source =
 			NetworkSource::new(ChainAccess::Rpc, Some(*network), None, None, state.path().into())
 				.expect("a built-in network is a source");
-		let app = truapi::platform::Stack::bundled(
-			&network.pointer(),
-			network.bundle(),
-			&network.reserved_values(),
-		)
-		.expect("the bundled copy starts an app");
 
-		let stack = source.resolve().await.expect("the bundled copy runs");
+		let stack = source.resolve().await.expect("the bundled copy runs").core_stack();
 
-		assert_eq!(stack.core_stack(), app.without_relay(), "{network:?}");
+		// Stacks compare equal whatever their pointers.
+		assert_eq!(
+			(&stack, stack.pointer()),
+			(&network.app_stack().without_relay(), Some(&network.pointer())),
+			"{network:?}"
+		);
 	}
 }
 

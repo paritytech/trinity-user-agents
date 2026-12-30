@@ -112,11 +112,8 @@ impl CopyRules {
 	///
 	/// Fails with the rule it breaks.
 	pub fn hold(&self, verified: Verified) -> Result<HeldCopy, StackError> {
-		let stack = Stack::from_descriptor(
-			self.pointer.stack_id(),
-			&verified.descriptor,
-			&self.reserved_values,
-		)?;
+		let stack =
+			Stack::read_through(&self.pointer, &verified.descriptor, &self.reserved_values)?;
 		self.pinned.refuse_change(&verified.descriptor, &self.reserved_values)?;
 		let descriptor =
 			self.pinned.keep_first_light_specs(verified.descriptor, &self.reserved_values);

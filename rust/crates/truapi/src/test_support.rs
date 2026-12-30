@@ -16,6 +16,7 @@ use std::time::Duration;
 use web_time::Duration;
 
 use crate::{
+	PairedSsoPeer,
 	chain_runtime::{GenesisCheck, GenesisHashes},
 	host_internal::sso_messages::{RemoteMessage, RemoteMessageData, v1},
 	host_logic::{
@@ -514,7 +515,7 @@ pub fn paseo_test_stack() -> crate::platform::Stack {
 }
 
 /// The key [`sign_test_descriptor`] signs with.
-const TEST_STACK_SECRET: [u8; 32] = [0x5e; 32];
+pub const TEST_STACK_SECRET: [u8; 32] = [0x5e; 32];
 
 /// The secret of the stack a person imports, another than the bundled one.
 pub const IMPORTED_STACK_SECRET: [u8; 32] = [0x77; 32];
@@ -803,9 +804,49 @@ pub fn test_stack_link(secret: Option<&[u8; 32]>) -> String {
 
 /// The pointer [`test_stack_link`] writes.
 pub fn test_stack_pointer(secret: Option<&[u8; 32]>) -> trinity_stack::Pointer {
+	test_stack_pointer_at("https://stack.test.invalid/stack.json", secret)
+}
+
+/// [`test_stack_pointer`] for a stack at `url`.
+pub fn test_stack_pointer_at(url: &str, secret: Option<&[u8; 32]>) -> trinity_stack::Pointer {
 	let key = secret.map(|secret| format!("0x{}", hex::encode(trinity_stack::public_key(secret))));
-	trinity_stack::Pointer::new("https://stack.test.invalid/stack.json", key.as_deref())
-		.expect("test pointer is valid")
+	trinity_stack::Pointer::new(url, key.as_deref()).expect("test pointer is valid")
+}
+
+/// A `paseo` stack read through `pointer`, from a copy signed with
+/// [`TEST_STACK_SECRET`], which a keyless pointer reads as unsigned.
+pub fn test_stack_read_through(pointer: &trinity_stack::Pointer) -> crate::platform::Stack {
+	let descriptor = test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+	test_stack_reading(&descriptor, pointer)
+}
+
+/// [`test_stack_read_through`] for the signed pointer.
+pub fn signed_test_stack() -> crate::platform::Stack {
+	test_stack_read_through(&test_stack_pointer(Some(&TEST_STACK_SECRET)))
+}
+
+/// How a host on the test stack read through `pointer` refuses a pairing host
+/// on another stack: with the name and link to open there.
+pub fn test_stack_refusal(pointer: &trinity_stack::Pointer) -> pairing::PairingStackRefusal {
+	pairing::PairingStackRefusal::OtherStack {
+		name: "Test".to_owned(),
+		link: pointer.to_link(trinity_stack::DEFAULT_LINK_BASE),
+	}
+}
+
+/// The stack `descriptor` names, signed and read as [`test_stack_read_through`]
+/// does.
+pub fn test_stack_reading(
+	descriptor: &serde_json::Value,
+	pointer: &trinity_stack::Pointer,
+) -> crate::platform::Stack {
+	let (_, signed) = sign_test_descriptor(descriptor);
+	crate::platform::Stack::bundled(
+		pointer,
+		&signed,
+		&crate::platform::ReservedValuesPolicy::default(),
+	)
+	.expect("the test descriptor opens under the test pointers")
 }
 
 /// Runtime configuration used by platform-backed runtime tests.
@@ -1265,6 +1306,62 @@ pub fn pairing_device_from_deeplink(deeplink: &str) -> ([u8; 32], [u8; 32]) {
 		.expect("handshake should decode");
 	let pairing::VersionedHandshakeProposal::V2(proposal) = decoded;
 	(proposal.device.statement_account_id, proposal.device.encryption_public_key)
+}
+
+/// A pairing host as a signing host knows it.
+pub fn paired_peer() -> PairedSsoPeer {
+	PairedSsoPeer {
+		statement_account_id: [0x31; 32],
+		encryption_public_key: X25519PublicKey::from(&X25519SecretKey::from([0x42; 32])).to_bytes(),
+	}
+}
+
+/// The deeplink the pairing host [`paired_peer`] shows on `stack`.
+pub fn pairing_deeplink_on(stack: crate::platform::Stack) -> String {
+	let config = pairing_config_on(stack);
+	let peer = paired_peer();
+	pairing::build_pairing_deeplink(
+		&config.pairing_deeplink_scheme,
+		peer.statement_account_id,
+		peer.encryption_public_key,
+		&config,
+	)
+}
+
+/// The handshake proposal that offers `peer` with `metadata`.
+pub fn pairing_proposal(
+	peer: PairedSsoPeer,
+	metadata: Vec<pairing::v2::MetadataEntry>,
+) -> pairing::VersionedHandshakeProposal {
+	pairing::VersionedHandshakeProposal::V2(pairing::v2::Proposal {
+		device: pairing::v2::Device {
+			statement_account_id: peer.statement_account_id,
+			encryption_public_key: peer.encryption_public_key,
+		},
+		metadata,
+	})
+}
+
+/// A deeplink carrying `peer` and `metadata`, the way a pairing host puts its
+/// QR together.
+pub fn proposal_deeplink(peer: PairedSsoPeer, metadata: Vec<pairing::v2::MetadataEntry>) -> String {
+	let proposal = pairing_proposal(peer, metadata);
+	format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()))
+}
+
+/// The metadata that names each of `stack_ids` as the pairing host's stack.
+pub fn stack_entries(stack_ids: &[String]) -> Vec<pairing::v2::MetadataEntry> {
+	let entry = |stack_id: &String| {
+		let key = pairing::v2::MetadataKey::Custom(pairing::STACK_METADATA_KEY.to_owned());
+		pairing::v2::MetadataEntry(key, stack_id.clone())
+	};
+	stack_ids.iter().map(entry).collect()
+}
+
+/// A deeplink for [`paired_peer`] whose handshake names each of `stack_ids` as
+/// its stack.
+pub fn deeplink_naming(stack_ids: &[String]) -> String {
+	proposal_deeplink(paired_peer(), stack_entries(stack_ids))
 }
 
 /// Signed wallet handshake statement answering `deeplink` with pairing success.
