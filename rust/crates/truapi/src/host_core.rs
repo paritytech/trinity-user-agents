@@ -1072,6 +1072,19 @@ impl HostRuntime<SigningHost> {
 		Ok(self.services.confirm_funding_cancel(intent, terms).await?)
 	}
 
+	/// Take over `funding`, which `provider_id` began outside the core: each
+	/// becomes an open session that provider serves, whether or not the host
+	/// offers it. Funding whose intent the core already holds is left as it
+	/// is. Returns the intents adopted.
+	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.adopt_funding_sessions"))]
+	pub async fn adopt_funding_sessions(
+		&self,
+		provider_id: &ProductId,
+		funding: Vec<crate::host_logic::funding::AdoptedFunding>,
+	) -> Result<Vec<String>, v01::GenericError> {
+		Ok(self.services.adopt_funding_sessions(provider_id, funding).await?)
+	}
+
 	/// Hand open funding session `intent` to the provider the user chose,
 	/// by product id, on the quote they chose it by. Returns whether it was
 	/// open and not yet assigned.

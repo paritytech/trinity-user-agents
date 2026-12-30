@@ -128,6 +128,7 @@ import uniffi.truapi.ProductId
 import uniffi.truapi.HostContactPick
 import uniffi.truapi.HostContactUsernames
 import uniffi.truapi.NativeContactsCallbacks
+import uniffi.truapi.AdoptedFunding
 import uniffi.truapi.CancelConfirmation
 import uniffi.truapi.CancelOutcome
 import uniffi.truapi.CancelTerms
@@ -1440,6 +1441,16 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     @Throws(HostRejection::class)
     suspend fun selectFundingProvider(intent: String, providerId: ProductId, quoteId: String): Boolean =
         inner.selectFundingProvider(intent, providerId, quoteId)
+
+    /**
+     * Take over [funding], which provider [providerId] began outside the core,
+     * as open sessions that provider serves, whether or not the host offers
+     * it. Funding the core already holds is left as it is. Answers the intents
+     * adopted.
+     */
+    @Throws(HostRejection::class)
+    suspend fun adoptFundingSessions(providerId: ProductId, funding: List<AdoptedFunding>): List<String> =
+        inner.adoptFundingSessions(providerId, funding)
 
     // Co-own the payment adapters for as long as the runtime holds them.
     private var topUpRetainer: NativeTopUpCallbacks? = null
