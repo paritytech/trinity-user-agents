@@ -20,7 +20,7 @@ use crate::{
 		registration::{Admission, RecordAssets},
 		testing::{
 			AliasInRing, FakeChain, FixedSeed, LonePerson, NOW, PEOPLE_METADATA_BYTES, TestWallet,
-			allocate_asset, chain_params, observe_coin, observe_entry, peer_coin, people_chain,
+			allocate_asset, chain_params, chain_reader, observe_coin, observe_entry, peer_coin,
 			register_records, stack_run, unbuilt_engine,
 		},
 		tokens::ChainQuotaSource,
@@ -86,7 +86,7 @@ impl Bench {
 			store: self.wallet.db.clone(),
 			seed: Arc::new(FixedSeed),
 			clock: Arc::new(move || clock.load(Ordering::SeqCst)),
-			people: people_chain(&self.chain),
+			chain: chain_reader(&self.chain),
 			stack_run: stack_run(),
 			extrinsics: Arc::new(extrinsic_service_serving(PEOPLE_METADATA_BYTES, 0)),
 			personhood,
@@ -99,7 +99,7 @@ impl Bench {
 
 	fn quota_source(&self, personhood: Arc<dyn PersonhoodSource>) -> ChainQuotaSource {
 		let page_size = chain_params().config().ring_page_size;
-		ChainQuotaSource::new(people_chain(&self.chain), personhood, page_size)
+		ChainQuotaSource::new(chain_reader(&self.chain), personhood, page_size)
 	}
 
 	/// Moves the clock of the device, and the chain with it.

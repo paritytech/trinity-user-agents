@@ -7,7 +7,7 @@ use crate::{
 	coinage::{
 		chain::FreeTokenLimits,
 		testing::{
-			FINALIZED_HASH, FakeChain, LonePerson, NoPerson, PERSON_RING, people_chain, person_ring,
+			FINALIZED_HASH, FakeChain, LonePerson, NoPerson, PERSON_RING, chain_reader, person_ring,
 		},
 	},
 	runtime::membership::MemberInclusion,
@@ -31,7 +31,7 @@ fn read_quota(
 	chain: &Arc<FakeChain>,
 	personhood: Arc<dyn PersonhoodSource>,
 ) -> Result<UnloadQuota, ReadFailed> {
-	let source = ChainQuotaSource::new(people_chain(chain), personhood, PAGE_SIZE);
+	let source = ChainQuotaSource::new(chain_reader(chain), personhood, PAGE_SIZE);
 	block_on(source.read_quota(PERIOD, None))
 }
 
@@ -89,8 +89,8 @@ fn a_build_gets_the_quota_of_the_block_that_it_names() {
 	let person = Arc::new(LonePerson);
 	let chain = chain_with_person(&person);
 	chain.split_finalized_state();
-	let source = ChainQuotaSource::new(people_chain(&chain), person, PAGE_SIZE);
-	let heads = block_on(source.people.coinage.heads()).unwrap();
+	let source = ChainQuotaSource::new(chain_reader(&chain), person, PAGE_SIZE);
+	let heads = block_on(source.chain.coinage.heads()).unwrap();
 	assert_eq!(heads.finalized.hash, FINALIZED_HASH);
 
 	let at_finalized = block_on(source.read_quota(PERIOD, Some(heads.finalized)));
@@ -107,8 +107,8 @@ fn a_build_gets_the_quota_of_the_block_that_it_names() {
 fn the_quota_is_read_in_two_steps_at_a_block_that_is_known() {
 	let person = Arc::new(LonePerson);
 	let chain = chain_with_person(&person);
-	let source = ChainQuotaSource::new(people_chain(&chain), person, PAGE_SIZE);
-	let best = block_on(source.people.coinage.heads()).unwrap().best;
+	let source = ChainQuotaSource::new(chain_reader(&chain), person, PAGE_SIZE);
+	let best = block_on(source.chain.coinage.heads()).unwrap().best;
 
 	let mut read = source.read_quota(PERIOD, Some(best));
 	let mut steps = 0;

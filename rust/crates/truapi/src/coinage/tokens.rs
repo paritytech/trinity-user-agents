@@ -23,7 +23,9 @@ use parity_scale_codec::{Decode, Encode};
 use super::{Asset, ChainParams, Snapshot, registration::RecordFacts};
 use crate::{
 	durable::{DurableTxFailureKind, DurableTxStatus},
-	runtime::personhood::{PersonhoodCollection, PersonhoodProofError, PersonhoodProver},
+	runtime::personhood::{
+		PersonhoodCollection, PersonhoodProofError, PersonhoodProver, PersonhoodRing,
+	},
 };
 
 /// One unload token: a slot of the quota that a personhood collection has in a
@@ -96,15 +98,6 @@ pub struct UnloadQuota {
 	/// The tokens of the collection the user is a member of. None when no personhood
 	/// ring holds the user, who then has no free token.
 	member_tokens: Option<MemberTokens>,
-}
-
-/// A ring of a personhood collection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PersonhoodRing {
-	/// The collection.
-	pub collection: PersonhoodCollection,
-	/// The index of the ring in it.
-	pub index: u32,
 }
 
 /// The tokens that a personhood collection gives one of its members in a period.

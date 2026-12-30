@@ -19,11 +19,11 @@ use crate::{
 	coinage::{
 		assembly::Seed,
 		chain::{
-			AliasState, ChainCoin, CoinageChain, FreeTokenLimits, LoadedEntry, PeopleChain,
+			AliasState, ChainCoin, CoinageChain, CoinageChainReader, FreeTokenLimits, LoadedEntry,
 			recycler_collection,
 		},
 		testing::NOW,
-		tokens::{PersonhoodRing, PersonhoodSource, TokenId},
+		tokens::{PersonhoodSource, TokenId},
 	},
 	runtime::{
 		membership::{
@@ -33,6 +33,7 @@ use crate::{
 		},
 		personhood::{
 			CollectionCandidate, FixedPersonhoodKeys, PersonhoodCollection, PersonhoodProver,
+			PersonhoodRing,
 		},
 	},
 };
@@ -101,7 +102,7 @@ impl PersonhoodSource for LonePerson {
 			entropy: PERSON_ENTROPY,
 		};
 		let keys = FixedPersonhoodKeys::load(vec![candidate]).await.expect("the keys load");
-		// The layer reads the rings itself, so the chain of the prover holds nothing.
+		// Every search reads a [`FakeChain`], so the chain of the prover holds nothing.
 		let unused_rings = MembersChain::empty().prover();
 		Some(PersonhoodProver::new(unused_rings, GENESIS, Box::new(keys)))
 	}
@@ -423,9 +424,9 @@ impl MembersReader for FakeChain {
 	}
 }
 
-/// The People chain that `chain` answers for.
-pub fn people_chain(chain: &Arc<FakeChain>) -> PeopleChain {
-	PeopleChain {
+/// A reader of the People chain that `chain` answers for.
+pub fn chain_reader(chain: &Arc<FakeChain>) -> CoinageChainReader {
+	CoinageChainReader {
 		coinage: chain.clone(),
 		members: chain.clone(),
 		genesis: H256([0xab; 32]),

@@ -6,12 +6,9 @@ use super::{
 	planned::{PlannedBuild, PlannedUnload},
 };
 use crate::{
-	coinage::{
-		assembly::TokenHolder,
-		ledger::ReadFailed,
-		tokens::{PersonhoodRing, TokenId},
-	},
+	coinage::{assembly::TokenHolder, ledger::ReadFailed, tokens::TokenId},
 	durable::{DurableTxId, Preparation},
+	runtime::personhood::PersonhoodRing,
 	time::within,
 };
 
@@ -73,7 +70,7 @@ impl BuildRound {
 	async fn read_token_holder(&self, ring: PersonhoodRing) -> Result<TokenHolder, ReadFailed> {
 		let prover = self.deps.personhood.prover().await.ok_or(ReadFailed)?;
 		let best = self.heads.best.hash;
-		let ring = self.deps.people.read_personhood_ring(best, ring).await.map_err(|error| {
+		let ring = self.deps.chain.read_personhood_ring(best, ring).await.map_err(|error| {
 			tracing::warn!(%error, "the personhood ring could not be read");
 			ReadFailed
 		})?;

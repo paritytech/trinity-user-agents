@@ -76,14 +76,14 @@ impl BuildRound {
 
 		// The heads are read after the ledger. So the finalized block is not older than any
 		// final result in `view`, and what it shows cannot contradict that result.
-		let heads = deps.people.coinage.heads().await.map_err(policy_error)?;
+		let heads = deps.chain.coinage.heads().await.map_err(policy_error)?;
 		if view.is_node_behind(heads.best.number, &deps.stack_run) {
 			let best = heads.best.number;
 			tracing::warn!(best, "the node is behind, so no coinage transaction is built");
 			return Ok(None);
 		}
 		let now = (deps.clock)();
-		let block_time = deps.people.coinage.time_at(heads.best.hash).await;
+		let block_time = deps.chain.coinage.time_at(heads.best.hash).await;
 		let proven_time = now.min(block_time.map_err(policy_error)?);
 		Ok(Some(Self {
 			deps: deps.clone(),
@@ -142,7 +142,7 @@ impl BuildRound {
 
 	/// A reader of the best block.
 	fn best_block_reader(&self) -> AssetReader<'_> {
-		AssetReader::new(&self.deps.people, self.heads.best.hash, &self.keys)
+		AssetReader::new(&self.deps.chain, self.heads.best.hash, &self.keys)
 	}
 
 	/// How long the waiting transaction `facts` may wait for a missing input.

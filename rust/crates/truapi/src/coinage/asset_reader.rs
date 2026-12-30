@@ -13,7 +13,7 @@ use subxt::utils::H256;
 use super::{
 	Asset, Exponent,
 	assembly::AssetKeys,
-	chain::{AliasState, ChainCoin, LoadedEntry, PeopleChain, RecyclerRing},
+	chain::{AliasState, ChainCoin, CoinageChainReader, LoadedEntry, RecyclerRing},
 	ledger::AssetRecord,
 };
 use crate::{
@@ -23,7 +23,7 @@ use crate::{
 
 /// Reads coins and entries at one block.
 pub struct AssetReader<'a> {
-	people: &'a PeopleChain,
+	chain: &'a CoinageChainReader,
 	at: H256,
 	keys: &'a AssetKeys,
 }
@@ -49,9 +49,9 @@ struct EntryKeys {
 }
 
 impl<'a> AssetReader<'a> {
-	/// A reader of `people` at the block `at`. `keys` name the layer's own assets.
-	pub fn new(people: &'a PeopleChain, at: H256, keys: &'a AssetKeys) -> Self {
-		Self { people, at, keys }
+	/// A reader of `chain` at the block `at`. `keys` name the layer's own assets.
+	pub fn new(chain: &'a CoinageChainReader, at: H256, keys: &'a AssetKeys) -> Self {
+		Self { chain, at, keys }
 	}
 
 	/// The coin at the account of each of `coins`, or none where the account holds none.
@@ -60,7 +60,7 @@ impl<'a> AssetReader<'a> {
 		let account = |coin: &Asset| Some((*coin, self.coin_account(coin)?));
 		let (coins, accounts): (Vec<Asset>, Vec<[u8; 32]>) =
 			coins.iter().filter_map(account).unzip();
-		match self.people.coinage.coins_at(self.at, &accounts).await {
+		match self.chain.coinage.coins_at(self.at, &accounts).await {
 			Ok(found) => coins.into_iter().zip(found).collect(),
 			Err(error) => {
 				tracing::debug!(%error, "coins could not be read");
@@ -93,7 +93,7 @@ impl<'a> AssetReader<'a> {
 			|entry: &AssetRecord| Some((entry.asset, self.keys.member(&entry.asset).ok()?));
 		let (entries, members): (Vec<Asset>, Vec<[u8; 32]>) =
 			entries.iter().filter_map(member).unzip();
-		match self.people.coinage.members_at(self.at, &members).await {
+		match self.chain.coinage.members_at(self.at, &members).await {
 			Ok(loaded) => entries.into_iter().zip(loaded).collect(),
 			Err(error) => {
 				tracing::debug!(%error, "the loaded entries could not be read");
@@ -126,7 +126,7 @@ impl<'a> AssetReader<'a> {
 			entries.iter().filter_map(|entry| self.entry_keys(entry)).collect();
 		let members: Vec<RingVrfPublicKey> =
 			entries.iter().map(|entry| RingVrfPublicKey(entry.member)).collect();
-		let inclusions = self.people.recycler_inclusions(self.at, exponent, &members).await?;
+		let inclusions = self.chain.recycler_inclusions(self.at, exponent, &members).await?;
 		let aliases = self.read_aliases(exponent, &entries, &inclusions).await?;
 		let read = |(entry, inclusion): (&EntryKeys, Option<MemberInclusion>)| {
 			let alias = aliases.get(&entry.alias).copied();
@@ -152,7 +152,7 @@ impl<'a> AssetReader<'a> {
 		let mut held_aliases = HashMap::new();
 		for (index, aliases) in aliases_by_ring {
 			let ring = RecyclerRing { exponent, index };
-			let states = self.people.alias_states(self.at, ring, &aliases).await?;
+			let states = self.chain.alias_states(self.at, ring, &aliases).await?;
 			let states = aliases.into_iter().zip(states);
 			held_aliases.extend(states.filter_map(|(alias, state)| Some((alias, state?))));
 		}

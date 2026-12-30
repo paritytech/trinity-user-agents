@@ -1,6 +1,12 @@
 //! [`PersonhoodProver`]: which personhood collections a person can prove
 //! membership in, with the keys of one wallet session or fixed keys.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod strongest_ring;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use strongest_ring::{PersonhoodRing, RingSearch};
+
 use subxt::utils::H256;
 use tracing::{debug, warn};
 use zeroize::Zeroizing;
@@ -197,12 +203,6 @@ impl PersonhoodMembership<'_> {
 	/// The ring of the collection whose root holds the key.
 	pub fn ring(&self) -> &RingSnapshot {
 		&self.ring
-	}
-
-	/// [`Self::ring`] without the signer, for a caller that keeps the keys itself.
-	#[cfg(not(target_arch = "wasm32"))]
-	pub fn into_ring(self) -> RingSnapshot {
-		self.ring
 	}
 
 	/// The signer of the key.

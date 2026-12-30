@@ -17,3 +17,5 @@ pub use personhood_prover::{
 	CollectionCandidate, FixedPersonhoodKeys, PersonhoodKeys, PersonhoodMembership,
 	PersonhoodProofError, PersonhoodProver,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use personhood_prover::{PersonhoodRing, RingSearch};

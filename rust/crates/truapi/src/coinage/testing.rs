@@ -4,7 +4,7 @@ mod plugin_doubles;
 
 pub use plugin_doubles::{
 	AliasInRing, ENTROPY, FINALIZED_HASH, FakeChain, FixedSeed, LonePerson, NoPerson, PERSON_RING,
-	people_chain, person_ring,
+	chain_reader, person_ring,
 };
 
 use core::iter;
@@ -33,7 +33,7 @@ use super::{
 	operation::OpKey,
 	params::{InstanceRecord, validate},
 	registration::{Admission, RecordAssets, RegisterError, coinage_domain, register},
-	tokens::{MemberTokens, PersonhoodRing, UnloadQuota, UnloadQuotaSource},
+	tokens::{MemberTokens, UnloadQuota, UnloadQuotaSource},
 };
 pub use crate::durable::set_status;
 use crate::{
@@ -50,7 +50,7 @@ use crate::{
 	},
 	nft::TestInstallation,
 	platform::StackRun,
-	runtime::personhood::PersonhoodCollection,
+	runtime::personhood::{PersonhoodCollection, PersonhoodRing},
 	store::{Db, open_memory_core_db},
 	test_support::test_run,
 };
