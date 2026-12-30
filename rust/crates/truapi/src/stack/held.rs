@@ -114,8 +114,8 @@ impl CopyRules {
 	///
 	/// Fails with [`StackError::MissingService`] for one `copy` lacks. When the
 	/// build ships no copy of the stack but keeps payment assets under ids of
-	/// its own, that includes a payment asset. `truapi-host stack verify` checks
-	/// that the copy a build ships has one.
+	/// its own, that includes a payment asset. `truapi-host stack verify
+	/// --config` checks that the copy a build ships has one.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn launch_services(&self, copy: &HeldCopy) -> Result<StackServices, StackError> {
 		let services = StackServices::try_from(copy)?;

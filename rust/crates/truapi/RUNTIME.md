@@ -378,7 +378,8 @@ On native the descriptor also has to name every service the app needs and, when
 the build config sets `paymentAssetIds`, a payment asset the app can use, as
 [`PaymentAsset::of_stack`](src/stack/payment_asset.rs) finds it. The app's wallet
 does not work without one. A build's own stack still starts without a payment
-asset, and `truapi-host stack verify` checks that the copy a build ships has one.
+asset, and `truapi-host stack verify --config` checks that the copy a build ships
+has one.
 
 The host keeps the prompt's `name` with the link so it can show the stack later.
 A native or browser host reads a running stack's name from
@@ -413,8 +414,11 @@ a chain still cannot be read, the import stores nothing and fails with:
 - `Refused`, if every node of a chain answered and none fits the descriptor. It
   gave another genesis hash than the descriptor names, or it should issue the
   payment asset and has none the core can use. The core does not try those nodes
-  again. If the import used the stored descriptor, it first fetches the
-  descriptor again and reads the chains once more.
+  again.
+
+If the import used the stored descriptor, it fetches the descriptor again before
+it fails. If the server gives another one, the core reads the chains once more,
+for up to 60 seconds again.
 
 The descriptor is stored last, so an interrupted first import never leaves a
 stack without its facts.
@@ -438,7 +442,9 @@ An import uses the stored copy without a fetch when the core can run it. If that
 copy expired or, on native, lacks a service or payment asset the app needs, the
 core fetches the descriptor again. A newer copy without these problems replaces
 the stored one, on native once the core has again read the chains the app needs.
-Otherwise the stored copy stays and the import fails.
+Otherwise the stored copy stays and the import fails. A native import also fetches
+the descriptor again when it
+[cannot read the stored copy's chains](#reading-the-chains-during-a-native-import).
 
 If the newer copy has one of these problems too, the error is about that copy.
 If the core got no newer copy it accepts, the error is about the stored one, even

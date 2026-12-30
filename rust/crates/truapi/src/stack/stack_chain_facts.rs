@@ -86,7 +86,7 @@ pub enum ChainFactsReadError {
 	/// A chain gave another genesis hash than the stack names for it, as after
 	/// it restarted.
 	#[error("{0}")]
-	WrongGenesis(StackMismatch),
+	Mismatch(StackMismatch),
 	/// A chain did not answer, or not with what the read needs.
 	#[error("the {role} chain cannot be read: {failure}")]
 	Chain {
@@ -115,7 +115,7 @@ impl ChainFactsReadError {
 	/// Another of its nodes may still answer right.
 	pub fn is_permanent(&self) -> bool {
 		match self {
-			Self::WrongGenesis(_) => true,
+			Self::Mismatch(_) => true,
 			Self::PaymentAsset(cause) => cause.is_permanent(),
 			Self::Chain { .. } | Self::TimedOut { .. } => false,
 		}
@@ -359,11 +359,9 @@ async fn read_from(
 	let facts = ChainEntry::read(&named, &node).await.map_err(|failure| {
 		let role = chain.role.clone();
 		match answer.0.get() {
-			Some(&answered) => ChainFactsReadError::WrongGenesis(StackMismatch::GenesisHash {
-				role,
-				named,
-				answered,
-			}),
+			Some(&answered) => {
+				ChainFactsReadError::Mismatch(StackMismatch::GenesisHash { role, named, answered })
+			},
 			None => ChainFactsReadError::Chain { role, failure },
 		}
 	})?;

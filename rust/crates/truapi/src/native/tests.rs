@@ -3010,12 +3010,10 @@ fn serve_chains(
 /// again, and they describe the asset and the token as the chains do.
 #[test]
 fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_tells_the_host() {
-	let mut bundled = crate::test_support::with_host_services(
-		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]),
-	);
-	bundled["assets"] = serde_json::json!([
-		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 7 },
-	]);
+	let bundled = crate::test_support::with_host_services(crate::test_support::test_descriptor(
+		"paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32],
+	));
+	let bundled = crate::test_support::paying_in(bundled, 7);
 	let app_ids =
 		crate::stack::AppIds::try_new(BTreeMap::new(), BTreeMap::from([("People".to_owned(), 1)]))
 			.expect("no chain ids to share");
@@ -5531,14 +5529,8 @@ pub fn importable_descriptor(tld: &str) -> serde_json::Value {
 /// [`importable_descriptor`] with nodes that nothing serves.
 fn unserved_descriptor(tld: &str) -> serde_json::Value {
 	let descriptor = crate::test_support::test_descriptor(tld, [0xa3; 32], [0xbd; 32], [0xce; 32]);
-	let mut descriptor = crate::test_support::with_host_services(descriptor);
-	descriptor["assets"] = serde_json::json!([{
-		"role": "payment",
-		"chain": "AssetHub",
-		"pallet": "Assets",
-		"id": imported_chains::ISSUED_ASSET,
-	}]);
-	descriptor
+	let descriptor = crate::test_support::with_host_services(descriptor);
+	crate::test_support::paying_in(descriptor, imported_chains::ISSUED_ASSET)
 }
 
 /// Imports `stack` into `directory`, its stack server serving `served`, an
@@ -5762,8 +5754,9 @@ fn an_imported_stack_pays_in_its_own_asset() {
 	);
 }
 
-/// An app whose own stack stops naming a payment asset still opens the person's
-/// chats, so only an imported stack has to name one.
+/// Refusing the build's own stack would stop the app at every launch, with no
+/// other stack to run. So only an imported stack has to name a payment asset,
+/// and `truapi-host stack verify --config` checks the copy a build ships.
 #[test]
 fn a_builds_own_stack_starts_without_a_payment_asset() {
 	let services = importing_stack(true, None).launch_services(None);

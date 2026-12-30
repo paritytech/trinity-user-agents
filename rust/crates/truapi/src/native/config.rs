@@ -117,10 +117,10 @@ impl BundledStack {
 	/// Blocks while it opens the database.
 	///
 	/// Fails with `Invalid` when the build config, the link or the stack's copy
-	/// is refused or a service the host needs is missing. An imported stack can
-	/// also fail with `ImportsNotAccepted` or `NotImported`, or with
-	/// `DatabaseUnavailable` when it has no `database_directory` or its database
-	/// cannot be read.
+	/// is refused or a service the host needs is missing, or for an imported
+	/// stack the payment asset. An imported stack can also fail with
+	/// `ImportsNotAccepted` or `NotImported`, or with `DatabaseUnavailable` when
+	/// it has no `database_directory` or its database cannot be read.
 	pub fn launch_services(
 		&self,
 		database_directory: Option<String>,
@@ -190,8 +190,8 @@ impl BundledStack {
 	/// Stores the descriptor in the core database in `database_directory`, with
 	/// what the chains an app needs say of themselves for
 	/// [`StackServices::chain_facts`], and returns what the host shows the
-	/// person. [`BuildConfig::import`] says when it fetches the descriptor
-	/// through `fetcher` and when it refuses the stack.
+	/// person. [`BuildConfig::import_with_chain_facts`] says when it fetches
+	/// the descriptor through `fetcher` and when it refuses the stack.
 	/// "Reading the chains during a native import" in `RUNTIME.md` says which
 	/// chains it reads and when, and how long it waits for them. The core dials
 	/// them itself. A link to the build's own stack, or no link, returns
@@ -388,7 +388,7 @@ pub struct NativeResolvedHostRuntimeConfig {
 pub enum NativeRuntimeConfigError {
 	/// A configuration field is invalid, or the stack's copy is refused. An
 	/// imported stack's stored copy is refused when it names a reserved value or
-	/// lacks a service the host needs.
+	/// lacks a service or payment asset the host needs.
 	#[error("{reason}")]
 	Invalid {
 		/// Which field was refused, and why.
