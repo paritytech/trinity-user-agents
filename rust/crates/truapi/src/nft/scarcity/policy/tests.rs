@@ -9,7 +9,6 @@ use crate::{
 		extrinsic_service_serving,
 	},
 	durable::{DomainId, DurableTxStatus, SubmissionPlan, Window},
-	encrypted_storage::{EncryptedStorage, MemoryEncryptedStorage},
 	host_logic::root_entropy::RootEntropy,
 	nft::{
 		ItemSlot, PurseId,
@@ -17,8 +16,9 @@ use crate::{
 		scarcity::{chain::TransferContext, testing::FixedMoveBudget},
 		testing::{FixedEntropy, TEST_ENTROPY, TEST_INSTALLATION, imported_test_key},
 	},
+	platform::{SecretKey, SecretStorage},
 	runtime::AuthorityError,
-	test_support::{ASSET_HUB_METADATA_BYTES, asset_hub_metadata},
+	test_support::{ASSET_HUB_METADATA_BYTES, MemoryCoreStorage, asset_hub_metadata},
 	unix_time::current_unix_secs,
 };
 
@@ -184,13 +184,13 @@ fn deferred_transfer(params: TransferParams, attempts: u32) -> RegisteredTransfe
 }
 
 fn policy(chain: ScriptedScarcity) -> ScarcityTransferPolicy {
-	policy_importing_from(chain, Arc::new(MemoryEncryptedStorage::default()))
+	policy_importing_from(chain, Arc::new(MemoryCoreStorage::default()))
 }
 
 /// A policy that reads imported secrets from `encrypted`.
 fn policy_importing_from(
 	chain: ScriptedScarcity,
-	encrypted: Arc<dyn EncryptedStorage>,
+	encrypted: Arc<dyn SecretStorage>,
 ) -> ScarcityTransferPolicy {
 	ScarcityTransferPolicy::new(ScarcityTransferPolicyDeps {
 		chain: Arc::new(chain),
@@ -203,8 +203,8 @@ fn policy_importing_from(
 }
 
 /// Encrypted storage holding the secret of [`imported_test_key`] 0.
-fn storage_with_imported_secret() -> Arc<dyn EncryptedStorage> {
-	let encrypted = Arc::new(MemoryEncryptedStorage::default());
+fn storage_with_imported_secret() -> Arc<dyn SecretStorage> {
+	let encrypted = Arc::new(MemoryCoreStorage::default());
 	let store = ImportedSecretStore::new(encrypted.clone());
 	block_on(store.store_secrets(&[imported_test_key(0)])).unwrap();
 	encrypted
@@ -213,7 +213,7 @@ fn storage_with_imported_secret() -> Arc<dyn EncryptedStorage> {
 fn prepare_import(
 	registered: &RegisteredTransfer,
 	chain: ScriptedScarcity,
-	encrypted: Arc<dyn EncryptedStorage>,
+	encrypted: Arc<dyn SecretStorage>,
 ) -> Option<Preparation> {
 	let batch = [registered.deferred.clone()];
 	let policy = policy_importing_from(chain, encrypted);
@@ -478,7 +478,7 @@ fn without_a_session_a_transfer_waits_until_its_limit() {
 		ScarcityTransferPolicy::new(ScarcityTransferPolicyDeps {
 			chain: Arc::new(holding(registered, held_nft())),
 			signer: Arc::new(SignedOut),
-			imported: ImportedSecretStore::new(Arc::new(MemoryEncryptedStorage::default())),
+			imported: ImportedSecretStore::new(Arc::new(MemoryCoreStorage::default())),
 			extrinsics: transfer_extrinsics(),
 			genesis: GENESIS,
 			budget: Arc::new(FixedMoveBudget(MoveBudget::new(16))),
@@ -547,7 +547,7 @@ fn an_import_is_signed_with_the_stored_secret_of_its_key() {
 #[test]
 fn an_import_without_a_stored_secret_is_given_up() {
 	let import = registered_import_until(current_unix_secs() + 60);
-	let nothing_stored = Arc::new(MemoryEncryptedStorage::default());
+	let nothing_stored = Arc::new(MemoryCoreStorage::default());
 
 	let prepared = prepare_import(&import, holding(&import, held_nft()), nothing_stored);
 
@@ -574,19 +574,16 @@ fn an_import_whose_secret_cannot_be_read_waits_until_its_limit() {
 struct UnreadableStorage;
 
 #[async_trait::async_trait]
-impl EncryptedStorage for UnreadableStorage {
-	async fn read_encrypted(
-		&self,
-		_: &[u8],
-	) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, GenericError> {
+impl SecretStorage for UnreadableStorage {
+	async fn read_secret(&self, _: SecretKey) -> Result<Option<Vec<u8>>, GenericError> {
 		Err(GenericError { reason: "the store is locked".into() })
 	}
 
-	async fn write_encrypted(&self, _: &[u8], _: &[u8]) -> Result<(), GenericError> {
+	async fn write_secret(&self, _: SecretKey, _: Vec<u8>) -> Result<(), GenericError> {
 		Err(GenericError { reason: "the store is locked".into() })
 	}
 
-	async fn delete_encrypted(&self, _: &[u8]) -> Result<(), GenericError> {
+	async fn clear_secret(&self, _: SecretKey) -> Result<(), GenericError> {
 		Err(GenericError { reason: "the store is locked".into() })
 	}
 }

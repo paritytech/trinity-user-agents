@@ -105,9 +105,9 @@ class EncryptedTrUAPIStorageTest {
     }
 
     @Test
-    fun `both core storage callers read the same tagged bytes and clear the same slot`() = runTest {
-        val runtime = EncryptedHostCoreStorage.forRuntime(prefs)
-        val overrides = EncryptedHostCoreStorage.forRemoteConfig { prefs }
+    fun `both settings callers read the same tagged bytes and clear the same slot`() = runTest {
+        val runtime = EncryptedHostSettingsStorage.forRuntime(prefs)
+        val overrides = EncryptedHostSettingsStorage.forRemoteConfig { prefs }
         val key = byteArrayOf(0x15, -1)
 
         assertNull(overrides.read(key))
@@ -122,8 +122,8 @@ class EncryptedTrUAPIStorageTest {
 
     @Test
     fun `an unreadable slot is a runtime miss but cannot be mistaken for an empty override map`() = runTest {
-        val runtime = EncryptedHostCoreStorage.forRuntime(prefs)
-        val overrides = EncryptedHostCoreStorage.forRemoteConfig { prefs }
+        val runtime = EncryptedHostSettingsStorage.forRuntime(prefs)
+        val overrides = EncryptedHostSettingsStorage.forRemoteConfig { prefs }
         val key = byteArrayOf(1)
         overrides.write(key, byteArrayOf(1))
         prefs.corrupt()
@@ -139,7 +139,7 @@ class EncryptedTrUAPIStorageTest {
             every { getDecryptedString(any()) } throws IllegalStateException("decryption unavailable")
         }
 
-        assertNull(EncryptedHostCoreStorage.forRemoteConfig { storage }.read(byteArrayOf(1)))
+        assertNull(EncryptedHostSettingsStorage.forRemoteConfig { storage }.read(byteArrayOf(1)))
     }
 
     @Test
@@ -149,8 +149,8 @@ class EncryptedTrUAPIStorageTest {
             every { hasKey(any()) } returns true
             every { getDecryptedString(any()) } throws cancelled
         }
-        val runtime = EncryptedHostCoreStorage.forRuntime(storage)
-        val overrides = EncryptedHostCoreStorage.forRemoteConfig { storage }
+        val runtime = EncryptedHostSettingsStorage.forRuntime(storage)
+        val overrides = EncryptedHostSettingsStorage.forRemoteConfig { storage }
         val key = byteArrayOf(1)
 
         assertSame(cancelled, runCatching { runtime.read(key) }.exceptionOrNull())
@@ -160,8 +160,8 @@ class EncryptedTrUAPIStorageTest {
     @Test
     fun `only overrides require a disk commit for writes and clears`() = runTest {
         val storage = prefs.failingCommits()
-        val runtime = EncryptedHostCoreStorage.forRuntime(storage)
-        val overrides = EncryptedHostCoreStorage.forRemoteConfig { storage }
+        val runtime = EncryptedHostSettingsStorage.forRuntime(storage)
+        val overrides = EncryptedHostSettingsStorage.forRemoteConfig { storage }
         val key = byteArrayOf(1)
 
         runtime.write(key, byteArrayOf(1))
@@ -172,7 +172,7 @@ class EncryptedTrUAPIStorageTest {
 
     @Test
     fun `a runtime write must still detect a swallowed encryption failure`() = runTest {
-        val runtime = EncryptedHostCoreStorage.forRuntime(prefs.swallowingWrites())
+        val runtime = EncryptedHostSettingsStorage.forRuntime(prefs.swallowingWrites())
 
         val failure = runCatching { runtime.write(byteArrayOf(1), byteArrayOf(42)) }.exceptionOrNull()
 
@@ -180,23 +180,85 @@ class EncryptedTrUAPIStorageTest {
     }
 
     @Test
-    fun `core storage is shared across products by design`() = runTest {
-        val first = EncryptedHostCoreStorage.forRuntime(prefs)
+    fun `settings storage is shared across products by design`() = runTest {
+        val first = EncryptedHostSettingsStorage.forRuntime(prefs)
         first.write(byteArrayOf(1), byteArrayOf(42))
 
-        assertArrayEquals(byteArrayOf(42), EncryptedHostCoreStorage.forRuntime(prefs).read(byteArrayOf(1)))
+        assertArrayEquals(byteArrayOf(42), EncryptedHostSettingsStorage.forRuntime(prefs).read(byteArrayOf(1)))
     }
 
-    /** Secrets must not collide with, or be cleared as, a core storage slot of the same key. */
     @Test
-    fun `encrypted values stay apart from core storage`() = runTest {
-        val core = EncryptedHostCoreStorage.forRuntime(prefs)
+    fun `the device secret keeps its encrypted preference through restart and transfer`() = runTest {
+        val key = byteArrayOf(9)
+        prefs.putEncryptedString("truapi/core/09", "v1:" + "2a".repeat(32))
+        val secrets = EncryptedHostValues(prefs)
+
+        assertArrayEquals(ByteArray(32) { 42 }, secrets.read(key))
+        secrets.write(key, ByteArray(32) { 7 })
+        assertEquals("v1:" + "07".repeat(32), prefs.getDecryptedString("truapi/core/09"))
+        assertArrayEquals(ByteArray(32) { 7 }, EncryptedHostValues(prefs).read(key))
+        secrets.delete(key)
+        assertNull(prefs.getDecryptedString("truapi/core/09"))
+    }
+
+    @Test
+    fun `a damaged device key cannot be mistaken for a fresh installation`() = runTest {
+        prefs.putEncryptedString("truapi/core/09", "")
+
+        val failure = runCatching { EncryptedHostValues(prefs).read(byteArrayOf(9)) }.exceptionOrNull()
+
+        assertTrue(failure is HostRejection)
+    }
+
+    @Test
+    fun `an unreadable or malformed app key stops startup instead of creating a new identity`() {
+        val storage = mockk<EncryptedPreferences> {
+            every { hasKey("truapi/core/09") } returns false
+            every { hasKey("our_device_private_key") } returns true
+        }
+        val handOver = TrUAPIDeviceKeyHandOver(storage)
+
+        for (stored in listOf(null, "", "not hex", "2a".repeat(31), "2a".repeat(33))) {
+            every { storage.getDecryptedString("our_device_private_key") } returns stored
+            assertThrows(IllegalStateException::class.java) { handOver.keyToHandOver() }
+        }
+    }
+
+    @Test
+    fun `an older app key cannot overwrite a stored device key even if decryption fails`() {
+        val handOver = TrUAPIDeviceKeyHandOver(prefs)
+        assertNull(handOver.keyToHandOver())
+        prefs.putEncryptedString("our_device_private_key", "2a".repeat(32))
+        assertArrayEquals(ByteArray(32) { 42 }, handOver.keyToHandOver())
+
+        prefs.putEncryptedString("truapi/core/09", "")
+
+        assertNull(handOver.keyToHandOver())
+        assertEquals("2a".repeat(32), prefs.getDecryptedString("our_device_private_key"))
+    }
+
+    @Test
+    fun `settings cannot read or change the device secret`() {
+        val settings = EncryptedHostSettingsStorage.forRuntime(prefs)
+        val key = byteArrayOf(9)
+        prefs.putEncryptedString("truapi/core/09", "v1:" + "2a".repeat(32))
+
+        assertThrows(HostRejection::class.java) { settings.read(key) }
+        assertThrows(HostRejection::class.java) { settings.write(key, byteArrayOf(1)) }
+        assertThrows(HostRejection::class.java) { settings.clear(key) }
+    }
+
+    /** Secrets must not collide with, or be cleared as, a setting of the same key. */
+    @Test
+    fun `encrypted values stay apart from settings`() = runTest {
+        val settings = EncryptedHostSettingsStorage.forRuntime(prefs)
         val encrypted = EncryptedHostValues(prefs)
 
-        core.write(byteArrayOf(1), byteArrayOf(10))
+        settings.write(byteArrayOf(1), byteArrayOf(10))
         encrypted.write(byteArrayOf(1), byteArrayOf(20))
-        core.clear(byteArrayOf(1))
+        settings.clear(byteArrayOf(1))
 
+        assertEquals("v1:14", prefs.getDecryptedString("truapi/encrypted/01"))
         assertArrayEquals(byteArrayOf(20), encrypted.read(byteArrayOf(1)))
     }
 

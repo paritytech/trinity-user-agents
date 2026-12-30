@@ -61,7 +61,7 @@ hold the per-surface runtimes, and `Chat/ChatProductEngineFactory` assembles a w
 Shared rust infrastructure lives in `TrUAPI/`: `RustRuntimeEnvironment` +
 `RustRuntimeSessionParams` (per-runtime core assembly), `RustRuntimeBridge`
 (HostCallbacks), `TrUAPIConfirmationPresenter`, `Connection/` (per-lease raw socket pool
-`TrUAPIV2SpecConnectionPool` + the `TrUAPIChainConnecting` seam), `Storage/` (`TrUAPILocalStorage`), and `Preimage/`
+`TrUAPIV2SpecConnectionPool` + the `TrUAPIChainConnecting` seam), `Storage/` (`TrUAPILocalStorage` and `TrUAPIEncryptedStorage`), and `Preimage/`
 (`TrUAPIPreimageCache`). The rust core itself is the `TrUAPIHost` SPM package from the enclosing trinity-user-agents tree. The
 debug playground lives in `Modules/DebugSettings/` (`TrUAPIPlaygroundViewFactory`,
 presented by `DebugSettingsWireframe.showTrUAPIPlayground(from:)`), and assembles its SPA
@@ -146,7 +146,7 @@ Rules:
    past `ResumePolicy.expiryThreshold` it `expire()`s all of them, otherwise it
    `probe(timeout:)`s each and only silent ones close (`.livenessTimeout`).
 9. **Remote Config values are read from the core's store.** `FirebaseApplicationService.shared`
-   owns one `CoreRemoteConfigStore`. In builds with a debug menu it passes a `CoreStorageBackend`
+   owns one `CoreRemoteConfigStore`. In builds with a debug menu it passes a `SettingsStorageBackend`
    over `TrUAPILocalStorage.createCoreLocalStorage()` to Rust. Rust restores the override map
    from a host-global slot in UserDefaults. Other builds pass `nil` and skip override storage.
    Firebase forwards its activated values before the service returns and after each activation.

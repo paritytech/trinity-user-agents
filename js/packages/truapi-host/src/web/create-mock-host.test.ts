@@ -4,7 +4,7 @@ import { err, ok } from "neverthrow";
 
 import type { ChatRoom, ChatRoomConfig } from "@parity/truapi";
 import type {
-  CoreStorageKey,
+  SettingsKey,
   ProductContext,
 } from "../generated/host-callbacks.js";
 import {
@@ -65,7 +65,7 @@ describe("createMockHost callbacks", () => {
     );
     // A product key never collides with a core slot.
     expect(
-      await callbacks.coreStorage.readCoreStorage({ tag: "AuthSession" }),
+      await callbacks.secretStorage.readSecret({ tag: "AuthSession" }),
     ).toBeUndefined();
     await callbacks.productStorage.clear("k");
     expect(await callbacks.productStorage.read("k")).toBeUndefined();
@@ -140,21 +140,39 @@ describe("createMockHost callbacks", () => {
     );
   });
 
-  it("core storage round-trips per slot", async () => {
+  it("settings round-trip per slot", async () => {
     const { callbacks } = createMockHost();
-    const key: CoreStorageKey = {
+    const key: SettingsKey = {
       tag: "PermissionAuthorization",
       value: {
         scope: "p.dot",
         request: { tag: "Device", value: "Camera" },
       },
     };
-    await callbacks.coreStorage.writeCoreStorage(key, new Uint8Array([9]));
-    expect(await callbacks.coreStorage.readCoreStorage(key)).toEqual(
+    await callbacks.settingsStorage.writeSetting(key, new Uint8Array([9]));
+    expect(await callbacks.settingsStorage.readSetting(key)).toEqual(
       new Uint8Array([9]),
     );
-    await callbacks.coreStorage.clearCoreStorage(key);
-    expect(await callbacks.coreStorage.readCoreStorage(key)).toBeUndefined();
+    await callbacks.settingsStorage.clearSetting(key);
+    expect(await callbacks.settingsStorage.readSetting(key)).toBeUndefined();
+  });
+
+  it("keeps the device secret out of product storage", async () => {
+    const host = createMockHost();
+    const { secretStorage, productStorage } = host.callbacks;
+    const key = { tag: "DeviceEncryptionKey" } as const;
+    const secret = new Uint8Array(32).fill(7);
+    await secretStorage.writeSecret(key, secret);
+    await productStorage.write(key.tag, new Uint8Array([1]));
+
+    expect(await secretStorage.readSecret(key)).toEqual(secret);
+    expect(host.getProductStorage()).toEqual({
+      [key.tag]: new Uint8Array([1]),
+    });
+
+    await secretStorage.clearSecret(key);
+    expect(await secretStorage.readSecret(key)).toBeUndefined();
+    expect(await productStorage.read(key.tag)).toEqual(new Uint8Array([1]));
   });
 
   it("permissions follow per-capability policy", async () => {
@@ -791,23 +809,23 @@ describe("createMockHost TestHostAPI parity", () => {
     expect(await ask(["d.example"])).toBe("AllowAlways");
   });
 
-  it("addresses each core storage slot separately", async () => {
+  it("addresses each setting separately", async () => {
     // Keying on the variant alone would put every product's manifest in one
     // slot, so a test writing one and reading another reads back the wrong
     // value instead of finding nothing.
     const host = createMockHost();
-    const { coreStorage } = host.callbacks;
+    const { settingsStorage } = host.callbacks;
     const manifest = (productLabel: string) =>
       ({ tag: "ProductManifest", value: { productLabel } }) as const;
 
-    await coreStorage.writeCoreStorage(manifest("a.dot"), new Uint8Array([1]));
-    await coreStorage.writeCoreStorage(manifest("b.dot"), new Uint8Array([2]));
+    await settingsStorage.writeSetting(manifest("a.dot"), new Uint8Array([1]));
+    await settingsStorage.writeSetting(manifest("b.dot"), new Uint8Array([2]));
 
-    expect(await coreStorage.readCoreStorage(manifest("a.dot"))).toEqual(
+    expect(await settingsStorage.readSetting(manifest("a.dot"))).toEqual(
       new Uint8Array([1]),
     );
     expect(
-      await coreStorage.readCoreStorage(manifest("unwritten.dot")),
+      await settingsStorage.readSetting(manifest("unwritten.dot")),
     ).toBeUndefined();
   });
 
@@ -1207,31 +1225,28 @@ describe("createMockHost TestHostAPI parity", () => {
   });
 
   it("every fault knob refuses the calls its doc names", async () => {
-    const storage = createMockHost({ faults: { storageError: "disk" } });
-    await expect(storage.callbacks.productStorage.read("k")).rejects.toThrow(
+    const { productStorage, settingsStorage, secretStorage } = createMockHost({
+      faults: { storageError: "disk" },
+    }).callbacks;
+    const value = new Uint8Array([1]);
+    await expect(productStorage.read("k")).rejects.toThrow("disk");
+    await expect(productStorage.write("k", value)).rejects.toThrow("disk");
+    await expect(productStorage.clear("k")).rejects.toThrow("disk");
+    await expect(
+      productStorage.clearProduct(asProductId("mock.dot")),
+    ).rejects.toThrow("disk");
+
+    const times = { tag: "SessionTimes" } as const;
+    await expect(settingsStorage.readSetting(times)).rejects.toThrow("disk");
+    await expect(settingsStorage.writeSetting(times, value)).rejects.toThrow(
       "disk",
     );
-    await expect(
-      storage.callbacks.productStorage.write("k", new Uint8Array([1])),
-    ).rejects.toThrow("disk");
-    await expect(storage.callbacks.productStorage.clear("k")).rejects.toThrow(
-      "disk",
-    );
-    await expect(
-      storage.callbacks.productStorage.clearProduct(asProductId("mock.dot")),
-    ).rejects.toThrow("disk");
-    await expect(
-      storage.callbacks.coreStorage.readCoreStorage({ tag: "AuthSession" }),
-    ).rejects.toThrow("disk");
-    await expect(
-      storage.callbacks.coreStorage.writeCoreStorage(
-        { tag: "AuthSession" },
-        new Uint8Array([1]),
-      ),
-    ).rejects.toThrow("disk");
-    await expect(
-      storage.callbacks.coreStorage.clearCoreStorage({ tag: "AuthSession" }),
-    ).rejects.toThrow("disk");
+    await expect(settingsStorage.clearSetting(times)).rejects.toThrow("disk");
+
+    const key = { tag: "DeviceEncryptionKey" } as const;
+    await expect(secretStorage.readSecret(key)).rejects.toThrow("disk");
+    await expect(secretStorage.writeSecret(key, value)).rejects.toThrow("disk");
+    await expect(secretStorage.clearSecret(key)).rejects.toThrow("disk");
 
     const navigation = createMockHost({ faults: { navigateError: "blocked" } });
     await expect(

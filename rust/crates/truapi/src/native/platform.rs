@@ -20,19 +20,18 @@ use futures::{
 	stream::{self, BoxStream, StreamExt},
 };
 use truapi::{latest, v01};
-use zeroize::Zeroizing;
 
 use crate::{
 	DevicePairingObserver, PairedSsoPeer, Spawner, WorkerCrashObserver,
-	encrypted_storage::EncryptedStorage,
 	host_internal::bulletin::preimage_key,
 	installation::{InstallationId, InstallationProvider, InstallationStatus},
+	platform::{SecretKey, SecretStorage},
 	reported_value::ReportedValue,
 	time::{RealTimer, Timer, retry},
 };
 
 use super::{
-	HostCoreStorage,
+	HostSettingsStorage,
 	callbacks::{
 		HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeContactsCallbacks,
 		NativeFundingCallbacks, NativeGameCallbacks, NativePaymentCallbacks,
@@ -139,7 +138,7 @@ pub struct CallbackPlatform {
 	/// Host callbacks this execution was opened with.
 	pub callbacks: Arc<dyn HostCallbacks>,
 	/// Core storage for the user selected by this bridge.
-	pub core_storage: Arc<dyn HostCoreStorage>,
+	pub settings_storage: Arc<dyn HostSettingsStorage>,
 	/// Events scoped to this execution.
 	pub events: Arc<NativeEventBus>,
 	/// Storage changes are product-wide rather than per-execution: a worker
@@ -170,21 +169,21 @@ impl DevicePairingObserver for CallbackPlatform {
 }
 
 #[async_trait::async_trait]
-impl EncryptedStorage for CallbackPlatform {
-	async fn read_encrypted(
+impl SecretStorage for CallbackPlatform {
+	async fn read_secret(&self, key: SecretKey) -> Result<Option<Vec<u8>>, latest::GenericError> {
+		Ok(self.callbacks.read_secret(key.storage_key()).await?)
+	}
+
+	async fn write_secret(
 		&self,
-		key: &[u8],
-	) -> Result<Option<Zeroizing<Vec<u8>>>, v01::GenericError> {
-		let value = self.callbacks.encrypted_storage_read(key.to_vec()).await?;
-		Ok(value.map(Zeroizing::new))
+		key: SecretKey,
+		value: Vec<u8>,
+	) -> Result<(), latest::GenericError> {
+		Ok(self.callbacks.write_secret(key.storage_key(), value).await?)
 	}
 
-	async fn write_encrypted(&self, key: &[u8], value: &[u8]) -> Result<(), v01::GenericError> {
-		Ok(self.callbacks.encrypted_storage_write(key.to_vec(), value.to_vec()).await?)
-	}
-
-	async fn delete_encrypted(&self, key: &[u8]) -> Result<(), v01::GenericError> {
-		Ok(self.callbacks.encrypted_storage_delete(key.to_vec()).await?)
+	async fn clear_secret(&self, key: SecretKey) -> Result<(), latest::GenericError> {
+		Ok(self.callbacks.clear_secret(key.storage_key()).await?)
 	}
 }
 
@@ -390,17 +389,17 @@ impl ProductStorage for CallbackPlatform {
 	}
 }
 
-impl HostCoreStorage for CallbackPlatform {
+impl HostSettingsStorage for CallbackPlatform {
 	fn read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
-		self.core_storage.read(key)
+		self.settings_storage.read(key)
 	}
 
 	fn write(&self, key: Vec<u8>, value: Vec<u8>) -> Result<(), HostRejection> {
-		self.core_storage.write(key, value)
+		self.settings_storage.write(key, value)
 	}
 
 	fn clear(&self, key: Vec<u8>) -> Result<(), HostRejection> {
-		self.core_storage.clear(key)
+		self.settings_storage.clear(key)
 	}
 }
 

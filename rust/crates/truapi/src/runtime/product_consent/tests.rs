@@ -63,7 +63,7 @@ fn a_stored_decision_overrides_allow_once() {
 	access(&consent, "myapp.dot");
 	futures::executor::block_on(set_authorization_status(
 		platform.as_ref(),
-		CoreStorageKey::product_account_access_authorization(
+		SettingsKey::product_account_access_authorization(
 			&ProductId::for_test("myapp.dot"),
 			&ProductId::for_test("peopl.dot"),
 		),
@@ -81,7 +81,7 @@ fn a_prompt_answer_clears_the_executable_refusal() {
 	let (requester, target) = (ProductId::for_test("myapp.dot"), ProductId::for_test("peopl.dot"));
 	futures::executor::block_on(set_authorization_status(
 		platform.as_ref(),
-		CoreStorageKey::account_access_authorization(&requester, &target),
+		SettingsKey::account_access_authorization(&requester, &target),
 		Denied,
 	))
 	.unwrap();

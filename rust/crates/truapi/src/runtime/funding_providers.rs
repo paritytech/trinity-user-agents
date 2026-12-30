@@ -9,6 +9,7 @@
 //! the manifest cache, so a provider whose publisher changed, withdrew or
 //! unpublished it is corrected within the cache lifetime.
 
+use crate::storage::Storage;
 use std::sync::{Arc, Mutex};
 
 use truapi::latest::{FundingDirection, FundingRail};
@@ -33,7 +34,7 @@ use crate::{
 		funding_view,
 		worker_manifest::WorkerManifest,
 	},
-	platform::{CoreStorageKey, ProductBrand, ProductId},
+	platform::{ProductBrand, ProductId, SettingsKey},
 	unix_time::current_unix_millis,
 	wake::WakeSignal,
 };
@@ -67,7 +68,7 @@ pub struct FundingProviders {
 	/// The providers, in the host's order, each once.
 	entries: Mutex<Vec<OfferedProvider>>,
 	/// What providers' quote answers showed about what they serve, newest
-	/// per ask, persisted under [`CoreStorageKey::FundingSupport`].
+	/// per ask, persisted under [`SettingsKey::FundingSupport`].
 	learned: Mutex<Vec<LearnedSupport>>,
 	/// Held across every load and write of the records, so writes land in
 	/// order and none lands before the stored records are in; the flag
@@ -500,7 +501,7 @@ impl RuntimeServices {
 			let records = lock(&services.funding_providers().learned).clone();
 			if let Err(error) = services
 				.platform
-				.write_core_storage(CoreStorageKey::FundingSupport, records.encode())
+				.write_slot(SettingsKey::FundingSupport, records.encode())
 				.await
 			{
 				tracing::warn!(
@@ -519,7 +520,7 @@ impl RuntimeServices {
 		if *loaded {
 			return true;
 		}
-		let stored = match self.platform.read_core_storage(CoreStorageKey::FundingSupport).await {
+		let stored = match self.platform.read_slot(SettingsKey::FundingSupport).await {
 			Ok(Some(bytes)) => {
 				Vec::<LearnedSupport>::decode(&mut bytes.as_slice()).unwrap_or_else(|error| {
 					tracing::warn!(%error, "dropping undecodable funding provider records");

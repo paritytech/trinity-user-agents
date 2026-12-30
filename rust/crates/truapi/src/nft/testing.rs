@@ -26,7 +26,6 @@ use crate::{
 		PolicyError, PolicyParams, Preparation, SubmissionPolicy, Unobservable, VerdictFailureKind,
 		WaitCondition, engine_on,
 	},
-	encrypted_storage::MemoryEncryptedStorage,
 	host_internal::extrinsic::Sr25519Signer,
 	host_logic::{root_entropy::RootEntropy, session::SessionState},
 	installation::{InstallationId, InstallationProvider, InstallationStatus},
@@ -36,7 +35,7 @@ use crate::{
 	reported_value::ReportedValue,
 	runtime::AuthorityError,
 	store::Db,
-	test_support::session_info,
+	test_support::{MemoryCoreStorage, session_info},
 };
 
 /// The installation every test ledger allocates under.
@@ -70,7 +69,7 @@ pub fn test_ledger_deps_with_engine(db: Db, durable: Arc<DurableTxEngine>) -> Nf
 		keys: entropy.clone(),
 		durable: durable.clone(),
 		secrets: entropy,
-		imported: ImportedSecretStore::new(Arc::new(MemoryEncryptedStorage::default())),
+		imported: ImportedSecretStore::new(Arc::new(MemoryCoreStorage::default())),
 		recovery: Arc::new(NftRecovery::off()),
 		session_state: signed_in_session(),
 		budget: Arc::new(FixedMoveBudget(MoveBudget::new(TEST_MAXIMUM_MOVES))),

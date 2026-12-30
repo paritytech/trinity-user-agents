@@ -2,6 +2,10 @@
 //! topic on the statement store (live subscription plus periodic snapshot
 //! queries), and decrypts the wallet's V2 handshake response into a session.
 
+use crate::{
+	platform::{SecretKey, SecretStorage},
+	storage::Storage,
+};
 use core::pin::Pin;
 
 use futures::future::Fuse;
@@ -35,7 +39,7 @@ use crate::{
 	},
 };
 
-use crate::platform::{CoreStorage, CoreStorageKey};
+use crate::platform::{SettingsKey, SettingsStorage};
 use futures::{
 	FutureExt, StreamExt,
 	channel::{mpsc, oneshot},
@@ -292,12 +296,12 @@ impl<'a> SsoPairingFlow<'a> {
 
 #[instrument(skip_all, fields(runtime.method = "sso.pairing_device.create_fresh"))]
 async fn create_fresh_pairing_device_identity(
-	storage: &(impl CoreStorage + ?Sized),
+	storage: &(impl SecretStorage + ?Sized),
 ) -> Result<PairingDeviceIdentity, String> {
 	let identity = generate_pairing_device_identity()
 		.map_err(|err| format!("pairing identity failed: {err}"))?;
 	storage
-		.write_core_storage(CoreStorageKey::PairingDeviceIdentity, identity.encode())
+		.write_slot(SecretKey::PairingDeviceIdentity, identity.encode())
 		.await
 		.map_err(|err| format!("pairing device identity write failed: {err:?}"))?;
 	Ok(identity)
@@ -305,10 +309,10 @@ async fn create_fresh_pairing_device_identity(
 
 #[instrument(skip_all, fields(runtime.method = "sso.pairing_device.read_or_create"))]
 async fn read_or_create_pairing_device_identity(
-	storage: &(impl CoreStorage + ?Sized),
+	storage: &(impl SecretStorage + ?Sized),
 ) -> Result<(PairingDeviceIdentity, bool), String> {
 	let stored = storage
-		.read_core_storage(CoreStorageKey::PairingDeviceIdentity)
+		.read_slot(SecretKey::PairingDeviceIdentity)
 		.await
 		.map_err(|err| format!("pairing device identity read failed: {err:?}"))?;
 	if let Some(stored) = stored {
@@ -327,21 +331,21 @@ async fn read_or_create_pairing_device_identity(
 
 #[instrument(skip_all, fields(runtime.method = "sso.pairing.last_processed.read"))]
 async fn read_last_processed_pairing_statement(
-	storage: &(impl CoreStorage + ?Sized),
+	storage: &(impl SettingsStorage + ?Sized),
 ) -> Result<Option<Vec<u8>>, String> {
 	storage
-		.read_core_storage(CoreStorageKey::LastProcessedPairingStatement)
+		.read_slot(SettingsKey::LastProcessedPairingStatement)
 		.await
 		.map_err(|err| format!("last processed pairing statement read failed: {err:?}"))
 }
 
 #[instrument(skip_all, fields(runtime.method = "sso.pairing.last_processed.write"))]
 async fn write_last_processed_pairing_statement(
-	storage: &(impl CoreStorage + ?Sized),
+	storage: &(impl SettingsStorage + ?Sized),
 	statement: &[u8],
 ) {
 	if let Err(err) = storage
-		.write_core_storage(CoreStorageKey::LastProcessedPairingStatement, statement.to_vec())
+		.write_slot(SettingsKey::LastProcessedPairingStatement, statement.to_vec())
 		.await
 	{
 		debug!("last processed pairing statement write failed: {err:?}");

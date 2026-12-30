@@ -1,10 +1,11 @@
+use crate::storage::Storage;
 use std::{
 	collections::HashMap,
 	future::Future,
 	sync::{Arc, Mutex, Weak},
 };
 
-use crate::platform::{CoreStorage, CoreStorageKey};
+use crate::platform::{SettingsKey, SettingsStorage};
 use futures::lock::Mutex as AsyncMutex;
 use parity_scale_codec::{Decode, Encode};
 
@@ -20,8 +21,8 @@ pub struct SsoReplayScope {
 }
 
 impl SsoReplayScope {
-	fn storage_key(self) -> CoreStorageKey {
-		CoreStorageKey::SsoResponderRequestLedger {
+	fn storage_key(self) -> SettingsKey {
+		SettingsKey::SsoResponderRequestLedger {
 			root_public_key: self.root_public_key,
 			peer_statement_account_id: self.peer_statement_account_id,
 			peer_encryption_public_key: self.peer_encryption_public_key,
@@ -143,7 +144,7 @@ enum VersionedRequestLedger {
 /// acknowledgement failed runs when it is delivered again. A duplicate is
 /// acknowledged but not run.
 pub async fn execute_once<T, F, Fut>(
-	storage: &(impl CoreStorage + ?Sized),
+	storage: &(impl SettingsStorage + ?Sized),
 	locks: &SsoReplayLocks,
 	scope: SsoReplayScope,
 	request: ReplayRequest<'_>,
@@ -179,11 +180,11 @@ where
 }
 
 async fn read_ledger(
-	storage: &(impl CoreStorage + ?Sized),
+	storage: &(impl SettingsStorage + ?Sized),
 	scope: SsoReplayScope,
 ) -> Result<RequestLedger, String> {
 	let Some(blob) = storage
-		.read_core_storage(scope.storage_key())
+		.read_slot(scope.storage_key())
 		.await
 		.map_err(|err| format!("SSO replay ledger read failed: {}", err.reason))?
 	else {
@@ -199,15 +200,12 @@ async fn read_ledger(
 }
 
 async fn write_ledger(
-	storage: &(impl CoreStorage + ?Sized),
+	storage: &(impl SettingsStorage + ?Sized),
 	scope: SsoReplayScope,
 	ledger: &RequestLedger,
 ) -> Result<(), String> {
 	storage
-		.write_core_storage(
-			scope.storage_key(),
-			VersionedRequestLedger::V1(ledger.clone()).encode(),
-		)
+		.write_slot(scope.storage_key(), VersionedRequestLedger::V1(ledger.clone()).encode())
 		.await
 		.map_err(|err| format!("SSO replay ledger write failed: {}", err.reason))
 }

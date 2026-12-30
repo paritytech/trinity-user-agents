@@ -124,11 +124,13 @@ fn pairing_host(
 	storage: Arc<CleanupStorage>,
 	wallet: Wallet,
 ) -> (Arc<StubPlatform>, Arc<SsoRequestService>) {
-	let platform = Arc::new(StubPlatform {
-		core_storage_override: Some(storage),
-		rpc_responder: Some(signing_host(sso_session_info(), wallet)),
-		..Default::default()
-	});
+	let platform = Arc::new(
+		StubPlatform {
+			rpc_responder: Some(signing_host(sso_session_info(), wallet)),
+			..Default::default()
+		}
+		.with_storage(storage),
+	);
 	let (_, pairing) =
 		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 	(platform, pairing.session().clone())
@@ -163,8 +165,8 @@ fn stored_session(paired_ago: u64, changed_ago: u64) -> BTreeMap<Vec<u8>, Vec<u8
 		.rotated(sso, now - changed_ago)
 		.to_stored();
 	BTreeMap::from([
-		(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&session)),
-		(CoreStorageKey::SessionTimes.encode(), times),
+		(SecretKey::AuthSession.encode(), encode_persisted_session(&session)),
+		(SettingsKey::SessionTimes.encode(), times),
 	])
 }
 
@@ -173,7 +175,7 @@ fn stored_pending_change() -> (PendingSessionRotation, BTreeMap<Vec<u8>, Vec<u8>
 	let sso = sso_session_info().sso.unwrap();
 	let pending = PendingSessionRotation::start(&sso, "rotate-1".to_string()).unwrap();
 	let mut stored = stored_session(3 * KEY_ROTATION_INTERVAL_SECS, 2 * KEY_ROTATION_INTERVAL_SECS);
-	stored.insert(CoreStorageKey::PendingSessionRotation.encode(), pending.to_stored());
+	stored.insert(SecretKey::PendingSessionRotation.encode(), pending.to_stored());
 	(pending, stored)
 }
 
@@ -204,7 +206,7 @@ fn a_session_due_for_a_key_change_moves_to_new_keys_with_its_lifetime_and_grants
 	let paired_at = current_unix_secs() - 3 * KEY_ROTATION_INTERVAL_SECS;
 	let mut stored = stored_session(3 * KEY_ROTATION_INTERVAL_SECS, 2 * KEY_ROTATION_INTERVAL_SECS);
 	stored.insert(
-		CoreStorageKey::AllowanceKeys { session_id: session_storage_id(sso) }.encode(),
+		SecretKey::AllowanceKeys { session_id: session_storage_id(sso) }.encode(),
 		vec![0x02],
 	);
 	let storage = storage_with(stored);
@@ -220,7 +222,7 @@ fn a_session_due_for_a_key_change_moves_to_new_keys_with_its_lifetime_and_grants
 	let rotated_sso = rotated.sso.clone().unwrap();
 	let values = storage.session_values();
 	let StoredSessionTimes::Current(times) = SessionTimes::from_stored(
-		values.get(&CoreStorageKey::SessionTimes.encode()).map(Vec::as_slice),
+		values.get(&SettingsKey::SessionTimes.encode()).map(Vec::as_slice),
 		&rotated_sso,
 	) else {
 		panic!("the new keys have their own times");
@@ -243,10 +245,10 @@ fn a_session_due_for_a_key_change_moves_to_new_keys_with_its_lifetime_and_grants
 		),
 		(
 			BTreeMap::from([
-				(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&rotated)),
-				(CoreStorageKey::SessionTimes.encode(), times.to_stored()),
+				(SecretKey::AuthSession.encode(), encode_persisted_session(&rotated)),
+				(SettingsKey::SessionTimes.encode(), times.to_stored()),
 				(
-					CoreStorageKey::AllowanceKeys { session_id: session_storage_id(&rotated_sso) }
+					SecretKey::AllowanceKeys { session_id: session_storage_id(&rotated_sso) }
 						.encode(),
 					vec![0x02],
 				),
@@ -328,7 +330,7 @@ fn a_replaced_change_waits_for_the_instance_whose_change_was_served() {
 	let (platform, host) =
 		pairing_host(storage.clone(), Wallet::Refuses(RotateSessionError::Replaced));
 	block_on(host.set_connected_session_for_tests(sso_session_info()));
-	let pending_key = CoreStorageKey::PendingSessionRotation.encode();
+	let pending_key = SecretKey::PendingSessionRotation.encode();
 
 	host.rotate_keys_when_due();
 	wait_until(
@@ -345,13 +347,13 @@ fn a_replaced_change_waits_for_the_instance_whose_change_was_served() {
 		.values
 		.lock()
 		.unwrap()
-		.insert(CoreStorageKey::AuthSession.encode(), their_session.clone());
+		.insert(SecretKey::AuthSession.encode(), their_session.clone());
 	host.notify_session_store_changed();
 
 	wait_until(|| host.rotation.try_lock().is_some(), "the change ends");
 	assert_eq!(
 		(
-			storage.values.lock().unwrap().get(&CoreStorageKey::AuthSession.encode()).cloned(),
+			storage.values.lock().unwrap().get(&SecretKey::AuthSession.encode()).cloned(),
 			platform.auth_states.lock().unwrap().contains(&AuthState::Disconnected),
 		),
 		(Some(their_session), false)
@@ -371,7 +373,7 @@ fn an_unanswered_change_is_kept_and_sent_again_under_the_same_message_id() {
 			.values
 			.lock()
 			.unwrap()
-			.get(&CoreStorageKey::PendingSessionRotation.encode())
+			.get(&SecretKey::PendingSessionRotation.encode())
 			.cloned()
 	};
 
@@ -426,10 +428,7 @@ fn a_disconnect_while_a_change_is_pending_completes_the_change() {
 
 	let rotated = encode_persisted_session(&rotated_session(&pending));
 	wait_until(
-		|| {
-			storage.values.lock().unwrap().get(&CoreStorageKey::AuthSession.encode()) ==
-				Some(&rotated)
-		},
+		|| storage.values.lock().unwrap().get(&SecretKey::AuthSession.encode()) == Some(&rotated),
 		"the pending change is completed",
 	);
 	assert_eq!(
@@ -442,7 +441,7 @@ fn a_disconnect_while_a_change_is_pending_completes_the_change() {
 				.values
 				.lock()
 				.unwrap()
-				.contains_key(&CoreStorageKey::PendingSessionRotation.encode()),
+				.contains_key(&SecretKey::PendingSessionRotation.encode()),
 			platform.auth_states.lock().unwrap().contains(&AuthState::Disconnected),
 		),
 		(vec!["rotate-1".to_string()], false, false)
@@ -522,7 +521,7 @@ fn a_refused_change_leaves_the_session_another_instance_stored() {
 	let ours = PendingSessionRotation::start(sso, "rotate-ours".to_string()).unwrap();
 	let theirs = PendingSessionRotation::start(sso, "rotate-theirs".to_string()).unwrap();
 	let stored = BTreeMap::from([(
-		CoreStorageKey::AuthSession.encode(),
+		SecretKey::AuthSession.encode(),
 		encode_persisted_session(&rotated_session(&theirs)),
 	)]);
 	let storage = storage_with(stored.clone());
@@ -530,7 +529,7 @@ fn a_refused_change_leaves_the_session_another_instance_stored() {
 		.values
 		.lock()
 		.unwrap()
-		.insert(CoreStorageKey::PendingSessionRotation.encode(), ours.to_stored());
+		.insert(SecretKey::PendingSessionRotation.encode(), ours.to_stored());
 	let (platform, host) = pairing_host(storage.clone(), Wallet::CannotDecode);
 	block_on(host.set_connected_session_for_tests(session.clone()));
 
@@ -550,7 +549,7 @@ fn a_refused_change_leaves_the_session_another_instance_stored() {
 fn a_disconnect_after_another_instance_finished_the_change_keeps_the_stored_session() {
 	let (pending, _) = stored_pending_change();
 	let stored = BTreeMap::from([(
-		CoreStorageKey::AuthSession.encode(),
+		SecretKey::AuthSession.encode(),
 		encode_persisted_session(&rotated_session(&pending)),
 	)]);
 	let storage = storage_with(stored.clone());
@@ -575,11 +574,11 @@ fn a_change_whose_session_cannot_be_stored_is_rolled_back_and_kept() {
 	let sso = sso_session_info().sso.unwrap();
 	let (_, mut stored) = stored_pending_change();
 	stored.insert(
-		CoreStorageKey::AllowanceKeys { session_id: session_storage_id(&sso) }.encode(),
+		SecretKey::AllowanceKeys { session_id: session_storage_id(&sso) }.encode(),
 		vec![0x02],
 	);
 	let storage = storage_with(stored.clone());
-	*storage.write_failure.lock().unwrap() = Some(CoreStorageKey::AuthSession);
+	*storage.write_failure.lock().unwrap() = Some(SecretKey::AuthSession.encode());
 	let (_, host) = pairing_host(storage.clone(), Wallet::Rotates);
 	block_on(host.set_connected_session_for_tests(sso_session_info()));
 
@@ -678,7 +677,7 @@ fn a_change_of_a_session_replaced_meanwhile_is_deleted() {
 			.values
 			.lock()
 			.unwrap()
-			.contains_key(&CoreStorageKey::PendingSessionRotation.encode())
+			.contains_key(&SecretKey::PendingSessionRotation.encode())
 	);
 }
 
@@ -693,7 +692,7 @@ fn a_change_started_as_the_user_signs_out_is_not_kept() {
 	let (started, has_started) = futures::channel::oneshot::channel();
 	let (release, resume) = futures::channel::oneshot::channel();
 	*storage.read_pause.lock().unwrap() = Some(ReadPause {
-		key: CoreStorageKey::PendingSessionRotation,
+		key: SecretKey::PendingSessionRotation.encode(),
 		skip: 0,
 		started,
 		resume,
@@ -717,7 +716,7 @@ fn a_change_started_as_the_user_signs_out_is_not_kept() {
 fn a_served_change_is_stored_when_the_old_times_cannot_be_read() {
 	let (pending, mut stored) = stored_pending_change();
 	let newer_times = vec![1, 2, 3];
-	stored.insert(CoreStorageKey::SessionTimes.encode(), newer_times.clone());
+	stored.insert(SettingsKey::SessionTimes.encode(), newer_times.clone());
 	let storage = storage_with(stored);
 	let (_, host) = pairing_host(storage.clone(), Wallet::Rotates);
 	block_on(host.set_connected_session_for_tests(sso_session_info()));
@@ -726,17 +725,14 @@ fn a_served_change_is_stored_when_the_old_times_cannot_be_read() {
 
 	let rotated = encode_persisted_session(&rotated_session(&pending));
 	wait_until(
-		|| {
-			storage.values.lock().unwrap().get(&CoreStorageKey::AuthSession.encode()) ==
-				Some(&rotated)
-		},
+		|| storage.values.lock().unwrap().get(&SecretKey::AuthSession.encode()) == Some(&rotated),
 		"the served change is stored",
 	);
 	assert_eq!(
 		storage.session_values(),
 		BTreeMap::from([
-			(CoreStorageKey::AuthSession.encode(), rotated),
-			(CoreStorageKey::SessionTimes.encode(), newer_times),
+			(SecretKey::AuthSession.encode(), rotated),
+			(SettingsKey::SessionTimes.encode(), newer_times),
 		])
 	);
 }

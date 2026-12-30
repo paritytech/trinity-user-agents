@@ -8,13 +8,13 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::{
-	encrypted_storage::MemoryEncryptedStorage,
 	nft::{
 		AllocateItemsError, ImportedSecretStore, NftLedger, NftLedgerDeps, PurseTag,
 		RevokeDetectionHint, UnknownPurse,
 		testing::{imported_test_key, scarcity_revoke_hint, test_ledger_deps, unhinted_item},
 	},
 	store::{Db, open_temporary_core_db},
+	test_support::MemoryCoreStorage,
 };
 
 const INTO: PurseId = PurseId(0);
@@ -29,7 +29,7 @@ struct Importer {
 
 fn importer() -> Importer {
 	let (dir, db) = open_temporary_core_db();
-	let imported = ImportedSecretStore::new(Arc::new(MemoryEncryptedStorage::default()));
+	let imported = ImportedSecretStore::new(Arc::new(MemoryCoreStorage::default()));
 	let deps = NftLedgerDeps { imported: imported.clone(), ..test_ledger_deps(db.clone()) };
 	let ledger = NftLedger::new(deps);
 	block_on(ledger.create_purse("tickets".to_owned(), PurseTag::default())).unwrap();

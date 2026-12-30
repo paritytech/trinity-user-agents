@@ -27,9 +27,9 @@ use crate::{
 	Spawner,
 	chain_runtime::encode_hex,
 	platform::{
-		BuildConfig, CoreStorage, CoreStorageRecords, Stack, StackFetchAnswer, StackFetchRequest,
-		StackFetcher, StackHost, StackImportError, StackImportPrompt, StackMismatch, StackRefresh,
-		StackRefreshOutcome, StackStatus,
+		BuildConfig, CoreStorageRecords, SettingsStorage, Stack, StackFetchAnswer,
+		StackFetchRequest, StackFetcher, StackHost, StackImportError, StackImportPrompt,
+		StackMismatch, StackRefresh, StackRefreshOutcome, StackStatus,
 	},
 };
 
@@ -42,7 +42,7 @@ use crate::{
 /// A test stack has no refresh.
 pub async fn stack_from_js(
 	runtime_config: &JsValue,
-	storage: Arc<dyn CoreStorage>,
+	storage: Arc<dyn SettingsStorage>,
 ) -> Result<(Stack, Option<StackRefresh>), JsValue> {
 	#[cfg(feature = "test-host")]
 	if let Some(test_stack) =
@@ -74,7 +74,7 @@ pub async fn stack_from_js(
 /// each. Rejects with what [`import_error`] gives, and [`BuildConfig::import`]
 /// says when it refuses a stack.
 pub async fn import_stack_from_js(
-	storage: Arc<dyn CoreStorage>,
+	storage: Arc<dyn SettingsStorage>,
 	callbacks: &JsValue,
 	stack: &JsValue,
 ) -> Result<JsValue, JsValue> {

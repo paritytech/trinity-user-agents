@@ -122,6 +122,8 @@ Polkadot iOS is a self-custodial superapp: your keys are created on your phone, 
 
 Built with **UIKit** and programmatic layout (no Storyboards), using **VIPER** for every feature module: code is split between the main app target and local Swift packages under [`Packages/`](./Packages) with `AppDependencies` as the root package, chain access goes through [substrate-sdk-ios](https://github.com/novasamatech/substrate-sdk-ios) (JSON-RPC, storage subscriptions, extrinsics), and local data lives in CoreData.
 
+TrUAPI stores settings and product data in separate UserDefaults namespaces. [Secret storage](../../ios/truapi-host/README.md#device-encryption-key) keeps the device encryption key and NFT secrets in Keychain. Chat, device sync and device transfer share one Keychain entry. Before startup the app moves any device key stored only in UserDefaults to Keychain and verifies the copy before deleting the original. If the entries disagree, startup stops and both copies remain. An explicit device transfer can replace the key.
+
 Non-release TrUAPI SPA runtimes publish an immutable `globalThis.__trinityHostTelemetry` schema-v1 object before
 the product container starts. It contains the WebView's `hostSessionId` plus the native app version, build, variant,
 platform, OS version and TrUAPI host version, which a product reads so its own diagnostics name the WebView they came from.

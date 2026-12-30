@@ -7,12 +7,12 @@ use parity_scale_codec::{DecodeAll, Encode};
 use tokio::sync::watch;
 
 use super::{
-	HostCoreStorage, HostRejection, NativeRemoteConfigOverrideError, NativeRuntimeConfigError,
+	HostRejection, HostSettingsStorage, NativeRemoteConfigOverrideError, NativeRuntimeConfigError,
 	NativeSubscription, executor,
 };
 use crate::{
 	CoreRemoteConfig, CoreRemoteConfigRawValue, CoreRemoteConfigState, CoreRemoteConfigTable,
-	CoreRemoteConfigValue, HostRuntime, platform::CoreStorageKey,
+	CoreRemoteConfigValue, HostRuntime, platform::SettingsKey,
 };
 
 /// A native reader that follows changes to the store.
@@ -33,7 +33,7 @@ pub trait NativeRemoteConfigObserver: Send + Sync {
 pub struct CoreRemoteConfigStore {
 	table: Arc<CoreRemoteConfigTable>,
 	changes: watch::Sender<()>,
-	storage: Option<Arc<dyn HostCoreStorage>>,
+	storage: Option<Arc<dyn HostSettingsStorage>>,
 }
 
 #[uniffi::export]
@@ -43,7 +43,7 @@ impl CoreRemoteConfigStore {
 	/// Builds without a debug menu pass `None` to skip storage and reject
 	/// edits. An unreadable slot leaves Firebase and defaults available.
 	#[uniffi::constructor]
-	pub fn open(storage: Option<Arc<dyn HostCoreStorage>>) -> Arc<Self> {
+	pub fn open(storage: Option<Arc<dyn HostSettingsStorage>>) -> Arc<Self> {
 		let table = CoreRemoteConfigTable::default();
 		if let Some(backend) = &storage &&
 			let Ok(saved) = read_overrides(backend.as_ref())
@@ -127,7 +127,7 @@ impl CoreRemoteConfigStore {
 					overrides.remove(key.name());
 				},
 			}
-			let slot = CoreStorageKey::RemoteConfigOverrides.encode();
+			let slot = SettingsKey::RemoteConfigOverrides.encode();
 			if overrides.is_empty() {
 				storage.clear(slot)?;
 			} else {
@@ -149,7 +149,7 @@ impl CoreRemoteConfigStore {
 		let storage = self.storage()?;
 		let changed = self
 			.table
-			.clear_overrides(|| storage.clear(CoreStorageKey::RemoteConfigOverrides.encode()))?;
+			.clear_overrides(|| storage.clear(SettingsKey::RemoteConfigOverrides.encode()))?;
 		if changed {
 			self.changes.send_replace(());
 		}
@@ -158,7 +158,7 @@ impl CoreRemoteConfigStore {
 }
 
 impl CoreRemoteConfigStore {
-	fn storage(&self) -> Result<&dyn HostCoreStorage, NativeRemoteConfigOverrideError> {
+	fn storage(&self) -> Result<&dyn HostSettingsStorage, NativeRemoteConfigOverrideError> {
 		self.storage.as_deref().ok_or(NativeRemoteConfigOverrideError::NotAccepted)
 	}
 
@@ -172,9 +172,9 @@ impl CoreRemoteConfigStore {
 }
 
 fn read_overrides(
-	storage: &dyn HostCoreStorage,
+	storage: &dyn HostSettingsStorage,
 ) -> Result<BTreeMap<String, String>, HostRejection> {
-	let Some(bytes) = storage.read(CoreStorageKey::RemoteConfigOverrides.encode())? else {
+	let Some(bytes) = storage.read(SettingsKey::RemoteConfigOverrides.encode())? else {
 		return Ok(BTreeMap::new());
 	};
 	Ok(BTreeMap::decode_all(&mut bytes.as_slice()).unwrap_or_default())

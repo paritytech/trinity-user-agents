@@ -73,7 +73,9 @@ Run `rebuild.sh` after changing anything host-visible — the `NativeTrUApiHostR
 
 For local iteration without publishing, set `TRUAPI_USE_LOCAL_BINARY=1` so the root `Package.swift` builds against `Binaries/` directly.
 
-The embedding app implements `HostBridge` (defined in `TrUAPIHost.swift`): navigation, push, permissions, auth state, scoped + core storage, chain JSON-RPC, confirmations, preimage, theme, and feature support. UI-decision callbacks are `async` and awaited by the Rust core. `HostCallbackAdapter` translates it to the UniFFI-generated `HostCallbacks` protocol; `TrUAPIHostRuntime` and each product execution retain their own adapter. Conform to `HostBridge` rather than to the generated protocol: its extension defaults the optional callbacks, so a newly added one does not break the build. Storage arrives as the `storage` and `coreStorage` sub-objects, which the adapter flattens.
+The embedding app implements `HostBridge` in [TrUAPIHost.swift](Sources/TrUAPIHost/TrUAPIHost.swift) for navigation, push, permissions, auth state, storage, chain JSON-RPC, confirmations, preimages, theme and feature support. Rust awaits UI decisions. The runtime and each product execution retain their own `HostCallbackAdapter`, which translates the bridge to the generated `HostCallbacks` protocol. The `HostBridge` extension supplies defaults for optional callbacks.
+
+Products use `storage` for their own data. The core uses `settingsStorage` for host-wide settings and the runtime bridge's [secret callbacks](#device-encryption-key) for device and NFT keys.
 
 ## Integrating in an iOS app
 
@@ -178,7 +180,7 @@ bridge's `chainFactsChanged()` asks the app to take them again.
 [host_chain.rs](../../rust/crates/truapi/src/stack/host_chain.rs) and config.rs.
 
 `CoreRemoteConfigStore.open(storage:)` creates an in-memory store before runtime
-startup. Pass the host's `HostCoreStorage` in builds with a debug menu.
+startup. Pass the host's `HostSettingsStorage` in builds with a debug menu.
 Rust restores the override map from one host-global slot before the first read.
 An unreadable slot leaves Firebase values and defaults available. Pass `nil` in
 other builds to skip storage and reject edits. Forward activated Firebase values
@@ -413,13 +415,13 @@ current app installation, the one the host registers for recovery. NFT purse
 item keys are derived under it. Defaults to a rejection, which fails
 `createItems`.
 
-`encryptedStorageRead(key:)`, `encryptedStorageWrite(key:value:)` and
-`encryptedStorageDelete(key:)` on the runtime bridge keep values encrypted at
-rest and out of backups, such as Keychain items with a `ThisDeviceOnly`
-accessibility. The core stores secrets there that its database must not hold. A
-missing key reads as `nil`; throw when the store cannot be read or a value no
-longer decrypts. Deleting a missing key succeeds. Defaults to a rejection,
-which turns off the features that need it.
+`readSecret(key:)`, `writeSecret(key:value:)` and `clearSecret(key:)` on the runtime
+bridge keep the device key and NFT secrets encrypted at rest and out of backups.
+Use a separate store per stack, such as Keychain items with a `ThisDeviceOnly`
+accessibility. Return `nil` only for an absent key. Throw if the store is locked
+or the value cannot be decrypted. Clearing an absent key succeeds. The default
+implementations reject requests, so local session activation needs a bridge
+that implements all three.
 
 `durableWorkChanged(pending:)` on the runtime bridge reports whether the core
 has durable transactions still awaiting a verdict, starting with the state it
@@ -571,7 +573,7 @@ has a final status.
                    Product execution
 ```
 
-The bootstrap supplies the execution endpoint to the shared container, which consumes and removes `window.__truapi_localhost` before product scripts run. The container creates one SDK connection for public calls and private permission checks, then exposes a frame channel over it through `window.__HOST_API_TRANSPORT__`. The product's SDK builds its own client over that channel, so frames are encoded by the `@parity/truapi` the product ships. The Rust core handles the wire protocol directly. Outbound responses and host-side capability callbacks (`navigateTo`, `pushNotification`, `cancelNotification`, `devicePermission`, `setExpandedCardCovered`, `turnExpandedCard`, `remotePermission`, `authStateChanged`, core storage, chain JSON-RPC, confirmations, preimage, theme, `featureSupported`, `storage`) reach the embedder through `HostCallbacks`.
+The bootstrap supplies the execution endpoint to the shared container, which consumes and removes `window.__truapi_localhost` before product scripts run. The container creates one SDK connection for public calls and private permission checks, then exposes a frame channel over it through `window.__HOST_API_TRANSPORT__`. The product's SDK builds its own client over that channel, so frames are encoded by the `@parity/truapi` the product ships. The Rust core handles the wire protocol directly. Outbound responses and host-side capability callbacks (`navigateTo`, `pushNotification`, `cancelNotification`, `devicePermission`, `setExpandedCardCovered`, `turnExpandedCard`, `remotePermission`, `authStateChanged`, settings and secret storage, chain JSON-RPC, confirmations, preimage, theme, `featureSupported`, `storage`) reach the embedder through `HostCallbacks`.
 
 ## Permissions split
 
@@ -619,9 +621,9 @@ Confirmation-gated requests suspend on `confirmUserAction` or `confirmPermission
 
 ## Device encryption key
 
-The core keeps this device's X25519 encryption key. Chat and device sync encrypt with `deviceEncryptionKey()`, and `SessionUiInfo.deviceEncPublicKey` carries its public key on every `AuthState.connected`. The core generates the key on first read.
+Chat and device sync use the installation's X25519 private key from `deviceEncryptionKey()`. Each `AuthState.connected` reports its public key in `SessionUiInfo.deviceEncPublicKey`. Keep the key across logout. The core generates one only when the secret store reports it absent.
 
-A host that announced a key of its own before the core kept one passes it as `HostRuntimeConfig.deviceEncryptionKey`. The core adopts it before the local session activates, so contacts addressing that key stay reachable, and the host can delete its own copy once the runtime is built.
+If the app already keeps this key in Keychain, map `deviceEncryptionStorageKey()` to that same entry in all three secret callbacks. Device transfer can write the entry before runtime startup. If the key lives in a separate store, move it to the secret store and verify the saved value before removing the source. Complete this before the first local session activates.
 
 A device that takes over another device's key in a device transfer calls `replaceDeviceEncryptionKey(secret:)` while it runs. The core stores the key, `deviceEncryptionKey()` returns it from then on, and an active session's `AuthState.connected` is announced again with the new public key. The core keeps no copy of the previous secret, and the host app has to unregister hosts paired under the previous key so they pair again. Hosts paired with the device it replaces keep that device's key, which this device now holds.
 
@@ -687,7 +689,9 @@ An account id must be exactly 32 bytes. Anything else is rejected where the bind
 
 ## Example
 
-> **Threading.** The runtime and each product execution read `HostBridge.coreStorage`
+The example uses the [iOS app's Keychain backend](../../hosts/ios/polkadot-app/Modules/Products/TrUAPI/Storage/TrUAPIEncryptedStorage.swift) for secrets. Supply your app's equivalent when embedding the package.
+
+> **Threading.** The runtime and each product execution read `HostBridge.settingsStorage`
 > once on the thread that creates them, which may be the main thread. Return
 > an existing backend without doing I/O. Rust adapts its synchronous methods
 > to the runtime's async storage interface.
@@ -711,7 +715,7 @@ final class MyStorage: HostStorageBackend, @unchecked Sendable {
     func keys(prefix: String) throws -> [String] { values.keys.filter { $0.hasPrefix(prefix) } }
 }
 
-final class MyCoreStorage: HostCoreStorage, @unchecked Sendable {
+final class MySettingsStorage: HostSettingsStorage, @unchecked Sendable {
     private var values: [Data: Data] = [:]
 
     func read(key: Data) throws -> Data? { values[key] }
@@ -721,7 +725,20 @@ final class MyCoreStorage: HostCoreStorage, @unchecked Sendable {
 
 final class MyBridge: HostBridge, @unchecked Sendable {
     let storage: HostStorageBackend = MyStorage()
-    let coreStorage: HostCoreStorage = MyCoreStorage()
+    let settingsStorage: HostSettingsStorage = MySettingsStorage()
+    private let secrets = TrUAPIEncryptedStorage()
+
+    func readSecret(key: Data) async throws -> Data? {
+        try secrets.read(key: key)
+    }
+
+    func writeSecret(key: Data, value: Data) async throws {
+        try secrets.write(key: key, value: value)
+    }
+
+    func clearSecret(key: Data) async throws {
+        try secrets.delete(key: key)
+    }
 
     func onCoreLog(marker: String, detail: String) { /* log */ }
 

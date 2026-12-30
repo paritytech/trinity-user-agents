@@ -20,7 +20,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.truapi.CoreRemoteConfigStore
-import uniffi.truapi.HostCoreStorage
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.RemotePermission
@@ -29,6 +28,7 @@ import uniffi.truapi.PermissionAuthorizationRequest
 import uniffi.truapi.PermissionAuthorizationStatus
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.HostSettingsStorage
 import uniffi.truapi.InstallationStatus
 import uniffi.truapi.ProductId
 import uniffi.truapi.ProductExecutionConfig
@@ -183,7 +183,7 @@ class ContainerHttpAuthorizationTest {
         val requests = LinkedBlockingQueue<RemotePermission>()
         private val memory = MemoryStorage()
         override val storage: HostStorage = memory
-        override val coreStorage: HostCoreStorage = memory
+        override val settingsStorage: HostSettingsStorage = memory
         override suspend fun navigateTo(url: String) = Unit
         override suspend fun featureSupported(request: HostFeatureSupportedRequest) = false
         override suspend fun devicePermission(product: ProductExecutionConfig, request: HostDevicePermissionRequest) =
@@ -194,7 +194,7 @@ class ContainerHttpAuthorizationTest {
         }
     }
 
-    private class MemoryStorage : HostStorage, HostCoreStorage {
+    private class MemoryStorage : HostStorage, HostSettingsStorage {
         private val values = ConcurrentHashMap<Any, ByteArray>()
         override suspend fun read(key: String): ByteArray? = values[key]
         override suspend fun write(key: String, value: ByteArray) { values[key] = value }

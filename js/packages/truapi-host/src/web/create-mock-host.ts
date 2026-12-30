@@ -46,11 +46,12 @@ import type {
 
 import type {
   AuthState,
-  CoreStorageKey,
   HostScan,
   JsonRpcConnection,
   PermissionDecision,
   RequiredHostCallbacks,
+  SecretKey,
+  SettingsKey,
   UserConfirmationReview,
 } from "../generated/host-callbacks.js";
 import type { ProductRuntimeConfig, ReservedValuesPolicy } from "../runtime.js";
@@ -178,7 +179,7 @@ export interface ChainProxy {
 
 /** Optional error injection, mirroring the Rust `MockFaults`. */
 export interface MockFaults {
-  /** Product and core storage reads/writes/clears fail with this reason. */
+  /** Product, settings and secret storage reads/writes/clears fail with this reason. */
   storageError?: string;
   /** `navigateTo` fails with this reason. */
   navigateError?: string;
@@ -693,7 +694,7 @@ export interface MockHost {
   clearSentRpc(): void;
   /** Drop the seeded preimages. */
   clearPreimages(): void;
-  /** Drop the product and core storage contents. */
+  /** Drop stored product data, settings and secrets. */
   clearStorage(): void;
   /** Drop the registered rooms and bots and the posted-message log. */
   clearChatState(): void;
@@ -1089,7 +1090,7 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
         const scope = parseCoreProductStorageKey(key)?.scope;
         return scope === undefined || scope === storageScope;
       });
-  const coreKey = (key: CoreStorageKey): string =>
+  const coreKey = (key: SettingsKey | SecretKey): string =>
     key.value === undefined
       ? `core:${key.tag}`
       : // Entries sorted, so a payload built field-by-field in a different
@@ -1103,6 +1104,21 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
               )
             : inner,
         )}`;
+  const readCoreValue = async (key: SettingsKey | SecretKey) => {
+    if (faults.storageError) throw new Error(faults.storageError);
+    return storage.get(coreKey(key));
+  };
+  const writeCoreValue = async (
+    key: SettingsKey | SecretKey,
+    value: Uint8Array,
+  ) => {
+    if (faults.storageError) throw new Error(faults.storageError);
+    storage.set(coreKey(key), value);
+  };
+  const clearCoreValue = async (key: SettingsKey | SecretKey) => {
+    if (faults.storageError) throw new Error(faults.storageError);
+    storage.delete(coreKey(key));
+  };
   /** Replacing a mock decision must invalidate the core's settled answer. */
   const forgetStoredAuthorization = (permission: string): void => {
     const prefix = "core:PermissionAuthorization:";
@@ -1240,19 +1256,16 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
       },
     },
 
-    coreStorage: {
-      async readCoreStorage(key) {
-        if (faults.storageError) throw new Error(faults.storageError);
-        return storage.get(coreKey(key));
-      },
-      async writeCoreStorage(key, value) {
-        if (faults.storageError) throw new Error(faults.storageError);
-        storage.set(coreKey(key), value);
-      },
-      async clearCoreStorage(key) {
-        if (faults.storageError) throw new Error(faults.storageError);
-        storage.delete(coreKey(key));
-      },
+    settingsStorage: {
+      readSetting: readCoreValue,
+      writeSetting: writeCoreValue,
+      clearSetting: clearCoreValue,
+    },
+
+    secretStorage: {
+      readSecret: readCoreValue,
+      writeSecret: writeCoreValue,
+      clearSecret: clearCoreValue,
     },
 
     navigation: {

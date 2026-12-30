@@ -19,7 +19,6 @@
 mod callbacks;
 mod config;
 mod core_remote_config_store;
-mod core_storage;
 mod engine_follow;
 mod errors;
 mod events;
@@ -35,6 +34,7 @@ mod product_source;
 mod product_storage;
 mod public_profile;
 mod runtime;
+mod settings_storage;
 mod sso;
 mod subscribers;
 mod subscription;
@@ -57,7 +57,6 @@ pub use config::{
 	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
 };
 pub use core_remote_config_store::{CoreRemoteConfigStore, NativeRemoteConfigObserver};
-pub use core_storage::HostCoreStorage;
 pub use errors::{
 	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeRemoteConfigOverrideError,
 	NativeKeepMaterialError, NativeRendererError,
@@ -75,6 +74,7 @@ pub use product_source::{ProductSource, product_source};
 pub use product_storage::product_storage_key_owner;
 pub use public_profile::NativePublicProfileObserver;
 pub use runtime::{NativeAnnouncedPairing, NativeProductExecution, NativeTrUApiHostRuntime};
+pub use settings_storage::{HostSettingsStorage, device_encryption_storage_key};
 pub use sso::SsoRequestOutcome;
 pub use subscription::NativeSubscription;
 pub use ws_bridge::{WsBridgeEndpoint, WsBridgeStartError};

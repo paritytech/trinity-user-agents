@@ -10,7 +10,6 @@ import FoundationExt
 import Products
 import SubstrateSdk
 import KeyDerivation
-import Keystore_iOS
 
 /// Shares one ``TrUAPIHostRuntime`` across the dashboard session's products.
 protocol TrUAPIHostRuntimeProviding: AnyObject, Sendable, ProductWorkerReloading {
@@ -34,7 +33,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let chainRegistry: ChainRegistryProtocol
     private let entropyManager: RootEntropyManaging
     private let settingsManager: SettingsManagerProtocol
-    private let coreStorage: TrUAPILocalStoring
+    private let settingsStorage: TrUAPILocalStoring
     private let confirmationRouterFacade: ProductRoutersFacadeProtocol
     private let workerEngine: any WorkerEngine
     private let backedUpInstallation = TrUAPIBackedUpInstallation()
@@ -42,7 +41,6 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let coreRemoteConfig: CoreRemoteConfigStore
     private let remoteConfig: RemoteConfigObserving?
     private let appliedConfig: () -> RemoteAppConfig?
-    private let deviceEncryptionKeys: DeviceEncryptionKeyManager
     private let launchServices: StackServices?
     private let stackNotices: StackStatusReceiving
     private let eventCenter: EventCenterProtocol
@@ -62,14 +60,13 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         chainRegistry: ChainRegistryProtocol,
         entropyManager: RootEntropyManaging,
         settingsManager: SettingsManagerProtocol,
-        coreStorage: TrUAPILocalStoring,
+        settingsStorage: TrUAPILocalStoring,
         confirmationRouterFacade: ProductRoutersFacadeProtocol,
         workerEngine: any WorkerEngine,
         fundingHandler: FundingCoreEventHandling,
         coreRemoteConfig: CoreRemoteConfigStore,
         remoteConfig: RemoteConfigObserving? = nil,
         appliedConfig: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
-        deviceEncryptionKeys: DeviceEncryptionKeyManager = .shared,
         launchServices: StackServices?,
         stackNotices: StackStatusReceiving,
         eventCenter: EventCenterProtocol,
@@ -78,14 +75,13 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         self.chainRegistry = chainRegistry
         self.entropyManager = entropyManager
         self.settingsManager = settingsManager
-        self.coreStorage = coreStorage
+        self.settingsStorage = settingsStorage
         self.confirmationRouterFacade = confirmationRouterFacade
         self.workerEngine = workerEngine
         self.fundingHandler = fundingHandler
         self.coreRemoteConfig = coreRemoteConfig
         self.remoteConfig = remoteConfig
         self.appliedConfig = appliedConfig
-        self.deviceEncryptionKeys = deviceEncryptionKeys
         self.launchServices = launchServices
         self.stackNotices = stackNotices
         self.eventCenter = eventCenter
@@ -159,12 +155,10 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         }
 
         let secret = try entropyManager.fetchRootEntropy()
-        let handedOverKey = try deviceEncryptionKeys.keyToHandOver()
         let runtimeConfig = try Self.makeRuntimeConfig(
             session: LocalSession(
                 secret: secret,
-                liteUsername: settingsManager.string(for: .username),
-                deviceEncryptionKey: handedOverKey
+                liteUsername: settingsManager.string(for: .username)
             ),
             databaseDirectory: Self.coreDatabaseDirectory(),
             launchServices: launchServices
@@ -176,13 +170,15 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             dateProvider: NowDateProvider()
         )
 
+        let encryptedStorage = TrUAPIEncryptedStorage()
+        try encryptedStorage.migrateDeviceKey(from: settingsStorage)
         let bridge = RustHostRuntimeBridge(
             chainRegistry: chainRegistry,
-            coreStorage: coreStorage,
+            settingsStorage: settingsStorage,
             chainConnections: chainConnections,
             confirmationPresenter: TrUAPIConfirmationPresenter(routerFacade: confirmationRouterFacade),
             backedUpInstallation: backedUpInstallation,
-            encryptedStorage: TrUAPIEncryptedStorage(keychain: Keychain()),
+            encryptedStorage: encryptedStorage,
             logger: logger
         )
 
@@ -196,9 +192,6 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         // callers, with no workers.
         if sessionEnded {
             runtime.shutdownProductWorkers()
-        }
-        if handedOverKey != nil {
-            deviceEncryptionKeys.forgetHandedOverKey()
         }
         bridge.attach(runtime)
         // Before any product execution opens, so a product never sees the
@@ -241,7 +234,6 @@ extension TrUAPIHostRuntimeProvider {
     struct LocalSession {
         let secret: Data
         let liteUsername: String?
-        let deviceEncryptionKey: Data?
     }
 
     /// Assemble the immutable host-wide config. Every chain fact the core uses
@@ -268,7 +260,6 @@ extension TrUAPIHostRuntimeProvider {
             installationStatus: .active,
             localSessionSecret: session.secret,
             localSessionLiteUsername: session.liteUsername,
-            deviceEncryptionKey: session.deviceEncryptionKey,
             launchServices: launchServices
         )
     }

@@ -245,7 +245,7 @@ extension ServiceCoordinator {
             chainRegistry: ChainRegistryFacade.sharedRegistry,
             entropyManager: RootEntropyManager.shared,
             settingsManager: SettingsManager.shared,
-            coreStorage: TrUAPILocalStorage.createCoreLocalStorage(),
+            settingsStorage: TrUAPILocalStorage.createCoreLocalStorage(),
             confirmationRouterFacade: confirmationRouter,
             workerEngine: WebViewWorkerHost(builder: workerBuilder),
             fundingHandler: fundingService,

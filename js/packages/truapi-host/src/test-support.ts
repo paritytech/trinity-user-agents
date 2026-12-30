@@ -35,10 +35,15 @@ export function makeHostCallbacks(
       clearProduct: async () => {},
       async *subscribeStorage() {},
     },
-    coreStorage: {
-      readCoreStorage: async () => undefined,
-      writeCoreStorage: async () => {},
-      clearCoreStorage: async () => {},
+    settingsStorage: {
+      readSetting: async () => undefined,
+      writeSetting: async () => {},
+      clearSetting: async () => {},
+    },
+    secretStorage: {
+      readSecret: async () => undefined,
+      writeSecret: async () => {},
+      clearSecret: async () => {},
     },
     auth: { authStateChanged: () => {} },
     userConfirmation: {
@@ -74,9 +79,13 @@ export function makeHostCallbacks(
       ...defaults.productStorage,
       ...overrides.productStorage,
     },
-    coreStorage: {
-      ...defaults.coreStorage,
-      ...overrides.coreStorage,
+    settingsStorage: {
+      ...defaults.settingsStorage,
+      ...overrides.settingsStorage,
+    },
+    secretStorage: {
+      ...defaults.secretStorage,
+      ...overrides.secretStorage,
     },
     auth: { ...defaults.auth, ...overrides.auth },
     userConfirmation: {

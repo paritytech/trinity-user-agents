@@ -1,20 +1,20 @@
 use super::*;
-use crate::{host_logic::root_entropy::RootEntropy, test_support::StubPlatform};
-use std::{
-	collections::HashMap,
-	sync::{Arc, Mutex},
+use crate::{
+	host_logic::root_entropy::RootEntropy,
+	test_support::{MemoryCoreStorage, StubPlatform},
 };
+use std::sync::{Arc, Mutex};
 
 use truapi::ProductId;
 
-fn wallet_for(storage: Arc<dyn CoreStorage>, entropy: u8) -> Arc<WalletAccountHolder> {
+fn wallet_for(storage: Arc<dyn SettingsStorage>, entropy: u8) -> Arc<WalletAccountHolder> {
 	let platform = StubPlatform { core_storage_override: Some(storage), ..Default::default() };
 	super::super::tests::unlocked_wallet(platform, "paseo", entropy)
 }
 
 #[derive(Default)]
 struct MemStorage {
-	inner: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
+	inner: MemoryCoreStorage,
 	writes: Mutex<usize>,
 }
 
@@ -25,27 +25,18 @@ impl MemStorage {
 }
 
 #[async_trait::async_trait]
-impl CoreStorage for MemStorage {
-	async fn read_core_storage(
-		&self,
-		key: CoreStorageKey,
-	) -> Result<Option<Vec<u8>>, GenericError> {
-		Ok(self.inner.lock().expect("storage mutex poisoned").get(&key.encode()).cloned())
+impl SettingsStorage for MemStorage {
+	async fn read_setting(&self, key: SettingsKey) -> Result<Option<Vec<u8>>, GenericError> {
+		self.inner.read_setting(key).await
 	}
 
-	async fn write_core_storage(
-		&self,
-		key: CoreStorageKey,
-		value: Vec<u8>,
-	) -> Result<(), GenericError> {
+	async fn write_setting(&self, key: SettingsKey, value: Vec<u8>) -> Result<(), GenericError> {
 		*self.writes.lock().expect("write counter mutex poisoned") += 1;
-		self.inner.lock().expect("storage mutex poisoned").insert(key.encode(), value);
-		Ok(())
+		self.inner.write_setting(key, value).await
 	}
 
-	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), GenericError> {
-		self.inner.lock().expect("storage mutex poisoned").remove(&key.encode());
-		Ok(())
+	async fn clear_setting(&self, key: SettingsKey) -> Result<(), GenericError> {
+		self.inner.clear_setting(key).await
 	}
 }
 
@@ -71,26 +62,19 @@ async fn yield_once() {
 struct YieldingStorage(MemStorage);
 
 #[async_trait::async_trait]
-impl CoreStorage for YieldingStorage {
-	async fn read_core_storage(
-		&self,
-		key: CoreStorageKey,
-	) -> Result<Option<Vec<u8>>, GenericError> {
-		let value = self.0.read_core_storage(key).await;
+impl SettingsStorage for YieldingStorage {
+	async fn read_setting(&self, key: SettingsKey) -> Result<Option<Vec<u8>>, GenericError> {
+		let value = self.0.read_setting(key).await;
 		yield_once().await;
 		value
 	}
 
-	async fn write_core_storage(
-		&self,
-		key: CoreStorageKey,
-		value: Vec<u8>,
-	) -> Result<(), GenericError> {
-		self.0.write_core_storage(key, value).await
+	async fn write_setting(&self, key: SettingsKey, value: Vec<u8>) -> Result<(), GenericError> {
+		self.0.write_setting(key, value).await
 	}
 
-	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), GenericError> {
-		self.0.clear_core_storage(key).await
+	async fn clear_setting(&self, key: SettingsKey) -> Result<(), GenericError> {
+		self.0.clear_setting(key).await
 	}
 }
 
@@ -287,7 +271,7 @@ fn an_all_owned_ledger_is_not_rewritten() {
 
 /// The targets in the ledger visible to the identity rooted at `owner`.
 async fn read_targets(
-	storage: &(impl CoreStorage + ?Sized),
+	storage: &(impl SettingsStorage + ?Sized),
 	owner: [u8; 32],
 ) -> Result<Vec<StatementRenewalTarget>, StatementRenewalError> {
 	Ok(read_entries(storage)
@@ -440,7 +424,7 @@ fn an_undecodable_ledger_lists_as_empty() {
 
 	futures::executor::block_on(async {
 		storage
-			.write_core_storage(CoreStorageKey::StatementRenewalTargets, vec![0xff; 8])
+			.write_setting(SettingsKey::StatementRenewalTargets, vec![0xff; 8])
 			.await
 			.unwrap();
 
@@ -463,7 +447,7 @@ fn an_undecodable_ledger_reads_as_empty() {
 
 	futures::executor::block_on(async {
 		storage
-			.write_core_storage(CoreStorageKey::StatementRenewalTargets, vec![0xff, 0xff, 0xff])
+			.write_setting(SettingsKey::StatementRenewalTargets, vec![0xff, 0xff, 0xff])
 			.await
 			.unwrap();
 
@@ -479,7 +463,7 @@ fn tracking_over_an_undecodable_ledger_starts_a_fresh_one() {
 
 	futures::executor::block_on(async {
 		storage
-			.write_core_storage(CoreStorageKey::StatementRenewalTargets, vec![0xff; 3])
+			.write_setting(SettingsKey::StatementRenewalTargets, vec![0xff; 3])
 			.await
 			.unwrap();
 		wallet.track_statement_renewal_targets(vec![product("a.dot")]).await.unwrap();

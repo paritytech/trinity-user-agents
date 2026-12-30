@@ -1,11 +1,12 @@
 //! Durable, wallet-scoped RFC-0024 ring-VRF registry snapshots.
 
+use crate::storage::Storage;
 use std::{
 	collections::{HashMap, HashSet},
 	sync::{Arc, Mutex},
 };
 
-use crate::platform::{CoreStorageKey, Platform, ProductId, Stack, StackRun};
+use crate::platform::{Platform, ProductId, SettingsKey, Stack, StackRun};
 use parity_scale_codec::{Decode, Encode};
 use truapi::latest::{ProductAccountId, RegisteredRingVrfKey, RingLocation, RingVrfKeyDisclosure};
 
@@ -341,13 +342,13 @@ impl RingVrfRegistryStore {
 		{
 			return Ok(snapshot);
 		}
-		let key = CoreStorageKey::RingVrfRegistry { root_public_key };
-		let stored = self.platform.read_core_storage(key.clone()).await.map_err(storage_error)?;
+		let key = SettingsKey::RingVrfRegistry { root_public_key };
+		let stored = self.platform.read_slot(key.clone()).await.map_err(storage_error)?;
 		let snapshot = match stored.as_deref().and_then(StackRun::split_stamped) {
 			Some((stored_in, value)) => match decode_snapshot(value) {
 				Ok(snapshot) => snapshot.without_rings_lost(&stored_in, &self.run),
 				Err(error) => {
-					let _ = self.platform.clear_core_storage(key).await;
+					let _ = self.platform.clear_slot(key).await;
 					return Err(error);
 				},
 			},
@@ -376,8 +377,8 @@ impl RingVrfRegistryStore {
 			return Ok(());
 		}
 		self.platform
-			.write_core_storage(
-				CoreStorageKey::RingVrfRegistry { root_public_key },
+			.write_slot(
+				SettingsKey::RingVrfRegistry { root_public_key },
 				self.run.stamp(&snapshot.encode()),
 			)
 			.await

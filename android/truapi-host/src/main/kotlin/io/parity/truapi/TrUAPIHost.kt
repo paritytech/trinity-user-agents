@@ -10,8 +10,8 @@
 //   * `HostBridge` - the Kotlin-friendly callback interface the embedding app
 //     implements. It splits device and remote permissions, mirroring the
 //     `Permissions` platform trait in the Rust core.
-//   * `HostStorage` / `HostCoreStorage` - the product-scoped and core-owned
-//     key-value backends the host persists.
+//   * `HostStorage` / `HostSettingsStorage` - product data and host settings.
+//     The runtime uses separate callbacks for secrets.
 //   * `TrUAPIHostRuntime` / `TrUAPIProductExecution` - process-owned host state
 //     and independently scoped product connections.
 //   * `LocalhostBridgeBootstrap` - private endpoint configuration consumed by
@@ -75,7 +75,7 @@ import uniffi.truapi.DbStatus
 import uniffi.truapi.CoreAttribute
 import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.HostCallbacks
-import uniffi.truapi.HostCoreStorage
+import uniffi.truapi.HostSettingsStorage
 import uniffi.truapi.ChatBotRegistrationStatus
 import uniffi.truapi.NativeChatCallbacks
 import uniffi.truapi.NativeCoreDatabaseException
@@ -423,13 +423,13 @@ interface HostBridge {
      * A value the host keeps encrypted at rest and out of backups, such as in
      * encrypted preferences. Returns null when nothing is stored under [key],
      * and throws when the store cannot be read or the value no longer
-     * decrypts. The core keeps secrets here that its database must not hold.
-     * Runtime-wide, like [durableWorkChanged]. Defaults to a rejection for a
-     * host with no such store, which turns off the features that need it.
+     * decrypts. The signing runtime needs this store for the installation's
+     * device key and NFT secrets. Runtime-wide, like [durableWorkChanged].
+     * Defaults to a rejection for a host with no such store.
      */
     @Throws(HostRejection::class)
-    suspend fun encryptedStorageRead(key: ByteArray): ByteArray? =
-        throw HostRejection.Rejected("this host keeps no encrypted storage")
+    suspend fun readSecret(key: ByteArray): ByteArray? =
+        throw HostRejection.Rejected("this host keeps no secret storage")
 
     /**
      * Stores [value] under [key], encrypted at rest and excluded from backups,
@@ -437,16 +437,16 @@ interface HostBridge {
      * Defaults to a rejection.
      */
     @Throws(HostRejection::class)
-    suspend fun encryptedStorageWrite(key: ByteArray, value: ByteArray): Unit =
-        throw HostRejection.Rejected("this host keeps no encrypted storage")
+    suspend fun writeSecret(key: ByteArray, value: ByteArray): Unit =
+        throw HostRejection.Rejected("this host keeps no secret storage")
 
     /**
      * Deletes the value stored under [key]. Deleting nothing succeeds.
      * Runtime-wide, like [durableWorkChanged]. Defaults to a rejection.
      */
     @Throws(HostRejection::class)
-    suspend fun encryptedStorageDelete(key: ByteArray): Unit =
-        throw HostRejection.Rejected("this host keeps no encrypted storage")
+    suspend fun clearSecret(key: ByteArray): Unit =
+        throw HostRejection.Rejected("this host keeps no secret storage")
 
     /**
      * Remove every value [productId] keeps in product storage. Idempotent.
@@ -471,10 +471,10 @@ interface HostBridge {
     val storage: HostStorage
 
     /**
-     * Host-wide storage for sessions, pairing and permissions. Return an existing
+     * Host-wide settings, including permission decisions. Return an existing
      * backend without I/O or exceptions. The caller may be on the main thread.
      */
-    val coreStorage: HostCoreStorage
+    val settingsStorage: HostSettingsStorage
 }
 
 /**
@@ -736,14 +736,14 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
     override suspend fun currentInstallation(): ByteArray =
         withHostRejection { bridge.currentInstallation() }
 
-    override suspend fun encryptedStorageRead(key: ByteArray): ByteArray? =
-        withHostRejection { bridge.encryptedStorageRead(key) }
+    override suspend fun readSecret(key: ByteArray): ByteArray? =
+        withHostRejection { bridge.readSecret(key) }
 
-    override suspend fun encryptedStorageWrite(key: ByteArray, value: ByteArray) =
-        withHostRejection { bridge.encryptedStorageWrite(key, value) }
+    override suspend fun writeSecret(key: ByteArray, value: ByteArray) =
+        withHostRejection { bridge.writeSecret(key, value) }
 
-    override suspend fun encryptedStorageDelete(key: ByteArray) =
-        withHostRejection { bridge.encryptedStorageDelete(key) }
+    override suspend fun clearSecret(key: ByteArray) =
+        withHostRejection { bridge.clearSecret(key) }
 
     override suspend fun navigateTo(url: String) =
         withNavigateRejection { bridge.navigateTo(url) }
@@ -790,7 +790,7 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
         }
     }
 
-    override fun coreStorage(): HostCoreStorage = bridge.coreStorage
+    override fun settingsStorage(): HostSettingsStorage = bridge.settingsStorage
 
     override fun chainConnect(genesisHash: ByteArray): UInt? =
         withHostRejection { bridge.chainConnect(genesisHash) }

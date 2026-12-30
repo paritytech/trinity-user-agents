@@ -16,20 +16,25 @@ private func makeHostDefaults() -> UserDefaults {
 
 private func makeHostBridge(
     chainRegistry: ChainRegistryProtocol = MockChainRegistry(),
-    confirmationPresenter: MockConfirmationPresenter = MockConfirmationPresenter()
+    confirmationPresenter: MockConfirmationPresenter = MockConfirmationPresenter(),
+    keychain: KeystoreProtocol = InMemoryKeychain()
 ) -> RustHostRuntimeBridge {
     let chainConnections = TrUAPIV2SpecConnectionPool(
         chainRegistry: chainRegistry,
         applicationHandler: MockApplicationHandler(),
         dateProvider: MockDateProvider()
     )
+    let defaults = makeHostDefaults()
     return RustHostRuntimeBridge(
         chainRegistry: chainRegistry,
-        coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeHostDefaults()),
+        settingsStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults),
         chainConnections: chainConnections,
         confirmationPresenter: confirmationPresenter,
         backedUpInstallation: TrUAPIBackedUpInstallation(),
-        encryptedStorage: TrUAPIEncryptedStorage(keychain: InMemoryKeychain()),
+        encryptedStorage: TrUAPIEncryptedStorage(
+            keychain: keychain,
+            deviceKeys: DeviceEncryptionStorage(userDefaults: defaults)
+        ),
         logger: Logger.shared
     )
 }
@@ -111,14 +116,14 @@ struct RustHostRuntimeBridgeTests {
         #expect(presenter.receivedReview == review)
     }
 
-    /// Core storage is the real host-global backend: writes round-trip.
-    @Test func coreStorageRoundTrips() throws {
+    /// Settings are shared by all product executions.
+    @Test func settingsStorageRoundTrips() throws {
         let bridge = makeHostBridge()
         let key = Data([0x0A, 0x0B])
         let value = Data([0x10, 0x20, 0x30])
 
-        try bridge.coreStorage.write(key: key, value: value)
-        #expect(try bridge.coreStorage.read(key: key) == value)
+        try bridge.settingsStorage.write(key: key, value: value)
+        #expect(try bridge.settingsStorage.read(key: key) == value)
     }
 
     /// Product KV has no host-level scope: reads miss and writes are dropped.
@@ -157,7 +162,7 @@ struct TrUAPIHostRuntimeProviderConfigTests {
                 throw CancellationError()
             },
             settingsManager: InMemorySettingsManager(),
-            coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeHostDefaults()),
+            settingsStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeHostDefaults()),
             confirmationRouterFacade: ProductRoutersFacade.worker(),
             workerEngine: NoWorkerEngine(),
             fundingHandler: FundingService(logger: MockLogger()),
@@ -177,14 +182,19 @@ struct TrUAPIHostRuntimeProviderConfigTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = CoreRemoteConfigStore.open(storage: nil)
         let config = try TrUAPIHostRuntimeProvider.makeRuntimeConfig(
-            session: .init(secret: Data(repeating: 7, count: 32), liteUsername: nil, deviceEncryptionKey: nil),
+            session: .init(secret: Data(repeating: 7, count: 32), liteUsername: nil),
             databaseDirectory: directory.path,
             launchServices: nil
         )
 
+        let keychain = InMemoryKeychain()
+        let deviceKey = Data(repeating: 3, count: 32)
+        let tag = DeviceEncryptionStorage(userDefaults: makeHostDefaults()).keyTag
+        try keychain.saveKey(deviceKey, with: tag)
+
         func start() throws -> TrUAPIHostRuntime {
             try TrUAPIHostRuntime(
-                bridge: makeHostBridge(),
+                bridge: makeHostBridge(keychain: keychain),
                 runtimeConfig: config,
                 remoteConfig: store,
                 workerEngine: NoWorkerEngine()
@@ -193,6 +203,6 @@ struct TrUAPIHostRuntimeProviderConfigTests {
 
         #expect(throws: NativeRuntimeConfigError.self) { try start() }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        _ = try start()
+        #expect(try start().deviceEncryptionKey() == deviceKey)
     }
 }

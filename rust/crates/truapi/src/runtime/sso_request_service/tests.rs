@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
 	host_logic::session_times::{SESSION_LIFETIME_SECS, SessionTimes, StoredSessionTimes},
-	platform::{AuthState, CoreStorage, ProductId},
+	platform::{AuthState, ProductId, SecretStorage, SettingsStorage},
 	runtime::{HostRole, ProductRuntimeHost, allowances},
 	test_support::{
 		DOTNS_NAMED_ACCOUNT, StubPlatform, dotns_usernames_frames, dotns_usernames_responder,
@@ -13,37 +13,47 @@ use parity_scale_codec::Encode;
 use std::collections::BTreeMap;
 use truapi::latest::GenericError;
 
+/// Storage shared by pairing tests that interrupt reads, writes and clears.
 #[derive(Default)]
-pub(super) struct CleanupStorage {
-	pub(super) values: Mutex<BTreeMap<Vec<u8>, Vec<u8>>>,
-	pause: Mutex<Option<(CoreStorageKey, oneshot::Receiver<()>)>>,
-	failure: Mutex<Option<CoreStorageKey>>,
-	read_failure: Mutex<Option<CoreStorageKey>>,
-	pub(super) write_failure: Mutex<Option<CoreStorageKey>>,
-	write_pause: Mutex<Option<(CoreStorageKey, oneshot::Receiver<()>)>>,
-	pub(super) read_pause: Mutex<Option<ReadPause>>,
+pub struct CleanupStorage {
+	/// Persisted entries indexed by encoded slot.
+	pub values: Mutex<BTreeMap<Vec<u8>, Vec<u8>>>,
+	pause: Mutex<Option<StoragePause>>,
+	failure: Mutex<Option<Vec<u8>>>,
+	read_failure: Mutex<Option<Vec<u8>>>,
+	/// Slot whose writes must fail.
+	pub write_failure: Mutex<Option<Vec<u8>>>,
+	write_pause: Mutex<Option<StoragePause>>,
+	/// Next read to hold open.
+	pub read_pause: Mutex<Option<ReadPause>>,
 	write_after_clear: Mutex<Option<WriteAfterClear>>,
 }
 
+type StoragePause = (Vec<u8>, oneshot::Receiver<()>);
+
 /// Values another tab writes right after the next clear of the key.
-type WriteAfterClear = (CoreStorageKey, BTreeMap<Vec<u8>, Vec<u8>>);
+type WriteAfterClear = (Vec<u8>, BTreeMap<Vec<u8>, Vec<u8>>);
 
 /// A read of `key`, after `skip` others, that reports it has started and
 /// answers once resumed.
-pub(super) struct ReadPause {
-	pub(super) key: CoreStorageKey,
-	pub(super) skip: usize,
-	pub(super) started: oneshot::Sender<()>,
-	pub(super) resume: oneshot::Receiver<()>,
+pub struct ReadPause {
+	/// Encoded slot to pause.
+	pub key: Vec<u8>,
+	/// Matching reads to let through.
+	pub skip: usize,
+	/// Signals when the paused read starts.
+	pub started: oneshot::Sender<()>,
+	/// Releases the paused read.
+	pub resume: oneshot::Receiver<()>,
 }
 
 impl CleanupStorage {
 	/// What the core stores, without the owner of unscoped product storage
 	/// values. A pairing host records it when it installs a session, and it
 	/// belongs to product storage, so it stays after the session ends.
-	pub(super) fn session_values(&self) -> BTreeMap<Vec<u8>, Vec<u8>> {
+	pub fn session_values(&self) -> BTreeMap<Vec<u8>, Vec<u8>> {
 		let mut values = self.values.lock().unwrap().clone();
-		values.remove(&CoreStorageKey::UnscopedProductStorageOwner.encode());
+		values.remove(&SettingsKey::UnscopedProductStorageOwner.encode());
 		values
 	}
 
@@ -53,19 +63,13 @@ impl CleanupStorage {
 	fn pause_activation_between_its_reads(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
 		let (started, has_started) = oneshot::channel();
 		let (resume, resumed) = oneshot::channel();
-		let key = CoreStorageKey::AuthSession;
+		let key = SecretKey::AuthSession.encode();
 		*self.read_pause.lock().unwrap() =
 			Some(ReadPause { key, skip: 1, started, resume: resumed });
 		(has_started, resume)
 	}
-}
 
-#[async_trait::async_trait]
-impl CoreStorage for CleanupStorage {
-	async fn read_core_storage(
-		&self,
-		key: CoreStorageKey,
-	) -> Result<Option<Vec<u8>>, GenericError> {
+	async fn read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, GenericError> {
 		let pause = {
 			let mut pause = self.read_pause.lock().unwrap();
 			match pause.as_mut() {
@@ -84,34 +88,31 @@ impl CoreStorage for CleanupStorage {
 		if self.read_failure.lock().unwrap().as_ref() == Some(&key) {
 			return Err(GenericError { reason: "storage read failed".to_string() });
 		}
-		Ok(self.values.lock().unwrap().get(&key.encode()).cloned())
+		Ok(self.values.lock().unwrap().get(&key).cloned())
 	}
 
-	async fn write_core_storage(
-		&self,
-		key: CoreStorageKey,
-		value: Vec<u8>,
-	) -> Result<(), GenericError> {
+	async fn write(&self, key: Vec<u8>, value: Vec<u8>) -> Result<(), GenericError> {
 		if self.write_failure.lock().unwrap().as_ref() == Some(&key) {
 			return Err(GenericError { reason: "storage write failed".to_string() });
 		}
 		let pause = take_pause(&self.write_pause, &key);
-		self.values.lock().unwrap().insert(key.encode(), value);
+		self.values.lock().unwrap().insert(key, value);
 		if let Some(pause) = pause {
 			let _ = pause.await;
 		}
 		Ok(())
 	}
 
-	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), GenericError> {
+	async fn clear(&self, key: Vec<u8>) -> Result<(), GenericError> {
 		if let Some(pause) = take_pause(&self.pause, &key) {
 			let _ = pause.await;
 		}
 		if self.failure.lock().unwrap().as_ref() == Some(&key) {
 			return Err(GenericError { reason: "storage deletion failed".to_string() });
 		}
-		self.values.lock().unwrap().remove(&key.encode());
-		let written = self.write_after_clear.lock().unwrap().take_if(|(cleared, _)| *cleared == key);
+		self.values.lock().unwrap().remove(&key);
+		let written =
+			self.write_after_clear.lock().unwrap().take_if(|(cleared, _)| *cleared == key);
 		if let Some((_, written)) = written {
 			self.values.lock().unwrap().extend(written);
 		}
@@ -119,11 +120,38 @@ impl CoreStorage for CleanupStorage {
 	}
 }
 
+#[async_trait::async_trait]
+impl SettingsStorage for CleanupStorage {
+	async fn read_setting(&self, key: SettingsKey) -> Result<Option<Vec<u8>>, GenericError> {
+		self.read(key.encode()).await
+	}
+
+	async fn write_setting(&self, key: SettingsKey, value: Vec<u8>) -> Result<(), GenericError> {
+		self.write(key.encode(), value).await
+	}
+
+	async fn clear_setting(&self, key: SettingsKey) -> Result<(), GenericError> {
+		self.clear(key.encode()).await
+	}
+}
+
+#[async_trait::async_trait]
+impl SecretStorage for CleanupStorage {
+	async fn read_secret(&self, key: SecretKey) -> Result<Option<Vec<u8>>, GenericError> {
+		self.read(key.encode()).await
+	}
+
+	async fn write_secret(&self, key: SecretKey, value: Vec<u8>) -> Result<(), GenericError> {
+		self.write(key.encode(), value).await
+	}
+
+	async fn clear_secret(&self, key: SecretKey) -> Result<(), GenericError> {
+		self.clear(key.encode()).await
+	}
+}
+
 /// The pause armed for `key`, taken so it applies to one call.
-fn take_pause(
-	pause: &Mutex<Option<(CoreStorageKey, oneshot::Receiver<()>)>>,
-	key: &CoreStorageKey,
-) -> Option<oneshot::Receiver<()>> {
+fn take_pause(pause: &Mutex<Option<StoragePause>>, key: &[u8]) -> Option<oneshot::Receiver<()>> {
 	let mut pause = pause.lock().unwrap();
 	if pause.as_ref().is_some_and(|(paused, _)| paused == key) {
 		pause.take().map(|(_, receiver)| receiver)
@@ -136,10 +164,7 @@ fn take_pause(
 fn interrupted_cleanup_retains_its_scope_and_later_auth_deletion() {
 	for cancel in [false, true] {
 		let storage = Arc::new(CleanupStorage::default());
-		let platform = Arc::new(StubPlatform {
-			core_storage_override: Some(storage.clone()),
-			..Default::default()
-		});
+		let platform = Arc::new(StubPlatform::default().with_storage(storage.clone()));
 		let (_, pairing) =
 			ProductRuntimeHost::new_compat_with_pairing(platform, Spawner::for_test());
 		let host = pairing.session().clone();
@@ -149,19 +174,20 @@ fn interrupted_cleanup_retains_its_scope_and_later_auth_deletion() {
 		let session_id = allowances::session_storage_id(session.sso.as_ref().unwrap());
 		let product_id = ProductId::for_test("myapp.dot");
 		for key in [
-			CoreStorageKey::AuthSession,
-			CoreStorageKey::AutoSigningKeys,
-			CoreStorageKey::AllowanceKeys { session_id: session_id.clone() },
-			CoreStorageKey::ProductSubtree { session_id, product_id: product_id.clone() },
+			SecretKey::AuthSession,
+			SecretKey::AutoSigningKeys,
+			SecretKey::AllowanceKeys { session_id: session_id.clone() },
 		] {
-			block_on(storage.write_core_storage(key, blob.clone())).unwrap();
+			block_on(storage.write_secret(key, blob.clone())).unwrap();
 		}
+		let subtree = SettingsKey::ProductSubtree { session_id, product_id: product_id.clone() };
+		block_on(storage.write_setting(subtree, blob.clone())).unwrap();
 		pairing
 			.accounts()
 			.cache_product_subtree_for_test(&session, &product_id, [0xAB; 32]);
 		let (release, pause) = oneshot::channel();
-		*storage.pause.lock().unwrap() = Some((CoreStorageKey::AutoSigningKeys, pause));
-		*storage.failure.lock().unwrap() = Some(CoreStorageKey::AutoSigningKeys);
+		*storage.pause.lock().unwrap() = Some((SecretKey::AutoSigningKeys.encode(), pause));
+		*storage.failure.lock().unwrap() = Some(SecretKey::AutoSigningKeys.encode());
 		let mut initial = Box::pin(host.clear_disconnected_session(false, None));
 		assert!(initial.as_mut().now_or_never().is_none());
 		let mut repeated = Box::pin(host.clear_disconnected_session(true, None));
@@ -175,14 +201,14 @@ fn interrupted_cleanup_retains_its_scope_and_later_auth_deletion() {
 		block_on(repeated);
 		assert_eq!(
 			storage.session_values(),
-			BTreeMap::from([(CoreStorageKey::AutoSigningKeys.encode(), blob.clone())])
+			BTreeMap::from([(SecretKey::AutoSigningKeys.encode(), blob.clone())])
 		);
 		block_on(host.activate_external_session(&blob)).unwrap();
 		assert_eq!(
 			(host.session_state.current(), storage.session_values()),
 			(
 				Some(session.clone()),
-				BTreeMap::from([(CoreStorageKey::AutoSigningKeys.encode(), blob.clone())])
+				BTreeMap::from([(SecretKey::AutoSigningKeys.encode(), blob.clone())])
 			)
 		);
 
@@ -198,10 +224,7 @@ fn interrupted_cleanup_retains_its_scope_and_later_auth_deletion() {
 #[test]
 fn clearing_the_old_session_during_login_keeps_the_new_one_connected() {
 	let storage = Arc::new(CleanupStorage::default());
-	let platform = Arc::new(StubPlatform {
-		core_storage_override: Some(storage.clone()),
-		..Default::default()
-	});
+	let platform = Arc::new(StubPlatform::default().with_storage(storage.clone()));
 	let states = Arc::new(Mutex::new(Vec::new()));
 	let recorded = states.clone();
 	*platform.on_auth_state.lock().unwrap() =
@@ -213,7 +236,7 @@ fn clearing_the_old_session_during_login_keeps_the_new_one_connected() {
 	let mut next = previous;
 	next.sso.as_mut().unwrap().identity_account_id = [0x55; 32];
 	let (release, pause) = oneshot::channel();
-	*storage.pause.lock().unwrap() = Some((CoreStorageKey::AutoSigningKeys, pause));
+	*storage.pause.lock().unwrap() = Some((SecretKey::AutoSigningKeys.encode(), pause));
 	let generation = host.begin_login_attempt();
 	let mut login = Box::pin(host.commit_login_session(&next, generation));
 	assert!(login.as_mut().now_or_never().is_none());
@@ -235,26 +258,22 @@ fn clearing_the_old_session_during_login_keeps_the_new_one_connected() {
 fn login_store_notifications_follow_the_persisted_value() {
 	for changed in [false, true] {
 		let storage = Arc::new(CleanupStorage::default());
-		let platform = Arc::new(StubPlatform {
-			core_storage_override: Some(storage.clone()),
-			..Default::default()
-		});
+		let platform = Arc::new(StubPlatform::default().with_storage(storage.clone()));
 		let (_, pairing) =
 			ProductRuntimeHost::new_compat_with_pairing(platform, Spawner::for_test());
 		let host = pairing.session().clone();
 		let session = sso_session_info();
 		let generation = host.begin_login_attempt();
 		let (release, pause) = oneshot::channel();
-		*storage.write_pause.lock().unwrap() = Some((CoreStorageKey::AuthSession, pause));
+		*storage.write_pause.lock().unwrap() = Some((SecretKey::AuthSession.encode(), pause));
 		let mut login = Box::pin(host.commit_login_session(&session, generation));
 		assert!(login.as_mut().now_or_never().is_none());
 		let mut stored = session.clone();
 		if changed {
 			stored.public_key = [0x56; 32];
-			block_on(storage.write_core_storage(
-				CoreStorageKey::AuthSession,
-				encode_persisted_session(&stored),
-			))
+			block_on(
+				storage.write_secret(SecretKey::AuthSession, encode_persisted_session(&stored)),
+			)
 			.unwrap();
 		}
 		host.notify_session_store_changed();
@@ -262,7 +281,7 @@ fn login_store_notifications_follow_the_persisted_value() {
 		let login = block_on(login);
 		block_on(host.record_paired_session_times(&session));
 		let mut values = storage.session_values();
-		let times = values.remove(&CoreStorageKey::SessionTimes.encode());
+		let times = values.remove(&SettingsKey::SessionTimes.encode());
 		let times_recorded = matches!(
 			SessionTimes::from_stored(times.as_deref(), session.sso.as_ref().unwrap()),
 			StoredSessionTimes::Current(_)
@@ -273,7 +292,7 @@ fn login_store_notifications_follow_the_persisted_value() {
 				Ok(!changed),
 				(!changed).then_some(session),
 				BTreeMap::from([(
-					CoreStorageKey::AuthSession.encode(),
+					SecretKey::AuthSession.encode(),
 					encode_persisted_session(&stored),
 				)]),
 				!changed,
@@ -293,9 +312,9 @@ fn a_failed_username_lookup_changes_nothing() {
 	let host = host_with_session(&storage, offline(), &session);
 	let blob = encode_persisted_session(&session);
 
-	block_on(host.look_up_usernames(session.clone(), Some(blob.clone())));
+	block_on(host.look_up_usernames(session.clone(), Some(blob.clone().into())));
 
-	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
+	let stored = block_on(storage.read_secret(SecretKey::AuthSession)).unwrap();
 	assert_eq!((host.session_state.current(), stored), (Some(session), Some(blob)));
 }
 
@@ -307,8 +326,7 @@ fn offline() -> StubPlatform {
 /// A pairing host on `chains` that keeps core storage in `storage`, with no
 /// session selected.
 fn pairing_host(storage: &Arc<CleanupStorage>, chains: StubPlatform) -> Arc<SsoRequestService> {
-	let platform =
-		Arc::new(StubPlatform { core_storage_override: Some(storage.clone()), ..chains });
+	let platform = Arc::new(chains.with_storage(storage.clone()));
 	let (_, pairing) = ProductRuntimeHost::new_compat_with_pairing(platform, Spawner::for_test());
 	pairing.session().clone()
 }
@@ -322,7 +340,7 @@ fn host_with_session(
 ) -> Arc<SsoRequestService> {
 	let host = pairing_host(storage, chains);
 	let blob = encode_persisted_session(session);
-	block_on(storage.write_core_storage(CoreStorageKey::AuthSession, blob)).unwrap();
+	block_on(storage.write_secret(SecretKey::AuthSession, blob)).unwrap();
 	block_on(host.set_connected_session_for_tests(session.clone()));
 	host
 }
@@ -346,12 +364,13 @@ fn naming_a_session_waits_for_an_activation_in_progress() {
 
 	let blob = encode_persisted_session(&installed);
 	let selected_and_stored = || {
-		let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
+		let stored = block_on(storage.read_secret(SecretKey::AuthSession)).unwrap();
 		(host.session_state.current(), stored)
 	};
 
 	let activation = block_on(host.session_store_activation.lock());
-	let mut naming = Box::pin(host.name_session(&installed, named.clone(), Some(blob.clone())));
+	let mut naming =
+		Box::pin(host.name_session(&installed, named.clone(), Some(blob.clone().into())));
 	let waited = naming.as_mut().now_or_never().is_none();
 	let during_the_activation = selected_and_stored();
 	drop(activation);
@@ -379,11 +398,11 @@ fn naming_a_session_leaves_a_slot_another_writer_replaced() {
 	let host = host_with_session(&storage, offline(), &installed);
 	let (blob, named) = (encode_persisted_session(&installed), named(&installed));
 	let replaced = b"another writer's session".to_vec();
-	block_on(storage.write_core_storage(CoreStorageKey::AuthSession, replaced.clone())).unwrap();
+	block_on(storage.write_secret(SecretKey::AuthSession, replaced.clone())).unwrap();
 
-	block_on(host.name_session(&installed, named.clone(), Some(blob)));
+	block_on(host.name_session(&installed, named.clone(), Some(blob.into())));
 
-	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
+	let stored = block_on(storage.read_secret(SecretKey::AuthSession)).unwrap();
 	assert_eq!((host.session_state.current(), stored), (Some(named), Some(replaced)));
 }
 
@@ -407,12 +426,12 @@ fn usernames_found_for_a_product_replace_a_blob_of_the_same_session() {
 		lite_username: Some("stale.07".to_string()),
 		..installed
 	});
-	block_on(storage.write_core_storage(CoreStorageKey::AuthSession, other_usernames)).unwrap();
+	block_on(storage.write_secret(SecretKey::AuthSession, other_usernames)).unwrap();
 
 	block_on(host.refresh_current_session_identity());
 
 	let session = host.session_state.current().expect("the session stays installed");
-	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
+	let stored = block_on(storage.read_secret(SecretKey::AuthSession)).unwrap();
 	assert_eq!(
 		(session.lite_username.clone(), stored),
 		(Some("alice.01".to_string()), Some(encode_persisted_session(&session)))
@@ -430,17 +449,17 @@ fn installing_the_selected_session_again_keeps_it() {
 	let named = named(&installed);
 	let sso = installed.sso.clone().expect("the fixture has an SSO channel");
 	let allowance_keys =
-		CoreStorageKey::AllowanceKeys { session_id: allowances::session_storage_id(&sso) };
+		SecretKey::AllowanceKeys { session_id: allowances::session_storage_id(&sso) };
 	let reinstalled = |reinstall: &dyn Fn(&SsoRequestService)| {
 		let storage = Arc::new(CleanupStorage::default());
 		let host = host_with_session(&storage, offline(), &installed);
 		block_on(host.name_session(&installed, named.clone(), None));
-		block_on(storage.write_core_storage(allowance_keys.clone(), vec![0xAA])).unwrap();
+		block_on(storage.write_secret(allowance_keys.clone(), vec![0xAA])).unwrap();
 		let (_waiting, disconnected) = host.session_disconnects.subscribe(&sso);
 
 		reinstall(&host);
 
-		let kept = block_on(storage.read_core_storage(allowance_keys.clone())).unwrap();
+		let kept = block_on(storage.read_secret(allowance_keys.clone())).unwrap();
 		(host.session_state.current(), kept, disconnected.now_or_never())
 	};
 	let blob = encode_persisted_session(&installed);
@@ -465,18 +484,17 @@ fn installing_a_named_copy_of_the_selected_session_takes_its_usernames() {
 	let named_blob = encode_persisted_session(&named);
 	let sso = installed.sso.clone().expect("the fixture has an SSO channel");
 	let allowance_keys =
-		CoreStorageKey::AllowanceKeys { session_id: allowances::session_storage_id(&sso) };
+		SecretKey::AllowanceKeys { session_id: allowances::session_storage_id(&sso) };
 	let reinstalled = |reinstall: &dyn Fn(&SsoRequestService)| {
 		let storage = Arc::new(CleanupStorage::default());
 		let host = host_with_session(&storage, offline(), &installed);
-		block_on(storage.write_core_storage(CoreStorageKey::AuthSession, named_blob.clone()))
-			.unwrap();
-		block_on(storage.write_core_storage(allowance_keys.clone(), vec![0xAA])).unwrap();
+		block_on(storage.write_secret(SecretKey::AuthSession, named_blob.clone())).unwrap();
+		block_on(storage.write_secret(allowance_keys.clone(), vec![0xAA])).unwrap();
 		let (_waiting, disconnected) = host.session_disconnects.subscribe(&sso);
 
 		reinstall(&host);
 
-		let kept = block_on(storage.read_core_storage(allowance_keys.clone())).unwrap();
+		let kept = block_on(storage.read_secret(allowance_keys.clone())).unwrap();
 		(host.session_state.current(), kept, disconnected.now_or_never())
 	};
 
@@ -512,11 +530,11 @@ fn a_lookup_that_answers_names_the_session_and_the_stored_blob() {
 		let host = host_with_session(&storage, chains, &installed);
 		let blob = encode_persisted_session(&installed);
 
-		block_on(host.look_up_usernames(installed, Some(blob)));
+		block_on(host.look_up_usernames(installed, Some(blob.into())));
 
 		let session = host.session_state.current().expect("the session stays installed");
-		let read = |key| block_on(storage.read_core_storage(key)).unwrap();
-		let stored = read(CoreStorageKey::AuthSession).expect("the session stays stored");
+		let read = |key| block_on(storage.read_secret(key)).unwrap();
+		let stored = read(SecretKey::AuthSession).expect("the session stays stored");
 		(
 			(session.lite_username.clone(), session.full_username.clone()),
 			stored == encode_persisted_session(&session),
@@ -553,7 +571,7 @@ fn a_slot_written_during_an_activation_ends_the_selected_session_only_for_anothe
 	let other_account = SessionInfo { public_key: [0x56; 32], ..installed.clone() };
 	let sso = installed.sso.clone().expect("the fixture has an SSO channel");
 	let allowance_keys =
-		CoreStorageKey::AllowanceKeys { session_id: allowances::session_storage_id(&sso) };
+		SecretKey::AllowanceKeys { session_id: allowances::session_storage_id(&sso) };
 	let blob = |session: &SessionInfo| Some(encode_persisted_session(session));
 	let raced = |selected: Option<&SessionInfo>, first: &SessionInfo, then: Option<Vec<u8>>| {
 		let storage = Arc::new(CleanupStorage::default());
@@ -561,10 +579,10 @@ fn a_slot_written_during_an_activation_ends_the_selected_session_only_for_anothe
 			Some(selected) => host_with_session(&storage, offline(), selected),
 			None => pairing_host(&storage, offline()),
 		};
-		let write = |key, value| block_on(storage.write_core_storage(key, value)).unwrap();
+		let write = |key, value| block_on(storage.write_secret(key, value)).unwrap();
 		write(allowance_keys.clone(), vec![0xAA]);
-		write(CoreStorageKey::AutoSigningKeys, vec![0xBB]);
-		write(CoreStorageKey::AuthSession, encode_persisted_session(first));
+		write(SecretKey::AutoSigningKeys, vec![0xBB]);
+		write(SecretKey::AuthSession, encode_persisted_session(first));
 
 		let (between_the_reads, resume) = storage.pause_activation_between_its_reads();
 		let activation = std::thread::spawn({
@@ -574,18 +592,18 @@ fn a_slot_written_during_an_activation_ends_the_selected_session_only_for_anothe
 		let reading = std::thread::spawn(move || block_on(between_the_reads));
 		finished(reading, "the activation reads the slot again").expect("the activation is paused");
 		match then {
-			Some(value) => write(CoreStorageKey::AuthSession, value),
-			None => block_on(storage.clear_core_storage(CoreStorageKey::AuthSession)).unwrap(),
+			Some(value) => write(SecretKey::AuthSession, value),
+			None => block_on(storage.clear_secret(SecretKey::AuthSession)).unwrap(),
 		}
 		resume.send(()).expect("the activation is still reading");
 		let activated = finished(activation, "the activation ends");
 
-		let kept = |key| block_on(storage.read_core_storage(key)).unwrap().is_some();
+		let kept = |key| block_on(storage.read_secret(key)).unwrap().is_some();
 		(
 			activated.is_err(),
 			host.session_state.current(),
 			kept(allowance_keys.clone()),
-			kept(CoreStorageKey::AutoSigningKeys),
+			kept(SecretKey::AutoSigningKeys),
 		)
 	};
 	let selected = Some(&installed);
@@ -624,10 +642,10 @@ fn a_lookup_that_finds_its_session_already_named_still_stores_it() {
 		let host = host_with_session(&storage, offline(), &installed);
 		let (blob, named) = (encode_persisted_session(&installed), named(&installed));
 		for knows_the_slot in knows_the_slot_in_turn {
-			let stored = knows_the_slot.then(|| blob.clone());
+			let stored = knows_the_slot.then(|| Zeroizing::new(blob.clone()));
 			block_on(host.name_session(&installed, named.clone(), stored));
 		}
-		let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
+		let stored = block_on(storage.read_secret(SecretKey::AuthSession)).unwrap();
 		(
 			host.session_state.current() == Some(named.clone()),
 			stored == Some(encode_persisted_session(&named)),
@@ -662,7 +680,7 @@ fn a_username_refresh_does_not_store_an_external_session() {
 	block_on(host.refresh_current_session_identity());
 
 	let session = host.session_state.current().expect("the session stays selected");
-	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
+	let stored = block_on(storage.read_secret(SecretKey::AuthSession)).unwrap();
 	assert_eq!(
 		((session.lite_username, session.full_username), stored),
 		((Some("alice.01".to_string()), Some("myproject".to_string())), None)
@@ -684,13 +702,12 @@ fn a_username_refresh_does_not_overwrite_another_accounts_sign_in() {
 	let host = host_with_session(&storage, dotns, &session_to_look_up());
 	let other_account = SessionInfo { public_key: [0x56; 32], ..sso_session_info() };
 	let other_sign_in = encode_persisted_session(&other_account);
-	block_on(storage.write_core_storage(CoreStorageKey::AuthSession, other_sign_in.clone()))
-		.unwrap();
+	block_on(storage.write_secret(SecretKey::AuthSession, other_sign_in.clone())).unwrap();
 
 	block_on(host.refresh_current_session_identity());
 
 	let session = host.session_state.current().expect("the session stays selected");
-	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
+	let stored = block_on(storage.read_secret(SecretKey::AuthSession)).unwrap();
 	assert_eq!(
 		(session.lite_username, stored),
 		(Some("alice.01".to_string()), Some(other_sign_in))
@@ -713,7 +730,7 @@ fn refresh_while_an_activation_reads(
 		StubPlatform { rpc_responder: Some(dotns_usernames_responder()), ..Default::default() };
 	let host = host_with_session(&storage, dotns, &session_to_look_up());
 	let blob = encode_persisted_session(slot);
-	block_on(storage.write_core_storage(CoreStorageKey::AuthSession, blob)).unwrap();
+	block_on(storage.write_secret(SecretKey::AuthSession, blob)).unwrap();
 
 	let (between_the_reads, resume) = storage.pause_activation_between_its_reads();
 	let activation = std::thread::spawn({
@@ -736,7 +753,7 @@ fn refresh_while_an_activation_reads(
 	let activated = finished(activation, "the activation ends");
 	finished(refresh, "the refresh ends");
 
-	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
+	let stored = block_on(storage.read_secret(SecretKey::AuthSession)).unwrap();
 	(activated, host.session_state.current(), stored)
 }
 
@@ -795,9 +812,9 @@ fn a_lookup_for_a_session_no_longer_selected_stores_nothing() {
 	let other_account = SessionInfo { public_key: [0x56; 32], ..installed.clone() };
 	block_on(host.set_connected_session_for_tests(other_account.clone()));
 
-	block_on(host.name_session(&installed, named(&installed), Some(blob.clone())));
+	block_on(host.name_session(&installed, named(&installed), Some(blob.clone().into())));
 
-	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
+	let stored = block_on(storage.read_secret(SecretKey::AuthSession)).unwrap();
 	assert_eq!((host.session_state.current(), stored), (Some(other_account), Some(blob)));
 }
 
@@ -837,17 +854,14 @@ fn spawned_while<T>(
 fn a_lookup_stops_when_its_service_is_dropped() {
 	let (spawner, tasks) = polled_by_hand();
 	let storage = Arc::new(CleanupStorage::default());
-	let platform = Arc::new(StubPlatform {
-		core_storage_override: Some(storage.clone()),
-		..Default::default()
-	});
+	let platform = Arc::new(StubPlatform::default().with_storage(storage.clone()));
 	let host = ProductRuntimeHost::new_compat_with_pairing(platform, spawner)
 		.1
 		.session()
 		.clone();
 	let installed = SessionInfo { sso: None, ..session_to_look_up() };
 	let blob = encode_persisted_session(&installed);
-	block_on(storage.write_core_storage(CoreStorageKey::AuthSession, blob)).unwrap();
+	block_on(storage.write_secret(SecretKey::AuthSession, blob)).unwrap();
 	let (activated, spawned) = spawned_while(&tasks, || {
 		let activation = std::thread::spawn({
 			let host = host.clone();
@@ -884,19 +898,18 @@ fn a_failed_write_of_the_named_session_keeps_it_selected() {
 	let blob = encode_persisted_session(&installed);
 	let storage = Arc::new(CleanupStorage::default());
 	let host = host_with_session(&storage, offline(), &installed);
-	*storage.write_failure.lock().unwrap() = Some(CoreStorageKey::AuthSession);
+	*storage.write_failure.lock().unwrap() = Some(SecretKey::AuthSession.encode());
 
-	block_on(host.name_session(&installed, named.clone(), Some(blob.clone())));
+	block_on(host.name_session(&installed, named.clone(), Some(blob.clone().into())));
 
-	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
+	let stored = block_on(storage.read_secret(SecretKey::AuthSession)).unwrap();
 	assert_eq!((host.session_state.current(), stored), (Some(named), Some(blob)));
 }
 
 fn stored_session_host(
 	storage: Arc<CleanupStorage>,
 ) -> (Arc<StubPlatform>, Arc<SsoRequestService>) {
-	let platform =
-		Arc::new(StubPlatform { core_storage_override: Some(storage), ..Default::default() });
+	let platform = Arc::new(StubPlatform::default().with_storage(storage));
 	let (_, pairing) =
 		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 	(platform, pairing.session().clone())
@@ -927,11 +940,11 @@ fn a_stored_session_past_its_lifetime_is_cleared_with_its_grants() {
 		let now = current_unix_secs();
 		let times = SessionTimes::paired(sso, now - age).rotated(sso, now).to_stored();
 		let stored = BTreeMap::from([
-			(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&session)),
-			(CoreStorageKey::SessionTimes.encode(), times),
-			(CoreStorageKey::AutoSigningKeys.encode(), Vec::<()>::new().encode()),
+			(SecretKey::AuthSession.encode(), encode_persisted_session(&session)),
+			(SettingsKey::SessionTimes.encode(), times),
+			(SecretKey::AutoSigningKeys.encode(), Vec::<()>::new().encode()),
 			(
-				CoreStorageKey::AllowanceKeys { session_id: allowances::session_storage_id(sso) }
+				SecretKey::AllowanceKeys { session_id: allowances::session_storage_id(sso) }
 					.encode(),
 				vec![0x02],
 			),
@@ -978,14 +991,14 @@ fn a_session_stored_before_times_were_kept_stays_signed_in_and_starts_its_lifeti
 		.values
 		.lock()
 		.unwrap()
-		.insert(CoreStorageKey::AuthSession.encode(), blob.clone());
+		.insert(SecretKey::AuthSession.encode(), blob.clone());
 	let first_seen = current_unix_secs();
 
 	block_on(host.activate_stored_session()).unwrap();
 
 	let values = storage.session_values();
 	let StoredSessionTimes::Current(times) = SessionTimes::from_stored(
-		values.get(&CoreStorageKey::SessionTimes.encode()).map(Vec::as_slice),
+		values.get(&SettingsKey::SessionTimes.encode()).map(Vec::as_slice),
 		sso,
 	) else {
 		panic!("restoring a session without times records them");
@@ -993,7 +1006,7 @@ fn a_session_stored_before_times_were_kept_stays_signed_in_and_starts_its_lifeti
 	assert_eq!(
 		(
 			host.session_state.current(),
-			values.get(&CoreStorageKey::AuthSession.encode()),
+			values.get(&SecretKey::AuthSession.encode()),
 			times.is_expired(first_seen + SESSION_LIFETIME_SECS - 60),
 			times.is_expired(first_seen + SESSION_LIFETIME_SECS),
 		),
@@ -1010,8 +1023,8 @@ fn times_a_newer_core_wrote_are_left_alone_and_never_end_the_session() {
 	let mut newer = stored_times(&session, SESSION_LIFETIME_SECS);
 	newer[0] = 1;
 	let stored = BTreeMap::from([
-		(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&session)),
-		(CoreStorageKey::SessionTimes.encode(), newer),
+		(SecretKey::AuthSession.encode(), encode_persisted_session(&session)),
+		(SettingsKey::SessionTimes.encode(), newer),
 	]);
 	*storage.values.lock().unwrap() = stored.clone();
 
@@ -1031,11 +1044,8 @@ fn an_expired_restore_leaves_a_session_another_tab_committed_meanwhile() {
 		let expired = sso_session_info();
 		let committed = other_pairing();
 		*storage.values.lock().unwrap() = BTreeMap::from([
-			(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&expired)),
-			(
-				CoreStorageKey::SessionTimes.encode(),
-				stored_times(&expired, SESSION_LIFETIME_SECS),
-			),
+			(SecretKey::AuthSession.encode(), encode_persisted_session(&expired)),
+			(SettingsKey::SessionTimes.encode(), stored_times(&expired, SESSION_LIFETIME_SECS)),
 		]);
 		let (_, release) = storage.pause_activation_between_its_reads();
 		let mut restore = Box::pin(host.activate_stored_session());
@@ -1044,12 +1054,13 @@ fn an_expired_restore_leaves_a_session_another_tab_committed_meanwhile() {
 			.values
 			.lock()
 			.unwrap()
-			.insert(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&committed));
+			.insert(SecretKey::AuthSession.encode(), encode_persisted_session(&committed));
 		if other_tab_wrote_times {
-			storage.values.lock().unwrap().insert(
-				CoreStorageKey::SessionTimes.encode(),
-				stored_times(&committed, 0),
-			);
+			storage
+				.values
+				.lock()
+				.unwrap()
+				.insert(SettingsKey::SessionTimes.encode(), stored_times(&committed, 0));
 		}
 		let expected = storage.session_values();
 		release.send(()).unwrap();
@@ -1069,20 +1080,17 @@ fn a_failed_times_delete_does_not_hold_back_the_session_deletion() {
 	let signed_out = sso_session_info();
 	block_on(host.set_connected_session_for_tests(signed_out.clone()));
 	*storage.values.lock().unwrap() = BTreeMap::from([
-		(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&signed_out)),
-		(
-			CoreStorageKey::SessionTimes.encode(),
-			stored_times(&signed_out, 0),
-		),
+		(SecretKey::AuthSession.encode(), encode_persisted_session(&signed_out)),
+		(SettingsKey::SessionTimes.encode(), stored_times(&signed_out, 0)),
 	]);
-	*storage.failure.lock().unwrap() = Some(CoreStorageKey::SessionTimes);
+	*storage.failure.lock().unwrap() = Some(SettingsKey::SessionTimes.encode());
 	block_on(host.clear_disconnected_session(true, None));
 	let committed = other_pairing();
 	storage
 		.values
 		.lock()
 		.unwrap()
-		.insert(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&committed));
+		.insert(SecretKey::AuthSession.encode(), encode_persisted_session(&committed));
 
 	let restored = block_on(host.activate_stored_session());
 
@@ -1090,12 +1098,7 @@ fn a_failed_times_delete_does_not_hold_back_the_session_deletion() {
 		(
 			restored,
 			host.session_state.current(),
-			storage
-				.values
-				.lock()
-				.unwrap()
-				.get(&CoreStorageKey::AuthSession.encode())
-				.cloned(),
+			storage.values.lock().unwrap().get(&SecretKey::AuthSession.encode()).cloned(),
 		),
 		(Ok(()), Some(committed.clone()), Some(encode_persisted_session(&committed))),
 		"a session committed after sign-out must survive the next reconcile"
@@ -1108,8 +1111,8 @@ fn restoring_a_session_deletes_the_pairing_device_identity_left_beside_it() {
 	let (_, host) = stored_session_host(storage.clone());
 	let session = sso_session_info();
 	for (key, value) in [
-		(CoreStorageKey::AuthSession, encode_persisted_session(&session)),
-		(CoreStorageKey::PairingDeviceIdentity, vec![0x03]),
+		(SecretKey::AuthSession, encode_persisted_session(&session)),
+		(SecretKey::PairingDeviceIdentity, vec![0x03]),
 	] {
 		storage.values.lock().unwrap().insert(key.encode(), value);
 	}
@@ -1121,7 +1124,7 @@ fn restoring_a_session_deletes_the_pairing_device_identity_left_beside_it() {
 			.values
 			.lock()
 			.unwrap()
-			.contains_key(&CoreStorageKey::PairingDeviceIdentity.encode()),
+			.contains_key(&SecretKey::PairingDeviceIdentity.encode()),
 		"the pairing identity is a second copy of the session keys"
 	);
 }
@@ -1133,16 +1136,17 @@ fn an_expired_restore_leaves_a_session_committed_while_it_reads_the_times() {
 	let expired = sso_session_info();
 	let committed = other_pairing();
 	*storage.values.lock().unwrap() = BTreeMap::from([
-		(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&expired)),
-		(
-			CoreStorageKey::SessionTimes.encode(),
-			stored_times(&expired, SESSION_LIFETIME_SECS),
-		),
+		(SecretKey::AuthSession.encode(), encode_persisted_session(&expired)),
+		(SettingsKey::SessionTimes.encode(), stored_times(&expired, SESSION_LIFETIME_SECS)),
 	]);
 	let (started, resume) = oneshot::channel();
 	let (release, resumed) = oneshot::channel();
-	*storage.read_pause.lock().unwrap() =
-		Some(ReadPause { key: CoreStorageKey::SessionTimes, skip: 0, started, resume: resumed });
+	*storage.read_pause.lock().unwrap() = Some(ReadPause {
+		key: SettingsKey::SessionTimes.encode(),
+		skip: 0,
+		started,
+		resume: resumed,
+	});
 	let mut restore = Box::pin(host.activate_stored_session());
 	assert!(restore.as_mut().now_or_never().is_none());
 	block_on(resume).unwrap();
@@ -1150,7 +1154,7 @@ fn an_expired_restore_leaves_a_session_committed_while_it_reads_the_times() {
 		.values
 		.lock()
 		.unwrap()
-		.insert(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&committed));
+		.insert(SecretKey::AuthSession.encode(), encode_persisted_session(&committed));
 	let expected = storage.session_values();
 	release.send(()).unwrap();
 
@@ -1168,22 +1172,16 @@ fn signing_out_keeps_the_times_of_a_session_committed_after_its_deletion() {
 	let signed_out = sso_session_info();
 	block_on(host.set_connected_session_for_tests(signed_out.clone()));
 	*storage.values.lock().unwrap() = BTreeMap::from([
-		(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&signed_out)),
-		(
-			CoreStorageKey::SessionTimes.encode(),
-			stored_times(&signed_out, 0),
-		),
+		(SecretKey::AuthSession.encode(), encode_persisted_session(&signed_out)),
+		(SettingsKey::SessionTimes.encode(), stored_times(&signed_out, 0)),
 	]);
 	let committed = other_pairing();
 	let committed_values = BTreeMap::from([
-		(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&committed)),
-		(
-			CoreStorageKey::SessionTimes.encode(),
-			stored_times(&committed, 0),
-		),
+		(SecretKey::AuthSession.encode(), encode_persisted_session(&committed)),
+		(SettingsKey::SessionTimes.encode(), stored_times(&committed, 0)),
 	]);
 	*storage.write_after_clear.lock().unwrap() =
-		Some((CoreStorageKey::AuthSession, committed_values.clone()));
+		Some((SecretKey::AuthSession.encode(), committed_values.clone()));
 
 	block_on(host.clear_disconnected_session(true, None));
 
@@ -1199,14 +1197,14 @@ fn a_failed_read_or_write_of_the_times_never_ends_the_session() {
 	let session = sso_session_info();
 	let blob = encode_persisted_session(&session);
 	let expired = BTreeMap::from([
-		(CoreStorageKey::AuthSession.encode(), blob.clone()),
-		(CoreStorageKey::SessionTimes.encode(), stored_times(&session, SESSION_LIFETIME_SECS)),
+		(SecretKey::AuthSession.encode(), blob.clone()),
+		(SettingsKey::SessionTimes.encode(), stored_times(&session, SESSION_LIFETIME_SECS)),
 	]);
-	let without_times = BTreeMap::from([(CoreStorageKey::AuthSession.encode(), blob)]);
+	let without_times = BTreeMap::from([(SecretKey::AuthSession.encode(), blob)]);
 	let fail_reads: fn(&CleanupStorage) =
-		|storage| *storage.read_failure.lock().unwrap() = Some(CoreStorageKey::SessionTimes);
+		|storage| *storage.read_failure.lock().unwrap() = Some(SettingsKey::SessionTimes.encode());
 	let fail_writes: fn(&CleanupStorage) =
-		|storage| *storage.write_failure.lock().unwrap() = Some(CoreStorageKey::SessionTimes);
+		|storage| *storage.write_failure.lock().unwrap() = Some(SettingsKey::SessionTimes.encode());
 	for (stored, fail) in [(expired, fail_reads), (without_times, fail_writes)] {
 		let storage = Arc::new(CleanupStorage::default());
 		let (_, host) = stored_session_host(storage.clone());
@@ -1230,11 +1228,11 @@ fn a_failed_session_delete_keeps_its_times() {
 	let signed_out = sso_session_info();
 	block_on(host.set_connected_session_for_tests(signed_out.clone()));
 	let stored = BTreeMap::from([
-		(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&signed_out)),
-		(CoreStorageKey::SessionTimes.encode(), stored_times(&signed_out, SESSION_LIFETIME_SECS)),
+		(SecretKey::AuthSession.encode(), encode_persisted_session(&signed_out)),
+		(SettingsKey::SessionTimes.encode(), stored_times(&signed_out, SESSION_LIFETIME_SECS)),
 	]);
 	*storage.values.lock().unwrap() = stored.clone();
-	*storage.failure.lock().unwrap() = Some(CoreStorageKey::AuthSession);
+	*storage.failure.lock().unwrap() = Some(SecretKey::AuthSession.encode());
 
 	block_on(host.clear_disconnected_session(true, None));
 

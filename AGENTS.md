@@ -34,8 +34,8 @@ rust/crates/
                          transactions to a verdict over the core database and builds
                          deferred ones through their domain's submission policy once the
                          transactions they depend on take effect, and its
-                         `encrypted_storage` module holds the host store encrypted at
-                         rest that keeps NFT receive key secrets; its `nft`
+                         `storage` module uses typed keys to select the platform's
+                         `SettingsStorage` or `SecretStorage` callbacks. Its `nft`
                          (purse records, item keys, the tracker of what they hold on
                          Asset Hub, and backup recovery after a reinstall) and `nft_purse`
                          (the NFT purses RFC over them) modules keep NFT purses in the

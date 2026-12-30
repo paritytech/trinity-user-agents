@@ -29,10 +29,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.truapi.CoreRemoteConfigStore
-import uniffi.truapi.HostCoreStorage
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.HostSettingsStorage
 import uniffi.truapi.InstallationStatus
 import uniffi.truapi.PermissionAuthorizationRequest
 import uniffi.truapi.PermissionAuthorizationStatus
@@ -153,7 +153,7 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
         val decisions = LinkedBlockingQueue<PermissionDecision>()
         val events = LinkedBlockingQueue<String>()
         override val storage: HostStorage = unused()
-        override val coreStorage = object : HostCoreStorage {
+        override val settingsStorage = object : HostSettingsStorage {
             private val values = ConcurrentHashMap<List<Byte>, ByteArray>()
             override fun read(key: ByteArray): ByteArray? = values[key.toList()]
             override fun write(key: ByteArray, value: ByteArray) { values[key.toList()] = value }

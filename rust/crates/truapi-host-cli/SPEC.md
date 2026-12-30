@@ -1555,6 +1555,8 @@ The layout may contain compatibility paths as well as identity-owned paths:
       paired-hosts.json               # default/bootstrap paired hosts, when used
       paired-hosts.json.lock
       core-storage.json               # default/bootstrap core state
+      device-storage.json
+      cleartext-storage.json          # NFT secrets
       scripts/
       storage/
         default/
@@ -1564,6 +1566,7 @@ The layout may contain compatibility paths as well as identity-owned paths:
       current-user
       session.json                    # bootstrap script metadata, when used
       core-storage.json               # bootstrap auth/core state
+      device-storage.json             # shared across pairing users
       scripts/
       storage/
         <product-file>.json
@@ -1575,6 +1578,8 @@ The layout may contain compatibility paths as well as identity-owned paths:
       paired-hosts.json
       paired-hosts.json.lock
       core-storage.json
+      device-storage.json
+      cleartext-storage.json          # NFT secrets
       scripts/
       storage/
         <product-file>.json
@@ -1725,13 +1730,20 @@ hex values are ignored with warnings.
 ```json
 {
   "values": {
-    "<SCALE-encoded CoreStorageKey hex>": "<value hex>"
+    "<SCALE-encoded SettingsKey or SecretKey hex>": "<value hex>"
   }
 }
 ```
 
-Core state includes auth sessions, pairing bootstrap material, permission
-state, and other role-owned runtime data.
+The CLI stores settings such as permissions and session times in this file.
+It also stores the pairing host's session, pairing identity, allowance keys,
+automatic-signing keys and pending session rotation here.
+
+The device encryption key lives in `device-storage.json` in the same format
+under key `09`. Pairing hosts keep this file in `pairing-host/` so switching
+users preserves the device identity. A signing host keeps its NFT secrets in
+`cleartext-storage.json`, a flat map of hex keys to hex values in its session
+directory. The CLI is a development host and stores secrets in cleartext.
 
 ### 13.7 Account store
 
@@ -1786,9 +1798,12 @@ such as `stack publish` and `stack bundle` output, take the umask's
 permissions.
 
 Malformed account, session, or paired-host JSON is a startup or command error
-when that data is loaded. Malformed core JSON is warned about and loaded as
-empty. Malformed product files are warned about and skipped. A malformed saved
-log level produces a warning and falls back to the selected override or `info`.
+when that data is loaded. If the CLI cannot read or decode a core or device
+storage file, it returns an error and leaves the file intact. This prevents
+an unrelated settings write from losing a session or the core from replacing
+a device identity. Malformed product files are warned about and skipped.
+A malformed saved log level produces a warning and falls back to the selected
+override or `info`.
 
 There is no session-wide process lock. Account and paired-host mutations use
 separate lock files, but simultaneous processes can still race on session,
@@ -2639,7 +2654,7 @@ These are part of the as-built specification:
 - commands other than `dev` have no global signal-aware graceful-shutdown controller;
 - onboarding can wait for the fixed identity/ring polling windows;
 - session/core/product state has no inter-process mutation lock;
-- corrupt core storage is treated as empty after a warning;
+- unreadable core storage blocks access to both settings and pairing secrets;
 - non-loopback product listeners can bind but reject every TCP frame peer;
 - product text WebSocket frames are accepted as protocol bytes;
 - product-frame outbound queues are unbounded;

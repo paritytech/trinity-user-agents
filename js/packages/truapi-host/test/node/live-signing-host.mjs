@@ -77,21 +77,6 @@ function webSocketChain() {
   };
 }
 
-function memoryStorage() {
-  const entries = new Map();
-  return {
-    async readCoreStorage(key) {
-      return entries.get(JSON.stringify(key));
-    },
-    async writeCoreStorage(key, value) {
-      entries.set(JSON.stringify(key), value);
-    },
-    async clearCoreStorage(key) {
-      entries.delete(JSON.stringify(key));
-    },
-  };
-}
-
 const productStorage = {
   async read() {
     return undefined;
@@ -132,10 +117,13 @@ test(
         return "AllowOnce";
       },
     };
+    const { createMockHost } = await import("@parity/truapi-host/testing");
+    const { settingsStorage, secretStorage } = createMockHost().callbacks;
     const session = new Promise((resolve) => (connected = resolve));
     const runtime = await createNodePairingHostRuntime(
       createHeadlessHostCallbacks({
-        coreStorage: memoryStorage(),
+        settingsStorage,
+        secretStorage,
         chain: webSocketChain(),
         auth: {
           authStateChanged(state) {

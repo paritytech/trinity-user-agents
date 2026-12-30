@@ -95,12 +95,12 @@ PermissionsService(storage, platform, product_id)
         |
         | builds storage key:
         |
-        | CoreStorageKey::PermissionAuthorization {
+        | SettingsKey::PermissionAuthorization {
         |   product_id: "my-product",
         |   request: PermissionAuthorizationRequest::...
         | }
         v
-CoreStorage lookup
+SettingsStorage lookup
         |
         +-- Authorized ---------------> allow protected host/backend call
         |
@@ -123,7 +123,7 @@ CoreStorage lookup
                          user chooses Allow / Deny
                                        |
                                        v
-                      write Authorized / Denied to CoreStorage
+                      write Authorized / Denied to SettingsStorage
                       under the same product-scoped key
                                        |
                          +-------------+-------------+
@@ -153,7 +153,7 @@ HostAdmin / ProductRuntime
 PermissionsService
   |
   v
-CoreStorageKey::PermissionAuthorization { product_id, request }
+SettingsKey::PermissionAuthorization { product_id, request }
 ```
 
 A device permission also carries the host application's OS gate. Both the
@@ -297,8 +297,8 @@ a suffix.
 Apart from `StackRecord`, the core's storage keys do not say which stack they
 belong to, so the host has to keep stacks apart. Product storage keys name a
 wallet, but a wallet used on two stacks has the same key on both. A host that
-can run more than one stack gives each one its own `CoreStorage`,
-`ProductStorage`, encrypted store and core database directory, and chooses them
+can run more than one stack gives each one its own `SettingsStorage`,
+`ProductStorage`, `SecretStorage` and core database directory, and chooses them
 before it starts the core.
 
 It chooses them by the stack's pointer. The descriptor cannot tell stacks
@@ -438,7 +438,7 @@ native host gets the same status, size and redirect rules from the core. A
 browser host passes the `fetchStackDescriptor` and `stackChanged` raw
 callbacks. Its `fetchStackDescriptor` answers with the same fields and gets
 the same rules. The core keeps that host's descriptor in core storage under
-`CoreStorageKey::StackRecord`.
+`SettingsKey::StackRecord`.
 Without the callbacks the core stays on the descriptor it started from.
 
 The core fetches once the callbacks are installed, unless the last fetch was
@@ -568,9 +568,8 @@ The next attempt can retry without reopening [Remote Config](#remote-config-valu
 Any other embedder calls `HostRuntime::<SigningHost>::set_core_db`. Keep the
 directory out of device backups: it holds durable-transaction state that must
 not be restored onto another device. Such an embedder also sets the `InstallationProvider` whose id NFT
-purse item keys are derived under with `set_installation_provider`, and the
-`EncryptedStorage` that keeps NFT receive key and deposited item secrets with
-`set_encrypted_storage`, then awaits `start_core_services` once, which starts the durable engine and NFT purses over
+purse item keys are derived under with `set_installation_provider`, then
+awaits `start_core_services` once, which starts the durable engine and NFT purses over
 the database. The provider also says whether this installation is the user's active one. NFT recovery runs and product
 purse calls are served only while it is. `core_database_status()` reports the SQLite version, schema
 version and path. Web hosts do not compile the store.
@@ -618,13 +617,12 @@ reported to that product through `Renderer::failure_subscribe`, once. The
 capability answer to the materials question is yes only with materials on, for
 the format version and features the core reads.
 
-Secrets the database must not hold go to the host's `EncryptedStorage`: the
-Keychain on iOS, encrypted preferences on Android, a plaintext file in the CLI.
-It reads, writes and deletes values by key and cannot list them, so a feature
-keeps its public rows in the database and stores each secret under a key
-derived from its row. Native hosts install it from their callbacks; any other
-embedder calls `HostRuntime::<SigningHost>::set_encrypted_storage`. Web hosts do not
-compile it.
+The host keeps NFT receive and imported item secrets in `SecretStorage`. It
+reads, writes and clears entries by key. Each feature keeps its public rows
+in the database and derives the secret identifiers from those rows. This
+lets the host use a store that cannot list keys. The iOS app uses Keychain,
+the Android app uses encrypted preferences and the development CLI uses
+owner-only plaintext files.
 
 ### Remote Config values
 
@@ -668,15 +666,15 @@ the Firebase value behind an override. The signal carries no values. Several
 changes can share one signal, so the list reads `states()` again.
 
 Debug builds pass the host's core storage to `CoreRemoteConfigStore::open`.
-Each native bridge supplies its `HostCoreStorage` backend once. Rust
-implements async `CoreStorage` for these synchronous backends. During a
+Each native bridge supplies its `HostSettingsStorage` backend once. Rust
+implements async `SettingsStorage` for these synchronous backends. During a
 storage call the native executor can hand other tasks to another worker.
 Remote Config calls the same interface directly before startup. iOS uses
 UserDefaults and Android uses EncryptedPreferences. Builds without a debug
 menu pass `None`, skip override storage and reject edits.
 
 Rust stores a SCALE-encoded map of key names to strings under
-`CoreStorageKey::RemoteConfigOverrides`. Only overrides go in this slot.
+`SettingsKey::RemoteConfigOverrides`. Only overrides go in this slot.
 The store restores them before the app forwards its activated Firebase
 values. It skips unknown names and invalid values. A missing, corrupt or
 unreadable slot leaves Firebase values and defaults available. The store
@@ -954,7 +952,7 @@ that normalizes a host- or wire-supplied product id. Nothing else builds a
 `ProductId`, so holding one means the id is normalized. Derivation, product
 storage and permission scopes are keyed by a normalized id the stack serves. Code that reads
 an id uses its methods, such as `bare_label` and `has_trusted_remote_permissions`,
-and `CoreStorageKey::product_manifest` keys its manifest cache entry.
+and `SettingsKey::product_manifest` keys its manifest cache entry.
 
 Parsing checks syntax only, so any DNS label is a TLD: a wire frame or a stored
 record is decoded without a stack. The stack decides which ids it serves:
@@ -1022,8 +1020,12 @@ for raw bytes signed inside the `<Bytes>` watermark.
   signed-out state keep their own values, under keys `ProductStorageKey`
   describes. Values under unscoped `truapi:product-storage:v1:` keys move into
   the scope the `UnscopedProductStorageOwner` core storage slot records.
-- `CoreStorage`: typed core-owned storage slots such as auth session, pairing
-  identity, and permission authorization state.
+- `SettingsStorage` keeps permission decisions, public subtrees, caches and
+  other core settings. Native hosts also provide it before runtime startup.
+- `SecretStorage` keeps the device identity, pairing and session secrets,
+  signing grants and NFT secrets. Production hosts encrypt them at rest and
+  exclude them from backups. A failed read must report an error so the core
+  never generates a fresh identity for an unreadable key.
 - `Navigation`: open URLs in the system browser.
 - `Notifications`: deliver and cancel push notifications.
 - `Permissions`: prompt for device and remote authorizations.

@@ -7,13 +7,14 @@
 
 use crate::{
 	host_logic::product_account::ProductAccountError,
-	platform::{CoreStorage, CoreStorageKey, ProductId},
+	platform::{ProductId, SettingsKey, SettingsStorage},
 	runtime::{
 		authority::{AccountHolder, AuthorityError, AuthoritySession},
 		personhood::PersonhoodProofError,
 		statement_allowance::StatementAllowanceError,
 		statement_store_rpc::StatementStoreRpcClientError,
 	},
+	storage::Storage,
 };
 use futures::lock::Mutex;
 use parity_scale_codec::{Decode, Encode};
@@ -177,10 +178,10 @@ impl RenewalState {
 
 /// Discard unreadable entries; later allocations rebuild the ledger.
 async fn read_entries(
-	storage: &(impl CoreStorage + ?Sized),
+	storage: &(impl SettingsStorage + ?Sized),
 ) -> Result<Vec<TrackedStatementRenewalTarget>, StatementRenewalError> {
 	let Some(blob) = storage
-		.read_core_storage(CoreStorageKey::StatementRenewalTargets)
+		.read_slot(SettingsKey::StatementRenewalTargets)
 		.await
 		.map_err(StatementRenewalError::ReadLedger)?
 	else {
@@ -196,11 +197,11 @@ async fn read_entries(
 }
 
 async fn write_entries(
-	storage: &(impl CoreStorage + ?Sized),
+	storage: &(impl SettingsStorage + ?Sized),
 	entries: &[TrackedStatementRenewalTarget],
 ) -> Result<(), StatementRenewalError> {
 	storage
-		.write_core_storage(CoreStorageKey::StatementRenewalTargets, entries.encode())
+		.write_slot(SettingsKey::StatementRenewalTargets, entries.encode())
 		.await
 		.map_err(StatementRenewalError::WriteLedger)
 }

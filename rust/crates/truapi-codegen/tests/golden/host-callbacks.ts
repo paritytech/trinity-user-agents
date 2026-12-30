@@ -279,161 +279,6 @@ export interface ContentReview {
 }
 
 /**
- * Core-owned host-private storage slots. Products never address these slots;
- * the host chooses the backing store for each slot.
- *
- * Storage is host-local; `storage.md` records the current status quo:
- * <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/storage.md?plain=1#L1-L7>
- */
-export type CoreStorageKey =
-  /**
-   * Opaque SSO/auth session blob.
-   */
-  | { tag: "AuthSession"; value?: undefined }
-  /**
-   * The pairing host's keys for its current login attempt. The core deletes
-   * the slot once that session is committed.
-   */
-  | { tag: "PairingDeviceIdentity"; value?: undefined }
-  /**
-   * Persisted authorization for one product-scoped permission request.
-   */
-  | {
-      tag: "PermissionAuthorization";
-      value: { scope: string; request: StoredPermissionRequest };
-    }
-  /**
-   * Persisted allowance-slot keys for one paired SSO session.
-   */
-  | { tag: "AllowanceKeys"; value: { sessionId: string } }
-  /**
-   * Last processed SSO pairing response statement for the pairing device.
-   */
-  | { tag: "LastProcessedPairingStatement"; value?: undefined }
-  /**
-   * Legacy unscoped RFC-0010 AutoSigning secret. Core only addresses this
-   * slot to reject and erase pre-scoping entries.
-   */
-  | { tag: "AutoSigningKey"; value: { productId: ProductId } }
-  /**
-   * Wallet-bound RFC-0010 AutoSigning capabilities for the active pairing.
-   */
-  | { tag: "AutoSigningKeys"; value?: undefined }
-  /**
-   * Wallet-bound RFC-0024 ring-VRF registry snapshot.
-   */
-  | { tag: "RingVrfRegistry"; value: { rootPublicKey: Uint8Array } }
-  /**
-   * Statement-store allowance targets the signing host keeps renewed.
-   */
-  | { tag: "StatementRenewalTargets"; value?: undefined }
-  /**
-   * This device's long-lived X25519 encryption secret, advertised to peers
-   * as the device encryption public key. Random rather than identity-derived
-   * so devices restoring one identity stay individually addressable.
-   *
-   * Hosts must back this slot with storage scoped to the install, outliving
-   * logout and any per-user namespacing: once it changes, peers addressing
-   * the previous key can no longer reach this device. A host that runs more
-   * than one stack gives each stack its own `CoreStorage`, so each has its own
-   * key.
-   */
-  | { tag: "DeviceEncryptionKey"; value?: undefined }
-  /**
-   * One product's hard-subtree public key, as the Account Holder answered it
-   * for this paired session. Product account is a hard derivation, so the
-   * answer is fixed for the pair and read back instead of re-asking the
-   * wallet on every launch.
-   *
-   * The value is the 32-byte key with no framing, so a host can derive
-   * product account addresses from the slot it already stores. These are
-   * public keys: every address derived from them already appears on the
-   * reviews the host draws.
-   */
-  | {
-      tag: "ProductSubtree";
-      value: { sessionId: string; productId: ProductId };
-    }
-  /**
-   * Signing-host request replay state for one wallet and pairing peer.
-   *
-   * The value is a versioned, bounded replay ledger owned by the core.
-   */
-  | {
-      tag: "SsoResponderRequestLedger";
-      value: {
-        rootPublicKey: Uint8Array;
-        peerStatementAccountId: Uint8Array;
-        peerEncryptionPublicKey: Uint8Array;
-      };
-    }
-  /**
-   * Cached root manifest of one product, as published to dotNS.
-   *
-   * The value carries the manifest JSON alongside the time it was read and
-   * the `StackRun` it was read in. The core honours it in that run for a
-   * bounded lifetime, which is what makes a revoked trust grant eventually
-   * take effect.
-   */
-  | { tag: "ProductManifest"; value: { productLabel: string } }
-  /**
-   * A product's Worker executable manifest as last read from dotNS, and when,
-   * cached for the same lifetime as `Self::ProductManifest`.
-   */
-  | { tag: "WorkerManifest"; value: { productLabel: string } }
-  /**
-   * What funding providers' quote answers showed about what they serve,
-   * each record trusted for twelve hours.
-   */
-  | { tag: "FundingSupport"; value?: undefined }
-  /**
-   * A product's App executable manifest as last read from dotNS, and when,
-   * cached for the same lifetime as `Self::ProductManifest`.
-   */
-  | { tag: "AppManifest"; value: { productLabel: string } }
-  /**
-   * The last descriptor a browser core verified for a stack, so its next
-   * start does not go back to the bundled copy. A native core keeps this
-   * record in its own database instead.
-   */
-  | { tag: "StackRecord"; value: { stackId: string } }
-  /**
-   * When the pairing host's paired session began and when its keys last
-   * changed. Kept beside `Self::AuthSession` rather than inside it, and
-   * shared the same way.
-   */
-  | { tag: "SessionTimes"; value?: undefined }
-  /**
-   * The pairing host's change to new session keys while the signing host
-   * has not answered it, holding those keys. Kept beside
-   * `Self::AuthSession` and shared the same way, so whichever instance
-   * finds it finishes the same change.
-   */
-  | { tag: "PendingSessionRotation"; value?: undefined }
-  /**
-   * Allowances the signing host registered for a product that no
-   * request has yet carried to it: recorded as each registration lands,
-   * cleared when a request granted the allowance ends with its answer on
-   * the way to the product. The next request for the same product and
-   * resource delivers the registered allowance instead of spending
-   * another of the person's slots.
-   */
-  | { tag: "UndeliveredGrants"; value?: undefined }
-  /**
-   * The `ProductStorageScope` that values under unscoped product storage
-   * keys belong to, SCALE-encoded. Set once: to the first wallet a pairing
-   * host restores or installs, or else by the first product call that finds
-   * such values, to the wallet signed in then or the confirmed signed-out
-   * state. A host that keeps product storage per user keeps this slot per
-   * user too.
-   */
-  | { tag: "UnscopedProductStorageOwner"; value?: undefined }
-  /**
-   * Device overrides set by a native debug menu, keyed by Remote Config name.
-   */
-  | { tag: "RemoteConfigOverrides"; value?: undefined };
-
-/**
  * Review shown before a product creates a ring-VRF proof (RFC 0004).
  */
 export interface CreateProofReview {
@@ -1048,8 +893,55 @@ export interface ResourceAllocationReview {
 }
 
 /**
+ * Secrets kept separately from ordinary host settings.
+ */
+export type SecretKey =
+  /**
+   * Opaque SSO/auth session blob.
+   */
+  | { tag: "AuthSession"; value?: undefined }
+  /**
+   * The pairing host's keys for its current login attempt. The core deletes
+   * the slot once that session is committed.
+   */
+  | { tag: "PairingDeviceIdentity"; value?: undefined }
+  /**
+   * Persisted allowance-slot keys for one paired SSO session.
+   */
+  | { tag: "AllowanceKeys"; value: { sessionId: string } }
+  /**
+   * Legacy unscoped RFC-0010 AutoSigning secret. Core only addresses this
+   * slot to reject and erase pre-scoping entries.
+   */
+  | { tag: "AutoSigningKey"; value: { productId: ProductId } }
+  /**
+   * Wallet-bound RFC-0010 AutoSigning capabilities for the active pairing.
+   */
+  | { tag: "AutoSigningKeys"; value?: undefined }
+  /**
+   * The installation's X25519 identity. Keep it across logout so peers can
+   * still address this device. Each stack has its own identity.
+   */
+  | { tag: "DeviceEncryptionKey"; value?: undefined }
+  /**
+   * The pairing host's change to new session keys while the signing host
+   * has not answered it, holding those keys. Kept beside
+   * `SecretKey::AuthSession` and shared the same way, so whichever instance
+   * finds it finishes the same change.
+   */
+  | { tag: "PendingSessionRotation"; value?: undefined }
+  /**
+   * One-time X25519 secret for receiving a cheque.
+   */
+  | { tag: "NftReceiveKey"; value: { publicKey: Uint8Array } }
+  /**
+   * Signing secret for an imported item.
+   */
+  | { tag: "NftItemSecret"; value: { publicKey: Uint8Array } };
+
+/**
  * Decoded session fields a host shell needs to render account UI without
- * parsing the opaque session blob the core persists through `CoreStorage`.
+ * parsing the opaque session blob the core persists through `SecretStorage`.
  */
 export interface SessionUiInfo {
   /**
@@ -1111,6 +1003,120 @@ export interface SessionUiInfo {
    */
   fullUsername?: string;
 }
+
+/**
+ * Core-owned host-private storage slots. Products never address these slots;
+ * the host chooses the backing store for each slot.
+ *
+ * Storage is host-local; `storage.md` records the current status quo:
+ * <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/storage.md?plain=1#L1-L7>
+ */
+export type SettingsKey =
+  /**
+   * Persisted authorization for one product-scoped permission request.
+   */
+  | {
+      tag: "PermissionAuthorization";
+      value: { scope: string; request: StoredPermissionRequest };
+    }
+  /**
+   * Last processed SSO pairing response statement for the pairing device.
+   */
+  | { tag: "LastProcessedPairingStatement"; value?: undefined }
+  /**
+   * Wallet-bound RFC-0024 ring-VRF registry snapshot.
+   */
+  | { tag: "RingVrfRegistry"; value: { rootPublicKey: Uint8Array } }
+  /**
+   * Statement-store allowance targets the signing host keeps renewed.
+   */
+  | { tag: "StatementRenewalTargets"; value?: undefined }
+  /**
+   * One product's hard-subtree public key, as the Account Holder answered it
+   * for this paired session. Product account is a hard derivation, so the
+   * answer is fixed for the pair and read back instead of re-asking the
+   * wallet on every launch.
+   *
+   * The value is the 32-byte key with no framing, so a host can derive
+   * product account addresses from the slot it already stores. These are
+   * public keys: every address derived from them already appears on the
+   * reviews the host draws.
+   */
+  | {
+      tag: "ProductSubtree";
+      value: { sessionId: string; productId: ProductId };
+    }
+  /**
+   * Signing-host request replay state for one wallet and pairing peer.
+   *
+   * The value is a versioned, bounded replay ledger owned by the core.
+   */
+  | {
+      tag: "SsoResponderRequestLedger";
+      value: {
+        rootPublicKey: Uint8Array;
+        peerStatementAccountId: Uint8Array;
+        peerEncryptionPublicKey: Uint8Array;
+      };
+    }
+  /**
+   * Cached root manifest of one product, as published to dotNS.
+   *
+   * The value carries the manifest JSON alongside the time it was read and
+   * the `StackRun` it was read in. The core honours it in that run for a
+   * bounded lifetime, which is what makes a revoked trust grant eventually
+   * take effect.
+   */
+  | { tag: "ProductManifest"; value: { productLabel: string } }
+  /**
+   * A product's Worker executable manifest as last read from dotNS, and when,
+   * cached for the same lifetime as `Self::ProductManifest`.
+   */
+  | { tag: "WorkerManifest"; value: { productLabel: string } }
+  /**
+   * What funding providers' quote answers showed about what they serve,
+   * each record trusted for twelve hours.
+   */
+  | { tag: "FundingSupport"; value?: undefined }
+  /**
+   * A product's App executable manifest as last read from dotNS, and when,
+   * cached for the same lifetime as `Self::ProductManifest`.
+   */
+  | { tag: "AppManifest"; value: { productLabel: string } }
+  /**
+   * The last descriptor a browser core verified for a stack, so its next
+   * start does not go back to the bundled copy. A native core keeps this
+   * record in its own database instead.
+   */
+  | { tag: "StackRecord"; value: { stackId: string } }
+  /**
+   * When the pairing host's paired session began and when its keys last
+   * changed. Kept beside `SecretKey::AuthSession` rather than inside it, and
+   * shared the same way.
+   */
+  | { tag: "SessionTimes"; value?: undefined }
+  /**
+   * Allowances the signing host registered for a product that no
+   * request has yet carried to it: recorded as each registration lands,
+   * cleared when a request granted the allowance ends with its answer on
+   * the way to the product. The next request for the same product and
+   * resource delivers the registered allowance instead of spending
+   * another of the person's slots.
+   */
+  | { tag: "UndeliveredGrants"; value?: undefined }
+  /**
+   * The `ProductStorageScope` that values under unscoped product storage
+   * keys belong to, SCALE-encoded. Set once: to the first wallet a pairing
+   * host restores or installs, or else by the first product call that finds
+   * such values, to the wallet signed in then or the confirmed signed-out
+   * state. A host that keeps product storage per user keeps this slot per
+   * user too.
+   */
+  | { tag: "UnscopedProductStorageOwner"; value?: undefined }
+  /**
+   * Device overrides set by a native debug menu, keyed by Remote Config name.
+   */
+  | { tag: "RemoteConfigOverrides"; value?: undefined };
 
 /**
  * Review shown before a sign-payload request is sent to the paired wallet.
@@ -1446,87 +1452,6 @@ export const ContentReview: S.Codec<ContentReview> = S.lazy(
       title: ConfirmationTitle,
       blocks: S.Vector(ConfirmationBlock),
     }) as S.Codec<ContentReview>,
-);
-
-/**
- * Core-owned host-private storage slots. Products never address these slots;
- * the host chooses the backing store for each slot.
- *
- * Storage is host-local; `storage.md` records the current status quo:
- * <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/storage.md?plain=1#L1-L7>
- */
-export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy(
-  (): S.Codec<CoreStorageKey> =>
-    S.indexedTaggedUnion({
-      AuthSession: [0, S._void] as const,
-      PairingDeviceIdentity: [1, S._void] as const,
-      PermissionAuthorization: [
-        2,
-        S.Struct({
-          scope: S.str,
-          request: StoredPermissionRequest,
-        }) as S.Codec<{ scope: string; request: StoredPermissionRequest }>,
-      ] as const,
-      AllowanceKeys: [
-        3,
-        S.Struct({ sessionId: S.str }) as S.Codec<{ sessionId: string }>,
-      ] as const,
-      LastProcessedPairingStatement: [4, S._void] as const,
-      AutoSigningKey: [
-        5,
-        S.Struct({ productId: ProductId }) as S.Codec<{ productId: ProductId }>,
-      ] as const,
-      AutoSigningKeys: [6, S._void] as const,
-      RingVrfRegistry: [
-        7,
-        S.Struct({ rootPublicKey: S.Bytes(32) }) as S.Codec<{
-          rootPublicKey: Uint8Array;
-        }>,
-      ] as const,
-      StatementRenewalTargets: [8, S._void] as const,
-      DeviceEncryptionKey: [9, S._void] as const,
-      ProductSubtree: [
-        10,
-        S.Struct({ sessionId: S.str, productId: ProductId }) as S.Codec<{
-          sessionId: string;
-          productId: ProductId;
-        }>,
-      ] as const,
-      SsoResponderRequestLedger: [
-        11,
-        S.Struct({
-          rootPublicKey: S.Bytes(32),
-          peerStatementAccountId: S.Bytes(32),
-          peerEncryptionPublicKey: S.Bytes(32),
-        }) as S.Codec<{
-          rootPublicKey: Uint8Array;
-          peerStatementAccountId: Uint8Array;
-          peerEncryptionPublicKey: Uint8Array;
-        }>,
-      ] as const,
-      ProductManifest: [
-        12,
-        S.Struct({ productLabel: S.str }) as S.Codec<{ productLabel: string }>,
-      ] as const,
-      WorkerManifest: [
-        14,
-        S.Struct({ productLabel: S.str }) as S.Codec<{ productLabel: string }>,
-      ] as const,
-      FundingSupport: [15, S._void] as const,
-      AppManifest: [
-        16,
-        S.Struct({ productLabel: S.str }) as S.Codec<{ productLabel: string }>,
-      ] as const,
-      StackRecord: [
-        17,
-        S.Struct({ stackId: S.str }) as S.Codec<{ stackId: string }>,
-      ] as const,
-      SessionTimes: [18, S._void] as const,
-      PendingSessionRotation: [19, S._void] as const,
-      UndeliveredGrants: [20, S._void] as const,
-      UnscopedProductStorageOwner: [21, S._void] as const,
-      RemoteConfigOverrides: [22, S._void] as const,
-    }),
 );
 
 /**
@@ -1974,8 +1899,42 @@ export const ResourceAllocationReview: S.Codec<ResourceAllocationReview> =
   );
 
 /**
+ * Secrets kept separately from ordinary host settings.
+ */
+export const SecretKey: S.Codec<SecretKey> = S.lazy(
+  (): S.Codec<SecretKey> =>
+    S.indexedTaggedUnion({
+      AuthSession: [0, S._void] as const,
+      PairingDeviceIdentity: [1, S._void] as const,
+      AllowanceKeys: [
+        3,
+        S.Struct({ sessionId: S.str }) as S.Codec<{ sessionId: string }>,
+      ] as const,
+      AutoSigningKey: [
+        5,
+        S.Struct({ productId: ProductId }) as S.Codec<{ productId: ProductId }>,
+      ] as const,
+      AutoSigningKeys: [6, S._void] as const,
+      DeviceEncryptionKey: [9, S._void] as const,
+      PendingSessionRotation: [19, S._void] as const,
+      NftReceiveKey: [
+        23,
+        S.Struct({ publicKey: S.Bytes(32) }) as S.Codec<{
+          publicKey: Uint8Array;
+        }>,
+      ] as const,
+      NftItemSecret: [
+        24,
+        S.Struct({ publicKey: S.Bytes(32) }) as S.Codec<{
+          publicKey: Uint8Array;
+        }>,
+      ] as const,
+    }),
+);
+
+/**
  * Decoded session fields a host shell needs to render account UI without
- * parsing the opaque session blob the core persists through `CoreStorage`.
+ * parsing the opaque session blob the core persists through `SecretStorage`.
  */
 export const SessionUiInfo: S.Codec<SessionUiInfo> = S.lazy(
   (): S.Codec<SessionUiInfo> =>
@@ -1990,6 +1949,74 @@ export const SessionUiInfo: S.Codec<SessionUiInfo> = S.lazy(
       liteUsername: S.Option(S.str),
       fullUsername: S.Option(S.str),
     }) as S.Codec<SessionUiInfo>,
+);
+
+/**
+ * Core-owned host-private storage slots. Products never address these slots;
+ * the host chooses the backing store for each slot.
+ *
+ * Storage is host-local; `storage.md` records the current status quo:
+ * <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/storage.md?plain=1#L1-L7>
+ */
+export const SettingsKey: S.Codec<SettingsKey> = S.lazy(
+  (): S.Codec<SettingsKey> =>
+    S.indexedTaggedUnion({
+      PermissionAuthorization: [
+        2,
+        S.Struct({
+          scope: S.str,
+          request: StoredPermissionRequest,
+        }) as S.Codec<{ scope: string; request: StoredPermissionRequest }>,
+      ] as const,
+      LastProcessedPairingStatement: [4, S._void] as const,
+      RingVrfRegistry: [
+        7,
+        S.Struct({ rootPublicKey: S.Bytes(32) }) as S.Codec<{
+          rootPublicKey: Uint8Array;
+        }>,
+      ] as const,
+      StatementRenewalTargets: [8, S._void] as const,
+      ProductSubtree: [
+        10,
+        S.Struct({ sessionId: S.str, productId: ProductId }) as S.Codec<{
+          sessionId: string;
+          productId: ProductId;
+        }>,
+      ] as const,
+      SsoResponderRequestLedger: [
+        11,
+        S.Struct({
+          rootPublicKey: S.Bytes(32),
+          peerStatementAccountId: S.Bytes(32),
+          peerEncryptionPublicKey: S.Bytes(32),
+        }) as S.Codec<{
+          rootPublicKey: Uint8Array;
+          peerStatementAccountId: Uint8Array;
+          peerEncryptionPublicKey: Uint8Array;
+        }>,
+      ] as const,
+      ProductManifest: [
+        12,
+        S.Struct({ productLabel: S.str }) as S.Codec<{ productLabel: string }>,
+      ] as const,
+      WorkerManifest: [
+        14,
+        S.Struct({ productLabel: S.str }) as S.Codec<{ productLabel: string }>,
+      ] as const,
+      FundingSupport: [15, S._void] as const,
+      AppManifest: [
+        16,
+        S.Struct({ productLabel: S.str }) as S.Codec<{ productLabel: string }>,
+      ] as const,
+      StackRecord: [
+        17,
+        S.Struct({ stackId: S.str }) as S.Codec<{ stackId: string }>,
+      ] as const,
+      SessionTimes: [18, S._void] as const,
+      UndeliveredGrants: [20, S._void] as const,
+      UnscopedProductStorageOwner: [21, S._void] as const,
+      RemoteConfigOverrides: [22, S._void] as const,
+    }),
 );
 
 /**
@@ -2511,44 +2538,6 @@ export interface CoreAdmin {
 }
 
 /**
- * Host-private persistence for core-owned state.
- *
- * Apart from `CoreStorageKey::StackRecord`, the keys do not name the
- * stack, so a host that can run more than one stack keeps a separate store
- * for each, chosen by the stack's pointer before it starts the core. The same
- * holds for `ProductStorage`, the encrypted store and a native host's core
- * database directory.
- *
- * Clearing product-indexed slots is the host's job. The core drops the ones
- * it is holding when a session ends, but a product it never opened this run
- * has no entry to drop, so those slots outlive the disconnect. A host that
- * removes a product must clear them with the rest of that product's state, or
- * they accumulate for the life of the install.
- *
- * `describe_core_storage_key` names the product owning a slot:
- * `CoreStorageKeyDescription::owner` names a full product for the
- * product-indexed variants, which are `PermissionAuthorization`,
- * `AutoSigningKey`, and `ProductSubtree`. Keying host storage by that value
- * makes the sweep a prefix delete rather than a scan.
- */
-export interface CoreStorage {
-  /**
-   * Read a core-owned value by typed slot.
-   */
-  readCoreStorage(key: CoreStorageKey): Promise<Uint8Array | undefined>;
-
-  /**
-   * Write a core-owned value by typed slot.
-   */
-  writeCoreStorage(key: CoreStorageKey, value: Uint8Array): Promise<void>;
-
-  /**
-   * Clear a core-owned value by typed slot.
-   */
-  clearCoreStorage(key: CoreStorageKey): Promise<void>;
-}
-
-/**
  * Host control of the card face drawn under an opened card's Widget.
  *
  * Carried per connection on `ConnectionAdapters`, because the host owns one
@@ -2995,6 +2984,65 @@ export interface ScannerPlatform {
 }
 
 /**
+ * Secrets scoped to the current stack. Production hosts must
+ * encrypt values at rest and exclude them from backups.
+ */
+export interface SecretStorage {
+  /**
+   * Report a missing secret only when the entry is absent. Locked or corrupt entries are errors.
+   */
+  readSecret(key: SecretKey): Promise<Uint8Array | undefined>;
+
+  /**
+   * Persist a secret, replacing any earlier value only on success.
+   */
+  writeSecret(key: SecretKey, value: Uint8Array): Promise<void>;
+
+  /**
+   * Delete a secret. Clearing an absent slot succeeds.
+   */
+  clearSecret(key: SecretKey): Promise<void>;
+}
+
+/**
+ * Host-private settings. Secrets belong in `SecretStorage`.
+ *
+ * Apart from `SettingsKey::StackRecord`, the keys do not name the
+ * stack, so a host that can run more than one stack keeps a separate store
+ * for each, chosen by the stack's pointer before it starts the core. The same
+ * holds for `ProductStorage`, the encrypted store and a native host's core
+ * database directory.
+ *
+ * Clearing product-indexed slots is the host's job. The core drops the ones
+ * it is holding when a session ends, but a product it never opened this run
+ * has no entry to drop, so those slots outlive the disconnect. A host that
+ * removes a product must clear them with the rest of that product's state, or
+ * they accumulate for the life of the install.
+ *
+ * `describe_core_storage_key` names the product owning a slot:
+ * `CoreStorageKeyDescription::owner` names a full product for the
+ * product-indexed variants, which are `PermissionAuthorization`,
+ * `ProductSubtree`, and the secret `AutoSigningKey`. Keying host storage by that value
+ * makes the sweep a prefix delete rather than a scan.
+ */
+export interface SettingsStorage {
+  /**
+   * Read a core-owned value by typed slot.
+   */
+  readSetting(key: SettingsKey): Promise<Uint8Array | undefined>;
+
+  /**
+   * Write a core-owned value by typed slot.
+   */
+  writeSetting(key: SettingsKey, value: Uint8Array): Promise<void>;
+
+  /**
+   * Clear a core-owned value by typed slot.
+   */
+  clearSetting(key: SettingsKey): Promise<void>;
+}
+
+/**
  * Host theme source.
  */
 export interface ThemeHost {
@@ -3070,7 +3118,8 @@ export interface HostCallbacks {
   permissions: Permissions;
   features: Features;
   productStorage: ProductStorage;
-  coreStorage: CoreStorage;
+  settingsStorage: SettingsStorage;
+  secretStorage: SecretStorage;
   chain: ChainProvider;
   auth: AuthPresenter;
   userConfirmation: UserConfirmation;
@@ -3091,7 +3140,8 @@ export interface RequiredHostCallbacks {
   permissions: Required<Permissions>;
   features: Required<Features>;
   productStorage: Required<ProductStorage>;
-  coreStorage: Required<CoreStorage>;
+  settingsStorage: Required<SettingsStorage>;
+  secretStorage: Required<SecretStorage>;
   chain: Required<ChainProvider>;
   auth: Required<AuthPresenter>;
   userConfirmation: Required<UserConfirmation>;

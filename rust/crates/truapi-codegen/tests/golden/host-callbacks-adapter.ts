@@ -38,13 +38,14 @@ import {
   ChatFeedOutcome,
   ChatRoomChangeOutcome,
   ChatRoomState,
-  CoreStorageKey,
   DevicePermissionStatus,
   HostContactPick,
   HostContactUsernames,
   HostScan,
   PermissionDecision,
   ProductContext,
+  SecretKey,
+  SettingsKey,
   UserConfirmationReview,
 } from "./host-callbacks.js";
 import type { RequiredHostCallbacks } from "./host-callbacks.js";
@@ -99,9 +100,6 @@ export interface RawCallbacks {
   ): Promise<Uint8Array>;
   pickContact?(product: Uint8Array): Promise<Uint8Array>;
   contactUsernames?(product: Uint8Array): Promise<Uint8Array>;
-  readCoreStorage(key: Uint8Array): Promise<Uint8Array | null | undefined>;
-  writeCoreStorage(key: Uint8Array, value: Uint8Array): Promise<void>;
-  clearCoreStorage(key: Uint8Array): Promise<void>;
   featureSupported(request: Uint8Array): Promise<Uint8Array>;
   scheduleGameReminder?(
     product: Uint8Array,
@@ -146,6 +144,12 @@ export interface RawCallbacks {
     sendError: (error: GenericError) => void,
   ): (() => void) | void;
   scanCode?(product: Uint8Array, request: Uint8Array): Promise<Uint8Array>;
+  readSecret(key: Uint8Array): Promise<Uint8Array | null | undefined>;
+  writeSecret(key: Uint8Array, value: Uint8Array): Promise<void>;
+  clearSecret(key: Uint8Array): Promise<void>;
+  readSetting(key: Uint8Array): Promise<Uint8Array | null | undefined>;
+  writeSetting(key: Uint8Array, value: Uint8Array): Promise<void>;
+  clearSetting(key: Uint8Array): Promise<void>;
   subscribeTheme(
     sendItem: (item?: Uint8Array) => void,
     sendError: (error: GenericError) => void,
@@ -250,15 +254,6 @@ export function createWasmRawCallbacks(
             ),
         }
       : {}),
-    readCoreStorage: async (key) =>
-      await callbacks.coreStorage.readCoreStorage(CoreStorageKey.dec(key)),
-    writeCoreStorage: async (key, value) =>
-      await callbacks.coreStorage.writeCoreStorage(
-        CoreStorageKey.dec(key),
-        value,
-      ),
-    clearCoreStorage: async (key) =>
-      await callbacks.coreStorage.clearCoreStorage(CoreStorageKey.dec(key)),
     featureSupported: async (request) =>
       HostFeatureSupportedResponse.enc(
         await callbacks.features.featureSupported(
@@ -362,6 +357,18 @@ export function createWasmRawCallbacks(
             ),
         }
       : {}),
+    readSecret: async (key) =>
+      await callbacks.secretStorage.readSecret(SecretKey.dec(key)),
+    writeSecret: async (key, value) =>
+      await callbacks.secretStorage.writeSecret(SecretKey.dec(key), value),
+    clearSecret: async (key) =>
+      await callbacks.secretStorage.clearSecret(SecretKey.dec(key)),
+    readSetting: async (key) =>
+      await callbacks.settingsStorage.readSetting(SettingsKey.dec(key)),
+    writeSetting: async (key, value) =>
+      await callbacks.settingsStorage.writeSetting(SettingsKey.dec(key), value),
+    clearSetting: async (key) =>
+      await callbacks.settingsStorage.clearSetting(SettingsKey.dec(key)),
     subscribeTheme: (sendItem, sendError) =>
       driveResultStream(
         callbacks.theme.subscribeTheme(),

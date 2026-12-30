@@ -15,7 +15,7 @@ import SubstrateSdk
 /// dispatcher thread and return promptly.
 final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
     let storage: HostStorageBackend
-    let coreStorage: HostCoreStorage
+    let settingsStorage: HostSettingsStorage
 
     private let chainRegistry: ChainRegistryProtocol
     private let chainConnections: TrUAPIChainConnecting
@@ -28,7 +28,7 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
 
     init(
         chainRegistry: ChainRegistryProtocol,
-        coreStorage: TrUAPILocalStoring,
+        settingsStorage: TrUAPILocalStoring,
         chainConnections: TrUAPIChainConnecting,
         confirmationPresenter: TrUAPIConfirmationPresenting,
         backedUpInstallation: TrUAPIBackedUpInstallation,
@@ -41,7 +41,7 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
         self.backedUpInstallation = backedUpInstallation
         self.encryptedStorage = encryptedStorage
         self.logger = logger
-        self.coreStorage = CoreStorageBackend(storage: coreStorage)
+        self.settingsStorage = SettingsStorageBackend(storage: settingsStorage)
         storage = EmptyHostStorageBackend()
         chainConnections.eventHandler = self
     }
@@ -137,15 +137,15 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
         try await backedUpInstallation.installationId()
     }
 
-    func encryptedStorageRead(key: Data) async throws -> Data? {
+    func readSecret(key: Data) async throws -> Data? {
         try encryptedStorage.read(key: key)
     }
 
-    func encryptedStorageWrite(key: Data, value: Data) async throws {
+    func writeSecret(key: Data, value: Data) async throws {
         try encryptedStorage.write(key: key, value: value)
     }
 
-    func encryptedStorageDelete(key: Data) async throws {
+    func clearSecret(key: Data) async throws {
         try encryptedStorage.delete(key: key)
     }
 }

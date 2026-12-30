@@ -178,10 +178,11 @@ impl WorkerEngine for mpsc::Sender<Arc<WorkerAttempt>> {
 	}
 }
 
+/// Byte store shared by the native callback fixtures.
 #[derive(Default)]
-struct TestCoreStorage(Mutex<HashMap<Vec<u8>, Vec<u8>>>);
+pub struct TestCoreStorage(Mutex<HashMap<Vec<u8>, Vec<u8>>>);
 
-impl HostCoreStorage for TestCoreStorage {
+impl HostSettingsStorage for TestCoreStorage {
 	fn read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
 		Ok(self.0.lock().unwrap().get(&key).cloned())
 	}
@@ -252,7 +253,10 @@ pub struct EventCallbacks {
 	pub remote_permission_reply: Mutex<
 		Option<futures::channel::oneshot::Receiver<Result<PermissionDecision, HostRejection>>>,
 	>,
-	pub core_storage: Arc<dyn HostCoreStorage>,
+	/// Settings available before runtime startup.
+	pub settings_storage: Arc<dyn HostSettingsStorage>,
+	/// Separate storage so a settings write cannot satisfy a secret read.
+	pub secrets: TestCoreStorage,
 	/// Disclosure consent is distinct from boolean action confirmation.
 	pub permission_confirmation_result: PermissionDecision,
 	/// Counts prompts across the execution's separate connections.
@@ -322,7 +326,8 @@ impl EventCallbacks {
 			os_refused: None,
 			remote_permission_result: Ok(PermissionDecision::Deny),
 			remote_permission_reply: Mutex::new(None),
-			core_storage: Arc::new(TestCoreStorage::default()),
+			settings_storage: Arc::new(TestCoreStorage::default()),
+			secrets: TestCoreStorage::default(),
 			permission_confirmation_result: PermissionDecision::Deny,
 			remote_permission_calls: std::sync::atomic::AtomicUsize::new(0),
 			device_permission_calls: std::sync::atomic::AtomicUsize::new(0),
@@ -364,22 +369,14 @@ impl HostCallbacks for EventCallbacks {
 	async fn current_installation(&self) -> Result<Vec<u8>, HostRejection> {
 		Ok(vec![7; 32])
 	}
-	async fn encrypted_storage_read(
-		&self,
-		_key: Vec<u8>,
-	) -> Result<Option<Vec<u8>>, HostRejection> {
-		Ok(None)
+	async fn read_secret(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
+		self.secrets.read(key)
 	}
-	async fn encrypted_storage_write(
-		&self,
-		_key: Vec<u8>,
-		_value: Vec<u8>,
-	) -> Result<(), HostRejection> {
-		Ok(())
+	async fn write_secret(&self, key: Vec<u8>, value: Vec<u8>) -> Result<(), HostRejection> {
+		self.secrets.write(key, value)
 	}
-
-	async fn encrypted_storage_delete(&self, _key: Vec<u8>) -> Result<(), HostRejection> {
-		Ok(())
+	async fn clear_secret(&self, key: Vec<u8>) -> Result<(), HostRejection> {
+		self.secrets.clear(key)
 	}
 	async fn navigate_to(&self, _url: String) -> Result<(), v01::HostNavigateToError> {
 		Ok(())
@@ -444,8 +441,8 @@ impl HostCallbacks for EventCallbacks {
 	fn auth_state_changed(&self, state: AuthState) {
 		self.auth_states.lock().expect("auth state mutex poisoned").push(state);
 	}
-	fn core_storage(&self) -> Arc<dyn HostCoreStorage> {
-		self.core_storage.clone()
+	fn settings_storage(&self) -> Arc<dyn HostSettingsStorage> {
+		self.settings_storage.clone()
 	}
 	fn chain_connect(&self, genesis_hash: Vec<u8>) -> Result<Option<u32>, HostRejection> {
 		let connection_id = self.chain_ids.lock().unwrap().get(&genesis_hash).copied();
@@ -741,7 +738,7 @@ pub fn event_platform() -> (Arc<EventCallbacks>, Arc<NativeEventBus>, CallbackPl
 	let events = Arc::new(NativeEventBus::default());
 	let platform = CallbackPlatform {
 		callbacks: callbacks.clone(),
-		core_storage: callbacks.core_storage(),
+		settings_storage: callbacks.settings_storage(),
 		events: events.clone(),
 		storage_events: events.clone(),
 		installation_status: active_installation(),
@@ -1193,6 +1190,14 @@ fn a_handed_over_device_key_is_adopted_before_the_session_activates() {
 			AuthState::Connected(info) => Some(info.device_enc_public_key),
 			_ => None,
 		});
+	let key = device_encryption_storage_key();
+	assert_eq!(
+		(
+			callbacks.settings_storage.read(key.clone()).unwrap(),
+			callbacks.secrets.read(key).unwrap()
+		),
+		(None, Some(vec![9; 32]))
+	);
 	let handed_over_public_key =
 		crate::host_logic::x25519_seal::X25519PrivateKey::from([9; 32]).public_key().0;
 	assert_eq!(
@@ -3259,21 +3264,14 @@ fn start_ws_bridge_twice_returns_already_running() {
 		async fn current_installation(&self) -> Result<Vec<u8>, HostRejection> {
 			Ok(vec![0; 32])
 		}
-		async fn encrypted_storage_read(
-			&self,
-			_key: Vec<u8>,
-		) -> Result<Option<Vec<u8>>, HostRejection> {
+		async fn read_secret(&self, _key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
 			Ok(None)
 		}
-		async fn encrypted_storage_write(
-			&self,
-			_key: Vec<u8>,
-			_value: Vec<u8>,
-		) -> Result<(), HostRejection> {
+		async fn write_secret(&self, _key: Vec<u8>, _value: Vec<u8>) -> Result<(), HostRejection> {
 			Ok(())
 		}
 
-		async fn encrypted_storage_delete(&self, _key: Vec<u8>) -> Result<(), HostRejection> {
+		async fn clear_secret(&self, _key: Vec<u8>) -> Result<(), HostRejection> {
 			Ok(())
 		}
 		async fn navigate_to(&self, _url: String) -> Result<(), v01::HostNavigateToError> {
@@ -3321,7 +3319,7 @@ fn start_ws_bridge_twice_returns_already_running() {
 			Ok(PermissionDecision::Deny)
 		}
 		fn auth_state_changed(&self, _state: AuthState) {}
-		fn core_storage(&self) -> Arc<dyn HostCoreStorage> {
+		fn settings_storage(&self) -> Arc<dyn HostSettingsStorage> {
 			Arc::new(TestCoreStorage::default())
 		}
 		fn chain_connect(&self, _genesis_hash: Vec<u8>) -> Result<Option<u32>, HostRejection> {
@@ -3436,21 +3434,14 @@ fn pending_permission_decision_does_not_stall_bridge() {
 		async fn current_installation(&self) -> Result<Vec<u8>, HostRejection> {
 			Ok(vec![0; 32])
 		}
-		async fn encrypted_storage_read(
-			&self,
-			_key: Vec<u8>,
-		) -> Result<Option<Vec<u8>>, HostRejection> {
+		async fn read_secret(&self, _key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
 			Ok(None)
 		}
-		async fn encrypted_storage_write(
-			&self,
-			_key: Vec<u8>,
-			_value: Vec<u8>,
-		) -> Result<(), HostRejection> {
+		async fn write_secret(&self, _key: Vec<u8>, _value: Vec<u8>) -> Result<(), HostRejection> {
 			Ok(())
 		}
 
-		async fn encrypted_storage_delete(&self, _key: Vec<u8>) -> Result<(), HostRejection> {
+		async fn clear_secret(&self, _key: Vec<u8>) -> Result<(), HostRejection> {
 			Ok(())
 		}
 		async fn navigate_to(&self, _url: String) -> Result<(), v01::HostNavigateToError> {
@@ -3500,7 +3491,7 @@ fn pending_permission_decision_does_not_stall_bridge() {
 			Ok(PermissionDecision::Deny)
 		}
 		fn auth_state_changed(&self, _state: AuthState) {}
-		fn core_storage(&self) -> Arc<dyn HostCoreStorage> {
+		fn settings_storage(&self) -> Arc<dyn HostSettingsStorage> {
 			Arc::new(TestCoreStorage::default())
 		}
 		fn chain_connect(&self, _genesis_hash: Vec<u8>) -> Result<Option<u32>, HostRejection> {
@@ -4151,7 +4142,7 @@ fn native_permission_confirmation_preserves_consent_lifetime() {
 				..EventCallbacks::new()
 			});
 			let platform = CallbackPlatform {
-				core_storage: callbacks.core_storage(),
+				settings_storage: callbacks.settings_storage(),
 				callbacks,
 				events: Arc::default(),
 				storage_events: Arc::default(),
@@ -5747,20 +5738,22 @@ fn a_host_tells_a_broken_database_or_build_from_a_stack_to_import() {
 
 #[test]
 fn the_runtime_and_config_store_share_the_native_backend() {
-	use crate::CoreRemoteConfigValue;
-	use crate::platform::{CoreStorage, CoreStorageKey};
+	use crate::{
+		CoreRemoteConfigValue,
+		platform::{SettingsKey, SettingsStorage},
+	};
 
 	let (callbacks, _, platform) = event_platform();
-	let storage: Arc<dyn HostCoreStorage> = callbacks.core_storage();
+	let storage: Arc<dyn HostSettingsStorage> = callbacks.settings_storage();
 	let store = CoreRemoteConfigStore::open(Some(storage.clone()));
-	let key = CoreStorageKey::RemoteConfigOverrides;
+	let key = SettingsKey::RemoteConfigOverrides;
 
 	store.set_override(CoreRemoteConfig::MaterialsEnabled, CoreRemoteConfigValue::Bool(true)).unwrap();
 	futures::executor::block_on(async {
-		let saved = platform.read_core_storage(key.clone()).await.unwrap().unwrap();
-		storage.clear_core_storage(key.clone()).await.unwrap();
-		assert_eq!(platform.read_core_storage(key.clone()).await.unwrap(), None);
-		platform.write_core_storage(key, saved).await.unwrap();
+		let saved = platform.read_setting(key.clone()).await.unwrap().unwrap();
+		storage.clear_setting(key.clone()).await.unwrap();
+		assert_eq!(platform.read_setting(key.clone()).await.unwrap(), None);
+		platform.write_setting(key, saved).await.unwrap();
 	});
 	let reopened = CoreRemoteConfigStore::open(Some(storage));
 	assert_eq!(reopened.value(CoreRemoteConfig::MaterialsEnabled), CoreRemoteConfigValue::Bool(true));

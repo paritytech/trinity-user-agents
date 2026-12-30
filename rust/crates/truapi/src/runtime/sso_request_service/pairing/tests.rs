@@ -2,7 +2,7 @@ use super::{super::tests::CleanupStorage, *};
 use crate::{
 	host_logic::session_times::{SessionTimes, StoredSessionTimes},
 	host_rpc_client::HostRpcClient,
-	platform::{AuthState, ChainProvider, CoreStorage, CoreStorageKey},
+	platform::{AuthState, ChainProvider, SecretKey, SecretStorage, SettingsKey, SettingsStorage},
 	runtime::{HostRole, ProductRuntimeHost, sso_request_service::SsoRequestService},
 	test_support::{
 		MemoryCoreStorage, StubPlatform, core_storage_test_key, pairing_device_from_deeplink,
@@ -182,7 +182,7 @@ fn request_login_regenerates_unmarked_pairing_device_identity_between_attempts()
 			.local_storage
 			.lock()
 			.expect("local storage mutex poisoned")
-			.contains_key(&core_storage_test_key(CoreStorageKey::PairingDeviceIdentity)),
+			.contains_key(&core_storage_test_key(SecretKey::PairingDeviceIdentity)),
 		"cancelled pairing keeps the latest identity; the next unmarked reuse regenerates it"
 	);
 }
@@ -195,9 +195,9 @@ fn request_login_regenerates_marked_stored_pairing_device_identity() {
 		.local_storage
 		.lock()
 		.expect("local storage mutex poisoned")
-		.insert(core_storage_test_key(CoreStorageKey::PairingDeviceIdentity), identity.encode());
+		.insert(core_storage_test_key(SecretKey::PairingDeviceIdentity), identity.encode());
 	platform.local_storage.lock().expect("local storage mutex poisoned").insert(
-		core_storage_test_key(CoreStorageKey::LastProcessedPairingStatement),
+		core_storage_test_key(SettingsKey::LastProcessedPairingStatement),
 		vec![0xde, 0xad],
 	);
 	let (host, pairing) =
@@ -230,7 +230,7 @@ fn request_login_regenerates_marked_stored_pairing_device_identity() {
 			.local_storage
 			.lock()
 			.expect("local storage mutex poisoned")
-			.contains_key(&core_storage_test_key(CoreStorageKey::PairingDeviceIdentity)),
+			.contains_key(&core_storage_test_key(SecretKey::PairingDeviceIdentity)),
 		"cancelled pairing keeps the rotated identity; the next login rotates again"
 	);
 }
@@ -471,12 +471,8 @@ struct YieldingStorage {
 	yields: bool,
 }
 
-#[async_trait::async_trait]
-impl CoreStorage for YieldingStorage {
-	async fn read_core_storage(
-		&self,
-		key: CoreStorageKey,
-	) -> Result<Option<Vec<u8>>, GenericError> {
+impl YieldingStorage {
+	async fn yield_before_read(&self) {
 		if self.yields {
 			use std::task::Poll;
 			let mut yielded = false;
@@ -490,22 +486,38 @@ impl CoreStorage for YieldingStorage {
 			})
 			.await;
 		}
-		self.values.read_core_storage(key).await
+	}
+}
+
+#[async_trait::async_trait]
+impl SecretStorage for YieldingStorage {
+	async fn read_secret(&self, key: SecretKey) -> Result<Option<Vec<u8>>, GenericError> {
+		self.yield_before_read().await;
+		self.values.read_secret(key).await
 	}
 
-	async fn write_core_storage(
-		&self,
-		key: CoreStorageKey,
-		value: Vec<u8>,
-	) -> Result<(), GenericError> {
-		self.values.write_core_storage(key, value).await
+	async fn write_secret(&self, key: SecretKey, value: Vec<u8>) -> Result<(), GenericError> {
+		self.values.write_secret(key, value).await
 	}
 
-	async fn clear_core_storage(
-		&self,
-		key: CoreStorageKey,
-	) -> Result<(), GenericError> {
-		self.values.clear_core_storage(key).await
+	async fn clear_secret(&self, key: SecretKey) -> Result<(), GenericError> {
+		self.values.clear_secret(key).await
+	}
+}
+
+#[async_trait::async_trait]
+impl SettingsStorage for YieldingStorage {
+	async fn read_setting(&self, key: SettingsKey) -> Result<Option<Vec<u8>>, GenericError> {
+		self.yield_before_read().await;
+		self.values.read_setting(key).await
+	}
+
+	async fn write_setting(&self, key: SettingsKey, value: Vec<u8>) -> Result<(), GenericError> {
+		self.values.write_setting(key, value).await
+	}
+
+	async fn clear_setting(&self, key: SettingsKey) -> Result<(), GenericError> {
+		self.values.clear_setting(key).await
 	}
 }
 
@@ -513,11 +525,10 @@ impl CoreStorage for YieldingStorage {
 fn successful_pairing_deletes_the_pairing_device_identity_and_records_its_times() {
 	for yields in [false, true] {
 		let storage = Arc::new(YieldingStorage { yields, ..Default::default() });
-		let platform = Arc::new(StubPlatform {
-			pairing_success_response: true,
-			core_storage_override: Some(storage.clone()),
-			..Default::default()
-		});
+		let platform = Arc::new(
+			StubPlatform { pairing_success_response: true, ..Default::default() }
+				.with_storage(storage.clone()),
+		);
 		let host = ProductRuntimeHost::new(
 			platform.clone(),
 			runtime_config("myapp.dot"),
@@ -529,20 +540,17 @@ fn successful_pairing_deletes_the_pairing_device_identity_and_records_its_times(
 		let response = futures::executor::block_on(host.request_login(&cx, request)).unwrap();
 
 		let session = host.test_session_state().current().expect("paired session should be active");
-		let read = |key| futures::executor::block_on(storage.read_core_storage(key)).unwrap();
+		let times =
+			futures::executor::block_on(storage.read_setting(SettingsKey::SessionTimes)).unwrap();
+		let identity =
+			futures::executor::block_on(storage.read_secret(SecretKey::PairingDeviceIdentity))
+				.unwrap();
 		let times_recorded = matches!(
-			SessionTimes::from_stored(
-				read(CoreStorageKey::SessionTimes).as_deref(),
-				session.sso.as_ref().unwrap(),
-			),
+			SessionTimes::from_stored(times.as_deref(), session.sso.as_ref().unwrap()),
 			StoredSessionTimes::Current(_)
 		);
 		assert_eq!(
-			(
-				response,
-				read(CoreStorageKey::PairingDeviceIdentity).is_some(),
-				times_recorded,
-			),
+			(response, identity.is_some(), times_recorded,),
 			(HostRequestLoginResponse::V1(api::HostRequestLoginResponse::Success), false, true),
 			"pairing must succeed, leave no second copy of the session keys and record when it \
 			 paired, also when storage reads yield after the session is installed"
@@ -558,12 +566,11 @@ fn successful_pairing_deletes_the_pairing_device_identity_and_records_its_times(
 #[test]
 fn a_login_records_the_owner_of_unscoped_values_once_the_host_hears_it_connect() {
 	let storage = Arc::new(CleanupStorage::default());
-	let platform = Arc::new(StubPlatform {
-		pairing_success_response: true,
-		core_storage_override: Some(storage.clone()),
-		..Default::default()
-	});
-	let owner = CoreStorageKey::UnscopedProductStorageOwner.encode();
+	let platform = Arc::new(
+		StubPlatform { pairing_success_response: true, ..Default::default() }
+			.with_storage(storage.clone()),
+	);
+	let owner = SettingsKey::UnscopedProductStorageOwner.encode();
 	let owner_when_connected: Arc<Mutex<Option<Option<Vec<u8>>>>> = Arc::new(Mutex::new(None));
 	let (stored, seen, owner_key) = (storage.clone(), owner_when_connected.clone(), owner.clone());
 	*platform.on_auth_state.lock().unwrap() = Some(Arc::new(move |state: &AuthState| {
@@ -597,19 +604,18 @@ fn a_login_records_the_owner_of_unscoped_values_once_the_host_hears_it_connect()
 #[test]
 fn a_login_whose_session_cannot_be_stored_records_no_owner() {
 	let storage = Arc::new(CleanupStorage::default());
-	*storage.write_failure.lock().unwrap() = Some(CoreStorageKey::AuthSession);
-	let platform = Arc::new(StubPlatform {
-		pairing_success_response: true,
-		core_storage_override: Some(storage.clone()),
-		..Default::default()
-	});
+	*storage.write_failure.lock().unwrap() = Some(SecretKey::AuthSession.encode());
+	let platform = Arc::new(
+		StubPlatform { pairing_success_response: true, ..Default::default() }
+			.with_storage(storage.clone()),
+	);
 	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
 	let request = HostRequestLoginRequest::V1(api::HostRequestLoginRequest { reason: None });
 
 	let response =
 		futures::executor::block_on(host.request_login(&CallContext::default(), request));
 
-	let owner = CoreStorageKey::UnscopedProductStorageOwner.encode();
+	let owner = SettingsKey::UnscopedProductStorageOwner.encode();
 	assert_eq!(
 		(response.is_err(), storage.values.lock().unwrap().get(&owner).cloned()),
 		(true, None)

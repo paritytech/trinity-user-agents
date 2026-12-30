@@ -278,109 +278,117 @@ async fn pairing_storage_follows_the_account_and_not_the_username() {
 	);
 }
 
-/// One undecodable value in `core-storage.json` must not cost the host the
-/// entries it never touched. Before the file was moved aside, a real
-/// `CliPlatform` discarded `PairingDeviceIdentity` and then overwrote it on
-/// the next unrelated write.
-///
-/// Keys on disk are hex of the SCALE-encoded `CoreStorageKey`, so
-/// `AuthSession` is `00` and `PairingDeviceIdentity` is `01`.
 #[tokio::test]
-async fn cli_platform_preserves_unreadable_core_storage() {
-	use truapi::platform::CoreStorage;
-
-	let dir = tempdir().expect("tempdir");
-	let state_dir = dir.path().join("state");
-	let product_dir = dir.path().join("products");
-	std::fs::create_dir_all(&state_dir).expect("state dir");
-	let core_path = state_dir.join("core-storage.json");
-
-	std::fs::write(&core_path, r#"{"values":{"00":"cafebabe","01":"deadbeef","ff":"zzzz"}}"#)
-		.expect("seed core storage");
-
-	let platform = CliPlatform::new(
-		&test_network(),
-		Some(CliStoragePaths::new(state_dir, product_dir)),
-		ApprovalPolicy::AutoAccept,
-		None,
-	);
-
-	// Nothing loaded: the good entries went with the bad one.
-	assert_eq!(
-		platform.read_core_storage(CoreStorageKey::AuthSession).await.expect("read"),
-		None,
-		"AuthSession should have loaded but the file was discarded"
-	);
-	assert_eq!(
+async fn unreadable_account_storage_blocks_access_without_losing_secrets() {
+	let directory = tempdir().expect("create storage directory");
+	let path = directory.path().join("core-storage.json");
+	for damaged in [
+		r#"{"values":{"00":"cafebabe","01":"deadbeef","ff":"zzzz"}}"#,
+		r#"{"values":{"00":"cafebabe","oops":"deadbeef"}}"#,
+		r#"{"values":{"00":"cafebabe""#,
+	] {
+		fs::write(&path, damaged).expect("seed unreadable account storage");
+		let platform = session_platform(directory.path());
 		platform
-			.read_core_storage(CoreStorageKey::PairingDeviceIdentity)
+			.read_secret(SecretKey::AuthSession)
 			.await
-			.expect("read"),
-		None
-	);
+			.expect_err("an unreadable session must not look absent");
+		platform
+			.write_secret(SecretKey::AuthSession, vec![1])
+			.await
+			.expect_err("a replacement session would discard the other secrets");
+		platform
+			.clear_secret(SecretKey::PairingDeviceIdentity)
+			.await
+			.expect_err("deleting one key must preserve all others");
+		platform
+			.write_setting(SettingsKey::SessionTimes, vec![2])
+			.await
+			.expect_err("settings share the file with the unreadable session");
+		assert_eq!(fs::read_to_string(&path).unwrap(), damaged);
+	}
+}
 
-	// The host writes one unrelated key. That persists the whole map.
+#[tokio::test]
+async fn a_settings_save_cannot_commit_failed_secret_changes() {
+	let directory = tempdir().expect("create storage directory");
+	let path = directory.path().join("core-storage.json");
+	let backup = directory.path().join("saved");
+	let platform = session_platform(directory.path());
+	platform.write_secret(SecretKey::AuthSession, vec![1]).await.unwrap();
+	platform.write_secret(SecretKey::PairingDeviceIdentity, vec![2]).await.unwrap();
+
+	fs::rename(&path, &backup).unwrap();
+	fs::create_dir(&path).unwrap();
 	platform
-		.write_core_storage(CoreStorageKey::AuthSession, vec![0x42])
+		.write_secret(SecretKey::AuthSession, vec![3])
 		.await
-		.expect("write");
+		.expect_err("the directory blocks the session write");
+	platform
+		.clear_secret(SecretKey::PairingDeviceIdentity)
+		.await
+		.expect_err("the directory blocks the deletion");
+	fs::remove_dir(&path).unwrap();
+	fs::rename(&backup, &path).unwrap();
 
-	let after = std::fs::read_to_string(&core_path).expect("read back");
-	assert!(after.contains("42"), "the new AuthSession value should be persisted: {after}");
+	platform.write_setting(SettingsKey::SessionTimes, vec![4]).await.unwrap();
+	for host in [platform, session_platform(directory.path())] {
+		assert_eq!(
+			(
+				host.read_secret(SecretKey::AuthSession).await.unwrap(),
+				host.read_secret(SecretKey::PairingDeviceIdentity).await.unwrap(),
+				host.read_setting(SettingsKey::SessionTimes).await.unwrap(),
+			),
+			(Some(vec![1]), Some(vec![2]), Some(vec![4]))
+		);
+	}
+}
 
-	// The unreadable original is preserved beside it, so nothing is lost.
-	let preserved = std::fs::read_to_string(core_path.with_extension(UNREADABLE_SUFFIX))
-		.expect("the unreadable file should have been moved aside");
-	assert!(
-		preserved.contains("deadbeef") && preserved.contains("cafebabe"),
-		"the moved-aside file should still hold the original entries: {preserved}"
+#[tokio::test]
+async fn an_unreadable_target_account_never_exposes_the_previous_accounts_secrets() {
+	let directory = tempdir().expect("create storage directory");
+	let open = || {
+		CliPlatform::new(
+			&test_network(),
+			Some(CliStoragePaths::pairing(directory.path().to_owned())),
+			ApprovalPolicy::AutoAccept,
+			None,
+		)
+	};
+	let platform = open();
+	platform.switch_pairing_user_storage(ALICE).unwrap();
+	platform.write_secret(SecretKey::AuthSession, vec![1]).await.unwrap();
+	platform.write_secret(SecretKey::AutoSigningKeys, vec![2]).await.unwrap();
+	let bob = account_directory(directory.path(), BOB);
+	fs::create_dir(&bob).unwrap();
+	let path = bob.join("core-storage.json");
+	let damaged = r#"{"values":{"00":"zz"}}"#;
+	fs::write(&path, damaged).unwrap();
+
+	platform
+		.switch_pairing_user_storage(BOB)
+		.expect_err("the target profile is unreadable");
+	platform
+		.read_secret(SecretKey::AutoSigningKeys)
+		.await
+		.expect_err("an unreadable profile must not serve Alice's signing keys");
+	assert_eq!(
+		(
+			platform.state_dir(),
+			fs::read_to_string(path).unwrap(),
+			open().read_secret(SecretKey::AuthSession).await.unwrap(),
+		),
+		(Some(bob), damaged.to_owned(), Some(vec![1]))
 	);
 }
 
-/// `read_string_map` collects into a `Result`, so one undecodable value fails
-/// the whole file and the load yields nothing. That is survivable only
-/// because the file is moved aside first — otherwise the next write persists
-/// the empty map over it and every intact entry is gone.
-#[test]
-fn an_unreadable_storage_file_is_moved_aside_before_the_next_write() {
-	let dir = tempdir().expect("tempdir");
-	let path = dir.path().join("core-storage.json");
-
-	// Two entries the host cares about, plus one whose value is not hex.
-	let raw = r#"{"values":{
-        "6175746853657373696f6e":"cafebabe",
-        "70616972696e674964656e74697479":"deadbeef",
-        "62726f6b656e":"zzzz"
-    }}"#;
-	std::fs::write(&path, raw).expect("seed");
-
-	// The two good entries are readable in isolation, so nothing about them
-	// is malformed — they are collateral.
-	assert!(raw.contains("cafebabe") && raw.contains("deadbeef"));
-
-	// Load: everything is dropped, not just the bad entry.
-	let loaded = load_hex_key_map(&path);
-	assert!(
-		loaded.is_empty(),
-		"expected the whole file to be discarded, got {} entries",
-		loaded.len()
-	);
-
-	// A later write persists the empty map plus whatever is new. The original
-	// is no longer at `path`, so this must not be able to destroy it.
-	let mut next: HashMap<Vec<u8>, Vec<u8>> = loaded;
-	next.insert(b"fresh".to_vec(), b"\x01".to_vec());
-	save_hex_key_map(&path, &next).expect("save");
-
-	let after = std::fs::read_to_string(&path).expect("read back");
-	assert!(after.contains(&hex::encode(b"fresh")));
-
-	let preserved = std::fs::read_to_string(path.with_extension(UNREADABLE_SUFFIX))
-		.expect("the unreadable file should have been moved aside");
-	assert!(
-		preserved.contains("cafebabe") && preserved.contains("deadbeef"),
-		"the moved-aside file should still hold the original entries: {preserved}"
-	);
+fn session_platform(root: &Path) -> Arc<CliPlatform> {
+	CliPlatform::new(
+		&test_network(),
+		Some(test_storage_paths(root, "session")),
+		ApprovalPolicy::AutoAccept,
+		None,
+	)
 }
 
 fn test_storage_paths(root: &Path, session: &str) -> CliStoragePaths {
@@ -460,25 +468,33 @@ fn a_switch_moves_the_session_and_leaves_the_rest() {
 	);
 	platform.switch_pairing_user_storage(ALICE).expect("select alice");
 	futures::executor::block_on(async {
-		platform.write_core_storage(CoreStorageKey::AuthSession, vec![1]).await?;
-		platform.write_core_storage(CoreStorageKey::AutoSigningKeys, vec![2]).await
+		platform.write_secret(SecretKey::AuthSession, vec![1]).await?;
+		platform.write_setting(SettingsKey::SessionTimes, vec![3]).await?;
+		platform.write_secret(SecretKey::PairingDeviceIdentity, vec![4]).await?;
+		platform
+			.write_setting(SettingsKey::LastProcessedPairingStatement, vec![5])
+			.await?;
+		platform.write_secret(SecretKey::AutoSigningKeys, vec![2]).await
 	})
 	.expect("store the session and the auto-signing keys");
 
 	platform.switch_pairing_user_storage(BOB).expect("select bob");
 
-	let stored = |account, key| {
+	let stored = |account| {
 		load_hex_key_map(&account_directory(&network_dir, account).join("core-storage.json"))
-			.remove(&CliPlatform::core_key(&key))
+			.unwrap()
 	};
 	assert_eq!(
-		[
-			stored(ALICE, CoreStorageKey::AuthSession),
-			stored(ALICE, CoreStorageKey::AutoSigningKeys),
-			stored(BOB, CoreStorageKey::AuthSession),
-			stored(BOB, CoreStorageKey::AutoSigningKeys),
-		],
-		[None, Some(vec![2]), Some(vec![1]), None]
+		(stored(ALICE), stored(BOB)),
+		(
+			HashMap::from([(vec![6], vec![2])]),
+			HashMap::from([
+				(vec![0], vec![1]),
+				(vec![18], vec![3]),
+				(vec![1], vec![4]),
+				(vec![4], vec![5])
+			]),
+		)
 	);
 }
 
@@ -504,7 +520,7 @@ fn a_switch_that_cannot_write_the_new_account_keeps_the_session() {
 	};
 	let platform = open();
 	platform.switch_pairing_user_storage(ALICE).expect("select alice");
-	futures::executor::block_on(platform.write_core_storage(CoreStorageKey::AuthSession, vec![1]))
+	futures::executor::block_on(platform.write_secret(SecretKey::AuthSession, vec![1]))
 		.expect("store the session");
 	let bob = account_directory(&network_dir, BOB);
 	fs::create_dir_all(&bob).expect("create bob's directory");
@@ -518,11 +534,51 @@ fn a_switch_that_cannot_write_the_new_account_keeps_the_session() {
 		(
 			switched.is_err(),
 			platform.state_dir(),
-			futures::executor::block_on(restarted.read_core_storage(CoreStorageKey::AuthSession))
+			futures::executor::block_on(restarted.read_secret(SecretKey::AuthSession))
 				.expect("read the session after a restart"),
 		),
 		(true, Some(bob), Some(vec![1]))
 	);
+}
+
+#[tokio::test]
+async fn nft_secrets_stay_in_the_signing_profile_apart_from_the_device_identity() {
+	let directory = tempdir().expect("create storage directory");
+	let path = directory.path().join("cleartext-storage.json");
+	let item = SecretKey::NftItemSecret { public_key: [1; 32] };
+	let receive = SecretKey::NftReceiveKey { public_key: [2; 32] };
+	let item_key = hex::encode([b"nft/item-secret/".as_slice(), &[1; 32]].concat());
+	let receive_key = hex::encode([b"nft/receive-key/".as_slice(), &[2; 32]].concat());
+	fs::write(&path, format!(r#"{{"{item_key}":"ab"}}"#)).expect("seed imported secret");
+
+	let platform = session_platform(directory.path());
+	assert_eq!(platform.read_secret(item.clone()).await.unwrap(), Some(vec![0xab]));
+	platform.write_secret(receive, vec![0xcd]).await.unwrap();
+	session_platform(directory.path()).clear_secret(item).await.unwrap();
+
+	assert_eq!(
+		serde_json::from_slice::<HashMap<String, String>>(&fs::read(path).unwrap()).unwrap(),
+		HashMap::from([(receive_key, "cd".to_owned())])
+	);
+	assert!(
+		!directory.path().join("device-storage.json").exists(),
+		"NFT secrets must stay out of device storage"
+	);
+}
+
+#[tokio::test]
+async fn an_unreadable_device_key_must_not_generate_a_new_identity() {
+	let directory = tempdir().expect("create storage directory");
+	let path = directory.path().join("device-storage.json");
+	let unreadable = r#"{"values":{"09":"zzzz"}}"#;
+	fs::write(&path, unreadable).expect("seed unreadable device storage");
+	let platform = session_platform(directory.path());
+
+	platform
+		.read_secret(SecretKey::DeviceEncryptionKey)
+		.await
+		.expect_err("an absent key would cause the core to replace the identity");
+	assert_eq!(fs::read_to_string(path).expect("read device storage"), unreadable);
 }
 
 #[test]
@@ -537,31 +593,30 @@ fn device_encryption_key_outlives_pairing_user_switches() {
 	);
 
 	platform.switch_pairing_user_storage(ALICE).expect("select alice");
-	futures::executor::block_on(
-		platform.write_core_storage(CoreStorageKey::DeviceEncryptionKey, vec![7; 32]),
-	)
-	.expect("write device key");
+	futures::executor::block_on(platform.write_secret(SecretKey::DeviceEncryptionKey, vec![7; 32]))
+		.expect("write device key");
+	assert_eq!(
+		load_hex_key_map(&network_dir.join("pairing-host/device-storage.json")).unwrap(),
+		HashMap::from([(vec![9], vec![7; 32])]),
+		"existing installations must find their device key at the same path and slot"
+	);
 
 	// Peers address this install by the matching public key, so switching
 	// users must not strand them on a regenerated one.
 	platform.switch_pairing_user_storage(BOB).expect("select bob");
 	assert_eq!(
-		futures::executor::block_on(
-			platform.read_core_storage(CoreStorageKey::DeviceEncryptionKey)
-		)
-		.expect("read device key as bob"),
+		futures::executor::block_on(platform.read_secret(SecretKey::DeviceEncryptionKey))
+			.expect("read device key as bob"),
 		Some(vec![7; 32])
 	);
 
 	// A user-scoped slot stays isolated, so the routing is not simply
 	// making every slot global.
-	futures::executor::block_on(
-		platform.write_core_storage(CoreStorageKey::AutoSigningKeys, vec![1, 2, 3]),
-	)
-	.expect("write bob auto-signing keys");
+	futures::executor::block_on(platform.write_secret(SecretKey::AutoSigningKeys, vec![1, 2, 3]))
+		.expect("write bob auto-signing keys");
 	platform.switch_pairing_user_storage(ALICE).expect("restore alice");
 	assert_eq!(
-		futures::executor::block_on(platform.read_core_storage(CoreStorageKey::AutoSigningKeys))
+		futures::executor::block_on(platform.read_secret(SecretKey::AutoSigningKeys))
 			.expect("read alice auto-signing keys"),
 		None
 	);
@@ -574,10 +629,8 @@ fn device_encryption_key_outlives_pairing_user_switches() {
 		None,
 	);
 	assert_eq!(
-		futures::executor::block_on(
-			restarted.read_core_storage(CoreStorageKey::DeviceEncryptionKey)
-		)
-		.expect("read device key after restart"),
+		futures::executor::block_on(restarted.read_secret(SecretKey::DeviceEncryptionKey))
+			.expect("read device key after restart"),
 		Some(vec![7; 32])
 	);
 }
@@ -940,11 +993,11 @@ fn storage_the_host_creates_is_readable_by_its_owner_only() {
 
 	futures::executor::block_on(async {
 		platform
-			.write_core_storage(CoreStorageKey::AuthSession, vec![1])
+			.write_secret(SecretKey::AuthSession, vec![1])
 			.await
 			.expect("write core storage");
 		platform
-			.write_core_storage(CoreStorageKey::DeviceEncryptionKey, vec![7; 32])
+			.write_secret(SecretKey::DeviceEncryptionKey, vec![7; 32])
 			.await
 			.expect("write device storage");
 		platform

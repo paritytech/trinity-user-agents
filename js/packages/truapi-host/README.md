@@ -31,7 +31,7 @@ which is what lets the test host hold keys and answer resource allocation as gra
 
 A host that uses the raw glue builds each runtime with an async `create`, as in
 `await WasmPairingHostRuntime.create(callbacks, hostConfig)`. Building one reads the core's stack record from the host's
-core storage, which answers asynchronously.
+`settingsStorage`, which answers asynchronously.
 
 `ProductRuntimeConfig` configures both host roles. `stack` is the Trinity stack the host runs:
 
@@ -41,7 +41,7 @@ core storage, which answers asynchronously.
 - `descriptor`: the bytes of the descriptor copy the config names, as served. When the config's link carries a key, the
   core checks the copy against it.
 - `imported`: optional, the link of a stack the person imported. The runtime starts from the copy `importStack` saved in
-  core storage. `create` rejects when there is no copy the core can run, or when storage cannot be read within a few
+  `settingsStorage`. `create` rejects when there is no copy the core can run, or when storage cannot be read within a few
   seconds. A link to the build's own stack runs the bundled stack. A link to any other stack is refused unless the
   config sets `imports`.
 
@@ -52,8 +52,8 @@ A host imports a stack before its first run:
    that stack without importing it. `importStack` knows only the build config it is given, so it cannot check this.
 2. Initialise `@parity/truapi-host/wasm/web` and call its `importStack(callbacks, stack)`, with the link in
    `stack.imported`. `callbacks` are the raw ones a runtime of that module takes, and they read and write the imported
-   stack's own storage. The core fetches the descriptor through `fetchStackDescriptor`, checks it and saves it in core
-   storage.
+   stack's own storage. The core fetches the descriptor through `fetchStackDescriptor`, checks it and saves it in
+   `settingsStorage`.
 3. On `{ kind: "bundled" }`, there is no link or it names the build's own stack, and nothing was saved. Drop the link
    and run the bundled stack on its usual storage. On any other storage the person would look signed out. If the host
    runs another stack, ask the person before it switches.
@@ -87,14 +87,14 @@ A refused import saves nothing. `importStack` rejects with a `StackImportError`,
   - `unreachable`: the descriptor could not be fetched. Trying again later may work.
   - `tldChanged`: the server gives a copy on another TLD than the stored one. The publisher moved the stack, or someone
     else controls what the server gives. Trying again fails while the server gives that copy. To run it, first import
-    the stack with callbacks that use empty core storage, because the core may refuse the copy for another reason too.
+    the stack with callbacks that use empty settings, because the core may refuse the copy for another reason too.
     If that works and the person agrees, delete all of the stack's old storage and use the new one, which loses what the
     person did there.
   - `noUsableCopy`: the publisher's own copy is expired, or the core refuses it for another reason. Trying again works
     only once they publish a new one.
 - `notStored`: the descriptor was fetched but could not be saved. After a first import, a later start may find no copy
   to open. If the new copy was meant to renew one from an earlier import, the older copy still opens.
-- `storageUnavailable`: core storage could not be read. The core fetched nothing, because the storage may already hold
+- `storageUnavailable`: the core could not read the settings. It fetched nothing because the settings may already hold
   a copy of the stack.
 
 [RUNTIME.md](../../../rust/crates/truapi/RUNTIME.md#imported-stacks) has the rest of the import rules.
@@ -156,7 +156,7 @@ A chain that cannot be reached is unavailable and is not listed. A light client 
 because it answers from its own chain spec. A `WasmProductRuntime` built on its own also refuses a chain with a
 different hash, but has no status to report it in.
 
-The core keeps the last copy it verified in core storage, under the `StackRecord` key. It starts from that copy when it
+The core keeps its last verified copy under `StackRecord` in `settingsStorage`. It starts from that copy when it
 passes the checks a fetched copy has to pass and is newer than the bundled one. For an unsigned stack, whose server may
 serve a lower `sequence`, it also starts from that copy when the server served it after a build on the same storage had
 the same bundled copy or one with a higher `sequence`. A stored copy the core would refuse, such as one that names a
@@ -168,11 +168,17 @@ Without `fetchStackDescriptor` the core stays on the copy it started from. The `
 a worker, `worker-runtime`, that does not pass these callbacks yet and exposes no `stackStatus()` to the host, so a host
 on them sees a refused chain only as failing calls.
 
+The host provides three stores. `settingsStorage` keeps the stack record, permissions, session times and caches.
+`secretStorage` keeps the paired session, pending keys and signing grants. A signing host also keeps its device
+encryption key there across logout. Encrypt secrets at rest and exclude them from backups. Return `undefined` only
+for an absent secret. Reject the read if the store is locked or a value cannot be decrypted, so the core cannot
+mistake an unreadable key for a missing one. `productStorage` holds the data products write.
+
 Apart from `StackRecord`, the keys the storage callbacks receive do not name the stack. A host that can run more than
-one stack, bundled or imported, gives each one its own `coreStorage` and `productStorage`, so a session, a permission or
-a product's data stored on one stack is not read on another. It can prefix the keys with `stackId(decodeLink(link))` of
-`@parity/trinity-stack` and a space, where `link` is the one in a bundled stack's config or the imported stack's. The
-space keeps the prefixes apart: an unsigned stack's id is a URL, and one URL can start with another.
+one stack, bundled or imported, gives each one its own `settingsStorage`, `secretStorage` and `productStorage`.
+It can prefix the keys with `stackId(decodeLink(link))` of `@parity/trinity-stack` and a space, where `link` is the
+one in a bundled stack's config or the imported stack's. The space keeps the prefixes apart because an unsigned
+stack's id is a URL and one URL can start with another.
 `productStorage.keys` then lists only the keys under that stack's prefix and returns them without it. The stack whose
 data the host already keeps without a prefix can stay that way, and every other stack needs one.
 
@@ -474,7 +480,8 @@ import { createNodePairingHostRuntime, createHeadlessHostCallbacks } from "@pari
 
 const runtime = await createNodePairingHostRuntime(
   createHeadlessHostCallbacks({
-    coreStorage, // persists the paired session; files on disk for a CLI
+    settingsStorage, // persists permissions and session times
+    secretStorage, // protects the paired session and grants
     chain, // opens a JSON-RPC WebSocket per genesis hash
     auth: { authStateChanged: (state) => state.tag === "Pairing" && showQr(state.value.deeplink) },
     productStorage,
@@ -503,13 +510,14 @@ than bundling `./node` into a single file, since the worker thread and the WASM 
 
 ## Session lifecycle
 
-The core owns the session; the host owns persistence. At boot the core restores the `AuthSession` slot on its own and
+The host persists the session in the `AuthSession` slot of `secretStorage`. At boot the core restores it and
 reports the outcome through the `auth` callback, `Disconnected` included, so a host waits for the first
 `authStateChanged` instead of treating silence as "signed out". Every transition below reports the resulting `AuthState`
 the same way.
 
-The core records the time a session was paired in the `SessionTimes` slot. Back it with the same store as `AuthSession`,
-shared the same way. When the core restores the session in the `AuthSession` slot, at boot and whenever the session
+The core records the time a session was paired in the `SessionTimes` slot of `settingsStorage`. Tabs sharing a
+session must share both stores. When another tab changes the session, call `notifySessionStoreChanged()` so the
+core reads `AuthSession` again. When the core restores the session, at boot and whenever the session
 store changes, it drops a session paired 30 days ago or more, with its automatic-signing and allowance grants, and
 reports `Disconnected`. Its `ProductSubtree` slots for products not opened since launch stay, as for any session the
 core clears, and removing them is the host's job, so a session that expires at boot leaves all of them. A session stored
@@ -519,7 +527,7 @@ since the session holds the same keys.
 
 After a restore, and once an hour while a session is selected, the core asks the signing host to move a session whose
 keys last changed more than a day ago to new keys. Until the signing host answers, the new keys wait in the
-`PendingSessionRotation` slot. Back it with the same store as `AuthSession`, shared the same way, so every instance
+`PendingSessionRotation` slot of `secretStorage`. Share it across tabs like `AuthSession`, so every instance
 finishes the same change. Once answered, the core stores the session on its new keys, with the 30-day lifetime that runs
 from the original pairing and its allowance and automatic-signing grants, and restores it; product subtree keys are
 fetched again. A signing host that refuses the change, or cannot decode the request, leaves the session on its keys
@@ -528,13 +536,13 @@ unless within a minute the store holds the session on other keys, as it does whe
 
 A signing host records every allowance registration that reaches the chain in the `UndeliveredGrants` slot, and clears
 the record once a request that was granted the resource ends with its answer on the way to the product, so a request
-withdrawn or failed after its registration landed is served from that registration next time. Back it with the same
-store as `AuthSession`, shared the same way, so every instance serves the same debt.
+withdrawn or failed after its registration landed is served from that registration next time. Share the slot in
+`settingsStorage` across the host's instances so every instance serves the same debt.
 
 | Runtime method                  | Use it to                                                                    |
 | ------------------------------- | ---------------------------------------------------------------------------- |
 | `activateStoredSession()`       | Await the restore of the `AuthSession` slot before opening providers.        |
-| `activateExternalSession(blob)` | Install a session the host holds itself, without writing it to core storage. |
+| `activateExternalSession(blob)` | Install a host-held session without persisting it in `secretStorage`.        |
 | `notifySessionStoreChanged()`   | Tell the core the persisted blob may have changed; it re-reads it.           |
 | `disconnectSession()`           | Log out: clears the session and notifies the peer.                           |
 | `resetSessionState()`           | Drop the local session without notifying the peer.                           |

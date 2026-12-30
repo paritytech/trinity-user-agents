@@ -24,12 +24,13 @@ import type {
 import { createWasmRawCallbacks } from "./generated/host-callbacks-adapter.js";
 import {
   AuthState,
-  CoreStorageKey,
+  SecretKey,
   PermissionDecision,
   ProductContext,
   UserConfirmationReview,
 } from "./generated/host-callbacks.js";
 import { makeHostCallbacks, settle } from "./test-support.js";
+import { createMockHost } from "./web/create-mock-host.js";
 
 // The generated `createWasmRawCallbacks` adapter speaks the symmetric SCALE
 // byte boundary: codec-typed requests arrive as `Uint8Array` and are decoded
@@ -209,6 +210,23 @@ describe("createWasmRawCallbacks", () => {
     expect(cancelled).toEqual([9]);
   });
 
+  it("routes session and device keys through secret storage", async () => {
+    const { secretStorage } = createMockHost().callbacks;
+    const raw = createWasmRawCallbacks(makeHostCallbacks({ secretStorage }));
+    const slots: [SecretKey, Uint8Array][] = [
+      [{ tag: "AuthSession" }, new Uint8Array([3, 2, 1])],
+      [{ tag: "DeviceEncryptionKey" }, new Uint8Array(32).fill(7)],
+    ];
+    for (const [key, secret] of slots) {
+      const encoded = SecretKey.enc(key);
+      await raw.writeSecret(encoded, secret);
+      expect(await secretStorage.readSecret(key)).toEqual(secret);
+      expect(await raw.readSecret(encoded)).toEqual(secret);
+      await raw.clearSecret(encoded);
+      expect(await secretStorage.readSecret(key)).toBeUndefined();
+    }
+  });
+
   it("bridges lifecycle, confirmations, and preimage callbacks", async () => {
     const calls: unknown[][] = [];
     async function* preimages() {
@@ -221,16 +239,6 @@ describe("createWasmRawCallbacks", () => {
         auth: {
           authStateChanged: (state) => {
             calls.push(["authStateChanged", state]);
-          },
-        },
-        coreStorage: {
-          readCoreStorage: async (key) =>
-            key.tag === "AuthSession" ? new Uint8Array([1, 2, 3]) : undefined,
-          writeCoreStorage: async (key, value) => {
-            calls.push(["writeCoreStorage", key, [...value]]);
-          },
-          clearCoreStorage: async (key) => {
-            calls.push(["clearCoreStorage", key]);
           },
         },
         userConfirmation: {
@@ -310,12 +318,6 @@ describe("createWasmRawCallbacks", () => {
         value: { deeplink: "polkadotapp://example" },
       }),
     );
-    const authSessionKey = CoreStorageKey.enc({ tag: "AuthSession" });
-    expect(await raw.readCoreStorage!(authSessionKey)).toEqual(
-      new Uint8Array([1, 2, 3]),
-    );
-    await raw.writeCoreStorage!(authSessionKey, new Uint8Array([3, 2, 1]));
-    await raw.clearCoreStorage!(authSessionKey);
     expect(
       await raw.confirmUserAction?.(
         UserConfirmationReview.enc({
@@ -431,8 +433,6 @@ describe("createWasmRawCallbacks", () => {
         "authStateChanged",
         { tag: "Pairing", value: { deeplink: "polkadotapp://example" } },
       ],
-      ["writeCoreStorage", { tag: "AuthSession", value: undefined }, [3, 2, 1]],
-      ["clearCoreStorage", { tag: "AuthSession", value: undefined }],
     ]);
 
     disposePreimages?.();

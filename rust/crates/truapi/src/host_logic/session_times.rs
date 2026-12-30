@@ -1,6 +1,6 @@
 //! When a pairing host's paired session began and when its keys last changed.
 //!
-//! The times live in their own core storage slot, [`CoreStorageKey::SessionTimes`],
+//! The times live in their own core storage slot, [`SettingsKey::SessionTimes`],
 //! and not in the session blob: a core that cannot decode the blob deletes
 //! it, and the blob is shared by every tab of a browser host, so a new field
 //! there would sign the user out of any tab still running an older core.
@@ -9,7 +9,7 @@
 //! lifetime. They do not stop whoever copied the session, who can drop or
 //! rewrite the slot.
 //!
-//! [`CoreStorageKey::SessionTimes`]: crate::platform::CoreStorageKey::SessionTimes
+//! [`SettingsKey::SessionTimes`]: crate::platform::SettingsKey::SessionTimes
 
 use parity_scale_codec::{Decode, DecodeAll, Encode};
 

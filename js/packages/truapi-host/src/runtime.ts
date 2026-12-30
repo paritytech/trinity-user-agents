@@ -6,8 +6,8 @@ import type {
   RendererNode,
   WireProvider,
 } from "@parity/truapi";
-import { CoreStorageKey as GeneratedCoreStorageKey } from "./generated/host-callbacks.js";
-import type { CoreAdmin, CoreStorageKey } from "./generated/host-callbacks.js";
+import { SecretKey, SettingsKey } from "./generated/host-callbacks.js";
+import type { CoreAdmin } from "./generated/host-callbacks.js";
 
 // The typed capability interfaces below come straight from the
 // `truapi::platform` Rust module via `truapi-codegen --platform-ts-output`.
@@ -18,9 +18,22 @@ import type { CoreAdmin, CoreStorageKey } from "./generated/host-callbacks.js";
 export * from "./generated/host-callbacks.js";
 export type { JsonRpcConnection as PlatformJsonRpcConnection } from "./generated/host-callbacks.js";
 
-/** Encode a typed core-storage slot for hosts that need an opaque backing key. */
-export function encodeCoreStorageKey(key: CoreStorageKey): Uint8Array {
-  return GeneratedCoreStorageKey.enc(key);
+/** Encode a setting or secret for hosts that need an opaque backing key. */
+export function encodeCoreStorageKey(key: SettingsKey | SecretKey): Uint8Array {
+  switch (key.tag) {
+    case "AuthSession":
+    case "PairingDeviceIdentity":
+    case "AllowanceKeys":
+    case "AutoSigningKey":
+    case "AutoSigningKeys":
+    case "DeviceEncryptionKey":
+    case "PendingSessionRotation":
+    case "NftReceiveKey":
+    case "NftItemSecret":
+      return SecretKey.enc(key);
+    default:
+      return SettingsKey.enc(key);
+  }
 }
 
 /**

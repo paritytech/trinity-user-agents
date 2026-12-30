@@ -96,7 +96,7 @@ export async function runAutoSigningE2e(
     }
 
     // Two calls: the first exercises grant lookup (and, on a pairing host,
-    // capability restore from core storage), the second the in-memory cache.
+    // capability restore from secret storage), the second the in-memory cache.
     for (const round of [1, 2]) {
       const beforeVrf = readTranscript();
       const vrf = await client.account.signVrf({

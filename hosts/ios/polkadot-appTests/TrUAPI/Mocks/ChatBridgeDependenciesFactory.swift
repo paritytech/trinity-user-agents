@@ -29,7 +29,7 @@ func makeChatBridgeDependencies(
             productId: productId,
             defaults: defaults
         ),
-        coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults),
+        settingsStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults),
         confirmationPresenter: MockConfirmationPresenter(),
         preimageCache: TrUAPIPreimageCache { _ in nil },
         hostProvider: InertHostProvider(),

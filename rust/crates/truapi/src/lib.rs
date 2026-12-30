@@ -444,6 +444,7 @@ cfg_select! {
 		mod spawner;
 		mod ss58;
 		mod stack;
+		mod storage;
 		mod stream_extensions;
 		pub mod subscription;
 		pub mod time;
@@ -479,9 +480,6 @@ cfg_select! {
 
 		#[cfg(not(target_arch = "wasm32"))]
 		pub mod durable;
-
-		#[cfg(not(target_arch = "wasm32"))]
-		pub mod encrypted_storage;
 
 		mod image_loader;
 

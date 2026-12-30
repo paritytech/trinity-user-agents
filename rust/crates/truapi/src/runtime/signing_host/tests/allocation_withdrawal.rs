@@ -20,7 +20,7 @@ use crate::{
 		self, OnExistingAllowancePolicy, SsoAllocatedResource, SsoAllocationOutcome, Withdrawal, v1,
 	},
 	host_logic::root_entropy::RootEntropy,
-	platform::CoreStorage,
+	platform::SettingsStorage,
 	runtime::{
 		StatementRenewalTarget,
 		allowances::AllowanceResource,
@@ -353,7 +353,7 @@ fn submitted(chain: &Arc<Mutex<PeopleChain>>) -> Vec<String> {
 fn host_with(
 	chain: &Arc<Mutex<PeopleChain>>,
 	submit_gate: oneshot::Receiver<()>,
-	storage: Arc<dyn CoreStorage>,
+	storage: Arc<dyn SettingsStorage>,
 ) -> (Arc<StubPlatform>, Arc<RuntimeServices>, Arc<SigningHost>) {
 	let platform = Arc::new(StubPlatform {
 		resource_allocation_confirmed: true,
@@ -536,7 +536,7 @@ fn cancelled(request_id: &str) -> CallError<HostRequestResourceAllocationError> 
 /// recorded the product's undelivered grant.
 fn withdrawn_registration(
 	chain: &Arc<Mutex<PeopleChain>>,
-	storage: Arc<dyn CoreStorage>,
+	storage: Arc<dyn SettingsStorage>,
 	resource: v01::AllocatableResource,
 	release_within_grace: bool,
 ) -> (Arc<SigningHost>, ProductRuntimeHost<WalletAccountHolder>, HostRecords) {
@@ -822,7 +822,7 @@ fn a_repeat_request_after_a_withdrawn_bulletin_claim_reuses_the_allowance() {
 #[test]
 fn an_owed_grant_survives_a_new_signing_host_over_the_same_storage() {
 	let chain = Arc::new(Mutex::new(PeopleChain::new()));
-	let storage: Arc<dyn CoreStorage> = Arc::new(MemoryCoreStorage::default());
+	let storage: Arc<dyn SettingsStorage> = Arc::new(MemoryCoreStorage::default());
 	let (first_host, first_runtime, _records) = withdrawn_registration(
 		&chain,
 		storage.clone(),

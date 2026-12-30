@@ -1,14 +1,14 @@
 use futures::executor::block_on;
 
 use super::*;
-use crate::{encrypted_storage::MemoryEncryptedStorage, nft::testing::imported_test_key};
+use crate::{nft::testing::imported_test_key, test_support::MemoryCoreStorage};
 
 const KEY: ItemKey = ItemKey([0x05; 32]);
 
 /// A move is signed again after a restart, from the secret read back.
 #[test]
 fn a_stored_secret_is_read_back_for_its_key() {
-	let store = ImportedSecretStore::new(Arc::new(MemoryEncryptedStorage::default()));
+	let store = ImportedSecretStore::new(Arc::new(MemoryCoreStorage::default()));
 	let imported = imported_test_key(0);
 	let expected = *imported.secret().as_bytes();
 
@@ -24,9 +24,9 @@ fn a_stored_secret_is_read_back_for_its_key() {
 /// a missing one.
 #[test]
 fn a_stored_value_of_the_wrong_length_is_an_error() {
-	let encrypted = Arc::new(MemoryEncryptedStorage::default());
+	let encrypted = Arc::new(MemoryCoreStorage::default());
 	let storage_key = imported_secret_storage_key(&KEY);
-	block_on(encrypted.write_encrypted(&storage_key, &[0x09; 32])).unwrap();
+	block_on(encrypted.write_secret(storage_key, vec![0x09; 32])).unwrap();
 	let store = ImportedSecretStore::new(encrypted);
 
 	let read = block_on(store.secret_of(&KEY));

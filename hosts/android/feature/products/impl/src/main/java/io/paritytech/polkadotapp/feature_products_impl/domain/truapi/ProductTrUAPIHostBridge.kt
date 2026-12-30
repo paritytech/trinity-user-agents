@@ -41,12 +41,12 @@ import kotlinx.coroutines.withContext
 import timber.log.Timber
 import uniffi.truapi.CoreAttribute
 import uniffi.truapi.ExpandedCardCoverOutcome
-import uniffi.truapi.HostCoreStorage
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostNavigateToException
 import uniffi.truapi.HostPushNotificationRequest
 import uniffi.truapi.HostRejection
+import uniffi.truapi.HostSettingsStorage
 import uniffi.truapi.HostThemeSubscribeItem
 import uniffi.truapi.MarkerClass
 import uniffi.truapi.NftPurseOwner
@@ -133,7 +133,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         override val storage: HostStorage =
             EncryptedHostStorage(encryptedPreferences, callingProductId)
 
-        override val coreStorage: HostCoreStorage = EncryptedHostCoreStorage.forRuntime(encryptedPreferences)
+        override val settingsStorage: HostSettingsStorage = EncryptedHostSettingsStorage.forRuntime(encryptedPreferences)
 
         override fun onCoreLog(marker: String, detail: String) {
             logCoreLine(marker, detail)

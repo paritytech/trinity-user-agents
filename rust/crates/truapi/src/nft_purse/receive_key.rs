@@ -1,6 +1,7 @@
 //! One-time receive keys: the X25519 keys a receiver creates so a sender can
 //! encrypt a cheque to it.
 
+use crate::storage::Storage;
 use std::sync::Weak;
 
 use truapi::latest::{GenericError, NftPurseReceiveKey, X25519PublicKey};
@@ -9,13 +10,10 @@ use super::{NftPurses, dao};
 use crate::{
 	host_logic::x25519_seal::{X25519Keypair, X25519PrivateKey},
 	nft::{LedgerReadError, PurseId},
-	platform::ProductId,
+	platform::{ProductId, SecretKey},
 	runtime::AuthorityError,
 	store::DbError,
 };
-
-/// Prefix of the encrypted storage key that holds a receive key's secret.
-const SECRET_KEY_PREFIX: &[u8] = b"nft/receive-key/";
 
 /// Why a receive key was not created.
 #[derive(Debug, thiserror::Error)]
@@ -77,8 +75,8 @@ pub enum ReceiveSecretError {
 }
 
 /// The encrypted storage key under which the secret of `key` is kept.
-fn receive_secret_storage_key(key: &NftPurseReceiveKey) -> Vec<u8> {
-	[SECRET_KEY_PREFIX, &key.0].concat()
+fn receive_secret_storage_key(key: &NftPurseReceiveKey) -> SecretKey {
+	SecretKey::NftReceiveKey { public_key: key.0 }
 }
 
 impl NftPurses {
@@ -98,7 +96,7 @@ impl NftPurses {
 		let key = NftPurseReceiveKey(keypair.public_key().0);
 		let storage_key = receive_secret_storage_key(&key);
 		self.encrypted
-			.write_encrypted(&storage_key, keypair.private_key().as_bytes())
+			.write_slot(storage_key, keypair.private_key().as_bytes().to_vec())
 			.await
 			.map_err(CreateReceiveKeyError::SecretNotStored)?;
 		let creator = creator.clone();
@@ -132,11 +130,8 @@ impl NftPurses {
 		key: &NftPurseReceiveKey,
 	) -> Result<X25519PrivateKey, ReceiveSecretError> {
 		let storage_key = receive_secret_storage_key(key);
-		let stored = self
-			.encrypted
-			.read_encrypted(&storage_key)
-			.await
-			.map_err(ReceiveSecretError::Read)?;
+		let stored =
+			self.encrypted.read_slot(storage_key).await.map_err(ReceiveSecretError::Read)?;
 		let stored = stored.ok_or(ReceiveSecretError::Missing(*key))?;
 		let secret = <[u8; 32]>::try_from(stored.as_slice())
 			.map_err(|_| ReceiveSecretError::Malformed { key: *key, length: stored.len() })?;

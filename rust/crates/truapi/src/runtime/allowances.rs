@@ -1,6 +1,9 @@
 //! Retained allowance scopes and paired-session storage encoding.
 
-use crate::platform::{CoreStorage, CoreStorageKey, ProductId, StackRun};
+use crate::{
+	platform::{ProductId, SecretKey, SecretStorage, StackRun},
+	storage::Storage,
+};
 use parity_scale_codec::{Decode, Encode};
 use truapi::latest::GenericError;
 
@@ -79,7 +82,7 @@ struct StoredAllowanceEntry {
 
 /// Read the persisted allowance key for `(product_id, resource)`, if any.
 pub async fn read_allowance_key(
-	storage: &(impl CoreStorage + ?Sized),
+	storage: &(impl SecretStorage + ?Sized),
 	run: &StackRun,
 	session: &SessionInfo,
 	product_id: &ProductId,
@@ -95,7 +98,7 @@ pub async fn read_allowance_key(
 /// Persist an allowance key, replacing any prior key for the same
 /// `(product_id, resource)`. Keys another run stored are replaced.
 pub async fn write_allowance_key(
-	storage: &(impl CoreStorage + ?Sized),
+	storage: &(impl SecretStorage + ?Sized),
 	run: &StackRun,
 	session: &SessionInfo,
 	product_id: &ProductId,
@@ -110,7 +113,7 @@ pub async fn write_allowance_key(
 		slot_account_key,
 	});
 	storage
-		.write_core_storage(storage_key(session)?, encode_entries(run, entries))
+		.write_slot(storage_key(session)?, encode_entries(run, entries))
 		.await
 		.map_err(storage_error)
 }
@@ -118,7 +121,7 @@ pub async fn write_allowance_key(
 /// Remove the persisted allowance key for `(product_id, resource)`; a miss is
 /// not an error.
 pub async fn remove_allowance_key(
-	storage: &(impl CoreStorage + ?Sized),
+	storage: &(impl SecretStorage + ?Sized),
 	run: &StackRun,
 	session: &SessionInfo,
 	product_id: &ProductId,
@@ -131,7 +134,7 @@ pub async fn remove_allowance_key(
 		return Ok(());
 	}
 	storage
-		.write_core_storage(storage_key(session)?, encode_entries(run, entries))
+		.write_slot(storage_key(session)?, encode_entries(run, entries))
 		.await
 		.map_err(storage_error)
 }
@@ -144,18 +147,18 @@ pub async fn remove_allowance_key(
 /// stack returns to that run, and this run would replace them on its next
 /// write anyway.
 pub async fn clear_product_allowance_keys(
-	storage: &(impl CoreStorage + ?Sized),
+	storage: &(impl SecretStorage + ?Sized),
 	run: &StackRun,
 	session: &SessionInfo,
 	product_id: &ProductId,
 ) -> Result<(), AuthorityError> {
 	let key = storage_key(session)?;
-	let Some(blob) = storage.read_core_storage(key.clone()).await.map_err(storage_error)? else {
+	let Some(blob) = storage.read_slot(key.clone()).await.map_err(storage_error)? else {
 		return Ok(());
 	};
 	let Some(mut entries) = run.read_stamped(&blob).and_then(|value| decode_entries(value).ok())
 	else {
-		return storage.clear_core_storage(key).await.map_err(storage_error);
+		return storage.clear_slot(key).await.map_err(storage_error);
 	};
 	let before = entries.len();
 	entries.retain(|entry| &entry.product_id != product_id);
@@ -163,10 +166,10 @@ pub async fn clear_product_allowance_keys(
 		return Ok(());
 	}
 	if entries.is_empty() {
-		storage.clear_core_storage(key).await.map_err(storage_error)
+		storage.clear_slot(key).await.map_err(storage_error)
 	} else {
 		storage
-			.write_core_storage(key, encode_entries(run, entries))
+			.write_slot(key, encode_entries(run, entries))
 			.await
 			.map_err(storage_error)
 	}
@@ -174,21 +177,21 @@ pub async fn clear_product_allowance_keys(
 
 /// Drop every persisted allowance key belonging to the session.
 pub async fn clear_session_allowance_keys(
-	storage: &(impl CoreStorage + ?Sized),
+	storage: &(impl SecretStorage + ?Sized),
 	session: &SessionInfo,
 ) -> Result<(), AuthorityError> {
-	storage.clear_core_storage(storage_key(session)?).await.map_err(storage_error)
+	storage.clear_slot(storage_key(session)?).await.map_err(storage_error)
 }
 
 /// The keys stored for `session` in `run`. Keys stored in another run read as
 /// none, also when the chain a key's slot is on did not restart, so the
 /// product's allowance is asked for again.
 async fn read_entries(
-	storage: &(impl CoreStorage + ?Sized),
+	storage: &(impl SecretStorage + ?Sized),
 	run: &StackRun,
 	session: &SessionInfo,
 ) -> Result<Vec<StoredAllowanceEntry>, AuthorityError> {
-	let stored = storage.read_core_storage(storage_key(session)?).await.map_err(storage_error)?;
+	let stored = storage.read_slot(storage_key(session)?).await.map_err(storage_error)?;
 	match stored.as_deref().and_then(|blob| run.read_stamped(blob)) {
 		Some(blob) => decode_entries(blob),
 		None => Ok(Vec::new()),
@@ -213,8 +216,8 @@ fn decode_entries(blob: &[u8]) -> Result<Vec<StoredAllowanceEntry>, AuthorityErr
 	Ok(entries)
 }
 
-fn storage_key(session: &SessionInfo) -> Result<CoreStorageKey, AuthorityError> {
-	Ok(CoreStorageKey::AllowanceKeys {
+fn storage_key(session: &SessionInfo) -> Result<SecretKey, AuthorityError> {
+	Ok(SecretKey::AllowanceKeys {
 		session_id: session_storage_id(session.sso.as_ref().ok_or(AuthorityError::Disconnected)?),
 	})
 }

@@ -1,14 +1,14 @@
 //! A pairing host's key change that the signing host has not answered yet.
 //!
 //! The record lives in its own core storage slot,
-//! [`CoreStorageKey::PendingSessionRotation`], next to the session. Whichever
+//! [`SecretKey::PendingSessionRotation`], next to the session. Whichever
 //! run or tab finds it sends the same request again, and the signing host
 //! answers a request it already served with the same answer, so the change
 //! completes on the keys it was started with however often it is interrupted.
 //! A signing host that never answers, such as one that drops a message it
 //! cannot decode, is given up on after [`MAX_UNANSWERED_REQUESTS`].
 //!
-//! [`CoreStorageKey::PendingSessionRotation`]: crate::platform::CoreStorageKey::PendingSessionRotation
+//! [`SecretKey::PendingSessionRotation`]: crate::platform::SecretKey::PendingSessionRotation
 
 use parity_scale_codec::{Decode, DecodeAll, Encode};
 

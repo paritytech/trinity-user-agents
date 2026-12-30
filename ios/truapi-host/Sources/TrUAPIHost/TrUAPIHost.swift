@@ -198,20 +198,19 @@ public protocol HostBridge: AnyObject, Sendable {
     /// A value the host keeps encrypted at rest, such as in the Keychain with
     /// a `ThisDeviceOnly` accessibility. Return `nil` when nothing is stored
     /// under `key`, and throw when the store cannot be read or the value no
-    /// longer decrypts. The core keeps secrets here that its database must
-    /// not hold. Runtime-wide, like `durableWorkChanged`. Defaults to a
-    /// rejection for a host with no such store, which turns off the features
-    /// that need it.
-    func encryptedStorageRead(key: Data) async throws -> Data?
+    /// longer decrypts. The signing runtime needs this store for the device
+    /// key and NFT secrets. Runtime-wide, like `durableWorkChanged`. Defaults
+    /// to a rejection for a host with no such store.
+    func readSecret(key: Data) async throws -> Data?
 
     /// Stores `value` under `key`, encrypted at rest and excluded from
     /// backups, replacing any earlier value. Runtime-wide, like
     /// `durableWorkChanged`. Defaults to a rejection.
-    func encryptedStorageWrite(key: Data, value: Data) async throws
+    func writeSecret(key: Data, value: Data) async throws
 
     /// Deletes the value stored under `key`. Deleting nothing succeeds.
     /// Runtime-wide, like `durableWorkChanged`. Defaults to a rejection.
-    func encryptedStorageDelete(key: Data) async throws
+    func clearSecret(key: Data) async throws
 
     /// Remove every value `productId` keeps in product storage. Idempotent.
     /// Runtime-wide, like `durableWorkChanged`: the core calls it from
@@ -231,9 +230,9 @@ public protocol HostBridge: AnyObject, Sendable {
     /// Scoped key-value storage for the Rust core.
     var storage: HostStorageBackend { get }
 
-    /// Host-wide storage for sessions, pairing and permissions. Return an
+    /// Host-wide storage for settings, permissions and caches. Return an
     /// existing backend without I/O. The caller may be on the main thread.
-    var coreStorage: HostCoreStorage { get }
+    var settingsStorage: HostSettingsStorage { get }
 
 }
 
@@ -663,15 +662,15 @@ public extension HostBridge {
     func currentInstallation() async throws -> Data {
         throw HostRejection.Rejected(reason: "this host keeps no installation id")
     }
-    func encryptedStorageRead(key: Data) async throws -> Data? {
-        throw HostRejection.Rejected(reason: "this host keeps no encrypted storage")
+    func readSecret(key: Data) async throws -> Data? {
+        throw HostRejection.Rejected(reason: "this host keeps no secret storage")
     }
-    func encryptedStorageWrite(key: Data, value: Data) async throws {
-        throw HostRejection.Rejected(reason: "this host keeps no encrypted storage")
+    func writeSecret(key: Data, value: Data) async throws {
+        throw HostRejection.Rejected(reason: "this host keeps no secret storage")
     }
 
-    func encryptedStorageDelete(key: Data) async throws {
-        throw HostRejection.Rejected(reason: "this host keeps no encrypted storage")
+    func clearSecret(key: Data) async throws {
+        throw HostRejection.Rejected(reason: "this host keeps no secret storage")
     }
     func devicePermissionStatus(request: HostDevicePermissionRequest) async throws
         -> DevicePermissionStatus { .notApplicable }
@@ -1000,21 +999,21 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         }
     }
 
-    func encryptedStorageRead(key: Data) async throws -> Data? {
+    func readSecret(key: Data) async throws -> Data? {
         try await withHostRejection {
-            try await bridge.encryptedStorageRead(key: key)
+            try await bridge.readSecret(key: key)
         }
     }
 
-    func encryptedStorageWrite(key: Data, value: Data) async throws {
+    func writeSecret(key: Data, value: Data) async throws {
         try await withHostRejection {
-            try await bridge.encryptedStorageWrite(key: key, value: value)
+            try await bridge.writeSecret(key: key, value: value)
         }
     }
 
-    func encryptedStorageDelete(key: Data) async throws {
+    func clearSecret(key: Data) async throws {
         try await withHostRejection {
-            try await bridge.encryptedStorageDelete(key: key)
+            try await bridge.clearSecret(key: key)
         }
     }
 
@@ -1084,8 +1083,8 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         bridge.authStateChanged(state: state)
     }
 
-    func coreStorage() -> HostCoreStorage {
-        bridge.coreStorage
+    func settingsStorage() -> HostSettingsStorage {
+        bridge.settingsStorage
     }
 
     func chainConnect(genesisHash: Data) throws -> UInt32? {

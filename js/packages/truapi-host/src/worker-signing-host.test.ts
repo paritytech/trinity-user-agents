@@ -67,18 +67,18 @@ suite("worker serving a signing host", () => {
     // A product the bundled previewnet stack serves.
     const productId = asProductId("mock.testnet");
     const host = createMockHost();
-    const coreStorageReads: string[] = [];
-    const { coreStorage } = host.callbacks;
+    const settingsReads: string[] = [];
+    const { settingsStorage } = host.callbacks;
     let workerStart = Promise.withResolvers<WorkerAttempt>();
     const runtime = await createWebWorkerPairingHostRuntime(
       worker as unknown as Worker,
       {
         ...host.callbacks,
-        coreStorage: {
-          ...coreStorage,
-          readCoreStorage: (key) => {
-            coreStorageReads.push(key.tag);
-            return coreStorage.readCoreStorage(key);
+        settingsStorage: {
+          ...settingsStorage,
+          readSetting: (key) => {
+            settingsReads.push(key.tag);
+            return settingsStorage.readSetting(key);
           },
         },
         // The browser has blocked every device capability for this origin.
@@ -95,7 +95,7 @@ suite("worker serving a signing host", () => {
         },
       },
     );
-    const readsBeforeReady = [...coreStorageReads];
+    const readsBeforeReady = [...settingsReads];
     await runtime.activateLocalSession(DEV_ACCOUNTS.alice);
     // The suite shares one runtime, so each test waits for its own start.
     const nextWorkerStart = () =>
@@ -123,6 +123,15 @@ suite("worker serving a signing host", () => {
     // has to serve host calls before `ready`, or `init` waits out its timeout.
     const { readsBeforeReady } = await signingHost();
     expect(readsBeforeReady).toContain("StackRecord");
+  });
+
+  it("persists the signing host's device key in secret storage on activation", async () => {
+    const { host } = await signingHost();
+    expect(
+      await host.callbacks.secretStorage.readSecret({
+        tag: "DeviceEncryptionKey",
+      }),
+    ).toHaveLength(32);
   });
 
   it("reads stored permissions through the browser's device gate", async () => {

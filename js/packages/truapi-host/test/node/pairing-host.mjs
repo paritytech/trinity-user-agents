@@ -43,24 +43,6 @@ const silentChain = {
   },
 };
 
-function memoryStorage() {
-  const entries = new Map();
-  return {
-    tagsWritten: () => [...entries.keys()].map((key) => JSON.parse(key).tag),
-    coreStorage: {
-      async readCoreStorage(key) {
-        return entries.get(JSON.stringify(key));
-      },
-      async writeCoreStorage(key, value) {
-        entries.set(JSON.stringify(key), value);
-      },
-      async clearCoreStorage(key) {
-        entries.delete(JSON.stringify(key));
-      },
-    },
-  };
-}
-
 const productStorage = {
   async read() {
     return undefined;
@@ -80,14 +62,18 @@ const productStorage = {
 test(
   "a product's requestLogin shows a pairing deeplink and persists the device identity",
   { skip: !wasmIsBuilt("web/truapi_server_bg.wasm") && "WASM not built" },
-  async () => {
+  async ({ mock }) => {
     const baseline = openPorts();
-    const storage = memoryStorage();
+    const { createMockHost } = await import("@parity/truapi-host/testing");
+    const { settingsStorage, secretStorage } = createMockHost().callbacks;
+    const settingsWrites = mock.method(settingsStorage, "writeSetting");
+    const secretWrites = mock.method(secretStorage, "writeSecret");
     let showDeeplink;
     const deeplink = new Promise((resolve) => (showDeeplink = resolve));
     const runtime = await createNodePairingHostRuntime(
       createHeadlessHostCallbacks({
-        coreStorage: storage.coreStorage,
+        settingsStorage,
+        secretStorage,
         chain: silentChain,
         auth: {
           authStateChanged(state) {
@@ -124,7 +110,14 @@ test(
       );
       const stackId = new URL(stackLink).searchParams.get("key");
       assert.ok(link.includes(Buffer.from(stackId).toString("hex")));
-      assert.deepEqual(storage.tagsWritten(), ["PairingDeviceIdentity"]);
+      assert.equal(settingsWrites.mock.callCount(), 0);
+      assert.deepEqual(
+        secretWrites.mock.calls.map((call) => call.arguments[0].tag),
+        ["PairingDeviceIdentity"],
+      );
+      assert.ok(
+        await secretStorage.readSecret({ tag: "PairingDeviceIdentity" }),
+      );
       // Cancelling must end the product's login, not leave it waiting forever.
       runtime.cancelPairing();
       assert.equal((await login)._unsafeUnwrap(), "Rejected");

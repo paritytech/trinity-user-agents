@@ -116,12 +116,12 @@ per product connection, and the Android side mirrors that split:
   for the process. It waits for `RemoteConfigService.awaitActivatedValues()`
   first, so the core's first Remote Config read sees the values an earlier
   launch left on the device. Its runtime-level
-  `HostBridge` serves only what the signing runtime asks for — core storage,
-  auth state, signing-side chain access, and the confirmations SSO raises.
+  `HostBridge` handles settings, secrets, auth state, signing-side chain
+  access and the confirmations SSO raises.
   Product-scoped calls have no product there and fail closed, as on iOS. It
   re-activates the local session when the wallet account changes.
 - `ProductsModule` provides one `CoreRemoteConfigStore` per process. Debug builds
-  pass `EncryptedHostCoreStorage.forRemoteConfig`, a synchronous view of the host's
+  pass `EncryptedHostSettingsStorage.forRemoteConfig`, a synchronous view of the host's
   encrypted preferences. Rust restores the override map before the first
   read. Builds without a debug menu pass `null` and skip override storage.
   Consumers inject `dagger.Lazy` so the first decryption runs off the main
@@ -228,14 +228,25 @@ host would promise a chain `chainConnect` then refuses.
 ### Storage
 
 `EncryptedHostStorage` scopes each product's data to that product.
-`EncryptedHostCoreStorage` keeps auth, pairing, permissions and debug overrides
-in the host-wide `truapi/core` namespace. Both use encrypted preferences.
-Rust adapts the synchronous `EncryptedHostCoreStorage` backend to the
-runtime's async storage API. `forRuntime` checks writes by reading the value
-back. `forRemoteConfig` requires a disk commit for writes and clears and
+`EncryptedHostSettingsStorage` keeps permission decisions and debug overrides
+in the host-wide `truapi/core` namespace. Rust adapts its synchronous methods
+to the runtime's async storage API. `forRuntime` checks writes by reading the
+value back. `forRemoteConfig` requires a disk commit for writes and clears and
 reports a read failure if a stored value cannot be decoded, so an edit
 cannot overwrite other overrides. The `Prefs*` pair in the binding's
 `androidTest` source set is the diagnostics test double.
+
+`EncryptedHostValues` serves `readSecret`, `writeSecret` and `clearSecret` on the
+runtime bridge. The device key uses `truapi/core/09`, reserved for secrets and
+rejected by the settings adapter. NFT secrets use `truapi/encrypted`. A secret
+write must reach disk before it returns. An unreadable key raises an error
+so the core cannot replace the device identity on a failed read. All three
+adapters use encrypted preferences.
+
+`TrUAPIDeviceKeyHandOver` offers the app's `our_device_private_key` to Rust
+only when `truapi/core/09` is absent. If the app key exists but cannot be
+decrypted or decoded, startup fails. The app deletes the handed-over copy only
+after successful startup returns the same device key.
 
 ---
 

@@ -63,6 +63,22 @@ class TrUAPIHostRuntimeProviderTest {
     fun restoreRuntimeFactory() = unmockkObject(NativeTrUApiHostRuntime.Companion)
 
     @Test
+    fun `a failed or mismatched adoption keeps the app key until startup confirms it`() = runTest {
+        val key = ByteArray(32) { 42 }
+        val handOver = mockk<TrUAPIDeviceKeyHandOver>(relaxUnitFun = true) { every { keyToHandOver() } returns key }
+        every { NativeTrUApiHostRuntime.withRuntimeConfig(any(), any(), any(), any()) } throws
+            NativeRuntimeConfigException.DatabaseUnavailable("unavailable") andThen nativeRuntime
+        every { nativeRuntime.deviceEncryptionKey() } returns ByteArray(32) { 7 } andThen key
+
+        assertTrue(provider(deviceKeyHandOver = handOver).runtime().isFailure)
+        provider(deviceKeyHandOver = handOver).runtime().getOrThrow()
+        verify(exactly = 0) { handOver.forgetHandedOverKey() }
+
+        provider(deviceKeyHandOver = handOver).runtime().getOrThrow()
+        verify(exactly = 1) { handOver.forgetHandedOverKey() }
+    }
+
+    @Test
     fun `reports the installed version and build so products can tell host builds apart`() = runTest {
         provider().runtime().getOrThrow()
 
@@ -157,6 +173,7 @@ class TrUAPIHostRuntimeProviderTest {
         confirmationLauncher: TrUAPIConfirmationLauncher = mockk(relaxed = true),
         remoteConfigStore: CoreRemoteConfigStore = mockk(),
         remoteConfigService: RemoteConfigService = mockk(relaxUnitFun = true),
+        deviceKeyHandOver: TrUAPIDeviceKeyHandOver = mockk { every { keyToHandOver() } returns null },
     ) = TrUAPIHostRuntimeProvider(
         context = context(),
         chainDirectory = mockk(relaxed = true),
@@ -174,7 +191,7 @@ class TrUAPIHostRuntimeProviderTest {
         scannerBridge = mockk(),
         installations = mockk(),
         coreEventLogger = CoreEventLogger(sink = { _, _, _, _ -> }, breadcrumbs = { _, _, _ -> }),
-        deviceKeyHandOver = mockk { every { keyToHandOver() } returns null },
+        deviceKeyHandOver = deviceKeyHandOver,
         remoteConfigStore = { remoteConfigStore },
         remoteConfigService = remoteConfigService,
         webViewWorkerHost = { mockk(relaxed = true) },
