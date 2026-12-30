@@ -332,11 +332,11 @@ fn verify_config_refuses_a_file_that_is_not_the_stacks_chain_facts() {
 		[facts, "paseo-next-v2.json", "the chain facts are another stack's"]
 			.iter()
 			.all(|part| another_stacks.contains(part)),
-		"{another_stacks}"
+		"the log has to name both files and say what is wrong: {another_stacks}"
 	);
 	assert!(
 		no_facts.contains(&format!("{config} is not a file `stack chain-facts` writes")),
-		"{no_facts}"
+		"the log has to name the file to write again: {no_facts}"
 	);
 	let copy = stacks.join("previewnet.json");
 	let without_config = stack(&["verify", copy.to_str().unwrap(), "--chain-facts", facts]);
