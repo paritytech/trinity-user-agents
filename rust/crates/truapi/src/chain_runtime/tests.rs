@@ -1526,6 +1526,112 @@ fn open_initialized_follow(
 	follow
 }
 
+/// A node that acknowledges every follow as `REMOTE-FOLLOW` and has two free
+/// operation slots for each storage read: it starts the first two items,
+/// reports them and ends the operation in the same burst as its reply. The
+/// n-th read is operation `op-n`, and each item's value is its key.
+fn two_slot_storage_provider() -> Arc<ScriptedProvider> {
+	let reads = AtomicUsize::new(0);
+	Arc::new(ScriptedProvider::with_frames(move |request| {
+		let request: Value = serde_json::from_str(request).unwrap();
+		let reply = |result: Value| {
+			serde_json::json!({"jsonrpc": "2.0", "id": request["id"], "result": result}).to_string()
+		};
+		let follow_event = |result: Value| {
+			serde_json::json!({
+				"jsonrpc": "2.0",
+				"method": "chainHead_v1_followEvent",
+				"params": {"subscription": "REMOTE-FOLLOW", "result": result},
+			})
+			.to_string()
+		};
+		match request["method"].as_str() {
+			Some("chainHead_v1_follow") => vec![reply(serde_json::json!("REMOTE-FOLLOW"))],
+			Some("chainHead_v1_storage") => {
+				let operation_id = format!("op-{}", reads.fetch_add(1, Ordering::SeqCst) + 1);
+				let keys = request["params"][2].as_array().unwrap();
+				let started = keys.len().min(2);
+				let items: Vec<Value> = keys[..started]
+					.iter()
+					.map(|item| serde_json::json!({"key": item["key"], "value": item["key"]}))
+					.collect();
+				vec![
+					reply(serde_json::json!({
+						"result": "started",
+						"operationId": operation_id,
+						"discardedItems": keys.len() - started,
+					})),
+					follow_event(serde_json::json!({
+						"event": "operationStorageItems",
+						"operationId": operation_id,
+						"items": items,
+					})),
+					follow_event(serde_json::json!({
+						"event": "operationStorageDone",
+						"operationId": operation_id,
+					})),
+				]
+			},
+			_ => Vec::new(),
+		}
+	}))
+}
+
+/// A product that reads more keys than the node has free slots for gets
+/// every key under the operation id it was given, then one done. Otherwise
+/// it takes the keys the node left out for keys with no value.
+#[test]
+fn a_storage_read_answers_every_key_the_node_could_not_start_at_once() {
+	let provider = two_slot_storage_provider();
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test());
+	let mut follow = open_initialized_follow(&runtime, &provider, "host:1");
+	let query = |key: u8| StorageQueryItem { key: vec![key], query_type: StorageQueryType::Value };
+	let value = |key: u8| StorageResultItem {
+		key: vec![key],
+		value: Some(vec![key]),
+		hash: None,
+		closest_descendant_merkle_value: None,
+	};
+
+	let response = futures::executor::block_on(runtime.remote_chain_head_storage(
+		RemoteChainHeadStorageRequest {
+			genesis_hash: LOST_FOLLOW_CHAIN.to_vec(),
+			follow_subscription_id: "host:1".to_string(),
+			hash: vec![1u8; 32],
+			items: vec![query(0xaa), query(0xbb), query(0xcc)],
+			child_trie: None,
+		},
+	))
+	.expect("the node starts the read");
+	let events: Vec<RemoteChainHeadFollowItem> = (0..3)
+		.map(|_| {
+			finish(ANSWER_WAIT, follow.next())
+				.expect("the follow goes on")
+				.expect("the follow does not fail")
+		})
+		.collect();
+
+	assert_eq!(
+		(response.operation, events),
+		(
+			OperationStartedResult::Started { operation_id: "op-1".to_string() },
+			vec![
+				RemoteChainHeadFollowItem::OperationStorageItems {
+					operation_id: "op-1".to_string(),
+					items: vec![value(0xaa), value(0xbb)],
+				},
+				RemoteChainHeadFollowItem::OperationStorageItems {
+					operation_id: "op-1".to_string(),
+					items: vec![value(0xcc)],
+				},
+				RemoteChainHeadFollowItem::OperationStorageDone {
+					operation_id: "op-1".to_string()
+				},
+			],
+		),
+	);
+}
+
 /// Kills the transport, then lets the caller drop its stream once it has
 /// drained, which clears the scope's intent and leaves the id with no owner.
 fn lose_connection(
