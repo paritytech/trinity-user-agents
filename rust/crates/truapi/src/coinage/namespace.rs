@@ -17,7 +17,7 @@ use schnorrkel::{
 	ExpansionMode, Keypair, PublicKey, SecretKey,
 	derive::{ChainCode, Derivation},
 };
-
+use subxt::utils::AccountId32;
 use zeroize::Zeroizing;
 
 use crate::{
@@ -204,9 +204,9 @@ pub fn coin_accounts(
 	purse: PurseId,
 	installation: InstallationId,
 	items: Range<u32>,
-) -> Result<Vec<[u8; 32]>, InvalidEntropy> {
+) -> Result<Vec<AccountId32>, InvalidEntropy> {
 	let parent = coins_parent(entropy, purse, installation)?.public;
-	Ok(items.map(|item| coin_account(&parent, item)).collect())
+	Ok(items.map(|item| AccountId32(coin_account(&parent, item))).collect())
 }
 
 /// The account of the coin at `item` below `parent`, the public key of a

@@ -100,7 +100,7 @@ impl AssetKeys {
 		purse: PurseId,
 		installation: InstallationId,
 		indices: Range<u32>,
-	) -> Result<Vec<[u8; 32]>, AssemblyError> {
+	) -> Result<Vec<AccountId32>, AssemblyError> {
 		Ok(coin_accounts(&self.entropy, purse, installation, indices)?)
 	}
 

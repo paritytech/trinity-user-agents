@@ -30,9 +30,9 @@ pub struct AssetLookup {
 }
 
 /// What the chain shows at one key.
-enum KeyUse<Found> {
-	/// Nothing that is still there.
-	Unused,
+enum KeyContent<Found> {
+	/// Nothing is there now. This includes an entry that was unloaded.
+	Empty,
 	/// Something that this layer cannot use, such as a coin of another coinage instance. The
 	/// seed did use the key, so more used keys can follow.
 	Unusable,
@@ -40,67 +40,47 @@ enum KeyUse<Found> {
 	Holds(Found),
 }
 
-impl<Found> KeyUse<Found> {
-	fn is_unused(&self) -> bool {
-		matches!(self, Self::Unused)
+impl<Found> KeyContent<Found> {
+	fn is_empty(&self) -> bool {
+		matches!(self, Self::Empty)
 	}
 
 	fn found(self) -> Option<Found> {
 		match self {
 			Self::Holds(found) => Some(found),
-			Self::Unused | Self::Unusable => None,
+			Self::Empty | Self::Unusable => None,
 		}
-	}
-}
-
-type FoundCoin = (Asset, CoinOnChain);
-type FoundEntry = (AssetRecord, EntryRead);
-
-/// An index of a purse whose keys the seed has used. It has neither a coin nor an entry when this
-/// layer cannot use what is there.
-pub struct UsedIndex {
-	/// The block that shows it.
-	at: HashAndNumber,
-	coin: Option<FoundCoin>,
-	entry: Option<FoundEntry>,
-}
-
-impl UsedIndex {
-	/// What the ledger has to record for the index, or none when there is nothing to record.
-	pub fn to_found_assets(&self) -> Option<FoundAssets> {
-		if self.coin.is_none() && self.entry.is_none() {
-			return None;
-		}
-		let coins = self.coin.into_iter().collect();
-		let entries = self.entry.into_iter().collect();
-		Some(FoundAssets { at: self.at, coins, entries })
 	}
 }
 
 #[async_trait::async_trait]
 impl HoldingLookup for AssetLookup {
 	type Key = IndexKeys;
-	type Holding = UsedIndex;
+	/// The coin and the entry of one index. Both are missing when the seed has used the index and
+	/// this layer cannot use what is there.
+	type Holding = FoundAssets;
 
-	async fn read_holdings(&self, keys: &[IndexKeys]) -> anyhow::Result<Vec<Option<UsedIndex>>> {
+	async fn read_holdings(&self, keys: &[IndexKeys]) -> anyhow::Result<Vec<Option<FoundAssets>>> {
 		let at = self.deps.read_synced_finalized_block().await?;
 		let reads = try_join(self.read_coins(at.hash, keys), self.read_entries(at.hash, keys));
 		let (coins, entries) = reads.await?;
-		let used = |(coin, entry)| used_index(at, coin, entry);
-		Ok(iter::zip(coins, entries).map(used).collect())
+		let found = |(coin, entry)| found_at_index(at, coin, entry);
+		Ok(iter::zip(coins, entries).map(found).collect())
 	}
 }
 
-/// The index whose two keys have these uses, or none when neither was used.
-fn used_index(
+/// What the ledger can record for an index whose two keys hold this, or none for an empty index.
+fn found_at_index(
 	at: HashAndNumber,
-	coin: KeyUse<FoundCoin>,
-	entry: KeyUse<FoundEntry>,
-) -> Option<UsedIndex> {
-	if coin.is_unused() && entry.is_unused() {
+	coin: KeyContent<(Asset, CoinOnChain)>,
+	entry: KeyContent<(AssetRecord, EntryRead)>,
+) -> Option<FoundAssets> {
+	if coin.is_empty() && entry.is_empty() {
 		return None;
 	}
-	Some(UsedIndex { at, coin: coin.found(), entry: entry.found() })
+	let coins = coin.found().into_iter().collect();
+	let entries = entry.found().into_iter().collect();
+	Some(FoundAssets { at, coins, entries })
 }
 
 impl AssetLookup {
@@ -109,80 +89,79 @@ impl AssetLookup {
 		Self { deps, keys, params }
 	}
 
-	/// The use of the coin key of each index.
+	/// What the coin key of each index holds.
 	async fn read_coins(
 		&self,
 		at: H256,
 		keys: &[IndexKeys],
-	) -> anyhow::Result<Vec<KeyUse<FoundCoin>>> {
-		let accounts: Vec<[u8; 32]> = keys.iter().map(|index| index.account).collect();
+	) -> anyhow::Result<Vec<KeyContent<(Asset, CoinOnChain)>>> {
+		let accounts: Vec<[u8; 32]> = keys.iter().map(|index| index.account.0).collect();
 		let shown = self.deps.people.coinage.coins_at(at, &accounts).await?;
 		let coins = iter::zip(keys, shown);
-		Ok(coins.map(|(index, shown)| self.coin_key_use(index.coin, shown)).collect())
+		Ok(coins.map(|(index, shown)| self.coin_content(index.coin, shown)).collect())
 	}
 
-	fn coin_key_use(&self, coin: Asset, shown: Option<ChainCoin>) -> KeyUse<FoundCoin> {
+	fn coin_content(
+		&self,
+		coin: Asset,
+		shown: Option<ChainCoin>,
+	) -> KeyContent<(Asset, CoinOnChain)> {
 		match CoinRead::from_chain_data(shown, &self.params) {
-			CoinRead::Absent => KeyUse::Unused,
-			CoinRead::OtherInstance => KeyUse::Unusable,
-			CoinRead::Present(on_chain) => KeyUse::Holds((coin, on_chain)),
+			CoinRead::Absent => KeyContent::Empty,
+			CoinRead::OtherInstance => KeyContent::Unusable,
+			CoinRead::Present(on_chain) => KeyContent::Holds((coin, on_chain)),
 		}
 	}
 
-	/// The use of the entry key of each index.
+	/// What the entry key of each index holds.
 	///
 	/// The coinage pallet lists each key that was ever loaded, also after the entry was
-	/// unloaded. So the loaded ones are read again, with the state of their aliases.
+	/// unloaded. So the usable ones are read again, with the state of their aliases.
 	async fn read_entries(
 		&self,
 		at: H256,
 		keys: &[IndexKeys],
-	) -> anyhow::Result<Vec<KeyUse<FoundEntry>>> {
+	) -> anyhow::Result<Vec<KeyContent<(AssetRecord, EntryRead)>>> {
 		let members: Vec<[u8; 32]> = keys.iter().map(|index| index.member).collect();
 		let loaded_entries = self.deps.people.coinage.members_at(at, &members).await?;
-		let key_uses: Vec<KeyUse<AssetRecord>> = iter::zip(keys, loaded_entries)
-			.map(|(index, loaded)| self.loaded_key_use(index.entry, loaded))
-			.collect();
-		let entries: Vec<AssetRecord> = key_uses
-			.iter()
-			.filter_map(|key| if let KeyUse::Holds(entry) = key { Some(*entry) } else { None })
+		let usable: Vec<AssetRecord> = iter::zip(keys, &loaded_entries)
+			.filter_map(|(index, loaded)| self.usable_entry(index.entry, (*loaded)?))
 			.collect();
 		let reader = AssetReader::new(&self.deps.people, at, &self.keys);
-		let chain_entries = reader.read_entries(&entries).await;
-		key_uses
-			.into_iter()
-			.map(|key| self.entry_key_use(key, &chain_entries))
+		let chain_entries = reader.read_entries(&usable).await;
+		iter::zip(keys, loaded_entries)
+			.map(|(index, loaded)| self.entry_content(index.entry, loaded, &chain_entries))
 			.collect()
 	}
 
-	/// The use of the key of `entry`, as far as the list of loaded keys tells it.
-	fn loaded_key_use(&self, entry: Asset, loaded: Option<LoadedEntry>) -> KeyUse<AssetRecord> {
-		let Some(loaded) = loaded else { return KeyUse::Unused };
-		let exponent = Exponent::from_chain(loaded.exponent, &self.params);
-		match exponent.filter(|_| loaded.instance == self.params.config().instance) {
-			Some(exponent) => KeyUse::Holds(AssetRecord { asset: entry, exponent }),
-			None => KeyUse::Unusable,
+	/// The `entry` that the pallet lists as `loaded`, or none when this layer cannot use it.
+	fn usable_entry(&self, entry: Asset, loaded: LoadedEntry) -> Option<AssetRecord> {
+		if loaded.instance != self.params.config().instance {
+			return None;
 		}
+		let exponent = Exponent::from_chain(loaded.exponent, &self.params)?;
+		Some(AssetRecord { asset: entry, exponent })
 	}
 
-	/// The use of a key, once `chain_entries` tells what became of the loaded entries.
-	fn entry_key_use(
+	/// What the key of `entry` holds. `chain_entries` has every usable entry that could be read.
+	fn entry_content(
 		&self,
-		key_use: KeyUse<AssetRecord>,
+		entry: Asset,
+		loaded: Option<LoadedEntry>,
 		chain_entries: &HashMap<Asset, ChainEntry>,
-	) -> anyhow::Result<KeyUse<FoundEntry>> {
-		let entry = match key_use {
-			KeyUse::Unused => return Ok(KeyUse::Unused),
-			KeyUse::Unusable => return Ok(KeyUse::Unusable),
-			KeyUse::Holds(entry) => entry,
+	) -> anyhow::Result<KeyContent<(AssetRecord, EntryRead)>> {
+		let Some(loaded) = loaded else { return Ok(KeyContent::Empty) };
+		let Some(record) = self.usable_entry(entry, loaded) else {
+			return Ok(KeyContent::Unusable);
 		};
-		let chain_entry =
-			chain_entries.get(&entry.asset).context("a loaded entry could not be read")?;
+		let chain_entry = chain_entries
+			.get(&entry)
+			.with_context(|| format!("the loaded entry {entry:?} could not be read"))?;
 		let read = EntryRead::from_chain_data(*chain_entry, &self.params);
 		Ok(match read {
-			EntryRead::Absent | EntryRead::Unloaded(_) => KeyUse::Unused,
+			EntryRead::Absent | EntryRead::Unloaded(_) => KeyContent::Empty,
 			EntryRead::Onboarding | EntryRead::Suspended | EntryRead::Included(_) => {
-				KeyUse::Holds((entry, read))
+				KeyContent::Holds((record, read))
 			},
 		})
 	}

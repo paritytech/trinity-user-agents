@@ -64,7 +64,7 @@ fn a_range_of_coins_has_the_accounts_of_its_items() {
 
 	let range = coin_accounts(&entropy, PurseId(3), installation, 7..10).unwrap();
 
-	let account = |item| coin_key(&entropy, PurseId(3), installation, item).unwrap().1;
+	let account = |item| AccountId32(coin_key(&entropy, PurseId(3), installation, item).unwrap().1);
 	assert_eq!(range, [account(7), account(8), account(9)]);
 }
 

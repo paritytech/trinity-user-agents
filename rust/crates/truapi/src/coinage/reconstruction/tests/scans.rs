@@ -16,13 +16,13 @@ impl Bench {
 		known.any(|known| known.id == installation && known.first_scan_done)
 	}
 
-	/// Observes nothing but the heads.
-	fn observe_heads(&self, best: u64, finalized: u64) {
+	/// Stores the heads of a round of observation that read no asset.
+	async fn observe_heads(&self, best: u64, finalized: u64) {
 		let at = HashAndNumber { number: best, hash: H256([1; 32]) };
 		let (coins, entries) = (HashMap::new(), HashMap::new());
 		let reads = BlockReads { at, finalized, run: stack_run(), coins, entries };
 		let observed = self.wallet.db.write(move |tx| record_observations(tx, &reads, NOW, 255));
-		block_on(observed).unwrap();
+		observed.await.unwrap();
 	}
 
 	/// Holds back the next read of coins until the returned gate opens.
@@ -105,6 +105,31 @@ fn a_deep_search_runs_the_first_scan_of_a_new_installation_before() {
 
 	assert_eq!(bench.assets(PurseId(1)), [in_unknown_purse]);
 	assert!(bench.is_first_scan_done(EARLIER));
+}
+
+/// The first scans of a deep search can take minutes, and the core can read the registry
+/// meanwhile. An installation that it adds then has had no first scan. Marked as scanned, its
+/// unknown purses would never be found.
+#[test]
+fn an_installation_that_is_added_during_a_deep_search_still_gets_its_first_scan() {
+	let bench = Bench::listing(&[EARLIER]);
+	let in_unknown_purse = Asset::Coin { purse: PurseId(1), installation: OTHER, index: 0 };
+	bench.put_coin(in_unknown_purse);
+	let params = chain_params();
+	let open_gate = bench.hold_next_coin_read();
+
+	block_on(async {
+		let mut deep_search = pin!(bench.reconstructor.run_deep_search(&params));
+		bench.run_until_held_back(&mut deep_search).await;
+		let added = bench.wallet.db.write(|tx| add_installations(tx, &[OTHER]));
+		added.await.unwrap();
+		open_gate.send(()).unwrap();
+		deep_search.await.unwrap();
+	});
+
+	assert!(!bench.is_first_scan_done(OTHER));
+	bench.start().unwrap();
+	assert_eq!(bench.assets(PurseId(1)), [in_unknown_purse]);
 }
 
 /// Two scans at once would save their positions over each other, and a key that one of them had
@@ -327,7 +352,7 @@ fn each_batch_is_read_at_the_finalized_block_of_its_moment() {
 #[test]
 fn a_node_that_is_behind_is_not_scanned() {
 	let bench = Bench::listing(&[EARLIER]);
-	bench.observe_heads(40, 30);
+	block_on(bench.observe_heads(40, 30));
 	*bench.chain.finalized.lock() = Some(29);
 
 	let refused = bench.start();
@@ -335,6 +360,34 @@ fn a_node_that_is_behind_is_not_scanned() {
 	std::assert_matches!(refused, Err(ReconstructError::NodeBehind { finalized: 29 }));
 	*bench.chain.finalized.lock() = Some(30);
 	bench.start().unwrap();
+}
+
+/// The app can change to a node that still syncs in the middle of a scan. A newer coin would
+/// count as absent there, and the scan does not read its key again.
+#[test]
+fn a_scan_stops_when_the_node_falls_behind_between_two_batches() {
+	let bench = Bench::listing(&[EARLIER]);
+	block_on(bench.reconstructor.add_registered_installations()).unwrap();
+	let [first, second] = [0, 4].map(|index| earlier_coin(PurseId::MAIN, index));
+	bench.put_coin(first);
+	bench.put_coin(second);
+	let params = chain_params();
+	*bench.chain.finalized.lock() = Some(29);
+	let open_gate = bench.hold_next_coin_read();
+
+	let stopped = block_on(async {
+		let mut scan = pin!(bench.reconstructor.run_first_scans(&params));
+		bench.run_until_held_back(&mut scan).await;
+		bench.observe_heads(40, 30).await;
+		open_gate.send(()).unwrap();
+		scan.await
+	});
+
+	std::assert_matches!(stopped, Err(ReconstructError::Scan(_)));
+	assert_eq!(bench.assets(PurseId::MAIN), [first]);
+	*bench.chain.finalized.lock() = Some(30);
+	bench.start().unwrap();
+	assert_eq!(bench.assets(PurseId::MAIN), [first, second]);
 }
 
 /// Right after a reinstall no higher block was seen yet, so only the time of its block tells

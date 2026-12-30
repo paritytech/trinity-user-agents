@@ -145,7 +145,7 @@ impl Snapshot {
 	pub fn is_node_behind(&self, best: u64, run: &StackRun) -> bool {
 		self.highest_finalized
 			.as_ref()
-			.is_some_and(|block| block.shows_node_behind(best, run))
+			.is_some_and(|block| block.is_ahead_of_node(best, run))
 	}
 
 	/// The asset's disclosure mark.

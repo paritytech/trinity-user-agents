@@ -5,11 +5,12 @@ use core::time::Duration;
 use super::{ReconstructError, ReconstructionDeps};
 use crate::{chain::HashAndNumber, coinage::ledger::highest_finalized_block};
 
-/// How old the finalized block may be by the clock. Finality takes less than a minute, so an
-/// older block comes from a node that still syncs.
+/// How old the finalized block may be by the clock. Finality takes less than a minute, and the
+/// rest is a margin that we chose for a slow chain and a clock that is a little wrong.
 ///
-/// Right after a reinstall the store has seen no block yet, and only the age tells that. A phone
-/// whose clock is far ahead does not recover until its clock is right.
+/// Right after a reinstall the store has seen no block yet. Only the age of the block shows then
+/// that the node still syncs. A phone whose clock is far ahead does not recover until its clock is
+/// right.
 const MAX_BLOCK_AGE: Duration = Duration::from_secs(512);
 
 impl ReconstructionDeps {
@@ -21,7 +22,7 @@ impl ReconstructionDeps {
 	pub async fn read_synced_finalized_block(&self) -> Result<HashAndNumber, ReconstructError> {
 		let block = self.people.coinage.heads().await?.finalized;
 		let highest_seen = self.store.read(highest_finalized_block).await?;
-		if highest_seen.is_some_and(|seen| seen.shows_node_behind(block.number, &self.stack_run)) {
+		if highest_seen.is_some_and(|seen| seen.is_ahead_of_node(block.number, &self.stack_run)) {
 			return Err(ReconstructError::NodeBehind { finalized: block.number });
 		}
 		let block_time = self.people.coinage.time_at(block.hash).await?;

@@ -3,6 +3,7 @@
 use core::ops::Range;
 
 use itertools::izip;
+use subxt::utils::AccountId32;
 
 use crate::{
 	coinage::{Asset, PurseId, assembly::AssetKeys},
@@ -16,7 +17,7 @@ pub struct IndexKeys {
 	/// The coin.
 	pub coin: Asset,
 	/// The coin's account.
-	pub account: [u8; 32],
+	pub account: AccountId32,
 	/// The entry.
 	pub entry: Asset,
 	/// The entry's member key.

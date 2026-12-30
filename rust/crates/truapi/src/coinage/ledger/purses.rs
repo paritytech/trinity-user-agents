@@ -42,8 +42,9 @@ pub struct PurseRecord {
 	pub tag: Vec<u8>,
 	/// Its state.
 	pub state: PurseState,
-	/// Whether [`create_purse`] made it on this store, and not recovery. Another installation can
-	/// then have given the same identifier to the purse of another product.
+	/// Whether [`create_purse`] made it on this store. False for the main purse and for one that
+	/// recovery created. Another installation may have given the identifier of a purse created
+	/// here to another product.
 	pub created_here: bool,
 }
 
@@ -100,8 +101,7 @@ pub fn create_purse(
 /// Creates the purse `id` for value that recovery found under it, unless the store has a
 /// purse with this identifier.
 ///
-/// Nobody knows any more which product the purse belonged to. The empty tag says that it
-/// belongs to none.
+/// Nobody knows any more which product the purse belonged to, so its tag is empty.
 pub fn create_recovered_purse(tx: &Transaction<'_>, id: PurseId, now: u64) -> Result<(), DbError> {
 	let name = format!("Recovered purse {id}");
 	tx.execute(

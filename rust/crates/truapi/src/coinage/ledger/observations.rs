@@ -80,12 +80,12 @@ pub struct FinalizedBlock {
 }
 
 impl FinalizedBlock {
-	/// Whether a node whose newest block of `run` is `node_block` is behind this block. The node
+	/// Whether this block is above `node_block`, the newest block of a node on `run`. The node
 	/// still syncs then, and nothing that it shows as absent is evidence.
 	///
 	/// Always false for another run. After a wipe a chain starts again at block zero, so the
 	/// numbers of two runs cannot be compared.
-	pub fn shows_node_behind(&self, node_block: u64, run: &StackRun) -> bool {
+	pub fn is_ahead_of_node(&self, node_block: u64, run: &StackRun) -> bool {
 		self.run == *run && node_block < self.number
 	}
 }

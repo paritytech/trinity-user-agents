@@ -177,21 +177,24 @@ impl Reconstructor {
 	///
 	/// An installation gets its first scan before that, because only the first scan finds unknown
 	/// purses. When the registry cannot be read, the installations that the store knows are
-	/// still searched. Fails when it knows none, because nothing was searched then.
+	/// still searched. Fails when the registry cannot be read and the store knows no
+	/// installation, because nothing was searched then.
 	pub async fn run_deep_search(&self, params: &ChainParams) -> Result<(), ReconstructError> {
 		let _running = self.running_scan.lock().await;
 		let registry_read = self.add_registered_installations().await;
 		self.scan_unscanned_installations(params).await?;
 		let view = self.deps.store.read(ledger::snapshot).await?;
-		let known: Vec<InstallationId> =
-			view.known_installations().iter().map(|known| known.id).collect();
-		if known.is_empty() {
+		// One that was added during the first scans is left out. A finished search would count
+		// as its first scan.
+		let known = view.known_installations().iter().filter(|known| known.first_scan_done);
+		let installations: Vec<InstallationId> = known.map(|known| known.id).collect();
+		if installations.is_empty() {
 			return registry_read;
 		}
 		if let Err(error) = registry_read {
 			tracing::warn!(%error, "the deep search covers only the installations already known");
 		}
-		self.scan(ScanKind::Deep, known, &view, params).await
+		self.scan(ScanKind::Deep, installations, &view, params).await
 	}
 
 	async fn scan_unscanned_installations(
@@ -222,14 +225,14 @@ impl Reconstructor {
 		// finalized block again.
 		self.deps.read_synced_finalized_block().await?;
 		tracing::info!(?kind, installations = installations.len(), "coinage recovery scans");
-		let scanner = self.open_scanner(kind, installations.clone(), params).await?;
+		let scanner = self.build_scanner(kind, installations.clone(), params).await?;
 		scanner.scan_purse_passes(&self.scan_passes(kind, view)).await?;
 		self.deps.store.write(move |tx| finish_scans(tx, &installations)).await?;
 		tracing::info!(?kind, "coinage recovery finished a scan");
 		Ok(())
 	}
 
-	async fn open_scanner(
+	async fn build_scanner(
 		&self,
 		kind: ScanKind,
 		installations: Vec<InstallationId>,

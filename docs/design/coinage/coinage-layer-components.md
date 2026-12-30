@@ -599,7 +599,7 @@ enum PurseState {
     Deleting { drain_into: PurseId },    // G1 invariant 4: no new destination, no second deletion
     Closed { drained_into: PurseId },    // the record stays, so the identifier is not given out again
 }
-struct PurseRecord { id: PurseId, name: String, created: Time, tag: Vec<u8>, state: PurseState }
+struct PurseRecord { id: PurseId, name: String, created: Time, tag: Vec<u8>, state: PurseState, created_here: bool }   // created_here: `create_purse` made it on this store
 
 // what F1 reports; all reads of one call are at one block (F1 invariant 5)
 struct BlockReads {
@@ -632,7 +632,7 @@ struct EntryOnChain {
 }
 
 enum Disclosure { Uncommitted, Committed { claimed_at: Option<Time> } }   // claimed_at: when the payee's claim of the coin became final
-struct KnownInstallation { id: InstallationId, first_scan_done: bool, positions: Vec<(PurseId, ScanPosition)> }   // F4; ScanPosition: the core's `gap_scan` module (§1)
+struct KnownInstallation { id: InstallationId, first_scan_done: bool }   // F4
 
 // purses (all writes run inside a store transaction of the caller)
 fn create_purse(txn: StoreTxn, name: String, tag: Vec<u8>, now: Time) -> PurseId;
@@ -673,7 +673,7 @@ fn add_installations(txn: StoreTxn, listed: Vec<InstallationId>);
 fn known_installations() -> Vec<KnownInstallation>;           // the other installations of the seed, without the current one
 fn unscanned_installations() -> Vec<InstallationId>;          // those of them whose first scan has not finished
 fn read_scan_progress(installation: InstallationId, purse: PurseId) -> IndexSpaceProgress;   // `gap_scan` module (§1)
-fn save_scan_position(txn: StoreTxn, installation: InstallationId, purse: PurseId, position: ScanPosition);
+fn save_scan_position(txn: StoreTxn, installation: InstallationId, purse: PurseId, position: ScanPosition);   // F4; ScanPosition: the core's `gap_scan` module (§1)
 fn finish_scans(txn: StoreTxn, installations: Vec<InstallationId>);
 fn create_recovered_purse(txn: StoreTxn, purse: PurseId, now: Time);
 fn set_policy(txn: StoreTxn, policy: PrivacyPolicy);
@@ -1494,7 +1494,7 @@ async fn run_deep_search(params: ChainParams) -> Result<(), ReconstructError>;  
 
 **Invariants**
 1. **Reads are bulk; derivation is not.** One request reads a whole batch, but every index needs its own local key derivation, and the entry side uses the slower scheme. So concluding that a namespace is *empty* costs a full run of batches before any useful answer.
-2. **It reconstructs assets, not operations.** A scan cannot rebuild a record, its rows or its dependencies: they live in the store and are lost with it. A transaction submitted before the wipe may still land, and nothing local expects its outputs. Those outputs show up later as assets. The first scan starts at once and does not wait for them, so it misses an output that lands at an index which it has read already. The deep search finds it, because it starts at index 0.
+2. **It reconstructs assets, not operations.** A scan cannot rebuild a record, its rows or its dependencies: they live in the store and are lost with it. A transaction submitted before the wipe may still land, and nothing local expects its outputs. Those outputs show up later as assets. The first scan starts at once and does not wait for them, so it misses an output that lands at an index which it has read already. The deep search finds it in the main purse and in every purse that the store knows, because it starts at index 0. An output that lands in a product purse in which the first scan has found nothing is not found on this store, because the deep search does not look for unknown purses. Only the first scan after another reinstall finds it.
 3. **Local state that the chain cannot witness is lost, and the value it resets to matters.** One timer exists only locally: the instant an entry's key was first observed included in its ring's root, from which the minimum wait of the readiness rules is counted. It cannot be recovered. Inclusion is a chain event, but it can only be observed when it happens, and a reconstruction comes later. A missing inclusion instant must therefore be read as *now*, not as *long ago*. Treating the minimum wait as over just because nothing records the inclusion would bring back exactly the timing correlation that this wait is meant to prevent. So a reconstructed entry waits again from the moment it is found, and becomes eligible later than it would have, never sooner.
 4. **The installation registry is the only thing that survives a wipe, and it is stored on chain.** Each installation is registered after it is created (G3 invariant 4), and F4 reads the registry back. Reconstruction adds every installation identifier it does not already know, and scans each of them except the current one. This is why the seed alone is enough: installation identifiers are random by design, so no derivation can recover them, and a wallet that could not read them back would find only the namespace it had just created.
 
@@ -1946,7 +1946,7 @@ Each argument names the property, **lists the ways it could fail**, and shows wh
 | Value is spent to an account the layer then forgets | C1 invariant 1 with E3 invariant 2 |
 | A purse is closed while value is still in it | G1 invariant 4: closing discards the purse's records, so the purse closes only after the chain confirms the value has left, and a purse holding value that cannot move is refused |
 | The layer itself builds a transaction that destroys value | A5 contract 1: each split conserves value. E1 invariant 3: each unload group's outputs equal its inputs, and the group's own change takes the remainder |
-| A transaction submitted before a wipe lands after the reconstruction | **Not excluded** for the first scan, which starts at once. F4: the deep search starts at index 0, so it finds the value |
+| A transaction submitted before a wipe lands after the reconstruction | **Not excluded** for the first scan, which starts at once. F4: the deep search starts at index 0, so it finds the value in the main purse and in every purse that the store knows, and not in an unknown product purse |
 | An export's minting lands although its secrets reached nobody | G1 invariant 3: the commit is atomic with the caller's record of the secrets, or, for a caller outside the shared store, comes before it, and then a reclaim takes the coins back. C2 invariant 5: nothing is built before the commit. A caller outside the shared store that crashes between its commit and its own record is the next row |
 | A caller outside the shared store commits an export and crashes before it has recorded the payment | **Not excluded.** The coins stay on chain, but they have left the balance and no screen shows them, because the caller has no record of the payment (native interface, V2 invariant 3). A reconstruction after a reinstall finds them, because the disclosure marks are only local (F4) |
 | A caller's own claim of a peer's coin fails for good before the coin lands | **Not excluded.** F2 deletes the secret of a claim that has ended. When the coin lands afterwards, the payee can claim it only if the payer or the product still has the secret. A claim ends only on a read of the best block after its deadline (C2 invariant 5) |

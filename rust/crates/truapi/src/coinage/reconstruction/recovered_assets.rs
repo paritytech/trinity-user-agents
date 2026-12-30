@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::{ReconstructionDeps, asset_lookup::UsedIndex, index_keys::IndexKeys};
+use super::{ReconstructionDeps, index_keys::IndexKeys};
 use crate::{
 	coinage::{
 		PurseId,
@@ -27,15 +27,18 @@ impl RecoveredAssetsStore {
 }
 
 #[async_trait::async_trait]
-impl ScannedPursesStore<PurseId, IndexKeys, UsedIndex> for RecoveredAssetsStore {
+impl ScannedPursesStore<PurseId, IndexKeys, FoundAssets> for RecoveredAssetsStore {
 	async fn record_recovered_keys(
 		&self,
 		purse: &PurseId,
 		_installation: InstallationId,
-		found: &[FoundKey<IndexKeys, UsedIndex>],
+		found: &[FoundKey<IndexKeys, FoundAssets>],
 	) -> Result<(), DbError> {
-		let usable: Vec<FoundAssets> =
-			found.iter().filter_map(|index| index.holding.to_found_assets()).collect();
+		let usable: Vec<FoundAssets> = found
+			.iter()
+			.filter(|index| !index.holding.is_empty())
+			.map(|index| index.holding.clone())
+			.collect();
 		if usable.is_empty() {
 			return Ok(());
 		}
