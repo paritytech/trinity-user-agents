@@ -145,9 +145,11 @@ private extension ProductNotificationScheduler {
     ) async throws -> UInt32 {
         let repository = createRepository()
         try await reporting(.sweepFailed, productId: productId) { try await sweep() }
-        let (currentCount, notificationId) = try await reporting(.readFailed, productId: productId) {
-            let bookedCount = try await repository.fetchCountOperation().asyncExecute()
-            return try await (bookedCount, generateUniqueId(productId: productId))
+        // iOS has one limit for the whole app, and the store has only the bookings of the stack that runs.
+        let currentCount = await notificationCenter.pendingNotificationRequests()
+            .count { $0.identifier.hasPrefix(ScheduledNotificationEntry.unIdentifierPrefix) }
+        let notificationId = try await reporting(.readFailed, productId: productId) {
+            try await generateUniqueId(productId: productId)
         }
 
         guard currentCount < Self.globalSlotLimit else {
