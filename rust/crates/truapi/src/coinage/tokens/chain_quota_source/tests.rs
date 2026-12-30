@@ -7,39 +7,34 @@ use crate::{
 	coinage::{
 		chain::FreeTokenLimits,
 		testing::{
-			FINALIZED_HASH, FakeChain, LonePerson, NoPerson, PERSON_RING, people_chain, person_ring,
+			FINALIZED_HASH, FakeChain, LonePerson, NoPerson, PERSON_RING, chain_reader, person_ring,
 		},
 	},
 	runtime::membership::MemberInclusion,
 };
 
-/// How many keys a page of a ring lists.
-const PAGE_SIZE: u32 = 255;
-
 const PERIOD: u32 = 9;
 
-/// The chain once the person is in their ring, with 5 tokens for a member of People and
-/// 2 for one of LitePeople.
-fn chain_with_person(person: &LonePerson) -> Arc<FakeChain> {
+/// A person in their ring on a chain that gives 5 tokens to a member of People and 2 to one of
+/// LitePeople.
+fn person_on_chain() -> (Arc<LonePerson>, Arc<FakeChain>) {
 	let chain = Arc::<FakeChain>::default();
-	person.join(&chain);
 	*chain.free_tokens.lock() = Some(FreeTokenLimits { people: 5, lite_people: 2 });
-	chain
+	(Arc::new(LonePerson::join(&chain)), chain)
 }
 
 fn read_quota(
 	chain: &Arc<FakeChain>,
 	personhood: Arc<dyn PersonhoodSource>,
 ) -> Result<UnloadQuota, ReadFailed> {
-	let source = ChainQuotaSource::new(people_chain(chain), personhood, PAGE_SIZE);
+	let source = ChainQuotaSource::new(chain_reader(chain), personhood);
 	block_on(source.read_quota(PERIOD, None))
 }
 
 /// A token of another period has another alias, so it does not count as used now.
 #[test]
 fn the_quota_has_the_allowance_of_the_collection_and_the_used_slots_of_the_period() {
-	let person = Arc::new(LonePerson);
-	let chain = chain_with_person(&person);
+	let (person, chain) = person_on_chain();
 	let collection = PersonhoodCollection::People;
 	let used = [(PERIOD, 1), (PERIOD, 3), (PERIOD - 1, 0)];
 	for (period, slot) in used {
@@ -57,8 +52,7 @@ fn the_quota_has_the_allowance_of_the_collection_and_the_used_slots_of_the_perio
 /// wait for a token until its deadline.
 #[test]
 fn a_person_whom_no_ring_can_prove_has_no_tokens() {
-	let person = Arc::new(LonePerson);
-	let chain = chain_with_person(&person);
+	let (person, chain) = person_on_chain();
 	let without_tokens = Ok(UnloadQuota::without_membership(PERIOD));
 
 	*chain.best_state.person.lock() = None;
@@ -74,8 +68,7 @@ fn a_person_whom_no_ring_can_prove_has_no_tokens() {
 /// some.
 #[test]
 fn a_failed_read_is_not_a_person_without_tokens() {
-	let person = Arc::new(LonePerson);
-	let chain = chain_with_person(&person);
+	let (person, chain) = person_on_chain();
 
 	assert_eq!(read_quota(&chain, Arc::new(NoPerson)), Err(ReadFailed), "no keys");
 	chain.failing.store(true, Ordering::SeqCst);
@@ -86,11 +79,10 @@ fn a_failed_read_is_not_a_person_without_tokens() {
 /// the person could be missing, and the unload would end without a token.
 #[test]
 fn a_build_gets_the_quota_of_the_block_that_it_names() {
-	let person = Arc::new(LonePerson);
-	let chain = chain_with_person(&person);
+	let (person, chain) = person_on_chain();
 	chain.split_finalized_state();
-	let source = ChainQuotaSource::new(people_chain(&chain), person, PAGE_SIZE);
-	let heads = block_on(source.people.coinage.heads()).unwrap();
+	let source = ChainQuotaSource::new(chain_reader(&chain), person);
+	let heads = block_on(source.chain.coinage.heads()).unwrap();
 	assert_eq!(heads.finalized.hash, FINALIZED_HASH);
 
 	let at_finalized = block_on(source.read_quota(PERIOD, Some(heads.finalized)));
@@ -105,10 +97,9 @@ fn a_build_gets_the_quota_of_the_block_that_it_names() {
 /// for each other without need took so long that no unload was ever built.
 #[test]
 fn the_quota_is_read_in_two_steps_at_a_block_that_is_known() {
-	let person = Arc::new(LonePerson);
-	let chain = chain_with_person(&person);
-	let source = ChainQuotaSource::new(people_chain(&chain), person, PAGE_SIZE);
-	let best = block_on(source.people.coinage.heads()).unwrap().best;
+	let (person, chain) = person_on_chain();
+	let source = ChainQuotaSource::new(chain_reader(&chain), person);
+	let best = block_on(source.chain.coinage.heads()).unwrap().best;
 
 	let mut read = source.read_quota(PERIOD, Some(best));
 	let mut steps = 0;

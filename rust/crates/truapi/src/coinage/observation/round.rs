@@ -89,7 +89,7 @@ impl<'a> ObservationRound<'a> {
 		params: &'a ChainParams,
 	) -> Result<Self, ObserveError> {
 		let view = deps.store.read(ledger::snapshot).await?;
-		let heads = deps.people.coinage.heads().await?;
+		let heads = deps.chain.coinage.heads().await?;
 		Ok(Self { deps, view, heads, now, params })
 	}
 
@@ -111,7 +111,7 @@ impl<'a> ObservationRound<'a> {
 	/// What the best block shows for `assets`.
 	pub async fn read_assets(&self, assets: &RequestedAssets, keys: &AssetKeys) -> AssetReads {
 		let best = self.heads.best.hash;
-		let entry_reader = AssetReader::new(&self.deps.people, best, keys);
+		let entry_reader = AssetReader::new(&self.deps.chain, best, keys);
 		let (coins, entries) = join(
 			self.read_coins_at(best, &assets.coins, keys),
 			entry_reader.read_entries(&assets.entries),
@@ -131,7 +131,7 @@ impl<'a> ObservationRound<'a> {
 		coins: &[Asset],
 		keys: &AssetKeys,
 	) -> HashMap<Asset, Result<CoinRead, ReadFailed>> {
-		let found = AssetReader::new(&self.deps.people, at, keys).read_coins(coins).await;
+		let found = AssetReader::new(&self.deps.chain, at, keys).read_coins(coins).await;
 		let read = |coin: &Asset| {
 			let found = found.get(coin).copied().ok_or(ReadFailed);
 			(*coin, found.map(|found| CoinRead::from_chain_data(found, self.params)))

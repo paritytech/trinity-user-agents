@@ -14,7 +14,7 @@ use crate::{
 	chain::{DecodedCall, ExtrinsicBuildError, ExtrinsicService, MortalExtrinsic},
 	durable::{
 		DeferredDurableTx, DurableTxEntry, DurableTxId, GiveUpReason, PolicyError, PolicyParams,
-		Preparation, SubmissionPolicy, VerdictFailureKind, WaitCondition,
+		Preparation, SubmissionPolicy, VerdictFailureKind,
 	},
 	host_internal::extrinsic::Sr25519Signer,
 	runtime::AuthorityError,
@@ -205,7 +205,7 @@ impl SubmissionPolicy for ProductCallPolicy {
 			let answer = match self.next_attempt(call, now).await {
 				Ok(extrinsic) => Preparation::Ready { extrinsic, params: None },
 				Err(NoAttempt::GiveUp) => Preparation::GiveUp(GiveUpReason::default()),
-				Err(NoAttempt::AskLater) => Preparation::Wait(WaitCondition::AskAgain),
+				Err(NoAttempt::AskLater) => Preparation::ask_again(),
 			};
 			answers.insert(call.id, answer);
 		}

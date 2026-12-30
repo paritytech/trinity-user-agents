@@ -17,8 +17,8 @@ use crate::{
 		record_params::{Call, RecordParams},
 		registration::{Admission, RecordAssets},
 		testing::{
-			FakeChain, FixedSeed, NOW, TestWallet, allocate_asset, chain_params, entry_in_ring,
-			peer_coin, people_chain, present_coin, register_records, set_status, stack_run,
+			FakeChain, FixedSeed, NOW, TestWallet, allocate_asset, chain_params, chain_reader,
+			entry_in_ring, peer_coin, present_coin, register_records, set_status, stack_run,
 			unbuilt_engine,
 		},
 	},
@@ -47,7 +47,7 @@ impl Bench {
 		let observer = Observer::new(ObserverDeps {
 			store: wallet.db.clone(),
 			keys: CachedAssetKeys::new(Arc::new(FixedSeed)),
-			people: people_chain(&chain),
+			chain: chain_reader(&chain),
 			stack_run: stack_run(),
 			engine: unbuilt_engine(wallet.db.clone()),
 		});

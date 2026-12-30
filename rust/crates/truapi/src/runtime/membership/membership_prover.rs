@@ -1,13 +1,16 @@
 //! [`MembershipProver`]: finds the ring that holds a signer's key and proves
 //! membership in it.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod ring_index;
+
 use std::sync::Arc;
 
 use subxt::utils::H256;
 use truapi::latest::{RingLocation, RingLocationJunction};
 
 use super::{
-	MembersReadError, MembersStorage, RingCollectionId, RingSnapshot, RingVrfProof,
+	MembersReadError, MembersReader, MembersStorage, RingCollectionId, RingSnapshot, RingVrfProof,
 	RingVrfPublicKey, RingVrfSigner, RingVrfSignerError,
 };
 use crate::{
@@ -23,7 +26,7 @@ use crate::{
 /// proves membership in it through the member's [`RingVrfSigner`].
 #[derive(Clone)]
 pub struct MembershipProver {
-	members: MembersStorage,
+	members: Arc<dyn MembersReader>,
 	heads: Arc<dyn ChainHeads>,
 }
 
@@ -120,14 +123,14 @@ impl From<MembersReadError> for RingVrfError {
 impl MembershipProver {
 	/// A prover that reads rings through `members` and finds the best head
 	/// through `heads`.
-	pub fn new(members: MembersStorage, heads: Arc<dyn ChainHeads>) -> Self {
+	pub fn new(members: Arc<dyn MembersReader>, heads: Arc<dyn ChainHeads>) -> Self {
 		Self { members, heads }
 	}
 
 	/// A prover that reads storage and heads through `chain`.
 	pub fn over_chain(chain: &ChainRuntime) -> Self {
 		let members = MembersStorage::new(Arc::new(chain.clone()));
-		Self::new(members, Arc::new(chain.clone()))
+		Self::new(Arc::new(members), Arc::new(chain.clone()))
 	}
 
 	/// A prover that reads chains through a host's `provider`.

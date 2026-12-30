@@ -235,7 +235,7 @@ fn gated_membership(
 ) -> MembershipProver {
 	let gate = std::sync::Mutex::new(gate);
 	let heads = Arc::new(GatedHeads { heads: chain.runtime(), gate });
-	MembershipProver::new(chain.storage(), heads)
+	MembershipProver::new(Arc::new(chain.storage()), heads)
 }
 
 /// The full-person ring-VRF key `ENTROPY` derives.

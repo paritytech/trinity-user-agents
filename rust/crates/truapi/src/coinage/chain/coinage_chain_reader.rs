@@ -1,4 +1,4 @@
-//! [`PeopleChain`]: the reads of the People chain that the layer makes.
+//! [`CoinageChainReader`]: everything that the coinage layer reads from its chain.
 
 use std::sync::Arc;
 
@@ -7,19 +7,22 @@ use subxt::utils::H256;
 use super::{CoinageChain, recycler_collection};
 use crate::{
 	chain::StorageWatchError,
-	coinage::{Exponent, tokens::PersonhoodRing},
-	runtime::membership::{
-		CollectionMember, MemberInclusion, MembersReadError, MembersReader, RingSnapshot,
-		RingVrfPublicKey,
+	coinage::Exponent,
+	runtime::{
+		membership::{
+			CollectionMember, MemberInclusion, MembersReadError, MembersReader, RingSnapshot,
+			RingVrfPublicKey,
+		},
+		personhood::PersonhoodRing,
 	},
 };
 
-/// The People chain, as the layer reads it.
+/// Reads the chain that the layer runs on, which is the People chain.
 ///
 /// Two pallets know a recycler entry. The members pallet knows in which ring its key is,
 /// and the coinage pallet knows whether it was unloaded.
 #[derive(Clone)]
-pub struct PeopleChain {
+pub struct CoinageChainReader {
 	/// Reads the heads and the coinage pallet.
 	pub coinage: Arc<dyn CoinageChain>,
 	/// Reads the members pallet.
@@ -41,7 +44,7 @@ pub struct RecyclerRing {
 	pub index: u32,
 }
 
-impl PeopleChain {
+impl CoinageChainReader {
 	/// Whether and where each of `keys` is in a recycler ring of its denomination at `at`.
 	pub async fn recycler_inclusions(
 		&self,

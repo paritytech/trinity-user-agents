@@ -18,7 +18,7 @@ use subxt::utils::H256;
 use super::{
 	Asset, Exponent,
 	assembly::AssetKeys,
-	chain::{AliasState, ChainCoin, LoadedEntry, PeopleChain, RecyclerRing},
+	chain::{AliasState, ChainCoin, CoinageChainReader, LoadedEntry, RecyclerRing},
 	ledger::AssetRecord,
 };
 use crate::{
@@ -28,7 +28,7 @@ use crate::{
 
 /// Reads coins and entries at one block.
 pub struct AssetReader<'a> {
-	people: &'a PeopleChain,
+	chain: &'a CoinageChainReader,
 	at: H256,
 	keys: &'a AssetKeys,
 }
@@ -64,9 +64,9 @@ struct LocatedEntry {
 }
 
 impl<'a> AssetReader<'a> {
-	/// A reader of `people` at the block `at`. `keys` name the layer's own assets.
-	pub fn new(people: &'a PeopleChain, at: H256, keys: &'a AssetKeys) -> Self {
-		Self { people, at, keys }
+	/// A reader of `chain` at the block `at`. `keys` name the layer's own assets.
+	pub fn new(chain: &'a CoinageChainReader, at: H256, keys: &'a AssetKeys) -> Self {
+		Self { chain, at, keys }
 	}
 
 	/// The coin at the account of each of `coins`, or none where the account holds none.
@@ -75,7 +75,7 @@ impl<'a> AssetReader<'a> {
 		let account = |coin: &Asset| Some((*coin, self.coin_account(coin)?));
 		let (coins, accounts): (Vec<Asset>, Vec<[u8; 32]>) =
 			coins.iter().filter_map(account).unzip();
-		match self.people.coinage.coins_at(self.at, &accounts).await {
+		match self.chain.coinage.coins_at(self.at, &accounts).await {
 			Ok(found) => coins.into_iter().zip(found).collect(),
 			Err(error) => {
 				tracing::debug!(%error, "coins could not be read");
@@ -104,7 +104,7 @@ impl<'a> AssetReader<'a> {
 			|entry: &AssetRecord| Some((entry.asset, self.keys.member(&entry.asset).ok()?));
 		let (entries, members): (Vec<Asset>, Vec<[u8; 32]>) =
 			entries.iter().filter_map(member).unzip();
-		match self.people.coinage.members_at(self.at, &members).await {
+		match self.chain.coinage.members_at(self.at, &members).await {
 			Ok(loaded) => entries.into_iter().zip(loaded).collect(),
 			Err(error) => {
 				tracing::debug!(%error, "the loaded entries could not be read");
@@ -153,7 +153,7 @@ impl<'a> AssetReader<'a> {
 	) -> Result<Vec<LocatedEntry>, StorageWatchError> {
 		let member = |entry: &EntryKeys| (entry.exponent, RingVrfPublicKey(entry.member));
 		let members: Vec<(Exponent, RingVrfPublicKey)> = entries.iter().map(member).collect();
-		let inclusions = self.people.recycler_inclusions(self.at, &members).await?;
+		let inclusions = self.chain.recycler_inclusions(self.at, &members).await?;
 		let located = entries.into_iter().zip(inclusions);
 		Ok(located.map(|(keys, inclusion)| LocatedEntry { keys, inclusion }).collect())
 	}
@@ -168,7 +168,7 @@ impl<'a> AssetReader<'a> {
 			.iter()
 			.filter_map(|entry| Some((entry.ring()?, entry.keys.alias)))
 			.collect();
-		let states = self.people.coinage.aliases_at(self.at, &aliases).await?;
+		let states = self.chain.coinage.aliases_at(self.at, &aliases).await?;
 		let states = aliases.into_iter().zip(states);
 		Ok(states.filter_map(|((_, alias), state)| Some((alias, state?))).collect())
 	}
@@ -181,7 +181,7 @@ impl<'a> AssetReader<'a> {
 	) -> Result<HashMap<RecyclerRing, u32>, StorageWatchError> {
 		let rings: Vec<RecyclerRing> =
 			entries.iter().filter_map(LocatedEntry::ring).unique().collect();
-		let counts = self.people.coinage.unloaded_at(self.at, &rings).await?;
+		let counts = self.chain.coinage.unloaded_at(self.at, &rings).await?;
 		Ok(rings.into_iter().zip(counts.unwrap_or_default()).collect())
 	}
 }

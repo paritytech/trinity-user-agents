@@ -20,7 +20,7 @@ use crate::{
 		registration::{Admission, RecordAssets},
 		testing::{
 			FakeChain, FixedSeed, LonePerson, NOW, PEOPLE_METADATA_BYTES, TestWallet,
-			allocate_asset, chain_params, observe_coin, observe_entry, peer_coin, people_chain,
+			allocate_asset, chain_params, chain_reader, observe_coin, observe_entry, peer_coin,
 			register_records, stack_run, unbuilt_engine,
 		},
 		tokens::ChainQuotaSource,
@@ -68,8 +68,8 @@ impl Bench {
 	fn over(wallet: TestWallet) -> Self {
 		let layer_state = SharedLayerState::new();
 		layer_state.open(started_layer());
-		let (chain, person) = (Arc::<FakeChain>::default(), Arc::<LonePerson>::default());
-		person.join(&chain);
+		let chain = Arc::<FakeChain>::default();
+		let person = Arc::new(LonePerson::join(&chain));
 		let clock = Arc::new(AtomicU64::new(NOW));
 		Self { wallet, chain, clock, layer_state, person }
 	}
@@ -81,12 +81,12 @@ impl Bench {
 	/// The same, when `personhood` pays for the unloads.
 	fn deps_with_person(&self, personhood: Arc<dyn PersonhoodSource>) -> CoinageDeps {
 		let clock = self.clock.clone();
-		let quota_source = self.quota_source(personhood.clone());
+		let quota_source = ChainQuotaSource::new(chain_reader(&self.chain), personhood.clone());
 		CoinageDeps {
 			store: self.wallet.db.clone(),
 			seed: Arc::new(FixedSeed),
 			clock: Arc::new(move || clock.load(Ordering::SeqCst)),
-			people: people_chain(&self.chain),
+			chain: chain_reader(&self.chain),
 			stack_run: stack_run(),
 			extrinsics: Arc::new(extrinsic_service_serving(PEOPLE_METADATA_BYTES, 0)),
 			personhood,
@@ -95,11 +95,6 @@ impl Bench {
 			registry_contract: Some(CONTRACT),
 			spawner: Spawner::for_test(),
 		}
-	}
-
-	fn quota_source(&self, personhood: Arc<dyn PersonhoodSource>) -> ChainQuotaSource {
-		let page_size = chain_params().config().ring_page_size;
-		ChainQuotaSource::new(people_chain(&self.chain), personhood, page_size)
 	}
 
 	/// Moves the clock of the device, and the chain with it.
@@ -276,10 +271,6 @@ fn is_given_up(answer: &Preparation) -> bool {
 
 fn waits_for(tag: CoinageWaitTag) -> Preparation {
 	Preparation::Wait(WaitCondition::Tag(tag.into()))
-}
-
-fn asks_again() -> Preparation {
-	Preparation::Wait(WaitCondition::AskAgain)
 }
 
 /// A spawner that runs one build after the other, and calls `before_build` before

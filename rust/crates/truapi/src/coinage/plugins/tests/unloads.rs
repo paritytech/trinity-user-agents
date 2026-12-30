@@ -114,7 +114,7 @@ fn an_unload_without_a_free_token_ends_at_its_deadline() {
 	(0..20).for_each(|slot| bench.use_token(token(slot)));
 
 	bench.set_clock(DEADLINE);
-	assert_eq!(bench.answer(unload), asks_again());
+	assert_eq!(bench.answer(unload), Preparation::ask_again());
 	bench.set_clock(DEADLINE + 1);
 	assert!(is_given_up(&bench.answer(unload)));
 }
@@ -127,7 +127,7 @@ fn an_unload_of_a_person_in_no_ring_ends_at_its_deadline() {
 	*bench.chain.best_state.person.lock() = None;
 	let (unload, _) = bench.unload(1);
 
-	assert_eq!(bench.answer(unload), asks_again());
+	assert_eq!(bench.answer(unload), Preparation::ask_again());
 	bench.set_clock(DEADLINE + 1);
 	assert!(is_given_up(&bench.answer(unload)));
 }
@@ -141,7 +141,7 @@ fn an_unload_waits_past_its_deadline_while_the_tokens_cannot_be_read() {
 	bench.set_clock(DEADLINE + 1);
 	let without_keys = bench.deps_with_person(Arc::new(NoPerson));
 
-	assert_eq!(bench.answers_with_deps(without_keys, &[unload]), [asks_again()]);
+	assert_eq!(bench.answers_with_deps(without_keys, &[unload]), [Preparation::ask_again()]);
 	assert!(is_built(&bench.answer(unload)));
 }
 
@@ -263,7 +263,7 @@ fn the_last_free_token_pays_for_the_first_unload_of_a_round() {
 	let answers = bench.answers(&unloads);
 
 	assert_eq!(picked_token(&answers[0]), UnloadToken::Picked(token(0)));
-	assert_eq!(answers[1], asks_again());
+	assert_eq!(answers[1], Preparation::ask_again());
 }
 
 /// The clock of the device jumped ahead, or the node still shows old blocks. The tokens of
@@ -276,7 +276,7 @@ fn an_unload_without_a_free_token_does_not_end_while_the_node_shows_an_old_block
 	bench.set_clock(DEADLINE + 1);
 	*bench.chain.time.lock() = Some(DEADLINE);
 
-	assert_eq!(bench.answer(unload), asks_again());
+	assert_eq!(bench.answer(unload), Preparation::ask_again());
 	*bench.chain.time.lock() = Some(DEADLINE + 1);
 	assert!(is_given_up(&bench.answer(unload)));
 }
@@ -290,7 +290,7 @@ fn an_unload_waits_past_its_deadline_while_the_ring_of_the_person_cannot_be_read
 	bench.set_clock(DEADLINE + 1);
 	bench.chain.failing_ring_keys.store(true, Ordering::SeqCst);
 
-	assert_eq!(bench.answer(unload), asks_again());
+	assert_eq!(bench.answer(unload), Preparation::ask_again());
 	bench.chain.failing_ring_keys.store(false, Ordering::SeqCst);
 	assert!(is_built(&bench.answer(unload)));
 }
@@ -340,7 +340,7 @@ fn a_claim_is_built_although_the_node_does_not_answer_about_the_tokens() {
 		&chain.silent_ring_keys
 	}] {
 		let answers = answers_with_silent_node(silence);
-		assert_eq!(answers[0], asks_again());
+		assert_eq!(answers[0], Preparation::ask_again());
 		assert!(is_built(&answers[1]));
 	}
 }

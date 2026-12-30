@@ -3,14 +3,14 @@
 //! `validate` checks, and [`CoinageChain`], which reads the pallet's storage at a
 //! block.
 
+mod coinage_chain_reader;
 pub mod constants;
 mod free_token_limits;
-mod people_chain;
 mod storage;
 mod storage_entries;
 mod stored_values;
 
-pub use people_chain::{PeopleChain, RecyclerRing};
+pub use coinage_chain_reader::{CoinageChainReader, RecyclerRing};
 pub use storage::CoinageStorage;
 
 use subxt::utils::H256;

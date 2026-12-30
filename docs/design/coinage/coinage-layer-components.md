@@ -929,7 +929,7 @@ C2 defines the layer's domain, `coinage` (§1), and is its completion oracle and
 ```rust
 struct SharedLayerState;      // what G1 and G3 hold in memory, shared with the plug-ins (below)
 
-struct PeopleChain {          // the chain that runs both pallets, as every component reads it
+struct CoinageChainReader {   // the People chain, which runs both pallets, as every component reads it
     coinage: Chain,           // reads of the coinage pallet, and the heads
     members: Members,         // reads of the members pallet, which holds the recycler rings (§1 `membership`)
     genesis: [u8; 32],
@@ -940,7 +940,7 @@ struct CoinageDeps {
     store: Store,             // the shared store (§1)
     seed: Seed,               // derives every key the plug-ins sign with (A2)
     clock: Clock,
-    people: PeopleChain,
+    chain: CoinageChainReader,
     stack_run: StackRun,      // the run of the stack that the People chain belongs to (B2 invariant 6)
     extrinsics: Extrinsics,   // the core's extrinsic builder, which E2 signs through
     personhood: Personhood,   // the person whose free tokens pay for unloads (D1)
@@ -953,7 +953,7 @@ struct CoinageDeps {
 fn with_coinage(list: DurableRegistry, deps: CoinageDeps) -> DurableRegistry;
 ```
 
-- **`with_coinage`** returns `list` with the domain `coinage` added, on the chain `people`, with the completion oracle and the rebuild policy below. The name is a constant of C2 and never changes (§1).
+- **`with_coinage`** returns `list` with the domain `coinage` added, on the People chain, with the completion oracle and the rebuild policy below. The name is a constant of C2 and never changes (§1).
 - **`SharedLayerState`** is the one piece of in-memory state the plug-ins share with the layer. The core creates it closed and gives the same handle to `with_coinage` and to G3's `start`. G3 opens it at the end of its start sequence (G3 invariant 5). Once open, it gives G3's two reads of the chain parameters, and the `TopUpSigner` capability of each top-up that has not ended (G1 invariant 6). A plug-in never waits for a read: while the runtime has not been checked in this run, `prepare` answers no record (invariant 5). G1 and G3 write it; the plug-ins only read it. While it is closed, `prepare` answers no record (invariant 6).
 
 `CoinageDeps` holds only what exists before this layer starts. It holds no `ChainParams`, because G3 reads them after the layer has started; everything in C2 that needs them is in `prepare`, behind the gate.

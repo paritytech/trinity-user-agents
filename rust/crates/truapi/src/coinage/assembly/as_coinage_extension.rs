@@ -120,8 +120,8 @@ pub struct UnloadProofs<'a> {
 impl UnloadProofs<'_> {
 	/// The alias of each entry, which the call names.
 	pub fn aliases(&self) -> Result<Vec<[u8; 32]>, AssemblyError> {
-		let alias = |signer: &EntropyRingVrfSigner| signer.alias(&UNLOADING_RECYCLER_CONTEXT);
-		Ok(self.signers.iter().map(alias).collect::<Result<_, _>>()?)
+		let aliases = self.signers.iter().map(|signer| signer.alias(&UNLOADING_RECYCLER_CONTEXT));
+		Ok(aliases.collect::<Result<_, _>>()?)
 	}
 
 	fn prove(
@@ -150,9 +150,11 @@ impl UnloadProofs<'_> {
 	/// The proof over `message` that the ring holds each entry.
 	fn prove_aliases(&self, message: &[u8]) -> Result<Vec<Vec<u8>>, MembershipProofError> {
 		let ring = &self.origin.ring;
-		let prove = |signer: &EntropyRingVrfSigner| {
-			Ok(ring.create_proof(signer, &UNLOADING_RECYCLER_CONTEXT, message)?.proof)
-		};
-		self.signers.iter().map(prove).collect()
+		self.signers
+			.iter()
+			.map(|signer| {
+				Ok(ring.create_proof(signer, &UNLOADING_RECYCLER_CONTEXT, message)?.proof)
+			})
+			.collect()
 	}
 }

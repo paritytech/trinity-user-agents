@@ -24,7 +24,7 @@ use crate::{
 	durable::{
 		DeferredDurableTx, DurableRegistry, DurableTxEngine, DurableTxEntry, DurableTxId,
 		PolicyError, PolicyParams, Preparation, SubmissionPolicy, Unobservable, VerdictFailureKind,
-		WaitCondition, engine_on,
+		engine_on,
 	},
 	encrypted_storage::MemoryEncryptedStorage,
 	host_internal::extrinsic::Sr25519Signer,
@@ -120,7 +120,7 @@ impl SubmissionPolicy for NeverBuilds {
 		&self,
 		batch: &[DeferredDurableTx],
 	) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
-		let waiting = Preparation::Wait(WaitCondition::AskAgain);
+		let waiting = Preparation::ask_again();
 		Ok(batch.iter().map(|deferred| (deferred.id, waiting.clone())).collect())
 	}
 }

@@ -39,7 +39,7 @@ impl<'a> StoredEvidence<'a> {
 			view,
 			settled_mints: read_settled_mints(&deps.store, records, view, finalized).await,
 			young_records: find_young_records(deps, transactions, heads.best.number),
-			instance: deps.people.instance,
+			instance: deps.chain.instance,
 			now: (deps.clock)(),
 		}
 	}

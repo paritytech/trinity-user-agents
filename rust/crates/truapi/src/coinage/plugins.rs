@@ -19,7 +19,7 @@ use std::sync::Arc;
 use self::{oracle::CoinageOracle, submission_policy::CoinageSubmissionPolicy};
 use super::{
 	assembly::Seed,
-	chain::PeopleChain,
+	chain::CoinageChainReader,
 	registration::coinage_domain,
 	tokens::{PersonhoodSource, UnloadQuotaTracker},
 };
@@ -41,7 +41,7 @@ pub struct CoinageDeps {
 	/// The current time, in Unix seconds.
 	pub clock: Arc<dyn Fn() -> u64 + Send + Sync>,
 	/// The People chain, which runs the coinage pallet.
-	pub people: PeopleChain,
+	pub chain: CoinageChainReader,
 	/// The run of the stack that the People chain belongs to.
 	pub stack_run: StackRun,
 	/// Builds extrinsics.
@@ -64,7 +64,7 @@ pub fn with_coinage(registry: DurableRegistry, deps: CoinageDeps) -> DurableRegi
 	let deps = Arc::new(deps);
 	let oracle = Arc::new(CoinageOracle::new(deps.clone()));
 	let policy = Arc::new(CoinageSubmissionPolicy::new(deps.clone(), TOKEN_READ_LIMIT));
-	registry.with_domain(coinage_domain(), deps.people.genesis, oracle, policy)
+	registry.with_domain(coinage_domain(), deps.chain.genesis, oracle, policy)
 }
 
 #[cfg(test)]

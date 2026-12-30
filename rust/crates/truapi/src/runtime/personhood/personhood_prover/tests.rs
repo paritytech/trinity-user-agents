@@ -172,6 +172,56 @@ fn a_person_in_no_collection_has_no_memberships() {
 	assert_eq!(membership_collections(&memberships), Vec::new());
 }
 
+/// The answer of a search for the strongest ring at the best block of `chain`, for a person who
+/// has a key in both collections.
+fn find_strongest_ring(
+	chain: &MembersChain,
+) -> Result<Option<PersonhoodRing>, PersonhoodProofError> {
+	let prover = fixed_prover_on_chain(chain, both_candidates());
+	block_on(prover.find_strongest_ring(chain.block_hash(BEST_BLOCK)))
+}
+
+/// A member of People has more free unload tokens than one of LitePeople.
+#[test]
+fn the_strongest_ring_is_the_one_of_people() {
+	let chain = MembersChain::empty();
+	let lite_ring = ring_holding(PersonhoodCollection::LitePeople, LITE_ENTROPY, 1);
+	chain.store(BEST_BLOCK, lite_ring.clone());
+	let lite = PersonhoodRing { collection: PersonhoodCollection::LitePeople, index: 0 };
+	assert_eq!(find_strongest_ring(&chain).unwrap(), Some(lite));
+
+	let mut both = ring_holding(PersonhoodCollection::People, PEOPLE_ENTROPY, 1);
+	both.extend(lite_ring);
+	chain.store(BEST_BLOCK, both);
+
+	let people = PersonhoodRing { collection: PersonhoodCollection::People, index: 0 };
+	assert_eq!(find_strongest_ring(&chain).unwrap(), Some(people));
+}
+
+/// The person may be a member of People. An answer that names LitePeople would give them fewer
+/// free tokens for the whole day, although nobody knows that yet.
+#[test]
+fn a_collection_that_cannot_be_read_is_no_reason_to_name_a_weaker_ring() {
+	let chain = MembersChain::empty();
+	let people = PersonhoodCollection::People.ring_collection();
+	let (entry, _) = included_member_in_collection(people, member_key(PEOPLE_ENTROPY), 0);
+	let mut entries = ring_holding(PersonhoodCollection::LitePeople, LITE_ENTROPY, 1);
+	entries.push((entry, vec![0xff]));
+	chain.store(BEST_BLOCK, entries);
+
+	let found = find_strongest_ring(&chain);
+
+	assert!(
+		matches!(
+			found,
+			Err(PersonhoodProofError::Membership(MembershipProofError::Read(
+				MembersReadError::Chain(_)
+			)))
+		),
+		"{found:?}"
+	);
+}
+
 /// A session that ends stops the search, even when a later collection would
 /// answer: the claim policy waits for a session on this error.
 #[test]

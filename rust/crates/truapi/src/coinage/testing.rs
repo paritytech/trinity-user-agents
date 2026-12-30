@@ -3,7 +3,7 @@
 mod plugin_doubles;
 
 pub use plugin_doubles::{
-	ENTROPY, FINALIZED_HASH, FakeChain, FixedSeed, LonePerson, NoPerson, PERSON_RING, people_chain,
+	ENTROPY, FINALIZED_HASH, FakeChain, FixedSeed, LonePerson, NoPerson, PERSON_RING, chain_reader,
 	person_ring,
 };
 
@@ -34,8 +34,7 @@ use super::{
 	params::{InstanceRecord, validate},
 	registration::{Admission, RecordAssets, RegisterError, coinage_domain, register},
 	tokens::{
-		MemberTokens, PersonhoodRing, UnloadQuota, UnloadQuotaSource, UnloadQuotaTracker,
-		token_period_number,
+		MemberTokens, UnloadQuota, UnloadQuotaSource, UnloadQuotaTracker, token_period_number,
 	},
 };
 pub use crate::durable::set_status;
@@ -44,7 +43,7 @@ use crate::{
 	durable::{
 		DeferredDurableTx, DeferredSubmission, DurableRegistry, DurableRequest, DurableTxEngine,
 		DurableTxEntry, DurableTxId, PolicyError, PolicyParams, Preparation, RegistrationError,
-		SubmissionPolicy, Unobservable, VerdictFailureKind, WaitCondition,
+		SubmissionPolicy, Unobservable, VerdictFailureKind,
 	},
 	installation::{InstallationId, load_or_create_installation},
 	installation_registry::testing::{
@@ -53,7 +52,7 @@ use crate::{
 	},
 	nft::TestInstallation,
 	platform::StackRun,
-	runtime::personhood::PersonhoodCollection,
+	runtime::personhood::{PersonhoodCollection, PersonhoodRing},
 	store::{Db, open_memory_core_db},
 	test_support::test_run,
 };
@@ -187,9 +186,7 @@ impl SubmissionPolicy for NeverBuilds {
 		&self,
 		batch: &[DeferredDurableTx],
 	) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
-		let ask_again =
-			|waiting: &DeferredDurableTx| (waiting.id, Preparation::Wait(WaitCondition::AskAgain));
-		Ok(batch.iter().map(ask_again).collect())
+		Ok(batch.iter().map(|waiting| (waiting.id, Preparation::ask_again())).collect())
 	}
 }
 
