@@ -5,7 +5,7 @@ use std::{collections::HashMap, sync::Arc};
 use futures::{StreamExt, channel::oneshot, stream};
 
 use super::{
-	BuildRound, ask_again,
+	BuildRound,
 	decision::{EndReason, end_transaction},
 	planned::{Authorization, PlannedBuild},
 };
@@ -90,7 +90,7 @@ impl BuildRound {
 			BuildOutcome::WronglyPlanned => {
 				end_transaction(record, EndReason::WronglyPlanned, &self.view)
 			},
-			BuildOutcome::NotNow => ask_again(),
+			BuildOutcome::NotNow => Preparation::ask_again(),
 		}
 	}
 }
@@ -168,21 +168,21 @@ impl BatchBuilder {
 	/// loses time to the proofs of another.
 	async fn open_assembler(&self, deadline: Option<u64>) -> Result<Assembler, BuildError> {
 		let deps = &self.deps;
-		let heads = deps.people.coinage.heads().await?;
+		let heads = deps.chain.coinage.heads().await?;
 		let window = match deadline {
 			Some(deadline) => self.params.validity_window_before(deadline, &heads, (deps.clock)()),
 			None => self.params.validity_window(&heads),
 		};
 		let mortality = Mortality::new(heads.finalized, u64::from(window))?;
 		let (keys, params) = (self.keys.clone(), self.params.clone());
-		let genesis = deps.people.genesis;
+		let genesis = deps.chain.genesis;
 		Ok(Assembler::new(mortality, &deps.extrinsics, genesis, keys, params).await?)
 	}
 
 	/// The keys of `ring` at the current best block.
 	async fn read_ring(&self, ring: RecyclerRing) -> Result<RingSnapshot, BuildError> {
-		let people = &self.deps.people;
-		let best = people.coinage.heads().await?.best.hash;
-		Ok(people.read_recycler_ring(best, ring).await?)
+		let chain = &self.deps.chain;
+		let best = chain.coinage.heads().await?.best.hash;
+		Ok(chain.read_recycler_ring(best, ring).await?)
 	}
 }

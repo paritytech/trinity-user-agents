@@ -52,7 +52,7 @@ impl CompletionOracle for CoinageOracle {
 		let sent = transactions.iter().filter_map(|tx| view.registrations().record(tx.id));
 		let records: Vec<&RecordFacts> = sent.collect();
 
-		let reader_at = |at| AssetReader::new(&deps.people, at, &keys);
+		let reader_at = |at| AssetReader::new(&deps.chain, at, &keys);
 		let finalized = HeadReads::read(&reader_at(heads.finalized.hash), &records, &view).await;
 		let best = HeadReads::read(&reader_at(heads.best.hash), &records, &view).await;
 		let evidence = StoredEvidence::collect(deps, &view, transactions, &records, heads).await;

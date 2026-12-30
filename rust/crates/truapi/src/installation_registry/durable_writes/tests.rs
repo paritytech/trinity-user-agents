@@ -8,7 +8,7 @@ use crate::{
 	chain::{HashAndNumber, Heads},
 	durable::{
 		CompletionOracle, DeferredDurableTx, DurableTxEntry, HeadKind, Preparation, SubmissionPlan,
-		SubmissionPolicy, VerdictFailureKind, WaitCondition, Window, set_status,
+		SubmissionPolicy, VerdictFailureKind, Window, set_status,
 	},
 	installation::InstallationStatus,
 	installation_registry::testing::{
@@ -75,10 +75,6 @@ fn answer(policy: &RegistryWritePolicy, stored: DeferredDurableTx) -> Preparatio
 /// Whether `write` succeeded for good as of now.
 fn is_registered(engine: &DurableTxEngine, write: RegistryWrite) -> bool {
 	next(&mut observe_registered(engine, &write)).unwrap().unwrap()
-}
-
-fn still_waiting() -> Preparation {
-	Preparation::Wait(WaitCondition::AskAgain)
 }
 
 /// A wallet that opens after days may find no node with the block of its write.
@@ -165,7 +161,7 @@ fn a_write_that_cannot_be_built_waits() {
 	call_builder.failing.store(true, Ordering::SeqCst);
 	let policy = RegistryWritePolicy::new(call_builder, Arc::new(active()));
 
-	assert_eq!(answer(&policy, waiting(50)), still_waiting());
+	assert_eq!(answer(&policy, waiting(50)), Preparation::ask_again());
 }
 
 /// A reorganisation can still drop a write that only a best block holds. Coins
@@ -193,7 +189,7 @@ fn a_write_waits_while_another_installation_is_the_active_one() {
 	host.report(InstallationStatus::Inactive { active: None });
 	let policy = policy(host);
 
-	assert_eq!(answer(&policy, waiting(0)), still_waiting());
+	assert_eq!(answer(&policy, waiting(0)), Preparation::ask_again());
 }
 
 /// The new contract does not know the installations of the old one, so without a

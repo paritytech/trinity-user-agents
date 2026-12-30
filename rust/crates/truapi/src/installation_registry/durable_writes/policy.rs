@@ -7,7 +7,7 @@ use super::RegistryWrite;
 use crate::{
 	durable::{
 		DeferredDurableTx, DurableTxEntry, DurableTxId, GiveUpReason, PolicyError, PolicyParams,
-		Preparation, SubmissionPolicy, VerdictFailureKind, WaitCondition,
+		Preparation, SubmissionPolicy, VerdictFailureKind,
 	},
 	installation::InstallationProvider,
 	installation_registry::RegistryCallBuilder,
@@ -39,7 +39,7 @@ impl RegistryWritePolicy {
 			Ok(extrinsic) => Preparation::Ready { extrinsic, params: None },
 			Err(error) => {
 				tracing::warn!(%error, "the installation registration is not built yet");
-				ask_again()
+				Preparation::ask_again()
 			},
 		}
 	}
@@ -60,7 +60,7 @@ impl SubmissionPolicy for RegistryWritePolicy {
 		batch: &[DeferredDurableTx],
 	) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
 		if self.host.require_active().is_err() {
-			return Ok(batch.iter().map(|stored| (stored.id, ask_again())).collect());
+			return Ok(batch.iter().map(|stored| (stored.id, Preparation::ask_again())).collect());
 		}
 		let mut answers = HashMap::new();
 		for stored in batch {
@@ -68,8 +68,4 @@ impl SubmissionPolicy for RegistryWritePolicy {
 		}
 		Ok(answers)
 	}
-}
-
-fn ask_again() -> Preparation {
-	Preparation::Wait(WaitCondition::AskAgain)
 }

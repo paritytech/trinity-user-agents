@@ -36,7 +36,7 @@ use self::{
 use super::{
 	ChainParams, PurseId, Snapshot,
 	assembly::{AssetKeys, KeysUnavailable, Seed},
-	chain::PeopleChain,
+	chain::CoinageChainReader,
 	ledger::{self, add_installations, finish_scans},
 };
 use crate::{
@@ -84,7 +84,7 @@ pub struct ReconstructionDeps {
 	/// The current time, in Unix seconds.
 	pub clock: Arc<dyn Fn() -> u64 + Send + Sync>,
 	/// The People chain, which runs the coinage pallet.
-	pub people: PeopleChain,
+	pub chain: CoinageChainReader,
 	/// The run of the stack that the People chain belongs to.
 	pub stack_run: StackRun,
 	/// The installations that the seed registered. None when the stack names no

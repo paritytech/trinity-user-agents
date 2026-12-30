@@ -12,7 +12,7 @@ use crate::{
 			record_observations,
 		},
 		testing::{
-			FakeChain, FixedSeed, INSTALLATION, NOW, TestWallet, chain_params, people_chain,
+			FakeChain, FixedSeed, INSTALLATION, NOW, TestWallet, chain_params, chain_reader,
 			stack_run,
 		},
 	},
@@ -64,7 +64,7 @@ impl Bench {
 			store: wallet.db.clone(),
 			seed: Arc::new(FixedSeed),
 			clock: Arc::new(|| NOW),
-			people: people_chain(&chain),
+			chain: chain_reader(&chain),
 			stack_run: stack_run(),
 			registered: Some(Arc::new(registered)),
 			scan_config: SHALLOW,

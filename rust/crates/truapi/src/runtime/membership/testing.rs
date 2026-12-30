@@ -88,7 +88,7 @@ impl MembersChain {
 
 	/// The prover over this chain, reading the best head from it.
 	pub fn prover(&self) -> MembershipProver {
-		MembershipProver::new(self.storage(), Arc::new(self.chain.clone()))
+		MembershipProver::new(Arc::new(self.storage()), Arc::new(self.chain.clone()))
 	}
 
 	/// The hash of block `number`.

@@ -1,17 +1,14 @@
 //! Gives each unload of a round a free token of its own.
 
 use super::{
-	BuildRound, ask_again,
+	BuildRound,
 	decision::{EndReason, end_transaction},
 	planned::{PlannedBuild, PlannedUnload},
 };
 use crate::{
-	coinage::{
-		assembly::TokenHolder,
-		ledger::ReadFailed,
-		tokens::{PersonhoodRing, TokenId},
-	},
+	coinage::{assembly::TokenHolder, ledger::ReadFailed, tokens::TokenId},
 	durable::{DurableTxId, Preparation},
+	runtime::personhood::PersonhoodRing,
 	time::within,
 };
 
@@ -73,7 +70,7 @@ impl BuildRound {
 	async fn read_token_holder(&self, ring: PersonhoodRing) -> Result<TokenHolder, ReadFailed> {
 		let prover = self.deps.personhood.prover().await.ok_or(ReadFailed)?;
 		let best = self.heads.best.hash;
-		let ring = self.deps.people.read_personhood_ring(best, ring).await.map_err(|error| {
+		let ring = self.deps.chain.read_personhood_ring(best, ring).await.map_err(|error| {
 			tracing::warn!(%error, "the personhood ring could not be read");
 			ReadFailed
 		})?;
@@ -102,7 +99,7 @@ impl BuildRound {
 		let answer = if unload.wait_limit.has_passed(self.proven_time) {
 			end_transaction(unload.record, EndReason::NoFreeToken, &self.view)
 		} else {
-			ask_again()
+			Preparation::ask_again()
 		};
 		(unload.record, answer)
 	}
@@ -110,6 +107,6 @@ impl BuildRound {
 
 /// The result when nobody knows whether a token is free.
 fn leave_waiting(unloads: &[PlannedUnload]) -> AssignedTokens {
-	let unpaid = unloads.iter().map(|unload| (unload.record, ask_again())).collect();
+	let unpaid = unloads.iter().map(|unload| (unload.record, Preparation::ask_again())).collect();
 	AssignedTokens { paid: Vec::new(), unpaid }
 }

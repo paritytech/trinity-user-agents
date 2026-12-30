@@ -96,7 +96,7 @@ impl AssetLookup {
 		keys: &[IndexKeys],
 	) -> anyhow::Result<Vec<KeyContent<(Asset, CoinOnChain)>>> {
 		let accounts: Vec<[u8; 32]> = keys.iter().map(|index| index.account.0).collect();
-		let shown = self.deps.people.coinage.coins_at(at, &accounts).await?;
+		let shown = self.deps.chain.coinage.coins_at(at, &accounts).await?;
 		let coins = iter::zip(keys, shown);
 		Ok(coins.map(|(index, shown)| self.coin_content(index.coin, shown)).collect())
 	}
@@ -123,11 +123,11 @@ impl AssetLookup {
 		keys: &[IndexKeys],
 	) -> anyhow::Result<Vec<KeyContent<(AssetRecord, EntryRead)>>> {
 		let members: Vec<[u8; 32]> = keys.iter().map(|index| index.member).collect();
-		let loaded_entries = self.deps.people.coinage.members_at(at, &members).await?;
+		let loaded_entries = self.deps.chain.coinage.members_at(at, &members).await?;
 		let usable: Vec<AssetRecord> = iter::zip(keys, &loaded_entries)
 			.filter_map(|(index, loaded)| self.usable_entry(index.entry, (*loaded)?))
 			.collect();
-		let reader = AssetReader::new(&self.deps.people, at, &self.keys);
+		let reader = AssetReader::new(&self.deps.chain, at, &self.keys);
 		let chain_entries = reader.read_entries(&usable).await;
 		iter::zip(keys, loaded_entries)
 			.map(|(index, loaded)| self.entry_content(index.entry, loaded, &chain_entries))

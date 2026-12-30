@@ -89,9 +89,9 @@ impl WalletAccountHolder {
 	}
 }
 
-/// How a claim's policy treats an error: a lost session waits, a person
-/// without a ring or a day without a free slot gives up, and anything else
-/// is asked about again.
+/// How a claim's policy treats an error. A person without a ring and a day without
+/// a free slot end a claim that has a deadline, and one without a deadline waits.
+/// After every other error the claim is asked about again.
 impl From<AllowanceAllocationError> for ClaimBuildError {
 	fn from(error: AllowanceAllocationError) -> Self {
 		use AllowanceAllocationError::{

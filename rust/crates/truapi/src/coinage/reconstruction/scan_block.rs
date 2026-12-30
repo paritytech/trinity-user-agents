@@ -20,12 +20,12 @@ impl ReconstructionDeps {
 	/// A best block would not do. A reorganisation can drop it, and a scan does not read a key
 	/// again.
 	pub async fn read_synced_finalized_block(&self) -> Result<HashAndNumber, ReconstructError> {
-		let block = self.people.coinage.heads().await?.finalized;
+		let block = self.chain.coinage.heads().await?.finalized;
 		let highest_seen = self.store.read(highest_finalized_block).await?;
 		if highest_seen.is_some_and(|seen| seen.is_ahead_of_node(block.number, &self.stack_run)) {
 			return Err(ReconstructError::NodeBehind { finalized: block.number });
 		}
-		let block_time = self.people.coinage.time_at(block.hash).await?;
+		let block_time = self.chain.coinage.time_at(block.hash).await?;
 		check_block_is_recent(block_time, (self.clock)())?;
 		Ok(block)
 	}

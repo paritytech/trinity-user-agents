@@ -263,11 +263,6 @@ fn retries(params: &TransferParams, kind: VerdictFailureKind) -> bool {
 	};
 	policy(ScriptedScarcity::default()).can_retry(&entry, &params.clone().into(), kind)
 }
-/// The answer for a transfer that is not built yet.
-fn still_waiting() -> Option<Preparation> {
-	Some(Preparation::Wait(WaitCondition::AskAgain))
-}
-
 /// An item is available once the best block holds it, so a transfer is judged
 /// there: an NFT minted at the best head and not finalized yet is built, its
 /// era born at the finalized head.
@@ -458,7 +453,7 @@ fn a_locked_key_waits_until_its_lock_ends() {
 	let while_locked = prepare_one(&registered, locked(NOW + 1));
 	let after_lock = prepare_one(&registered, locked(NOW));
 
-	assert_eq!(while_locked, still_waiting());
+	assert_eq!(while_locked, Some(Preparation::ask_again()));
 	std::assert_matches!(after_lock, Some(Preparation::Ready { .. }));
 }
 
@@ -494,7 +489,7 @@ fn without_a_session_a_transfer_waits_until_its_limit() {
 			.remove(&registered.deferred.id)
 	};
 
-	assert_eq!(prepare(&waiting), still_waiting());
+	assert_eq!(prepare(&waiting), Some(Preparation::ask_again()));
 	assert_eq!(prepare(&expired), Some(give_up(TransferFailure::TimedOut)));
 }
 
@@ -569,7 +564,7 @@ fn an_import_whose_secret_cannot_be_read_waits_until_its_limit() {
 	let after_limit =
 		prepare_import(&expired, holding(&expired, held_nft()), Arc::new(UnreadableStorage));
 
-	assert_eq!(before_limit, still_waiting());
+	assert_eq!(before_limit, Some(Preparation::ask_again()));
 	assert_eq!(after_limit, Some(give_up(TransferFailure::TimedOut)));
 }
 

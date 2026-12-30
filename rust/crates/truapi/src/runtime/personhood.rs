@@ -13,6 +13,8 @@ mod personhood_prover;
 pub use personhood_prover::testing::{fixed_prover, lone_membership, membership_with_signer};
 
 pub use personhood_collection::PersonhoodCollection;
+#[cfg(not(target_arch = "wasm32"))]
+pub use personhood_prover::PersonhoodRing;
 pub use personhood_prover::{
 	CollectionCandidate, FixedPersonhoodKeys, PersonhoodKeys, PersonhoodMembership,
 	PersonhoodProofError, PersonhoodProver,

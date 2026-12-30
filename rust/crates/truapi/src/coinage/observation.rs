@@ -28,7 +28,7 @@ use self::round::{AssetReads, ObservationRound, RequestedAssets};
 use super::{
 	Asset, ChainParams, Snapshot,
 	assembly::{CachedAssetKeys, KeysUnavailable},
-	chain::PeopleChain,
+	chain::CoinageChainReader,
 	classification::is_settled,
 	ledger::{AssetRecord, BlockReads, CoinRead, record_observations},
 };
@@ -46,7 +46,7 @@ pub struct ObserverDeps {
 	/// The keys that name the accounts and entries to read.
 	pub keys: CachedAssetKeys,
 	/// The People chain, which runs the coinage pallet.
-	pub people: PeopleChain,
+	pub chain: CoinageChainReader,
 	/// The run of the stack that the People chain belongs to.
 	pub stack_run: StackRun,
 	/// The durability layer, whose waiting transactions a round wakes.
@@ -139,9 +139,9 @@ impl Observer {
 		accounts: &[[u8; 32]],
 		params: &ChainParams,
 	) -> Result<BlockReads, StorageWatchError> {
-		let ObserverDeps { people, stack_run, .. } = &self.deps;
-		let heads = people.coinage.heads().await?;
-		let found = people.coinage.coins_at(heads.best.hash, accounts).await?;
+		let ObserverDeps { chain, stack_run, .. } = &self.deps;
+		let heads = chain.coinage.heads().await?;
+		let found = chain.coinage.coins_at(heads.best.hash, accounts).await?;
 		let peer_coins = accounts.iter().map(|account| Asset::PeerCoin(*account));
 		let reads = found.into_iter().map(|coin| Ok(CoinRead::from_chain_data(coin, params)));
 		Ok(BlockReads {

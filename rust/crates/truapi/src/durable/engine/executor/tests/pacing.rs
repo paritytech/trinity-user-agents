@@ -138,7 +138,7 @@ fn a_waiting_row_is_asked_again_when_another_is_built() {
 	let builds_first_row_only = ScriptedPolicy::answering_with(|ids| {
 		let answer = |id: &DurableTxId| match id.0 {
 			1 => Preparation::Ready { extrinsic: extrinsic_for_index(0), params: None },
-			_ => Preparation::Wait(WaitCondition::AskAgain),
+			_ => Preparation::ask_again(),
 		};
 		Ok(ids.iter().map(|id| (*id, answer(id))).collect())
 	});
@@ -161,9 +161,7 @@ fn a_held_transaction_is_built_once_released_after_a_round_it_was_not_due_in() {
 	let cooling_asked = AtomicBool::new(false);
 	let policy = ScriptedPolicy::answering_with(move |ids| {
 		let answers = ids.iter().map(|id| match id.0 {
-			1 if cooling_asked.swap(true, Ordering::SeqCst) => {
-				(*id, Preparation::Wait(WaitCondition::AskAgain))
-			},
+			1 if cooling_asked.swap(true, Ordering::SeqCst) => (*id, Preparation::ask_again()),
 			1 => (*id, Preparation::Ready { extrinsic: extrinsic_for_index(0), params: None }),
 			_ => (*id, Preparation::Ready { extrinsic: extrinsic_for_index(1), params: None }),
 		});

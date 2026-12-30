@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::{
-	coinage::chain::{CoinageStorage, PeopleChain, recycler_collection},
+	coinage::chain::{CoinageChainReader, CoinageStorage, recycler_collection},
 	runtime::membership::{
 		BEST_BLOCK, RingVrfPublicKey, included_member_in_collection, ring_in_collection,
 	},
@@ -23,7 +23,7 @@ impl NodeBench {
 		let observer = Observer::new(ObserverDeps {
 			store: wallet.db.clone(),
 			keys: CachedAssetKeys::new(Arc::new(FixedSeed)),
-			people: PeopleChain {
+			chain: CoinageChainReader {
 				coinage: Arc::new(CoinageStorage::new(runtime.clone(), runtime, GENESIS, 0)),
 				members: Arc::new(people.storage()),
 				genesis: GENESIS,

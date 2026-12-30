@@ -71,7 +71,7 @@ impl BuildRound {
 	/// The next nonce of `payer` at the best block. None while it holds less than `cost` of
 	/// the external asset, or when a read failed. A load may empty the account.
 	async fn read_nonce_when_funded(&self, payer: AccountId32, cost: u128) -> Option<u32> {
-		let chain = &self.deps.people.coinage;
+		let chain = &self.deps.chain.coinage;
 		let at: H256 = self.heads.best.hash;
 		if chain.funds_at(at, payer.0).await.ok()? < cost {
 			return None;
