@@ -233,7 +233,7 @@ fn the_host_may_wait_until_the_next_ring_reaches_its_rescue_margin() {
 	assert_eq!(due.call_again_within, Some(Duration::from_secs(23 * DAY)));
 }
 
-/// While the app is closed only the host's own call can continue a payment that waits
+/// While the app is closed only the host's own call can continue an offload that waits
 /// for a known time.
 #[test]
 fn the_host_may_wait_until_the_stored_wait_of_an_operation_ends() {
@@ -307,13 +307,13 @@ fn a_rescue_from_a_purse_that_is_being_deleted_goes_into_the_purse_that_it_drain
 	assert_eq!(receiving, [Some(PurseId::MAIN)]);
 }
 
-/// The sweep and the payment are planned on the same state, so both want the old coin. The
-/// payment must not end for that. Its money comes back as an entry.
+/// The sweep and the offload are planned on the same state, so both want the old coin. The
+/// offload must not end for that. Its money comes back as an entry.
 #[test]
-fn a_payment_whose_coin_the_sweep_takes_in_the_same_run_goes_on_later() {
+fn an_offload_whose_coin_the_sweep_takes_in_the_same_run_goes_on_later() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	let coin = hold_coin(&wallet.db, 3, present_coin(3, 14, None), NOW - 100);
-	let payment = OpKey { scope: b"test".to_vec(), id: [1; 32] };
+	let offload_key = OpKey { scope: b"test".to_vec(), id: [1; 32] };
 	let arguments = offload::Offload {
 		from: PurseId::MAIN,
 		amount: 8,
@@ -321,7 +321,7 @@ fn a_payment_whose_coin_the_sweep_takes_in_the_same_run_goes_on_later() {
 		initiator: Initiator::User,
 		held_back_confirmed: false,
 	};
-	let key = payment.clone();
+	let key = offload_key.clone();
 	let begin = move |tx: &rusqlite::Transaction<'_>| {
 		operation::begin(tx, &key, OpKind::Offload, &arguments.encode())
 	};
@@ -333,9 +333,9 @@ fn a_payment_whose_coin_the_sweep_takes_in_the_same_run_goes_on_later() {
 	let view = wallet.view();
 	let recycling = view.registrations().operation_records(&due.started[0]).next().unwrap();
 	assert_eq!(recycling.assets.inputs, [coin]);
-	let payment = view.operation(&payment).unwrap();
-	assert_eq!(payment.end, None);
-	assert_eq!(payment.step_wait, Some(StepWait::NextRun));
+	let operation = view.operation(&offload_key).unwrap();
+	assert_eq!(operation.end, None);
+	assert_eq!(operation.step_wait, Some(StepWait::NextRun));
 }
 
 /// Nobody knows yet whether the user has tokens, as right after each start of the app. A user

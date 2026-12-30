@@ -6,7 +6,7 @@ use std::sync::{Arc, Weak};
 use subxt::utils::AccountId32;
 use zeroize::Zeroizing;
 
-use super::{AssemblyError, UNLOADING_RECYCLER_CONTEXT, derived_keys::DerivedKeys};
+use super::{AssemblyError, UNLOADING_RECYCLER_CONTEXT, cached_asset_keys::DerivedKeys};
 use crate::{
 	coinage::{
 		Asset, CoinSecret, PurseId,

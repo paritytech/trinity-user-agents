@@ -45,15 +45,16 @@ impl<'a> Sweeps<'a> {
 	/// nobody knows how many tokens are free, no rescue starts, and all of them are such
 	/// purses.
 	pub async fn start_rescues(&mut self) -> Result<Vec<PurseId>, DbError> {
+		let due = find_due_rescues(self.facts);
 		let WalletFacts { quota, view, .. } = self.facts;
-		let free_tokens = quota.map(|quota| quota.count_tokens_for_new_operation(view));
+		let Some(quota) = quota else {
+			return Ok(due.into_iter().map(|rescue| rescue.purse).collect());
+		};
+		let free_tokens = quota.count_tokens_for_new_operation(view);
 		let mut not_started = Vec::new();
-		for rescue in
-			find_due_rescues(self.facts).into_iter().take(free_tokens.unwrap_or(usize::MAX))
-		{
+		for rescue in due.into_iter().take(free_tokens) {
 			let purse = rescue.purse;
-			let has_started = free_tokens.is_some() && self.start_rescue(rescue).await?;
-			if !has_started {
+			if !self.start_rescue(rescue).await? {
 				not_started.push(purse);
 			}
 		}

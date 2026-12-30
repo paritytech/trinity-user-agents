@@ -1,4 +1,4 @@
-//! Which coins the recycling sweep takes, and how much of a purse it may make
+//! Which coins the policy wants recycled, and how much of a purse that may make
 //! unavailable.
 
 use core::cmp::Reverse;
@@ -6,8 +6,9 @@ use core::cmp::Reverse;
 use super::{AssetClass, AssetState, ClassifiedAsset, CoinClass, Selectability, WalletFacts};
 use crate::coinage::{Asset, Snapshot, ledger::AssetRecord};
 
-/// The coins that the recycling sweep takes now, in the order it takes them.
-/// `assets` are all assets of one purse.
+/// The coins that the policy wants recycled now, in the order the recycling sweep takes
+/// them. The sweep takes them only while the unload quota is known. `assets` are all assets of
+/// one purse.
 ///
 /// None while the unload quota runs low. A quota that is not known is no evidence of
 /// an exhausted one. Otherwise the available coins old enough to recycle, oldest

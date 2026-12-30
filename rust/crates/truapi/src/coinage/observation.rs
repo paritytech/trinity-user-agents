@@ -110,8 +110,8 @@ impl Observer {
 	/// next block. The import goes on without the read when it fails, because the next
 	/// rounds read the coins of open claims anyway.
 	///
-	/// It does not wait for the round that runs. A round reads only the peer coins of claims
-	/// that are registered already, so the two do not read the same coin.
+	/// It does not wait for the round that runs. Both read the same coin only when another
+	/// claim of it is open. If the older read is stored last, the next round replaces it.
 	pub async fn refresh_peer_coins(
 		&self,
 		accounts: &[[u8; 32]],

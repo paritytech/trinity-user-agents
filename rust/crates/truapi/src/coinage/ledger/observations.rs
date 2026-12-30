@@ -90,6 +90,15 @@ impl FinalizedBlock {
 	}
 }
 
+/// How [`record_observations`] took the reads of a block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordedReads {
+	/// As what the chain shows.
+	AsShown,
+	/// As failed, because the node that answered is behind. They prove nothing.
+	AsFailed,
+}
+
 /// Stores what `reads` found at its best block, for each asset whose
 /// observation changes.
 ///
@@ -98,14 +107,12 @@ impl FinalizedBlock {
 /// leaves the stored value and marks it as stale. All reads count as failed
 /// when their block is below the highest finalized block seen so far. No
 /// reorganisation goes below that one, so the node that answered is behind.
-///
-/// Returns whether the reads count, so false when the node is behind.
 pub fn record_observations(
 	tx: &Transaction<'_>,
 	reads: &BlockReads,
 	now: u64,
 	page_size: u32,
-) -> Result<bool, DbError> {
+) -> Result<RecordedReads, DbError> {
 	let stored_highest = highest_finalized_block(tx)?
 		.filter(|stored| stored.run == reads.run)
 		.map(|stored| stored.number);
@@ -124,7 +131,7 @@ pub fn record_observations(
 	for (entry, read) in &reads.entries {
 		record_entry_read(tx, entry, node.and(*read), at, page_size)?;
 	}
-	Ok(!is_node_behind)
+	Ok(if is_node_behind { RecordedReads::AsFailed } else { RecordedReads::AsShown })
 }
 
 /// The highest finalized block seen so far.

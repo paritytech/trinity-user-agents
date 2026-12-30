@@ -35,7 +35,7 @@ pub use disclosure_marks::{
 };
 pub use installations::{KnownInstallation, add_installations};
 pub use observations::{
-	EntryObservation, FirstSeen, Observation, Observed, highest_finalized_block,
+	EntryObservation, FirstSeen, Observation, Observed, RecordedReads, highest_finalized_block,
 	record_observations,
 };
 pub use peer_secrets::{

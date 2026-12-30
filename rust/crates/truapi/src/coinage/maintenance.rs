@@ -77,11 +77,11 @@ pub async fn run_due(
 	let view_after_starts = store.read(ledger::snapshot).await?;
 	delete_ended_claim_secrets(store, &view_after_starts).await?;
 	let next_due_time = find_next_due_time(WalletFacts { view: &view_after_starts, ..facts });
-	let is_undecided = !purses_to_check_again.is_empty();
+	let must_check_again = !purses_to_check_again.is_empty();
 	Ok(MaintenanceReport {
 		started: sweeps.into_started(),
 		purses_to_check_again: purses_to_check_again.into_iter().collect(),
-		call_again_within: if is_undecided { Some(Duration::ZERO) } else { next_due_time },
+		call_again_within: if must_check_again { Some(Duration::ZERO) } else { next_due_time },
 	})
 }
 

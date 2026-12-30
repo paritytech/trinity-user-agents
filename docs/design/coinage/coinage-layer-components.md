@@ -845,7 +845,7 @@ An **import or reclaim** is judged per coin. It is `Done` when every coin moved 
 
 An operation with **no transaction of its own**, such as an export of coins that already have the right denominations, or a reconstruction, is `Preparing` until its own step is done, and then `Done`. An export's own step is its commit, and a released export is `Failed(NotCommitted)`. An export that also mints coins counts the coins it hands out unchanged as settled at its commit, so a minting that fails after the commit ends the export `PartiallyDone`.
 
-An **offload** is `Waiting` between its phases (F3) until its stored end decides its terminal status, by the value paid out. Its progress counts only the value paid out.
+An **offload** is `Waiting` between its steps (F3) until its stored end decides its terminal status, by the value paid out. Its progress counts only the value paid out.
 
 A **top-up** is `Waiting` between its steps (F3) in the same way. Its stored end decides its terminal status, by the value loaded, so it is not over while another step can still load the rest.
 
@@ -1176,7 +1176,7 @@ enum PlanInput {
     Import  { coins: Vec<PeerCoin>, into: PurseId },   // peer coins, each with its secret and the account the secret controls (C1 PeerCoin)
     Reclaim { coins: Vec<Asset>, into: PurseId },       // marked coins of this layer (C1 Admission::Reclaim)
     TopUp { from: AccountId, amount: Amount, into: PurseId },
-    Recycle { coins: Vec<Asset>, into: PurseId },       // a recycling sweep (F2) or an offload's recycle phase (F3)
+    Recycle { coins: Vec<Asset>, into: PurseId },       // a recycling sweep (F2) or an offload's recycling step (F3)
 }
 
 enum Call { Split, Transfer, Recycle, UnloadToCoins, UnloadToExternal(AccountId),
@@ -2001,7 +2001,7 @@ The layer changes durable state in few places, and each change is one store tran
 | While an attempt is submitted | The record, *submitted* | The durability layer settles it, and the layer reads the outcome |
 | While a status is being written | Handled by the durability layer | A stable status never changes once written (§1) |
 
-Four things outside that sequence also survive an interruption: a sweep keeps no schedule state, so there is none to lose (F2 invariant 3); an offload's phase is read from its records, and its wait and end are stored in B4, so the offload resumes at the phase its records show (F3 invariant 4); a reconstruction resumes from the scan progress B2 stores (F4 invariant 5); and the plug-ins cannot be in the middle of a write when the process dies, because they never write (C2 invariant 4).
+Four things outside that sequence also survive an interruption: a sweep keeps no schedule state, so there is none to lose (F2 invariant 3); an offload's next step is read from its records, and its wait and end are stored in B4, so the offload resumes at the step its records show (F3 invariant 4); a reconstruction resumes from the scan progress B2 stores (F4 invariant 5); and the plug-ins cannot be in the middle of a write when the process dies, because they never write (C2 invariant 4).
 
 **No residual**, provided the store offers serializable transactions. §1 lists the store as an external interface, so this is a stated requirement on the store, not a hidden assumption about the layer.
 
@@ -2110,7 +2110,7 @@ The property is about keys, because A2's reason for forbidding reuse applies to 
 | A status never becomes stable | The durability layer's contract (§1): every transaction is mortal, so a transaction that cannot take effect is eventually judged failed. C2's oracle proves that from the finalized block alone, so it does not matter whether a node still has the old blocks. C2 names the two cases it cannot prove |
 | The retry policy rebuilds forever | C2 invariant 3: a failure that would repeat on the same inputs is not retried indefinitely. Every transaction that spends a coin or an entry has a deadline (E3), and past it only an expired attempt whose inputs are still on chain is built again |
 | An export is never committed and holds its inputs | G1 invariant 3: `release_export` releases it, and a restart gives it up (G3 invariant 5) |
-| A multi-step offload loops forever | F3 invariant 1: each Plan re-reads the chain, so the loop is driven by changing chain state. Between phases the offload is `Waiting`, with its wait stored in B4 (B4 `record_step_wait`), so it stays cancellable (B4 invariant 1) |
+| A multi-step offload loops forever | F3 invariant 1: each Plan re-reads the chain, so the loop is driven by changing chain state. Between steps the offload is `Waiting`, with its wait stored in B4 (B4 `record_step_wait`), so it stays cancellable (B4 invariant 1) |
 | An operation is stuck because the transaction that creates its input is stuck or has failed | C1 invariant 5: a spend waits for the coin, not for the transaction, and C2 invariant 5 ends it at its deadline when the coin is absent |
 | An operation waits for inputs that never become usable | C2 invariant 5: a record ends at its deadline when an input is absent. B4 invariant 1: `Waiting` is cancellable, so the caller can stop waiting earlier |
 | A reclaim waits forever for a coin whose minting never progresses | C2 invariant 5: the minting ends at its own deadline. The reclaim then ends at once when the minting failed, and otherwise five minutes after the minting has ended and a block shows the coin, if the coin is gone by then |

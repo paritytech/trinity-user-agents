@@ -15,6 +15,10 @@ pub enum TopUpStep {
 	Load(u64),
 	/// Wait for the whole amount until this time, in Unix seconds.
 	WaitForFunds(u64),
+	/// A load has no final result yet. Only that shows whether another one is needed.
+	AwaitResult,
+	/// The account that pays could not be read. The next run tries again.
+	AccountUnreadable,
 	/// Nothing more. The top-up has ended like this.
 	End(OperationEnd),
 }

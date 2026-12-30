@@ -7,7 +7,7 @@ use subxt::{
 };
 use verifiable::{GenerateVerifiable, ring::bandersnatch::BandersnatchVrfVerifiable};
 
-use super::{as_coinage_extension::AsCoinageInfo, derived_keys::KeyCache, *};
+use super::{as_coinage_extension::AsCoinageInfo, cached_asset_keys::KeyCache, *};
 use crate::{
 	chain::{
 		ExtrinsicVersion, HashAndNumber, InheritedImplication, TransactionExtension,

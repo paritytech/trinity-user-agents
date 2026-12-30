@@ -7,7 +7,7 @@ use futures::{channel::oneshot, poll};
 use super::*;
 use crate::coinage::classification::{
 	Arriving, AssetClass, ClassifiedAsset, CoinClass, Selectability, WalletFacts, classify_purse,
-	find_own_coin,
+	find_expected_coin,
 };
 
 /// The exponent of the coin that a payer shows. The claim is registered with it.
@@ -172,7 +172,7 @@ fn a_coin_without_a_creating_transaction_takes_the_value_that_the_chain_shows() 
 
 	let view = bench.wallet.view();
 	assert_eq!(view.asset(&coin).unwrap().exponent, Exponent::new(1).unwrap());
-	assert!(find_own_coin(&coin, &view).is_some());
+	assert!(find_expected_coin(&coin, &view).is_some());
 }
 
 /// The payee has taken the coin and sent a smaller one back, or a stranger did that after our
@@ -274,7 +274,7 @@ fn a_strangers_cent_at_an_output_of_a_split_changes_no_value() {
 	let view = bench.wallet.view();
 	assert_eq!(view.asset(&output).unwrap().exponent, Exponent::new(2).unwrap());
 	assert_eq!(view.asset(&coin).unwrap().exponent, Exponent::new(3).unwrap());
-	assert_eq!(find_own_coin(&output, &view), None);
+	assert_eq!(find_expected_coin(&output, &view), None);
 }
 
 /// Nearly every claim brings the expected coin. A write at each block would wake everyone

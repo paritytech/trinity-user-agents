@@ -8,14 +8,14 @@
 //! randomness of the signatures and proofs.
 
 mod as_coinage_extension;
+mod cached_asset_keys;
 mod calls;
-mod derived_keys;
 mod keys;
 mod token_holder;
 mod top_up_signer;
 
 pub use as_coinage_extension::UnloadOrigin;
-pub use derived_keys::CachedAssetKeys;
+pub use cached_asset_keys::CachedAssetKeys;
 pub use keys::{AssetKeys, KeysUnavailable, Seed};
 pub use token_holder::TokenHolder;
 pub use top_up_signer::{KeypairTopUpSigner, TopUpSigner};
