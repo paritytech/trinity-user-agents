@@ -23,6 +23,7 @@ enum LegacyGameAlarmCleanup {
             localNotificationService: localNotificationService,
             keys: keys
         ).cancelReminder()
+        settingsManager.removeValue(for: "gameStartNotificationDate")
 
         if #available(iOS 26.1, *) {
             AlarmKitGameReminder(

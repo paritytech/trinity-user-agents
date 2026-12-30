@@ -245,6 +245,8 @@ private extension ProductGameReminderCenter {
         let reminders = reminders(for: productId)
         reminders.alarm?.cancelReminder()
         reminders.notification.cancelReminder()
+        // Older builds stored the notification's time here, and nothing else clears it.
+        settingsManager.removeValue(for: "productGameStartNotificationDate.\(productId)")
     }
 
     func store(_ slot: Slot) {

@@ -75,6 +75,22 @@ struct ProductGameReminderCenterTests {
         #expect(fakes.alarm(for: productId).cancelCount == 1)
     }
 
+    @Test("A dropped reminder takes the notification time an older build stored for its product, and no other")
+    func dropClearsStoredNotificationTime() async {
+        let settings = InMemorySettingsManager()
+        let (center, _) = makeSUT(now: startsAt.addingTimeInterval(-3_600), settings: settings)
+        let key = "productGameStartNotificationDate.game.dot"
+        let otherKey = "productGameStartNotificationDate.other.dot"
+        settings.set(value: 1, for: key)
+        settings.set(value: 2, for: otherKey)
+        await center.schedule(productId: productId, startsAt: startsAt, addCalendarEvent: false)
+
+        center.cancel(productId: productId)
+
+        #expect(settings.integer(for: key) == nil)
+        #expect(settings.integer(for: otherKey) == 2)
+    }
+
     @Test("A product replaces its own reminder with a new start")
     func productReplacesOwnReminder() async {
         let (center, fakes) = makeSUT(now: startsAt.addingTimeInterval(-3_600))
