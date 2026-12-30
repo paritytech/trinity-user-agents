@@ -136,8 +136,7 @@ fn read_pausing_on(
 	let connect =
 		|chain: &HostChain, node| ChainRuntime::new(nodes(chain, node), Spawner::for_test());
 	let limit = Duration::from_secs(60);
-	let read = BundledChainFacts::read("0xkey".to_owned(), services, limit, PAUSES, timer, connect);
-	block_on(read)
+	block_on(BundledChainFacts::read(services, limit, PAUSES, timer, connect))
 }
 
 /// The nodes [`read`] describes.
@@ -345,8 +344,7 @@ fn read_within(
 		.build()
 		.expect("a Tokio runtime");
 	let spawner = Spawner::new(runtime.handle().clone());
-	let key = "0xkey".to_owned();
-	block_on(BundledChainFacts::read_from_nodes(key, services, limit, PAUSES, spawner))
+	block_on(BundledChainFacts::read_from_nodes(services, limit, PAUSES, spawner))
 }
 
 /// A person waits on an import, and a node can take a connection and then say

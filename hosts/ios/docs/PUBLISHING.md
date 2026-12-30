@@ -235,11 +235,11 @@ gives none.
 **Chain ids.** A chain's id is its role in the stack, such as `People`, `AssetHub`, `Bulletin` or
 `Relay`, the same in every environment. `AppConfig.Chains` (`polkadot-app/AppConfig/AppConfig+Chains.swift`)
 has the ones the app uses, and `SupportedAssets` names each asset it expects by chain id and
-`assetId`. A fork that ships its own stack gives the payment asset the same id in its config's
-`paymentAssetIds`, so `SupportedAssets` needs no change.
+`assetId`.
 
 A chain's native token has `assetId` `0`. The payment asset, which the app pays in on People, has `assetId` `1` in
-every environment.
+every environment. A fork that ships its own stack gives it the same id in its config's `paymentAssetIds`, so
+`SupportedAssets` needs no change.
 
 ---
 

@@ -16,4 +16,4 @@ waits up to 60 seconds for the chains. If a chain cannot be read, the import fai
 later may work. If the chain that issues the payment asset does not have it, or has it without a symbol or decimals the
 core can use, the import fails with `Refused`. A first import that fails in either way saves no stack.
 
-When a node fails, `truapi-host stack chain-facts` asks that chain's next node. It used to read every chain again.
+When a node fails, `truapi-host stack chain-facts` asks that chain's next node.
