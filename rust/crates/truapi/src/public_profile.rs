@@ -242,8 +242,10 @@ impl PublicProfilesService {
 	}
 
 	async fn read_record(&self, username: &str) -> Result<ProfileRecord, PublicProfileError> {
-		let mut lookup = DotnsLookup::at_best_block(&self.chain, self.genesis).await?;
-		Self::read_record_from(&mut lookup, username).await
+		DotnsLookup::at_best_block(&self.chain, self.genesis, |mut lookup| async move {
+			Self::read_record_from(&mut lookup, username).await
+		})
+		.await
 	}
 
 	async fn read_record_from<T: DotnsTransport + ?Sized>(

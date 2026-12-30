@@ -214,14 +214,14 @@ fn the_mock_platform_never_reaches_the_chain_to_sign_raw() {
 	futures::executor::block_on(runtime.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("local activation succeeds");
 	// Activation looks the session's username up on Asset Hub in the
-	// background. Nothing answers its request for the best block, so once
-	// that is sent the lookup waits out its step budget, seconds longer than
-	// signing takes.
+	// background. Nothing answers the follow it opens to find the best block,
+	// so once that is sent the lookup waits out its step budget, seconds
+	// longer than signing takes.
 	let sent_by_activation = first_sent_rpc(&platform, Duration::from_secs(5));
 	std::assert_matches!(
 		sent_by_activation.as_slice(),
-		[head] if head.contains(r#""method":"chain_getBlockHash""#),
-		"the username lookup must send one best block request and then wait, or what it sends next can \
+		[follow] if follow.contains(r#""method":"chainHead_v1_follow""#),
+		"the username lookup must open one follow and then wait, or what it sends next can \
 		 land while signing and be counted against it; it sent {sent_by_activation:?}",
 	);
 

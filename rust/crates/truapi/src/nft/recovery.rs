@@ -5,8 +5,8 @@
 //! [`NftRecovery::start`] runs one task for the life of the runtime. While a
 //! user is signed in and this installation is the active one, the task reads
 //! which installations the user's seed registered. It scans each one it has not
-//! finished yet, purse by purse, at one finalized block. After a failed run it
-//! waits and tries again, longer each time.
+//! finished yet, purse by purse, each batch of keys at the finalized block of
+//! the time. After a failed run it waits and tries again, longer each time.
 //!
 //! While another installation is the active one, it can receive NFTs that this
 //! one does not see. Every installation then needs a new scan. Purse calls wait
@@ -66,7 +66,7 @@ pub enum NftRecoveryError {
 	Db(#[from] DbError),
 }
 
-/// The chain reads a recovery run makes, all at one finalized block.
+/// The chain reads a recovery run makes, each at a finalized block.
 #[async_trait::async_trait]
 pub trait RecoveryChain: Send + Sync {
 	/// The latest finalized block.
@@ -87,19 +87,20 @@ pub trait RecoveryChain: Send + Sync {
 	) -> anyhow::Result<Vec<Option<HeldItem>>>;
 }
 
-/// What item keys hold at one block, read through a [`RecoveryChain`].
-struct HoldingsAtBlock {
+/// What item keys hold, each batch read through a [`RecoveryChain`] at the
+/// latest finalized block, which the chain's follow still pins.
+struct FinalizedHoldings {
 	chain: Arc<dyn RecoveryChain>,
-	at: H256,
 }
 
 #[async_trait::async_trait]
-impl HoldingLookup for HoldingsAtBlock {
+impl HoldingLookup for FinalizedHoldings {
 	type Key = ItemKey;
 	type Holding = HeldItem;
 
 	async fn read_holdings(&self, keys: &[ItemKey]) -> anyhow::Result<Vec<Option<HeldItem>>> {
-		self.chain.holdings_at(self.at, keys).await
+		let at = self.chain.finalized_block().await?;
+		self.chain.holdings_at(at, keys).await
 	}
 }
 
@@ -288,7 +289,7 @@ async fn run_recovery_once(deps: &NftRecoveryDeps) -> Result<(), NftRecoveryErro
 	let registered = deps.chain.registered_installations(at).await?;
 	record_registered_installations(&deps.db, current, registered).await?;
 	let pending = deps.db.read(dao::pending_recoveries).await?;
-	recover_installations(deps, pending, at).await
+	recover_installations(deps, pending).await
 }
 
 /// Records `current` as finished, so it is never scanned, and each other
@@ -309,21 +310,20 @@ async fn record_registered_installations(
 	.await
 }
 
-/// Scans every purse of [`recovery_passes`] under all of `installations` at
-/// the block `at`, then marks the installations as finished.
+/// Scans every purse of [`recovery_passes`] under all of `installations`,
+/// then marks the installations as finished.
 ///
 /// All installations number their purses in one shared sequence. A purse
 /// therefore counts as empty only when it is empty under every installation.
 async fn recover_installations(
 	deps: &NftRecoveryDeps,
 	installations: Vec<InstallationId>,
-	at: H256,
 ) -> Result<(), NftRecoveryError> {
 	if installations.is_empty() {
 		return Ok(());
 	}
 	tracing::info!(installations = installations.len(), "NFT backup recovery scanning");
-	let holdings = Arc::new(HoldingsAtBlock { chain: deps.chain.clone(), at });
+	let holdings = Arc::new(FinalizedHoldings { chain: deps.chain.clone() });
 	let store = NftScannedPurses::new(deps.db.clone());
 	let scanner = PurseScanner::new(
 		deps.keys.clone(),

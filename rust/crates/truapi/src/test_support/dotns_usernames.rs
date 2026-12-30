@@ -1,5 +1,5 @@
-//! An Asset Hub with the dotNS contracts deployed, answering the legacy
-//! JSON-RPC reads of a username lookup: storage values for the pallet keys and
+//! An Asset Hub with the dotNS contracts deployed, answering the `chainHead_v1`
+//! reads of a username lookup: storage values for the pallet keys and
 //! `ReviveApi_call` outputs for the contract views.
 
 use alloy_primitives::{Address, U256};
@@ -7,7 +7,7 @@ use alloy_sol_types::{SolCall, SolInterface};
 
 use super::{
 	RpcResponder,
-	legacy_asset_hub::{legacy_asset_hub_frames, view_output},
+	asset_hub::{asset_hub_frames, view_output},
 };
 use crate::host_logic::dotns_gateway::{
 	DotnsPopController, LabelStore, ProtocolRegistry, RootGatewayDispatcher, StoreFactory,
@@ -105,8 +105,8 @@ fn username_view(owner: [u8; 32], dest: &[u8; 20], input: &[u8]) -> Vec<u8> {
 	view_output(data, reverted)
 }
 
-/// Answers one legacy request of a username lookup, as
-/// [`legacy_asset_hub_frames`] does, for the accounts scripted here.
+/// Answers one request of a username lookup, as
+/// [`asset_hub_frames`] does, for the accounts scripted here.
 pub fn dotns_usernames_frames(request: &str) -> Vec<String> {
 	dotns_usernames_frames_for(DOTNS_NAMED_ACCOUNT, request)
 }
@@ -114,7 +114,7 @@ pub fn dotns_usernames_frames(request: &str) -> Vec<String> {
 /// [`dotns_usernames_frames`], with `owner` having the usernames that
 /// [`DOTNS_NAMED_ACCOUNT`] has there.
 pub fn dotns_usernames_frames_for(owner: [u8; 32], request: &str) -> Vec<String> {
-	legacy_asset_hub_frames(
+	asset_hub_frames(
 		request,
 		|key| (key == dispatcher_address_key()).then(|| DISPATCHER.to_vec()),
 		|dest, input| username_view(owner, dest, input),
@@ -135,11 +135,8 @@ pub fn respond_to_lookup_reads(
 ) -> RpcResponder {
 	std::sync::Arc::new(move |request| {
 		let parsed: serde_json::Value = serde_json::from_str(request).expect("a JSON-RPC request");
-		let lookup_read = match parsed["method"].as_str() {
-			Some("chain_getBlockHash" | "state_getStorage") => true,
-			Some("state_call") => parsed["params"][0] == "ReviveApi_call",
-			_ => false,
-		};
+		let lookup_read =
+			parsed["method"].as_str().is_some_and(|method| method.starts_with("chainHead_v1_"));
 		if lookup_read { frames(request) } else { Vec::new() }
 	})
 }
