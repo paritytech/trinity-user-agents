@@ -146,7 +146,7 @@ async fn a_profile_location_uses_the_deployments_contracts_and_tld() {
 }
 
 #[tokio::test]
-async fn missing_profile_contracts_skip_the_tld_fallback() {
+async fn a_missing_profile_contract_means_no_location() {
 	for (registry, resolver) in
 		[(Address::ZERO, Address::repeat_byte(0x44)), (Address::repeat_byte(0x33), Address::ZERO)]
 	{
@@ -159,6 +159,22 @@ async fn missing_profile_contracts_skip_the_tld_fallback() {
 
 		assert_eq!(ProfileRecordLocation::resolve(&mut transport, "alice.01").await.unwrap(), None);
 	}
+}
+
+#[tokio::test]
+async fn a_reverted_tld_view_fails_the_profile_lookup() {
+	let mut transport =
+		ProfileContracts { tld_reverts: true, ..ProfileContracts::new(Ok(String::new())) };
+
+	let error = PublicProfilesService::read_record_from(&mut transport, "alice.01")
+		.await
+		.unwrap_err();
+	let source = core::error::Error::source(&error).expect("dotNS error is retained");
+
+	std::assert_matches!(
+		source.downcast_ref::<Box<DotnsError>>().map(Box::as_ref),
+		Some(DotnsError::Tld(DotnsCallError::View(EvmContractError::Reverted { .. })))
+	);
 }
 
 #[tokio::test]
