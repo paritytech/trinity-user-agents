@@ -57,6 +57,7 @@ mod assets_pallet;
 mod dotns_usernames;
 mod legacy_asset_hub;
 mod memory_core_storage;
+mod memory_stack_records;
 mod scripted_chain;
 mod tests;
 
@@ -71,6 +72,7 @@ pub use dotns_usernames::{
 };
 pub use legacy_asset_hub::{legacy_asset_hub_frames, view_output};
 pub use memory_core_storage::MemoryCoreStorage;
+pub use memory_stack_records::MemoryStackRecords;
 
 pub use scripted_chain::{
 	FollowRefusal, ScriptedChainHead, ScriptedProvider, extract_id, later_notification_sender,
@@ -514,6 +516,9 @@ pub fn paseo_test_stack() -> crate::platform::Stack {
 /// The key [`sign_test_descriptor`] signs with.
 const TEST_STACK_SECRET: [u8; 32] = [0x5e; 32];
 
+/// The secret of the stack a person imports, another than the bundled one.
+pub const IMPORTED_STACK_SECRET: [u8; 32] = [0x77; 32];
+
 /// A descriptor for a stack on `tld` over a relay and these chains, ready for
 /// [`sign_test_descriptor`]. Its `network` is always `paseo`; none of the TLD
 /// or reserved-value checks read it.
@@ -604,9 +609,29 @@ pub fn published_test_descriptor_at(sequence: u32) -> serde_json::Value {
 	published_test_descriptor(sequence, "first", TEST_STACK_PEOPLE)
 }
 
+/// `descriptor` naming every service and contract a native host's own
+/// features need.
+pub fn with_host_services(mut descriptor: serde_json::Value) -> serde_json::Value {
+	descriptor["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.test.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.test.invalid/"] },
+		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/ipfs/"] },
+	]);
+	descriptor["dotns"] =
+		serde_json::json!({ "contentResolver": format!("0x{}", hex::encode([0xb2; 20])) });
+	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+	descriptor
+}
+
 /// `descriptor` moved to the `testnet` TLD.
 pub fn on_testnet(mut descriptor: serde_json::Value) -> serde_json::Value {
 	descriptor["tld"] = "testnet".into();
+	descriptor
+}
+
+/// `descriptor` past its `expiresAt`.
+pub fn expired(mut descriptor: serde_json::Value) -> serde_json::Value {
+	descriptor["expiresAt"] = 1.into();
 	descriptor
 }
 
@@ -626,7 +651,16 @@ const STORED_TEST_ETAG: &str = "\"stored\"";
 /// The record a store holds once a reader stored `descriptor`, fetched at
 /// the Unix time `fetched_at` and served with an `ETag`.
 pub fn stored_test_record(descriptor: &serde_json::Value, fetched_at: i64) -> Vec<u8> {
-	let (link, bytes) = sign_test_descriptor(descriptor);
+	stored_test_record_with(descriptor, fetched_at, &TEST_STACK_SECRET)
+}
+
+/// [`stored_test_record`] with `secret` as the key.
+pub fn stored_test_record_with(
+	descriptor: &serde_json::Value,
+	fetched_at: i64,
+	secret: &[u8; 32],
+) -> Vec<u8> {
+	let (link, bytes) = sign_test_descriptor_with(descriptor, secret);
 	let pointer = trinity_stack::Pointer::from_link(&link).expect("test link is a stack link");
 	let served = trinity_stack::Served::Document { bytes: &bytes, etag: Some(STORED_TEST_ETAG) };
 	trinity_stack::StackReader::new(trinity_stack::Refresh::Never)
@@ -729,9 +763,17 @@ pub fn redeployed_reserved_test_descriptor(sequence: u32) -> serde_json::Value {
 /// `descriptor` signed with [`TEST_STACK_SECRET`], and the pointer link that
 /// verifies it.
 pub fn sign_test_descriptor(descriptor: &serde_json::Value) -> (String, Vec<u8>) {
+	sign_test_descriptor_with(descriptor, &TEST_STACK_SECRET)
+}
+
+/// [`sign_test_descriptor`] with `secret` as the key.
+pub fn sign_test_descriptor_with(
+	descriptor: &serde_json::Value,
+	secret: &[u8; 32],
+) -> (String, Vec<u8>) {
 	let bytes = serde_json::to_vec(descriptor).expect("a JSON value serialises");
-	let signed = trinity_stack::sign(&bytes, &TEST_STACK_SECRET).expect("test descriptor is valid");
-	(test_stack_link(Some(&TEST_STACK_SECRET)), signed)
+	let signed = trinity_stack::sign(&bytes, secret).expect("test descriptor is valid");
+	(test_stack_link(Some(secret)), signed)
 }
 
 /// The build config a host build ships for the stack at `link`, with

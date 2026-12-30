@@ -36,7 +36,7 @@ use super::{
 	callbacks::{
 		HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeContactsCallbacks,
 		NativeFundingCallbacks, NativeGameCallbacks, NativePaymentCallbacks,
-		NativeScannerCallbacks, NativeStackCallbacks, NativeTopUpCallbacks,
+		NativeScannerCallbacks, NativeStackCallbacks, NativeStackFetcher, NativeTopUpCallbacks,
 	},
 	engine_follow::{BalanceFollower, StatusFollower},
 	errors::HostRejection,
@@ -114,6 +114,22 @@ impl StackFetcher for StackCallbackHost {
 impl StackHost for StackCallbackHost {
 	fn stack_changed(&self, status: StackStatus) {
 		self.stack.stack_changed(status);
+	}
+}
+
+/// [`StackFetcher`] over a host's [`NativeStackFetcher`].
+pub struct StackFetcherHost {
+	/// Host HTTP client.
+	pub fetcher: Arc<dyn NativeStackFetcher>,
+}
+
+#[async_trait::async_trait]
+impl StackFetcher for StackFetcherHost {
+	async fn fetch_stack_descriptor(
+		&self,
+		request: StackFetchRequest,
+	) -> Result<StackFetchAnswer, latest::GenericError> {
+		Ok(self.fetcher.fetch_stack_descriptor(request).await?)
 	}
 }
 
