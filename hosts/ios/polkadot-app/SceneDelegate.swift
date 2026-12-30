@@ -83,7 +83,7 @@ extension SceneDelegate {
             importedStackNoticePresenter = ImportedStackNoticePresenter(
                 stackPick: TrUAPIBundledStack.pick,
                 // The app's other notices come up at launch too, in the same place, and would cover this one.
-                wireframe: StackNoticeWireframe(application: .shared, level: .alert - 0.5)
+                wireframe: StackNoticeWireframe(application: .shared, level: TopNoticeWindow.aboveDefaultLevel)
             )
             importedStackNoticePresenter?.setup()
         #endif

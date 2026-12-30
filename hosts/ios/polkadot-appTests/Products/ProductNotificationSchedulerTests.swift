@@ -72,6 +72,24 @@ struct ProductNotificationSchedulerTests {
         #expect(recorder.events == [expectedLimitReachedMarkerEvent(productId: Self.product, booked: Self.slotLimit)])
     }
 
+    @Test func bookingsOfAnotherStackCountTowardsTheSlotLimit() async throws {
+        let otherStackScheduler = ProductNotificationScheduler(
+            storageFacade: UserDataStorageTestFacade(),
+            notificationCenter: center,
+            diagnostics: ProductNotificationDiagnostics.recording(into: recorder)
+        )
+        for _ in 0 ..< Self.slotLimit {
+            _ = try await otherStackScheduler.schedule(productId: productId, title: nil, request: request)
+        }
+
+        let error = await #expect(throws: ProductNativeApiError.self) {
+            _ = try await scheduler.schedule(productId: productId, title: nil, request: request)
+        }
+
+        #expect(error?.localizedDescription == ProductNativeApiError.scheduleLimitReached.localizedDescription)
+        #expect(await center.pendingNotificationRequests().count == Self.slotLimit)
+    }
+
     @Test func cancelTakesTheBookingOffTheScreenAndRecordsNothing() async throws {
         let id = try await scheduler.schedule(productId: productId, title: nil, request: request)
 

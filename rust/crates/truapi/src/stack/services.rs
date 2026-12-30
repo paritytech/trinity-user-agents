@@ -50,6 +50,13 @@ pub struct StackServices {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl StackServices {
+	/// The id of the stack these come from, as [`HostChain::stack_id`] gives it.
+	///
+	/// `None` when they list no chain.
+	pub fn stack_id(&self) -> Option<&str> {
+		self.chains.first().map(|chain| chain.stack_id.as_str())
+	}
+
 	/// Whether a host that launched with `launched` can keep those while the
 	/// core runs on the copy these come from.
 	///

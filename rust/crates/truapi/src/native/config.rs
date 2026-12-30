@@ -175,8 +175,9 @@ impl BundledStack {
 	/// them itself. A link to the build's own stack, or no link, returns
 	/// [`StackImport::Bundled`] and touches nothing.
 	///
-	/// The host creates `database_directory` first, under the name
-	/// [`Self::storage_name`] gives. A failed import can leave a database there.
+	/// The host creates `database_directory` first. "Importing a stack" in
+	/// `RUNTIME.md` says which directory to use. A failed import can leave a
+	/// database there.
 	pub async fn import_stack(
 		&self,
 		database_directory: String,

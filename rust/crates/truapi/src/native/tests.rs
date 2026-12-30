@@ -183,7 +183,7 @@ impl WorkerEngine for mpsc::Sender<Arc<WorkerAttempt>> {
 }
 
 #[derive(Default)]
-struct TestCoreStorage(Mutex<HashMap<Vec<u8>, Vec<u8>>>);
+pub struct TestCoreStorage(Mutex<HashMap<Vec<u8>, Vec<u8>>>);
 
 impl HostCoreStorage for TestCoreStorage {
 	fn read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
@@ -259,7 +259,7 @@ pub struct EventCallbacks {
 	pub core_storage: Arc<dyn HostCoreStorage>,
 	/// Product storage, by the key the core gave.
 	pub product_values: Mutex<BTreeMap<String, Vec<u8>>>,
-	pub encrypted_storage: Arc<dyn HostCoreStorage>,
+	pub encrypted_storage: TestCoreStorage,
 	/// Disclosure consent is distinct from boolean action confirmation.
 	pub permission_confirmation_result: PermissionDecision,
 	/// Counts prompts across the execution's separate connections.
@@ -331,7 +331,7 @@ impl EventCallbacks {
 			remote_permission_reply: Mutex::new(None),
 			core_storage: Arc::new(TestCoreStorage::default()),
 			product_values: Mutex::default(),
-			encrypted_storage: Arc::new(TestCoreStorage::default()),
+			encrypted_storage: TestCoreStorage::default(),
 			permission_confirmation_result: PermissionDecision::Deny,
 			remote_permission_calls: std::sync::atomic::AtomicUsize::new(0),
 			device_permission_calls: std::sync::atomic::AtomicUsize::new(0),
@@ -2856,8 +2856,11 @@ fn a_record_the_database_refuses_asks_for_no_restart() {
 	let runtime = build_runtime(config.clone()).expect("host runtime config should be valid");
 	alter_core_db(
 		Path::new(&config.database_directory),
-		"CREATE TRIGGER disk_full BEFORE INSERT ON stack_record
-		 BEGIN SELECT RAISE(FAIL, 'disk full'); END;",
+		r#"
+			CREATE TRIGGER disk_full
+			BEFORE INSERT ON stack_record
+			BEGIN SELECT RAISE(FAIL, 'disk full'); END;
+		"#,
 	);
 
 	assert!(
@@ -5433,7 +5436,7 @@ fn bundled_test_stack() -> BundledStack {
 
 /// [`bundled_test_stack`] running the stack at `imported` when given, in a
 /// build whose config sets `imports` to `accepts_imports`. The config keeps
-/// the payment asset under 65 on People.
+/// the payment asset under 65 on People and under 66 on Web3Storage.
 pub fn importing_stack(accepts_imports: bool, imported: Option<String>) -> BundledStack {
 	let bundled = bundled_test_stack();
 	let mut config: serde_json::Value =

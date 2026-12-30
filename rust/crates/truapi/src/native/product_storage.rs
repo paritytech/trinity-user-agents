@@ -2,7 +2,7 @@
 
 use crate::{
 	platform::{ProductId, ProductStorageKey},
-	stack::without_stack_key_prefix,
+	stack,
 };
 
 /// The product owning `key`, a key or a key prefix the core hands a host's
@@ -13,5 +13,5 @@ use crate::{
 /// keys while it moves their values.
 #[uniffi::export]
 pub fn product_storage_key_owner(key: String) -> Option<ProductId> {
-	ProductStorageKey::owner_of(without_stack_key_prefix(&key))
+	ProductStorageKey::owner_of(stack::without_stack_key_prefix(&key))
 }

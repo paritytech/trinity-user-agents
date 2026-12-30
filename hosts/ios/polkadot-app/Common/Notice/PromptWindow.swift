@@ -1,7 +1,8 @@
 import UIKit
 
 /// Shows a prompt in a window above the app's own. Only another prompt window covers it. It is the key window while it
-/// is up, so a screen presented from `UIWindow.keyWindow` closes with it.
+/// is up, so a screen presented from the root of `UIWindow.keyWindow` closes with it. While that root shows an alert,
+/// such a screen never appears.
 @MainActor
 final class PromptWindow {
     private let windowScene: UIWindowScene

@@ -17,10 +17,6 @@ enum AppConfig {
             [mainAsset]
         }
 
-        #if UNSTABLE
-            static let dimAsset = SupportedAssets.dotUnstablePPL
-        #else
-            static let dimAsset = SupportedAssets.pasPPL
-        #endif
+        static let dimAsset = SupportedAssets.pasPPL
     }
 }

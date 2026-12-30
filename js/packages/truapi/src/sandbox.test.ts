@@ -106,6 +106,7 @@ afterEach(() => {
     }
     currentWindow?.restore();
     currentWindow = null;
+    delete (globalThis as { __HOST_API_TRANSPORT__?: unknown }).__HOST_API_TRANSPORT__;
 });
 
 describe("sandbox iframe MessagePort handshake", () => {
@@ -403,7 +404,8 @@ describe("connectWebSocketHost", () => {
 
     it("uses an explicitly selected WebSocket without reading an injected transport", async () => {
         currentWindow = installFakeWebviewWindow();
-        Object.defineProperty(currentWindow.win, "__HOST_API_TRANSPORT__", {
+        Object.defineProperty(globalThis, "__HOST_API_TRANSPORT__", {
+            configurable: true,
             get() {
                 throw new Error("explicit endpoints must not adopt the injected transport");
             },
