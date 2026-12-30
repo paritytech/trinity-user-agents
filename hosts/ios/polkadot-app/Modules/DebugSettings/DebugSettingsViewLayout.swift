@@ -117,7 +117,9 @@ final class DebugSettingsViewLayout: UIView {
         view.typography = .bodyMedium
         view.textColor = .fgSecondary
         view.lineBreakMode = .byTruncatingMiddle
-        view.text = "Chain ID: \(AppConfig.Chains.peopleChain)"
+        let people = TrUAPIBundledStack.openedServices?.services.chains
+            .first { $0.role == AppConfig.Chains.peopleChain }
+        view.text = "Chain ID: \(people?.genesisHash.toHex() ?? "unknown")"
     }
 
     let truapiHostVersionLabel: Label = .create { (view: Label) in

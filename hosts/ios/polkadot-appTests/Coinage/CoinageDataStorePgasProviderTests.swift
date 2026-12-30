@@ -14,7 +14,6 @@ struct CoinageDataStorePgasProviderTests {
         runtimeProvider.coderFactory = try Self.assetHubCoderFactory()
         let chainRegistry = MockChainRegistry()
         chainRegistry.runtimeProviders = ["AssetHub": runtimeProvider]
-        let pgas = ChainAssetId(chainId: "AssetHub", assetId: 2_000_000_000)
         let balanceService = MockBalanceQueryService()
         balanceService.freeInPlank = 7
         let provider = CoinageDataStorePgasProvider(chainResource: chainRegistry, balanceService: balanceService)
@@ -22,7 +21,7 @@ struct CoinageDataStorePgasProviderTests {
         let balance = try await provider.transferableBalance(of: Data.randomOrError(of: 32))
 
         #expect(balance == 7)
-        #expect(balanceService.queries == [.init(chainAssetId: pgas, assetId: "2000000000")])
+        #expect(balanceService.queries == [ChainAssetId(chainId: "AssetHub", assetId: 2_000_000_000)])
     }
 }
 
