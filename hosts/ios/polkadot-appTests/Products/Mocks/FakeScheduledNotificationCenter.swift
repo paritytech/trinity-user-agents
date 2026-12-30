@@ -1,5 +1,4 @@
 import Foundation
-import FoundationExt
 import UserNotifications
 @testable import polkadot_app
 
@@ -61,11 +60,6 @@ final class FakeScheduledNotificationCenter: ScheduledNotificationCentering, @un
             pending.removeAll { identifiers.contains($0.identifier) }
         }
     }
-}
-
-/// The `scheduledAtMs` of a notification that is an hour ahead.
-func inAnHour() -> UInt64 {
-    UInt64(Date(timeIntervalSinceNow: .secondsInHour).timeIntervalSince1970.milliseconds)
 }
 
 private extension FakeScheduledNotificationCenter {
