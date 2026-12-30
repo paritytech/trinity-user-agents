@@ -540,6 +540,9 @@ private class InMemoryTopUpRepository : TopUpRepository {
 
     override suspend fun unfinished(): List<TopUpOperation> = operations.values.filter { it.outcome == null }
 
+    override suspend fun settled(productId: ProductId): List<TopUpOperation> =
+        operations.values.filter { it.productId == productId && it.outcome != null }
+
     override suspend fun settle(operation: TopUpOperation, outcome: TopUpStatus): Result<Unit> {
         operations[key(operation.productId, operation.id)] = operation.copy(outcome = outcome)
 

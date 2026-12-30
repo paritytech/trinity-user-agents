@@ -2,6 +2,7 @@ package io.paritytech.polkadotapp.feature_coinage_impl.domain.externalPayment
 
 import android.database.sqlite.SQLiteConstraintException
 import io.paritytech.polkadotapp.chains.network.binding.Balance
+import io.paritytech.polkadotapp.chains.network.binding.intoBalance
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.utils.mapErrorInstance
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
@@ -10,13 +11,17 @@ import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.Exte
 import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.ExternalPaymentService
 import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.ExternalPaymentWorkerStarter
 import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.ExternalPaymentsCounter
+import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.PaymentContext
+import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.PaymentOrigin
 import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.PaymentStatus
+import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.SettledPayment
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.externalPayment.model.ExternalPayment
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.externalPayment.repository.ExternalPaymentRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transformWhile
+import java.math.BigInteger
 import javax.inject.Inject
 
 class RealExternalPaymentService @Inject constructor(
@@ -47,6 +52,24 @@ class RealExternalPaymentService @Inject constructor(
         .transformWhile { status ->
             emit(status)
             status is PaymentStatus.Processing
+        }
+
+    override suspend fun settledPayments(origin: PaymentOrigin): Result<List<SettledPayment>> =
+        runCancellableCatching {
+            repository.getSettled(origin).mapNotNull { payment ->
+                val paid = when (val status = payment.toStatus()) {
+                    PaymentStatus.Completed -> payment.amount
+                    is PaymentStatus.PartiallyClaimed -> status.claimed
+                    is PaymentStatus.Failed -> BigInteger.ZERO.intoBalance()
+                    PaymentStatus.Processing -> return@mapNotNull null
+                }
+                SettledPayment(
+                    context = PaymentContext(payment.key, payment.amount, payment.destination),
+                    paid = paid,
+                    createdAtMillis = payment.createdAt,
+                    settledAtMillis = payment.updatedAt,
+                )
+            }
         }
 
     private fun ExternalPayment.toStatus(): PaymentStatus = when (val s = stage) {

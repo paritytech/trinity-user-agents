@@ -25,6 +25,14 @@ sealed interface PaymentStatus {
     data class Failed(val reason: String) : PaymentStatus
 }
 
+/** A payment that reached a terminal status. [paid] is what left the balance: zero when it failed. */
+data class SettledPayment(
+    val context: PaymentContext,
+    val paid: Balance,
+    val createdAtMillis: Long,
+    val settledAtMillis: Long,
+)
+
 sealed class ExternalPaymentError(message: String) : RuntimeException(message) {
     class AlreadyExists(key: ExternalPaymentKey) : ExternalPaymentError("Payment $key already exists")
 
