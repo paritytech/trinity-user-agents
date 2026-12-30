@@ -182,8 +182,10 @@ requests on the Kotlin side, and keep no table of paired hosts.
   disconnects is removed by the core alone, so that flow is the only notice.
   Collect it in one place: the core serves once.
 - **Reading.** Linked devices, the chat fan-out and device sync read
-  `PairedHosts.observe()`. Device sync forgets a removed host's checkpoints
-  (`OwnDevicesJournal`) once the engine that writes them has stopped.
+  `PairedHosts.observe()`. Device sync uses the host's `pairingId` for the
+  session, the last acknowledged update and the last WebRTC offer. The core
+  keeps both values with that pairing. A later pairing gets a new ID even
+  when the device presents the same keys.
 
 The confirmations those requests raise arrive at the runtime-level bridge and
 name the product asking, not the paired host. The signing sheet takes it from

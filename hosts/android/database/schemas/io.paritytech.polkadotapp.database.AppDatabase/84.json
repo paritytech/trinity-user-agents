@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 84,
-    "identityHash": "3b77936cd16de5c5867d6148e26947c5",
+    "identityHash": "f11714189f2060a47f4cd122c5072b31",
     "entities": [
       {
         "tableName": "product_funding_operations",
@@ -2907,39 +2907,11 @@
             ]
           }
         ]
-      },
-      {
-        "tableName": "device_sync_checkpoints",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`deviceStatementAccountId` BLOB NOT NULL, `outgoingUpdateTime` INTEGER, `lastSyncOfferId` TEXT, PRIMARY KEY(`deviceStatementAccountId`))",
-        "fields": [
-          {
-            "fieldPath": "deviceStatementAccountId",
-            "columnName": "deviceStatementAccountId",
-            "affinity": "BLOB",
-            "notNull": true
-          },
-          {
-            "fieldPath": "outgoingUpdateTime",
-            "columnName": "outgoingUpdateTime",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "lastSyncOfferId",
-            "columnName": "lastSyncOfferId",
-            "affinity": "TEXT"
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": false,
-          "columnNames": [
-            "deviceStatementAccountId"
-          ]
-        }
       }
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '3b77936cd16de5c5867d6148e26947c5')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'f11714189f2060a47f4cd122c5072b31')"
     ]
   }
 }

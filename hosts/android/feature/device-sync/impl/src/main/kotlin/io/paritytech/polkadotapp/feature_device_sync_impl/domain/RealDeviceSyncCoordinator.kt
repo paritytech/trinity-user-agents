@@ -2,6 +2,7 @@ package io.paritytech.polkadotapp.feature_device_sync_impl.domain
 
 import io.paritytech.polkadotapp.chains.multiNetwork.ChainRegistry
 import io.paritytech.polkadotapp.common.data.storage.DatabaseWriteLock
+import io.paritytech.polkadotapp.common.data.time.TimeProvider
 import io.paritytech.polkadotapp.common.utils.CollectionDiffer
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.childScope
@@ -18,7 +19,7 @@ import io.paritytech.polkadotapp.feature_device_sync_impl.domain.engine.SyncEnti
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.fileTransfer.SyncFileTransfer
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.session.DevicesSessionManager
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.session.OwnDeviceSession
-import io.paritytech.polkadotapp.feature_sso_api.domain.OwnDevicesJournal
+import io.paritytech.polkadotapp.feature_sso_api.domain.PairedHosts
 import io.paritytech.polkadotapp.tools_media_connection_api.domain.PeerChannelFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -35,13 +36,14 @@ class RealDeviceSyncCoordinator @Inject constructor(
     private val peerChannelFactory: PeerChannelFactory,
     private val accountRepository: AccountRepository,
     private val chainRegistry: ChainRegistry,
-    private val ownDevicesJournal: OwnDevicesJournal,
+    private val pairedHosts: PairedHosts,
     private val syncUpdateIdProvider: SyncUpdateIdProvider,
     private val collectors: List<@JvmSuppressWildcards SyncEntityCollector>,
     private val applier: SyncEntityApplier,
     private val localSyncTrigger: LocalSyncTrigger,
     private val fileTransferFactory: SyncFileTransfer.Factory,
     private val databaseWriteLock: DatabaseWriteLock,
+    private val timeProvider: TimeProvider,
     dispatchers: CoroutineDispatchers,
 ) : DeviceSyncCoordinator, CoroutineScope {
     override val coroutineContext = dispatchers.io + SupervisorJob()
@@ -60,11 +62,8 @@ class RealDeviceSyncCoordinator @Inject constructor(
     }
 
     private suspend fun applyDiff(diff: CollectionDiffer.Diff<OwnDeviceSession>) {
-        // Removed devices go first, and each engine has stopped writing before its checkpoints go: a device that
-        // pairs again on the same statement account must sync from the start.
         diff.removed.forEach { session ->
             engines.remove(session.identifier)?.dispose()
-            ownDevicesJournal.forget(session.statementAccountId)
 
             Timber.d("Device ${session.host.metadata.hostName}-${session.identifier} stopped sync")
         }
@@ -80,13 +79,14 @@ class RealDeviceSyncCoordinator @Inject constructor(
                 ourStatementAccountId = ourStatementAccountId,
                 session = session,
                 peerChannelFactory = peerChannelFactory,
-                ownDevicesJournal = ownDevicesJournal,
+                pairedHosts = pairedHosts,
                 updateIdProvider = syncUpdateIdProvider,
                 collectors = collectors,
                 applier = applier,
                 localSyncTrigger = localSyncTrigger,
                 fileTransferFactory = fileTransferFactory,
                 databaseWriteLock = databaseWriteLock,
+                timeProvider = timeProvider,
                 scope = engineScope,
             )
             engine.start()

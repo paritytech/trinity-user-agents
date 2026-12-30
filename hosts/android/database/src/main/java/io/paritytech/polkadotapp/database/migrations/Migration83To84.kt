@@ -14,10 +14,5 @@ class Migration83To84 : Migration(83, 84) {
         db.execSQL("DROP TABLE `sso_session_metadata`")
         db.execSQL("DROP TABLE `sso_sessions`")
         db.execSQL("DROP TABLE `sso_handled_requests`")
-        db.execSQL(
-            "CREATE TABLE IF NOT EXISTS `device_sync_checkpoints` " +
-                "(`deviceStatementAccountId` BLOB NOT NULL, `outgoingUpdateTime` INTEGER, `lastSyncOfferId` TEXT, " +
-                "PRIMARY KEY(`deviceStatementAccountId`))"
-        )
     }
 }

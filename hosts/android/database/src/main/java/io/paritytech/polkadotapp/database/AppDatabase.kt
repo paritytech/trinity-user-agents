@@ -32,7 +32,6 @@ import io.paritytech.polkadotapp.database.dao.CoinageEntryDao
 import io.paritytech.polkadotapp.database.dao.CoinageInstallationDao
 import io.paritytech.polkadotapp.database.dao.ContactDao
 import io.paritytech.polkadotapp.database.dao.ContactDeviceDao
-import io.paritytech.polkadotapp.database.dao.DeviceSyncCheckpointDao
 import io.paritytech.polkadotapp.database.dao.DurableTxDao
 import io.paritytech.polkadotapp.database.dao.ExternalPaymentDao
 import io.paritytech.polkadotapp.database.dao.FileDownloadDao
@@ -116,7 +115,6 @@ import io.paritytech.polkadotapp.database.model.CoinageHandoffLocal
 import io.paritytech.polkadotapp.database.model.CoinageInstallationLocal
 import io.paritytech.polkadotapp.database.model.ContactDeviceLocal
 import io.paritytech.polkadotapp.database.model.ContactLocal
-import io.paritytech.polkadotapp.database.model.DeviceSyncCheckpointLocal
 import io.paritytech.polkadotapp.database.model.DurableTxLocal
 import io.paritytech.polkadotapp.database.model.ExternalPaymentLocal
 import io.paritytech.polkadotapp.database.model.FileDownloadLocal
@@ -195,7 +193,6 @@ import io.paritytech.polkadotapp.database.model.chain.ChainRuntimeInfoLocal
         ChatAcceptanceLocal::class,
         ChatIdentitySigningConsentLocal::class,
         ChatSeenStateLocal::class,
-        DeviceSyncCheckpointLocal::class,
     ],
     autoMigrations = [
         // Add ChatMessageReactionLocal
@@ -445,6 +442,4 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun chatIdentitySigningConsentDao(): ChatIdentitySigningConsentDao
 
     abstract fun chatSeenDao(): ChatSeenDao
-
-    abstract fun deviceSyncCheckpointDao(): DeviceSyncCheckpointDao
 }

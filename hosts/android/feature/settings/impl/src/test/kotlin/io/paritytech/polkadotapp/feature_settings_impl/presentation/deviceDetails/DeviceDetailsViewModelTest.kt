@@ -31,6 +31,7 @@ class DeviceDetailsViewModelTest {
     private val router = mockk<SettingsRouter>(relaxed = true)
     private val interactor = mockk<DeviceDetailsInteractor>()
     private val device = PairedHost(
+        pairingId = 1L,
         peer = PairedSsoPeer(ByteArray(32) { 1 }, ByteArray(32) { 2 }),
         metadata = PairingProposalMetadata("Polkadot Desktop", null, null, null, null),
         pairedAt = 1uL,
@@ -61,7 +62,7 @@ class DeviceDetailsViewModelTest {
 
         current.value = null
         details.onConfirmRemoveClick()
-        current.value = device.copy(pairedAt = 2uL)
+        current.value = device.copy(pairingId = 2L)
 
         coVerify(exactly = 0) { interactor.removeDevice(any()) }
         verify(exactly = 0) { router.back() }

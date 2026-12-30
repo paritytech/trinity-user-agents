@@ -7,12 +7,15 @@ import io.paritytech.polkadotapp.common.domain.model.intoAccountId
 import io.paritytech.polkadotapp.common.domain.model.requireX25519PublicKey
 import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessReportCollector
 import kotlinx.coroutines.flow.Flow
+import uniffi.truapi.DeviceSyncCheckpoint
 import uniffi.truapi.PairHostOutcome
 import uniffi.truapi.PairHostReview
 import uniffi.truapi.PairedHost
 import uniffi.truapi.PairedHostChange
 import uniffi.truapi.PairedSsoPeer
+import uniffi.truapi.PairingId
 import uniffi.truapi.Unpaired
+import kotlin.time.Instant
 
 /** The hosts paired with the active wallet. The core pairs, serves and stores them. */
 interface PairedHosts {
@@ -34,9 +37,18 @@ interface PairedHosts {
      * meanwhile, those that serving removes included. Starts again after a failure.
      */
     fun serve(): Flow<PairedHostChange>
+
+    /** Reads progress for this pairing. A device that pairs again starts with an empty checkpoint. */
+    suspend fun deviceSyncCheckpoint(id: PairingId): Result<DeviceSyncCheckpoint>
+
+    /** Records the last fully acknowledged window while this pairing is active. */
+    suspend fun advanceDeviceSyncCheckpoint(id: PairingId, through: Instant): Result<Unit>
+
+    /** Remembers the negotiated offer for reconnecting to this pairing. */
+    suspend fun saveDeviceSyncOffer(id: PairingId, offerId: String): Result<Unit>
 }
 
-/** Names a paired host in navigation arguments, list diffs and logs. A paired host is its two keys. */
+/** Names a device by its two public keys in navigation arguments and logs. */
 val PairedHost.deviceId: String
     get() = peer.statementAccountId.toHexString() + peer.encryptionPublicKey.toHexString()
 

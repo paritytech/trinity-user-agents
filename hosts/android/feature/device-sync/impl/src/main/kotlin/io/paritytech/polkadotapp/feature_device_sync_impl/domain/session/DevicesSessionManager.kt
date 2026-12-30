@@ -2,15 +2,10 @@ package io.paritytech.polkadotapp.feature_device_sync_impl.domain.session
 
 import io.paritytech.polkadotapp.chains.multiNetwork.ChainRegistry
 import io.paritytech.polkadotapp.common.data.memory.SingleValueCache
-import io.paritytech.polkadotapp.common.domain.model.AccountId
-import io.paritytech.polkadotapp.common.utils.CollectionDiffer
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
-import io.paritytech.polkadotapp.common.utils.Identifiable
 import io.paritytech.polkadotapp.common.utils.InformationSize.Companion.kilobytes
 import io.paritytech.polkadotapp.common.utils.childScope
-import io.paritytech.polkadotapp.common.utils.diffed
 import io.paritytech.polkadotapp.common.utils.logFailure
-import io.paritytech.polkadotapp.common.utils.mapList
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
 import io.paritytech.polkadotapp.feature_sso_api.domain.PairedHosts
@@ -19,7 +14,6 @@ import io.paritytech.polkadotapp.feature_sso_api.domain.deviceId
 import io.paritytech.polkadotapp.feature_sso_api.domain.publicKey
 import io.paritytech.polkadotapp.feature_statement_store_api.data.encryption.CommunicationEncryption
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.CommunicationSessionCreator
-import io.paritytech.polkadotapp.feature_statement_store_api.domain.OurDeviceKeypairProvider
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.SessionAccount
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.StatementStoreActivityReporting
 import kotlinx.coroutines.CoroutineScope
@@ -29,8 +23,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
-import kotlinx.coroutines.flow.update
 import uniffi.truapi.PairedHost
+import uniffi.truapi.PairingId
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -38,7 +32,6 @@ import javax.inject.Singleton
 class DevicesSessionManager @Inject constructor(
     sessionCreatorFactory: CommunicationSessionCreator.Factory,
     private val communicationEncryptionFactory: CommunicationEncryption.Factory,
-    private val ourDeviceKeypairProvider: OurDeviceKeypairProvider,
     accountRepository: AccountRepository,
     chainRegistry: ChainRegistry,
     private val pairedHosts: PairedHosts,
@@ -50,7 +43,7 @@ class DevicesSessionManager @Inject constructor(
 
     override val coroutineContext = dispatchers.io + SupervisorJob()
 
-    private val sessionsFlow = MutableStateFlow<Map<AccountId, OwnDeviceSession>>(emptyMap())
+    private val sessionsFlow = MutableStateFlow<Map<PairingId, OwnDeviceSession>>(emptyMap())
 
     private val localSession = SingleValueCache {
         val wallet = accountRepository.getWalletAccount()
@@ -61,33 +54,28 @@ class DevicesSessionManager @Inject constructor(
 
     fun startSubscriptions() {
         pairedHosts.observe()
-            .mapList(::DiffablePeer)
-            .diffed()
-            .onEach(::applyDiff)
+            .onEach(::updateSessions)
             .launchIn(this)
     }
 
     fun observeSessions(): Flow<List<OwnDeviceSession>> =
         sessionsFlow.map { it.values.toList() }
 
-    private suspend fun applyDiff(diff: CollectionDiffer.Diff<DiffablePeer>) {
-        val added = diff.added.mapNotNull { createSession(it.host).getOrNull() }
-            .associateBy(OwnDeviceSession::statementAccountId)
-        val replacedIds = added.keys + diff.removed.map { it.host.peer.accountId }
+    private suspend fun updateSessions(hosts: List<PairedHost>) {
+        val current = sessionsFlow.value
+        val next = hosts.mapNotNull { host ->
+            current[host.pairingId] ?: createSession(host).getOrNull()
+        }.associateBy { it.host.pairingId }
 
-        replacedIds.forEach { sessionsFlow.value[it]?.dispose() }
-
-        sessionsFlow.update { current -> (current - replacedIds) + added }
+        (current.keys - next.keys).forEach { current.getValue(it).dispose() }
+        sessionsFlow.value = next
     }
 
     private suspend fun createSession(host: PairedHost) = runCancellableCatching {
         val (sessionCreator, localAccount) = localSession()
         val peerPublicKey = host.peer.publicKey
 
-        val encryption = communicationEncryptionFactory.createEncryption(
-            localKeypair = ourDeviceKeypairProvider.get(),
-            peerPublicKey = peerPublicKey,
-        )
+        val encryption = communicationEncryptionFactory.createWithDeviceKeypair(peerPublicKey)
 
         val remoteAccount = SessionAccount.Remote(
             accountId = host.peer.accountId,
@@ -106,8 +94,4 @@ class DevicesSessionManager @Inject constructor(
 
         OwnDeviceSession(host = host, communicationSession = communicationSession, scope = scope)
     }.logFailure("DevicesSessionManager: failed to create session for device ${host.deviceId}")
-
-    private class DiffablePeer(val host: PairedHost) : Identifiable {
-        override val identifier: String = host.deviceId
-    }
 }

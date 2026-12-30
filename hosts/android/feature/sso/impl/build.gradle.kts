@@ -15,7 +15,6 @@ dependencies {
     implementation(libs.androidx.fragment.ktx)
 
     implementation(project(":design"))
-    implementation(project(":database"))
 
     implementation(project(":feature:sso:api"))
     implementation(project(":feature:scan:api"))
