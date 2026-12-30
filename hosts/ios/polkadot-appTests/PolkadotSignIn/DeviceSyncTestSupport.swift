@@ -1,10 +1,8 @@
 @testable import polkadot_app
 import AsyncExtensions
-import CoreData
 import Foundation
 import Foundation_iOS
 import MessageExchangeKit
-import Operation_iOS
 import SubstrateSdk
 
 private let ownSignKeyId = try! WalletDerivationPath.main(in: TestStacks.paseoNextV2())
@@ -19,16 +17,13 @@ extension DeviceSyncExchangeTests {
         contactRepositoryFactory: ChatContactRepositoryMaking = MockChatContactRepositoryFactory(),
         messageRepositoryFactory: ChatMessageRepositoryMaking = MockChatMessageRepositoryFactory(),
         removedChatRepositoryFactory: RemovedChatRepositoryMaking = MockRemovedChatRepositoryFactory(),
-        outgoingUpdateTimeRepositoryFactory: OutgoingUpdateTimeRepositoryMaking =
-            MockOutgoingUpdateTimeRepositoryFactory(),
+        storageFacade: UserDataStorageTestFacade = UserDataStorageTestFacade(),
         ackTimeout: Duration = .seconds(3_600),
         sleep: @escaping DeviceSyncSleep = liveDeviceSyncSleep,
         entityChunker: DeviceSyncEntityChunker = .init(),
         fileTransferFactory: (any DeviceSyncFileTransferMaking)? = nil
     ) -> DeviceSyncExchange {
-        let storageFacade = UnusedDeviceSyncStorageFacade()
-
-        return DeviceSyncExchange(
+        DeviceSyncExchange(
             peer: .init(statementAccountId: peerAccountId, initialCheckpoint: nil),
             flow: flow,
             dependencies: .init(
@@ -39,7 +34,6 @@ extension DeviceSyncExchangeTests {
                 chatRepositoryFactory: MockChatRepositoryFactory(),
                 messageRepositoryFactory: messageRepositoryFactory,
                 removedChatRepositoryFactory: removedChatRepositoryFactory,
-                outgoingUpdateTimeRepositoryFactory: outgoingUpdateTimeRepositoryFactory,
                 contactDataProviderFactory: MockChatContactDataProviderFactory(),
                 messageDataProviderFactory: MockChatMessageDataProviderFactory(),
                 ownSignKeyIds: [ownSignKeyId],
@@ -68,20 +62,6 @@ extension DeviceSyncExchangeTests {
                 }
             )
         )
-    }
-}
-
-private final class UnusedDeviceSyncStorageFacade: StorageFacadeProtocol {
-    var databaseService: CoreDataServiceProtocol {
-        fatalError("Storage is not used by these device sync tests")
-    }
-
-    func createRepository<T, U>(
-        filter _: NSPredicate?,
-        sortDescriptors _: [NSSortDescriptor],
-        mapper _: AnyCoreDataMapper<T, U>
-    ) -> CoreDataRepository<T, U> where T: Identifiable, U: NSManagedObject {
-        fatalError("Storage is not used by these device sync tests")
     }
 }
 

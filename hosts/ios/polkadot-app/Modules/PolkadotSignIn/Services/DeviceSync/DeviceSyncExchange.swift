@@ -2,6 +2,7 @@ import Foundation
 import AsyncExtensions
 import MessageExchangeKit
 import Operation_iOS
+import OperationExt
 import StructuredConcurrency
 
 protocol DeviceSyncExchanging: AnyObject, Sendable {
@@ -425,7 +426,9 @@ private extension DeviceSyncExchange {
         )
 
         do {
-            let repository = dependencies.outgoingUpdateTimeRepositoryFactory.createRepository(forFilter: nil)
+            let repository = dependencies.storageFacade.createRepository(
+                mapper: OutgoingUpdateTimeMapper().eraseType()
+            )
             try await repository.saveOperation({ [update] }, { [] }).asyncExecute()
             peerLogger.debug("Advanced outgoingUpdateTime to \(timePoint)")
         } catch {

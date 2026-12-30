@@ -1,5 +1,6 @@
 @testable import polkadot_app
 import Foundation
+import Operation_iOS
 import SubstrateSdk
 import Testing
 import TrUAPIHost
@@ -13,7 +14,15 @@ extension DeviceSyncExchangeTests {
         let pairedHosts = MockPairedHosts(hosts: [
             .desktop(accountId: Data(repeating: 14, count: 32))
         ])
-        let outgoingUpdateTimeRepositoryFactory = MockOutgoingUpdateTimeRepositoryFactory()
+        let storage = UserDataStorageTestFacade()
+        let initial = Chat.DeviceSyncCheckpoint(
+            identifier: peerAccountId.toHex(),
+            outgoingUpdateTime: nil,
+            lastSyncOfferId: "offer"
+        )
+        try await storage.makeRepo(mapper: DeviceSyncCheckpointMapper())
+            .saveOperation({ [initial] }, { [] })
+            .asyncExecute()
 
         let dataChannel = MockDevicePeerConnectionFlow(startResult: .success(()))
 
@@ -21,10 +30,7 @@ extension DeviceSyncExchangeTests {
             peerAccountId: peerAccountId,
             flow: dataChannel,
             pairedHosts: pairedHosts,
-            contactRepositoryFactory: MockChatContactRepositoryFactory(),
-            messageRepositoryFactory: MockChatMessageRepositoryFactory(),
-            removedChatRepositoryFactory: MockRemovedChatRepositoryFactory(),
-            outgoingUpdateTimeRepositoryFactory: outgoingUpdateTimeRepositoryFactory
+            storageFacade: storage
         )
 
         let startedAt = Date().toChatTimestamp()
@@ -35,13 +41,17 @@ extension DeviceSyncExchangeTests {
 
         #expect(sentUpdate.timePoint >= startedAt)
         #expect(sentUpdate.timePoint <= sentAt)
-        #expect(outgoingUpdateTimeRepositoryFactory.savedUpdates.isEmpty)
+        var checkpoints = storage.subscribeSnapshot(mapper: AnyCoreDataMapper(DeviceSyncCheckpointMapper()))
+            .makeAsyncIterator()
+        #expect(try await checkpoints.next() == [initial])
 
         await dataChannel.emitAck(Chat.DeviceSyncUpdateAck(id: sentUpdate.id))
-        let savedUpdate = await outgoingUpdateTimeRepositoryFactory.waitForSavedUpdate()
-
-        #expect(savedUpdate.statementAccountId == peerAccountId)
-        #expect(savedUpdate.outgoingUpdateTime == sentUpdate.timePoint)
+        let expected = Chat.DeviceSyncCheckpoint(
+            identifier: peerAccountId.toHex(),
+            outgoingUpdateTime: sentUpdate.timePoint,
+            lastSyncOfferId: initial.lastSyncOfferId
+        )
+        #expect(try await checkpoints.next() == [expected])
 
         await session.close()
     }
@@ -61,9 +71,6 @@ extension DeviceSyncExchangeTests {
             flow: dataChannel,
             failureRecorder: failureRecorder,
             pairedHosts: pairedHosts,
-            contactRepositoryFactory: MockChatContactRepositoryFactory(),
-            messageRepositoryFactory: MockChatMessageRepositoryFactory(),
-            removedChatRepositoryFactory: MockRemovedChatRepositoryFactory(),
             ackTimeout: .seconds(30),
             sleep: { duration in try await sleeper.sleep(for: duration) }
         )
@@ -94,13 +101,13 @@ extension DeviceSyncExchangeTests {
             startResult: .success(()),
             suspendUpdateAtIndex: 1
         )
-        let outgoingUpdateTimeRepositoryFactory = MockOutgoingUpdateTimeRepositoryFactory()
+        let storage = UserDataStorageTestFacade()
         let sleeper = ManualDeviceSyncSleeper()
         let session = makeSession(
             peerAccountId: peerAccountId,
             flow: dataChannel,
             pairedHosts: pairedHosts,
-            outgoingUpdateTimeRepositoryFactory: outgoingUpdateTimeRepositoryFactory,
+            storageFacade: storage,
             ackTimeout: .seconds(30),
             sleep: { duration in try await sleeper.sleep(for: duration) },
             entityChunker: DeviceSyncEntityChunker(maxPayloadSize: 110)
@@ -119,14 +126,15 @@ extension DeviceSyncExchangeTests {
         await dataChannel.resumeBlockedSend()
         let updates = await dataChannel.waitForSentUpdateCount(6)
         #expect(updates.count == 6)
-        #expect(outgoingUpdateTimeRepositoryFactory.savedUpdates.isEmpty)
+        var checkpoints = storage.subscribeSnapshot(mapper: AnyCoreDataMapper(DeviceSyncCheckpointMapper()))
+            .makeAsyncIterator()
+        #expect(try await checkpoints.next() == [])
 
         for update in updates.suffix(3) {
             await dataChannel.emitAck(Chat.DeviceSyncUpdateAck(id: update.id))
         }
 
-        let savedUpdate = await outgoingUpdateTimeRepositoryFactory.waitForSavedUpdate()
-        #expect(savedUpdate.outgoingUpdateTime == updates.last?.timePoint)
+        #expect(try await checkpoints.next()?.first?.outgoingUpdateTime == updates.last?.timePoint)
         await session.close()
     }
 
@@ -136,7 +144,7 @@ extension DeviceSyncExchangeTests {
         let pairedHosts = MockPairedHosts(hosts: [
             .desktop(accountId: Data(repeating: 22, count: 32))
         ])
-        let outgoingUpdateTimeRepositoryFactory = MockOutgoingUpdateTimeRepositoryFactory()
+        let storage = UserDataStorageTestFacade()
         let dataChannel = MockDevicePeerConnectionFlow(
             startResult: .success(()),
             sendUpdateResult: .failure(MockDeviceSyncError.sendUpdateFailed)
@@ -148,10 +156,7 @@ extension DeviceSyncExchangeTests {
             flow: dataChannel,
             failureRecorder: failureRecorder,
             pairedHosts: pairedHosts,
-            contactRepositoryFactory: MockChatContactRepositoryFactory(),
-            messageRepositoryFactory: MockChatMessageRepositoryFactory(),
-            removedChatRepositoryFactory: MockRemovedChatRepositoryFactory(),
-            outgoingUpdateTimeRepositoryFactory: outgoingUpdateTimeRepositoryFactory
+            storageFacade: storage
         )
 
         await session.start()
@@ -165,7 +170,8 @@ extension DeviceSyncExchangeTests {
             return
         }
 
-        #expect(outgoingUpdateTimeRepositoryFactory.savedUpdates.isEmpty)
+        let checkpoints = storage.makeRepo(mapper: DeviceSyncCheckpointMapper())
+        #expect(try await checkpoints.fetchCountOperation().asyncExecute() == 0)
         #expect(await !dataChannel.didClose)
     }
 }

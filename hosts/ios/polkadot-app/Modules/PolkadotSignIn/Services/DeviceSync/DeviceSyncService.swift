@@ -1,10 +1,12 @@
 import Foundation
+import Algorithms
 import CryptoKit
 import SubstrateSdk
 import StatementStore
 import MessageExchangeKit
 import AsyncExtensions
 import Operation_iOS
+import OperationExt
 import FoundationExt
 import Products
 import Coinage
@@ -35,7 +37,6 @@ actor DeviceSyncService {
     private let pairedHosts: any PairedHostsProviding
     private let configFactory: WebRTCConfigMaking
     private let peerConnectionFactory: RTCPeerConnectionFactory
-    private let storageDependencies: DeviceSyncServiceStorageDependencies
     private let restartDelayPolicy: DeviceSyncRestartDelayPolicy
     private let logger: LoggerProtocol
     private let exchangeDependencies: DeviceSyncExchangeDependencies
@@ -74,7 +75,6 @@ actor DeviceSyncService {
         self.pairedHosts = pairedHosts
         self.configFactory = configFactory
         self.peerConnectionFactory = peerConnectionFactory
-        self.storageDependencies = storageDependencies
         self.restartDelayPolicy = restartDelayPolicy
         self.logger = logger
         exchangeDependencies = DeviceSyncExchangeDependencies(
@@ -85,7 +85,6 @@ actor DeviceSyncService {
             chatRepositoryFactory: storageDependencies.chatRepositoryFactory,
             messageRepositoryFactory: storageDependencies.messageRepositoryFactory,
             removedChatRepositoryFactory: storageDependencies.removedChatRepositoryFactory,
-            outgoingUpdateTimeRepositoryFactory: storageDependencies.outgoingUpdateTimeRepositoryFactory,
             contactDataProviderFactory: ChatContactDataProviderFactory(
                 repositoryFactory: storageDependencies.contactRepositoryFactory,
                 logger: logger
@@ -126,57 +125,44 @@ actor DeviceSyncService {
 
 extension DeviceSyncService: DeviceSyncServicing {
     func setup(configuration: DeviceSyncServiceConfiguration) async {
-        if self.configuration != nil {
-            await throttle()
+        guard !Task.isCancelled else { return }
+
+        let previous = deviceSubscriptionTask
+        previous?.cancel()
+        deviceSubscriptionTask = Task { [weak self] in
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            await self?.runDeviceSubscription(configuration: configuration)
         }
-
-        self.configuration = configuration
-
-        startDeviceSubscription()
     }
 
     func throttle() async {
-        let subscriptionTask = deviceSubscriptionTask
-        subscriptionTask?.cancel()
-        deviceSubscriptionTask = nil
-        configuration = nil
-
-        await subscriptionTask?.value
-
-        let engines = Array(peerEngines.values)
-        peerEngines.removeAll()
-        await withTaskGroup(of: Void.self) { group in
-            for engine in engines {
-                group.addTask {
-                    await engine.dispose()
-                }
-            }
-        }
+        deviceSubscriptionTask?.cancel()
+        await deviceSubscriptionTask?.value
     }
 }
 
 // MARK: - Device Observation
 
 private extension DeviceSyncService {
-    func startDeviceSubscription() {
-        deviceSubscriptionTask?.cancel()
-        deviceSubscriptionTask = Task { [weak self] in
-            await self?.runDeviceSubscription()
-        }
-    }
-
-    func runDeviceSubscription() async {
+    func runDeviceSubscription(configuration: DeviceSyncServiceConfiguration) async {
+        self.configuration = configuration
         for await hosts in pairedHosts.observeHosts() {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { break }
             await handleHostsUpdate(hosts)
         }
+
+        self.configuration = nil
+        let engines = Array(peerEngines.values)
+        peerEngines.removeAll()
+        await dispose(engines)
     }
 
     func handleHostsUpdate(_ hosts: [PairedHost]) async {
-        let syncedHosts = hosts.filter {
-            $0.peer.statementAccountId != ownStatementAccountId && $0.metadata.supportsDeviceSyncSession
-        }
-        let syncedPeers = Set(syncedHosts.map(\.peer))
+        let peers = hosts
+            .filter { $0.peer.statementAccountId != ownStatementAccountId && $0.metadata.supportsDeviceSyncSession }
+            .map(\.peer)
+        let syncedPeers = Set(peers)
 
         let removedEngines = peerEngines.filter { !syncedPeers.contains($0.key) }
         for peer in removedEngines.keys {
@@ -184,23 +170,18 @@ private extension DeviceSyncService {
             peerEngines[peer] = nil
         }
         let removedAccountIds = Set(removedEngines.keys.map(\.statementAccountId))
-        let keptAccountIds = Set(syncedPeers.map(\.statementAccountId)).subtracting(removedAccountIds)
+        let (newPeers, replacements) = peers.filter { peerEngines[$0] == nil }
+            .partitioned { removedAccountIds.contains($0.statementAccountId) }
+        let keptAccountIds = Set(peers.map(\.statementAccountId)).subtracting(removedAccountIds)
 
-        async let removal: Void = dispose(
-            Array(removedEngines.values),
-            thenForgetCheckpointsExcept: keptAccountIds
-        )
-        // New peers start while unrelated removed peers finish shutting down.
-        await startPeerEngines(for: syncedHosts.filter { !removedAccountIds.contains($0.peer.statementAccountId) })
+        async let removal: Void = dispose(Array(removedEngines.values))
+        await startPeerEngines(for: newPeers)
         await removal
-        // A host that pairs again under another key starts once its old checkpoint is forgotten.
-        await startPeerEngines(for: syncedHosts)
+        await forgetCheckpoints(except: keptAccountIds)
+        await startPeerEngines(for: replacements)
     }
 
-    func dispose(
-        _ engines: [any DeviceSyncPeerEngining],
-        thenForgetCheckpointsExcept keptAccountIds: Set<Data>
-    ) async {
+    func dispose(_ engines: [any DeviceSyncPeerEngining]) async {
         await withTaskGroup(of: Void.self) { group in
             for engine in engines {
                 group.addTask {
@@ -208,13 +189,17 @@ private extension DeviceSyncService {
                 }
             }
         }
+    }
 
+    func forgetCheckpoints(except keptAccountIds: Set<AccountId>) async {
         do {
-            let repository = storageDependencies.checkpointRepositoryFactory.createRepository(forFilter: nil)
-            let checkpoints = try await repository.fetchAllOperation(with: .init()).asyncExecute()
-            let forgottenIds = checkpoints
-                .filter { !keptAccountIds.contains($0.statementAccountId) }
+            let repository = checkpointRepository
+            let keptIds = Set(keptAccountIds.map { $0.toHex() })
+            let forgottenIds = try await repository
+                .fetchAllOperation(with: .init())
+                .asyncExecute()
                 .map(\.identifier)
+                .filter { !keptIds.contains($0) }
             guard !forgottenIds.isEmpty else { return }
             try await repository.saveOperation({ [] }, { forgottenIds }).asyncExecute()
         } catch {
@@ -222,10 +207,10 @@ private extension DeviceSyncService {
         }
     }
 
-    func startPeerEngines(for hosts: [PairedHost]) async {
-        for host in hosts where peerEngines[host.peer] == nil {
+    func startPeerEngines(for peers: [PairedSsoPeer]) async {
+        for peer in peers {
             guard !Task.isCancelled else { return }
-            await startPeerEngine(for: host.peer)
+            await startPeerEngine(for: peer)
         }
     }
 
@@ -328,10 +313,14 @@ private extension DeviceSyncService {
         )
     }
 
+    var checkpointRepository: AnyDataProviderRepository<Chat.DeviceSyncCheckpoint> {
+        exchangeDependencies.storageFacade.createRepository(mapper: DeviceSyncCheckpointMapper().eraseType())
+            .eraseType()
+    }
+
     func fetchCheckpoint(of peerAccountId: Data) async throws -> Chat.DeviceSyncCheckpoint? {
-        try await storageDependencies.checkpointRepositoryFactory
-            .createRepository(forFilter: nil)
-            .fetchOperation(by: { peerAccountId.toHex() }, options: .init())
+        try await checkpointRepository
+            .fetchOperation(by: peerAccountId.toHex(), options: .init())
             .asyncExecute()
     }
 
@@ -341,7 +330,9 @@ private extension DeviceSyncService {
             lastSyncOfferId: offerId
         )
 
-        let repository = storageDependencies.lastSyncOfferIdRepositoryFactory.createRepository(forFilter: nil)
+        let repository = exchangeDependencies.storageFacade.createRepository(
+            mapper: LastSyncOfferIdMapper().eraseType()
+        )
         try await repository.saveOperation({ [update] }, { [] }).asyncExecute()
     }
 

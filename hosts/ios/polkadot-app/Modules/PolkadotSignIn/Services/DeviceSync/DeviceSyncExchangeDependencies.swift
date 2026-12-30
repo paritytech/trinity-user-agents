@@ -14,7 +14,6 @@ struct DeviceSyncExchangeDependencies {
     let chatRepositoryFactory: ChatRepositoryMaking
     let messageRepositoryFactory: ChatMessageRepositoryMaking
     let removedChatRepositoryFactory: RemovedChatRepositoryMaking
-    let outgoingUpdateTimeRepositoryFactory: OutgoingUpdateTimeRepositoryMaking
     let contactDataProviderFactory: ChatContactDataProviderMaking
     let messageDataProviderFactory: ChatMessageDataProviderMaking
     /// Own identities whose chats are synced to other devices.

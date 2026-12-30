@@ -1,7 +1,6 @@
 import Foundation
 import Operation_iOS
 import CoreData
-import SubstrateSdk
 
 final class DeviceSyncCheckpointMapper {
     var entityIdentifierFieldName: String {
@@ -20,8 +19,8 @@ extension DeviceSyncCheckpointMapper: CoreDataMapperProtocol {
             )
         }
 
-        return try DataProviderModel(
-            statementAccountId: Data(hexString: identifier),
+        return DataProviderModel(
+            identifier: identifier,
             outgoingUpdateTime: entity.outgoingUpdateTime?.uint64Value,
             lastSyncOfferId: entity.lastSyncOfferId
         )
