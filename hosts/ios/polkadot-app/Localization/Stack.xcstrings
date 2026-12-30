@@ -56,7 +56,19 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This network's details have expired, and the app found no newer ones it can use."
+            "value" : "This network's details have expired, and its publisher hasn't released newer ones the app can use."
+          }
+        }
+      }
+    },
+    "import.failedExpiredUnreachable" : {
+      "comment" : "Message shown when the details of an imported network have expired and its server did not answer",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This network's details have expired, and the app couldn't download newer ones. Try again later."
           }
         }
       }

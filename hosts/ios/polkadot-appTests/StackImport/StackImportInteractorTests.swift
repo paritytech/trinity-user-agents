@@ -176,6 +176,90 @@ final class StackImportInteractorTests {
         #expect(settings.string(for: .importedStackLink) == link)
     }
 
+    /// The app would go on asking the old address, where the publisher releases nothing any more.
+    @Test("the running stack is offered again when its link names a new address")
+    func followingTheRunningStack() async throws {
+        let moved = try makeMovedStackLinks()
+        let running = bundled.importing(moved.old)
+        settings.pickImportedStack(link: moved.old, name: "Fork")
+        let interactor = makeInteractor(running: running)
+        interactor.importStack(link: moved.new)
+        await presenter.waitForEvent()
+        #expect(presenter.events == [.offer(.fork)])
+
+        #expect(try interactor.confirm())
+        #expect(settings.string(for: .importedStackLink) == moved.new)
+        #expect(try settings.stackPick(running: running) == .running(name: "Fork"))
+        try FileManager.default.removeItem(at: running.storage().applicationSupportDirectory)
+    }
+
+    @Test("declining the running stack's new address keeps the app on the stack")
+    func decliningTheNewAddress() async throws {
+        let moved = try makeMovedStackLinks()
+        settings.pickImportedStack(link: moved.old, name: "Fork")
+        let interactor = makeInteractor(running: bundled.importing(moved.old))
+        interactor.importStack(link: moved.new)
+        await presenter.waitForEvent()
+
+        interactor.cancel()
+
+        #expect(settings.string(for: .importedStackLink) == moved.old)
+    }
+
+    /// The import renewed the copy the stack opens from, so the next launch would switch to a stack the person declined.
+    @Test("declining a picked stack that did not open drops the pick")
+    func decliningAStackThatDidNotOpen() async throws {
+        settings.pickImportedStack(link: link, name: "Fork")
+        let interactor = makeInteractor()
+        interactor.importStack(link: link)
+        await presenter.waitForEvent()
+
+        interactor.cancel()
+
+        #expect(try settings.stackPick(running: bundled) == .bundled)
+    }
+
+    /// The core goes on with the import and stores the copy.
+    @Test("cancelling the import of a picked stack that did not open drops the pick")
+    func cancellingAStackThatDidNotOpen() throws {
+        settings.pickImportedStack(link: link, name: "Fork")
+        let interactor = makeInteractor()
+        interactor.importStack(link: link)
+
+        interactor.cancel()
+
+        #expect(try settings.stackPick(running: bundled) == .bundled)
+    }
+
+    @Test("declining another stack keeps the pick")
+    func decliningAnotherStack() async throws {
+        let pickedLink = makeStackLink()
+        settings.pickImportedStack(link: pickedLink, name: "Fork")
+        let interactor = makeInteractor()
+        interactor.importStack(link: link)
+        await presenter.waitForEvent()
+
+        interactor.cancel()
+
+        #expect(settings.string(for: .importedStackLink) == pickedLink)
+    }
+
+    /// The person did not decline it, and the next launch may open it.
+    @Test("a failed import keeps the pick")
+    func failingToImportAStackThatDidNotOpen() async throws {
+        settings.pickImportedStack(link: link, name: "Fork")
+        let interactor = makeInteractor(importer: StubStackImporter {
+            throw StackImportError.Expired(renewal: .unreachable)
+        })
+        interactor.importStack(link: link)
+        await presenter.waitForEvent()
+
+        // The presenter does this before it asks about the next link.
+        interactor.cancel()
+
+        #expect(settings.string(for: .importedStackLink) == link)
+    }
+
     /// For instance after the app was restored to a new phone, whose backup leaves out the stack's stored copy.
     @Test("the app says so when it runs its own stack because the picked one did not open")
     func pickThatDidNotOpen() throws {

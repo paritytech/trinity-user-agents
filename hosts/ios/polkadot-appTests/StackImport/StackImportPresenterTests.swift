@@ -66,7 +66,9 @@ struct StackImportPresenterTests {
     @Test("each failed import has its own text, and a refused or unreachable stack the core's reason", arguments: [
         (NativeRuntimeConfigError.Invalid(reason: "bad key"), String(localized: .Stack.importFailedLink)),
         (StackImportError.ImportsNotAccepted, String(localized: .Stack.importFailedNotAccepted)),
-        (StackImportError.Expired(renewal: .unreachable), String(localized: .Stack.importFailedExpired)),
+        (StackImportError.Expired(renewal: .unreachable), String(localized: .Stack.importFailedExpiredUnreachable)),
+        (StackImportError.Expired(renewal: .tldChanged), String(localized: .Stack.importFailedExpired)),
+        (StackImportError.Expired(renewal: .noUsableCopy), String(localized: .Stack.importFailedExpired)),
         (StackImportError.Unreachable(reason: "no answer"), "no answer"),
         (StackImportError.Refused(reason: "no Bulletin chain"), "no Bulletin chain"),
         (CancellationError(), String(localized: .Stack.importFailedOther))

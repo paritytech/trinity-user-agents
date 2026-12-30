@@ -79,6 +79,9 @@ private extension StackImportPresenter {
             String(localized: .Stack.importFailedLink)
         case StackImportError.ImportsNotAccepted:
             String(localized: .Stack.importFailedNotAccepted)
+        case StackImportError.Expired(renewal: .unreachable):
+            String(localized: .Stack.importFailedExpiredUnreachable)
+        // Trying again works only once the publisher releases a newer descriptor.
         case StackImportError.Expired:
             String(localized: .Stack.importFailedExpired)
         // These two say what is wrong with the stack or its server, which a tester can pass on to its publisher.

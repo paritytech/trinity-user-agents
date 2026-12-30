@@ -3,7 +3,8 @@ import TrUAPIHost
 protocol StackImportInteractorInputProtocol: AnyObject {
     /// Ends in one call to the output, unless ``cancel()`` or another import comes first.
     func importStack(link: String)
-    /// Stops the import, or declines the stack it offered.
+    /// Stops the import, or declines the stack it offered. If the person picked that stack before and it did not open,
+    /// the pick goes too.
     func cancel()
     /// Picks the stack the output last offered for the next launch. `false` when that offer is gone. Throws, and picks
     /// nothing, when the stack's files cannot be kept.

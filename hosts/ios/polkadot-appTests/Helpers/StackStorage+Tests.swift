@@ -11,3 +11,9 @@ extension StackStorage {
 func makeStackLink() -> String {
     "polkadotapp://stack?url=https%3A%2F%2F\(UUID().uuidString.lowercased()).example%2Fstack.json"
 }
+
+/// Links of one signed stack at two addresses, which no other test uses.
+func makeMovedStackLinks() throws -> (old: String, new: String) {
+    let key = try Data.randomOrError(of: 32).toHex(includePrefix: true)
+    return ("\(makeStackLink())&key=\(key)", "\(makeStackLink())&key=\(key)")
+}
