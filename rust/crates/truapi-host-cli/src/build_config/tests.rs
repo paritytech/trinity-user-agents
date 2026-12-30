@@ -57,7 +57,7 @@ fn check_known(path: &Path) -> Result<Known> {
 	Ok(Known {
 		stack: name.to_owned(),
 		accepts_imports: config.imported_pointer(Some(&another_link)).is_ok(),
-		payment_asset_ids: config.app_ids().payment_asset().clone(),
+		payment_asset_ids: config.payment_asset_ids().by_role().clone(),
 	})
 }
 

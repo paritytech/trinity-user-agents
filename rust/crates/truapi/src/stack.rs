@@ -49,12 +49,12 @@ use crate::{
 	CallError, ProductId, display_text, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX,
 };
 
-pub use build_config::{AppIds, BuildConfig, BuildConfigError};
+pub use build_config::{BuildConfig, BuildConfigError, PaymentAssetIds};
 #[cfg(not(target_arch = "wasm32"))]
 pub use chain_facts::{ChainFacts, HeldAsset, Token};
 pub use fetcher::StackFetcher;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-pub use fixtures::{held_pusd, issue_pusd, nightly_app_ids, nightly_pusd, token};
+pub use fixtures::{held_pusd, issue_pusd, nightly_payment_asset_ids, nightly_pusd, token};
 pub use host_chain::{HostChain, StaleChainCaches, stale_chain_caches};
 pub use import::{RenewalFailure, StackImport, StackImportError, StackImportPrompt};
 #[cfg(not(target_arch = "wasm32"))]

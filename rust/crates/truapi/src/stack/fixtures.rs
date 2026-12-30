@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use parity_scale_codec::Encode;
 
-use super::{AppIds, HeldAsset, HostChain, PaymentAsset, StackServices, Token};
+use super::{HeldAsset, HostChain, PaymentAsset, PaymentAssetIds, StackServices, Token};
 use crate::{
 	chain::Node,
 	test_support::{ASSET_HUB_METADATA_BYTES, AssetMetadata, asset_metadata_key},
@@ -68,8 +68,8 @@ pub fn nightly_pusd() -> PaymentAsset {
 }
 
 /// The ids the nightly build's config gives, with [`nightly_pusd`]'s on People.
-pub fn nightly_app_ids() -> AppIds {
-	AppIds::try_new(BTreeMap::from([("People".to_owned(), 1)]))
+pub fn nightly_payment_asset_ids() -> PaymentAssetIds {
+	PaymentAssetIds::try_new(BTreeMap::from([("People".to_owned(), 1)]))
 		.expect("1 is not the native token's id")
 }
 

@@ -145,14 +145,14 @@ fn parse_reads_the_policy_and_names_the_copy() {
 	let read = BuildConfig::parse(written.to_string().as_bytes()).expect("config reads");
 
 	let ReservedValuesPolicy { allowed, extra_genesis_hashes, extra_tlds } = read.reserved_values();
-	let AppIds { payment_asset } = read.app_ids();
+	let PaymentAssetIds { by_role } = read.payment_asset_ids();
 	assert_eq!(
 		(
 			read.descriptor_file_name(),
 			*allowed,
 			extra_genesis_hashes.clone(),
 			extra_tlds.clone(),
-			payment_asset.clone(),
+			by_role.clone(),
 		),
 		(
 			"paseo-next-v2.json".to_owned(),

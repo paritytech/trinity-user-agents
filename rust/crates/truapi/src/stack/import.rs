@@ -402,7 +402,7 @@ impl BuildConfig {
 		let stored = refresh::read_record(records, &stack_id, timer).await?;
 		let open = |record: Option<&[u8]>| {
 			let now = refresh::unix_now(&SystemClock);
-			StackSource::import(&pointer, record, &policy, self.app_ids(), now)
+			StackSource::import(&pointer, record, &policy, self.payment_asset_ids(), now)
 		};
 		let (source, fetched) = match open(stored.as_deref())? {
 			Some(source)
@@ -421,7 +421,7 @@ impl BuildConfig {
 				let (source, first) = refresh::fetch_first_copy(
 					pointer.clone(),
 					policy.clone(),
-					self.app_ids().clone(),
+					self.payment_asset_ids().clone(),
 					fetcher,
 					timer,
 					&SystemClock,
@@ -454,7 +454,7 @@ impl BuildConfig {
 			self.pointer().clone(),
 			bundled,
 			self.reserved_values().clone(),
-			self.app_ids().clone(),
+			self.payment_asset_ids().clone(),
 			records,
 			Arc::new(RealTimer),
 			Box::new(SystemClock),
@@ -475,7 +475,7 @@ impl BuildConfig {
 		StackRefresh::open_imported(
 			pointer,
 			self.reserved_values().clone(),
-			self.app_ids().clone(),
+			self.payment_asset_ids().clone(),
 			records,
 			Arc::new(RealTimer),
 			Box::new(SystemClock),

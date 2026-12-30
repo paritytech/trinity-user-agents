@@ -8,7 +8,7 @@ use super::*;
 use crate::{
 	chain_runtime::RuntimeFailure,
 	host_logic::sso::pairing::{self, PairingStackRefusal},
-	stack::{AppIds, POLKADOT_PEOPLE_GENESIS, StackFetchAnswer, StackFetchRequest},
+	stack::{POLKADOT_PEOPLE_GENESIS, PaymentAssetIds, StackFetchAnswer, StackFetchRequest},
 	store::open_memory_core_db,
 	test_support::{
 		IMPORTED_STACK_SECRET, MemoryStackRecords, TEST_STACK_PEOPLE, expired, pairing_deeplink_on,
@@ -242,7 +242,7 @@ fn testnet_build() -> serde_json::Value {
 /// copy.
 fn build(reserved_values: serde_json::Value) -> (BuildConfig, Vec<u8>) {
 	let (link, bundled) = sign_test_descriptor(&published_test_descriptor_at(1));
-	let config = test_build_config(&link, reserved_values, &AppIds::default());
+	let config = test_build_config(&link, reserved_values, &PaymentAssetIds::default());
 	(BuildConfig::parse(&config).expect("the test config reads"), bundled)
 }
 

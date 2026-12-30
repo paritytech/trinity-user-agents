@@ -139,7 +139,7 @@ impl BundledStack {
 			config.pointer().clone(),
 			&self.descriptor,
 			config.reserved_values().clone(),
-			config.app_ids().clone(),
+			config.payment_asset_ids().clone(),
 			core_db.as_ref().map(|core_db| core_db as &dyn StackRecords),
 			&RealTimer,
 			&SystemClock,

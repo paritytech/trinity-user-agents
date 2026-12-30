@@ -881,7 +881,7 @@ pub fn native_bundled_stack(
 	let config = crate::test_support::test_build_config(
 		&link,
 		reserved_values,
-		&crate::stack::AppIds::default(),
+		&crate::stack::PaymentAssetIds::default(),
 	);
 	crate::native::BundledStack { config, descriptor, imported: None }
 }
@@ -2950,14 +2950,14 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_
 	bundled["assets"] = serde_json::json!([
 		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 7 },
 	]);
-	let app_ids = crate::stack::nightly_app_ids();
+	let payment_asset_ids = crate::stack::nightly_payment_asset_ids();
 	let (link, signed_bundled) = crate::test_support::sign_test_descriptor(&bundled);
 	let config = HostRuntimeConfig {
 		stack: BundledStack {
 			config: crate::test_support::test_build_config(
 				&link,
 				serde_json::json!({ "allowed": false }),
-				&app_ids,
+				&payment_asset_ids,
 			),
 			descriptor: signed_bundled,
 			imported: None,
@@ -3052,7 +3052,7 @@ fn runtime_config_takes_an_unsigned_stack_only_without_reserved_values() {
 				config: crate::test_support::test_build_config(
 					&crate::test_support::test_stack_link(None),
 					reserved_values,
-					&crate::stack::AppIds::default(),
+					&crate::stack::PaymentAssetIds::default(),
 				),
 				descriptor: serde_json::to_vec(&descriptor).expect("a JSON value serialises"),
 				imported: None,

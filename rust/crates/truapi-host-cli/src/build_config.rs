@@ -32,7 +32,7 @@ pub fn launch_services(config: &BuildConfig, copy: &[u8]) -> Result<StackService
 		config.pointer().clone(),
 		copy,
 		config.reserved_values().clone(),
-		config.app_ids().clone(),
+		config.payment_asset_ids().clone(),
 		None,
 		&RealTimer,
 		&SystemClock,
@@ -74,7 +74,7 @@ pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<StackServices> {
 			 bundled copy"
 		);
 	}
-	let payment_asset_ids = config.app_ids().payment_asset();
+	let payment_asset_ids = config.payment_asset_ids().by_role();
 	if let Some(role) = payment_asset_ids.keys().find(|role| descriptor.chain(role).is_none()) {
 		bail!("paymentAssetIds names the role {role}, but {copy_name} has no chain with it");
 	}
