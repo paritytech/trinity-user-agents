@@ -5,9 +5,10 @@ use crate::{
 	stack::fixtures,
 	test_support::{
 		TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, on_testnet, paying_in,
-		published_test_descriptor, redeployed_reserved_test_descriptor, refused_for_pinned,
-		reserved_test_descriptor, sign_test_descriptor, stack_status, stored_test_record,
-		test_chain, test_light_spec, with_host_services, without_bulletin,
+		published_test_descriptor, published_test_descriptor_at,
+		redeployed_reserved_test_descriptor, refused_for_pinned, reserved_test_descriptor,
+		sign_test_descriptor, stack_status, stored_test_record, test_chain, test_light_spec,
+		with_host_services, without_bulletin,
 	},
 };
 
@@ -1184,8 +1185,7 @@ fn the_suffix_is_listed_after_the_chains_and_as_text() {
 #[test]
 fn a_changed_payment_asset_asks_only_a_host_held_to_its_launch_services_to_restart() {
 	let published = |sequence, asset_id| {
-		let descriptor = published_test_descriptor(sequence, "first", TEST_STACK_PEOPLE);
-		paying_in(with_host_services(descriptor), asset_id)
+		paying_in(with_host_services(published_test_descriptor_at(sequence)), asset_id)
 	};
 	let bundled = published(1, 7);
 	let changed = published(2, 8);
