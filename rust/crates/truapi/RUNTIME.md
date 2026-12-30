@@ -443,6 +443,11 @@ stored copy stays and the import fails.
 If the newer copy has one of these problems too, the error is about that copy. If the core got no newer copy it accepts, the error is about the stored
 one, even when the server could not be reached or gave a copy on another TLD.
 
+A signed stack stays the same stack when its publisher moves its descriptor to
+another URL. A native host given a link to the stack it runs compares
+`BundledStack::descriptor_url`, and imports the stack from the new link if the
+URL is another one.
+
 An expired copy is fetched again on each try. The `renewal` in `Expired` says
 whether another try can work:
 

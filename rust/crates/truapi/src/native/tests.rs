@@ -5650,6 +5650,27 @@ fn a_signed_stack_keeps_its_data_under_its_key() {
 	assert_eq!(stack.storage_name(), Ok(Some(crate::platform::stack_storage_name(&stack_id))));
 }
 
+/// The storage name does not tell a host that a link gives the stack it runs
+/// another URL. A host that ignored such a link would go on asking the old one.
+#[test]
+fn a_stack_says_where_its_descriptor_is() {
+	let secret = Some(&crate::test_support::IMPORTED_STACK_SECRET);
+	let link_at = |url| {
+		crate::test_support::test_stack_pointer_at(url, secret)
+			.to_link(trinity_stack::DEFAULT_LINK_BASE)
+	};
+	let url = |imported| importing_stack(true, imported).descriptor_url().expect("the link reads");
+	let old = "https://old.test.invalid/stack.json";
+	let new = "https://new.test.invalid/stack.json";
+	let bundled = importing_stack(true, None);
+	let bundled_config = crate::platform::BuildConfig::parse(&bundled.config).expect("the config parses");
+
+	assert_eq!(
+		(url(Some(link_at(old))), url(Some(link_at(new))), url(None)),
+		(old.to_owned(), new.to_owned(), bundled_config.pointer().url().to_string())
+	);
+}
+
 /// An app opens its wallet and pays only with the stack's payment asset. An
 /// imported stack names its own, and the app keeps it under the id its build
 /// config gives.

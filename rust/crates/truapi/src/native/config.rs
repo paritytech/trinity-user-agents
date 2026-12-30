@@ -163,6 +163,20 @@ impl BundledStack {
 		Ok(pointer.map(|pointer| stack::stack_storage_name(&pointer.stack_id())))
 	}
 
+	/// The URL the core fetches this stack's descriptor from.
+	///
+	/// A signed stack keeps its [`Self::storage_name`] when its publisher moves
+	/// it to another URL. So a host that is given a link to the stack it runs
+	/// compares this too, and imports the stack again if the URL is a new one.
+	/// The build's own stack always has the URL in the build config.
+	///
+	/// Fails like [`Self::storage_name`].
+	pub fn descriptor_url(&self) -> Result<String, NativeRuntimeConfigError> {
+		let config = BuildConfig::parse(&self.config)?;
+		let imported = config.other_stack_pointer(self.imported.as_deref())?;
+		Ok(imported.as_ref().unwrap_or(config.pointer()).url().to_string())
+	}
+
 	/// Imports the stack [`Self::imported`] links to, before its first run.
 	///
 	/// Stores the descriptor in the core database in `database_directory`, with
