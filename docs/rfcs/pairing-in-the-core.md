@@ -59,6 +59,8 @@ pub enum UserConfirmationReview {
 ```rust
 /// A paired host, as the core stores it.
 pub struct PairedHost {
+    /// Names this pairing. Device sync progress is stored under it.
+    pub pairing_id: PairingId,
     /// The two keys the session is established and resumed on. Existing type.
     pub peer: PairedSsoPeer,
     /// How the paired host described itself when it paired. Existing type.
@@ -96,6 +98,36 @@ pub trait PairedHostSlots: Send + Sync {
     async fn release(&self, peer: PairedSsoPeer);
 }
 ```
+
+### Device sync progress
+
+The apps run device sync (later RFC will move the sync logic into the core). The core stores how far it got with each paired host, on the same row as the pairing, so removing a host also removes its progress.
+
+```rust
+impl HostRuntime<SigningHost> {
+    /// Where device sync resumes for this pairing.
+    pub async fn device_sync_checkpoint(&self, id: PairingId) -> Result<DeviceSyncCheckpoint, DeviceSyncError>;
+
+    /// Record that every change up to `through_ms` was sent and confirmed.
+    /// An earlier time changes nothing.
+    pub async fn advance_device_sync_checkpoint(&self, id: PairingId, through_ms: u64) -> Result<(), DeviceSyncError>;
+
+    /// Record the last WebRTC offer, which the app names when it reconnects.
+    pub async fn save_device_sync_offer(&self, id: PairingId, offer_id: String) -> Result<(), DeviceSyncError>;
+}
+
+/// Names one pairing. A host that is removed and pairs again gets a new id.
+pub struct PairingId(pub i64);
+
+/// Device sync progress. A new pairing starts with both fields unset.
+pub struct DeviceSyncCheckpoint {
+    /// In milliseconds since the Unix epoch.
+    pub outgoing_update_time: Option<u64>,
+    pub last_sync_offer_id: Option<String>,
+}
+```
+
+Once a pairing ends, all three calls fail with `DeviceSyncError::NotPaired`. A late confirmation from an old session cannot change the progress of a new pairing.
 
 ### Versions
 
