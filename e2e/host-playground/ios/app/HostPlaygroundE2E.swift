@@ -16,8 +16,13 @@
 
         static let log = os.Logger(subsystem: "io.parity.polkadotapp.e2e", category: "host-playground")
 
-        /// Seeds the wallet before the root gates decide, then starts the driver.
+        /// Starts the installation activator on every launch. With the host-playground environment it also seeds
+        /// the wallet before the root gates decide, then starts the driver.
         static func install() {
+            Task { @MainActor in
+                HostPlaygroundE2EInstallationActivator.start()
+            }
+
             guard ProcessInfo.processInfo.environment["TRUAPI_IOS_E2E_HOST_PLAYGROUND"] == "1" else {
                 return
             }

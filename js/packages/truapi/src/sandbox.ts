@@ -30,7 +30,7 @@ import { tryCreateLegacyIframeProvider } from "./sandbox-legacy.js";
 export type ConnectionStatus = "disconnected" | "connecting" | "connected";
 
 /**
- * Frame channel a webview host injects as `window.__HOST_API_TRANSPORT__`.
+ * Frame channel a host injects as `__HOST_API_TRANSPORT__` on the global object.
  *
  * The host owns the connection to its core and recovers it. The product's own
  * client encodes every frame it sends, so a product speaks the protocol
@@ -56,10 +56,8 @@ export interface HostTransport {
 }
 
 declare global {
-  interface Window {
-    /** Frame channel supplied by the embedding host. */
-    __HOST_API_TRANSPORT__?: HostTransport;
-  }
+  /** Frame channel supplied by the embedding host. */
+  var __HOST_API_TRANSPORT__: HostTransport | undefined;
 }
 
 /** Endpoint explicitly selected by {@link connectWebSocketHost}. */
@@ -93,10 +91,8 @@ function isIframe(): boolean {
  */
 export function isCorrectEnvironment(): boolean {
   if (webSocketEndpoint !== null) return true;
-  const win = hostWindow();
-  if (!win) return false;
-  if (win.__HOST_API_TRANSPORT__) return true;
-  return isIframe();
+  if (globalThis.__HOST_API_TRANSPORT__) return true;
+  return hostWindow() !== null && isIframe();
 }
 
 /**
@@ -338,7 +334,7 @@ export function getClientSync(): TrUApiClient | null {
   try {
     const endpoint = webSocketEndpoint;
     const injected =
-      endpoint === null ? hostWindow()?.__HOST_API_TRANSPORT__ : undefined;
+      endpoint === null ? globalThis.__HOST_API_TRANSPORT__ : undefined;
     if (injected) {
       cachedConnection = {
         client: createInjectedClient(injected),

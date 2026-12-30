@@ -5,3 +5,8 @@ self-hosted-runner:
     - parity-macos-large
     # The one runner with Xcode 27, which only ci:ios-xcode27 asks for.
     - parity-macos-xcode27
+# Job-level concurrency queue, which actionlint 1.7.12 does not know yet.
+paths:
+  .github/workflows/host-playground-e2e.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
