@@ -7,6 +7,8 @@ final class MockUserNotificationService: UserNotificationServicing, @unchecked S
     /// False for notifications iOS authorizes with both Banners and Sounds off.
     var canAlertOrSound = true
     var scheduleError: Error?
+    /// One element for each scheduled notification.
+    let schedules = AsyncStream<Void>.makeStream()
     private(set) var scheduledIdentifiers: [String] = []
     private(set) var scheduledContents: [UNNotificationContent] = []
 
@@ -34,6 +36,7 @@ final class MockUserNotificationService: UserNotificationServicing, @unchecked S
     ) {
         scheduledIdentifiers.append(identifier)
         scheduledContents.append(content)
+        schedules.continuation.yield()
         completion?(scheduleError)
     }
 

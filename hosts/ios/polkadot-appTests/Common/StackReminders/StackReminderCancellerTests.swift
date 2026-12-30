@@ -66,18 +66,19 @@ struct StackReminderCancellerTests {
 
     /// The product asks for the same start again once the app is back on its stack.
     @Test("a cancelled game notification can be set again for the same start")
-    func settingTheSameReminderAgain() async throws {
+    func settingTheSameReminderAgain() async {
+        var schedules = notifications.schedules.stream.makeAsyncIterator()
         let services = ProductGameReminderServicesFactory(
             settingsManager: settings,
             localNotificationService: notifications
         )
         services.makeNotification(for: product).scheduleReminder(gameDate: startsAt, productId: product)
-        try await waitForSchedule(1)
+        await schedules.next()
         makeCanceller().cancelReminders(of: .bundled, switchingTo: .imported)
 
         services.makeNotification(for: product).scheduleReminder(gameDate: startsAt, productId: product)
 
-        try await waitForSchedule(2)
+        await schedules.next()
         #expect(notifications.scheduledIdentifiers == ["product_game_start.game.dot"])
     }
 }
@@ -97,12 +98,5 @@ private extension StackReminderCancellerTests {
             now: startsAt.addingTimeInterval(-3_600),
             settings: StackSettingsManager(settingsManager: settings, stack: stack)
         ).center
-    }
-
-    func waitForSchedule(_ count: Int) async throws {
-        while notifications.scheduledContents.count < count {
-            try Task.checkCancellation()
-            await Task.yield()
-        }
     }
 }

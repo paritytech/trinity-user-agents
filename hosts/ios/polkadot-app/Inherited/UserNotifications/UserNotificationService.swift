@@ -21,7 +21,7 @@ protocol UserNotificationServicing {
 
     func deliveredNotifications() async -> [UNNotification]
     func removeDeliveredNotifications(withIdentifiers identifiers: [String])
-    /// Removes scheduled and delivered ones, and waits until iOS has done it, so the app may exit next.
+    /// Removes scheduled and delivered ones, and waits up to a second for iOS to do it, so the app may exit next.
     func removeAllNotifications()
     func setBadge(_ count: Int) async
 }
@@ -121,6 +121,7 @@ final class UserNotificationService: NSObject {
     private var pendingResponses: [UNNotificationResponse] = []
     private var canHandlePushNotifications: Bool = false
     private let logger: LoggerProtocol
+    private static let removalTimeout: TimeInterval = 1
 
     let center: UNUserNotificationCenter = .current()
 
@@ -258,11 +259,11 @@ extension UserNotificationService: UserNotificationServicing {
     func removeAllNotifications() {
         center.removeAllPendingNotificationRequests()
         center.removeAllDeliveredNotifications()
-        // Both calls return before iOS acts on them, and an app that exits then keeps its notifications. iOS answers
-        // the next call after them.
+        // Both calls return before iOS acts on them, and an app that exits then keeps its notifications. In tests
+        // on a simulator, iOS answered the next call only after it had removed them.
         let removed = DispatchSemaphore(value: 0)
         center.getDeliveredNotifications { _ in removed.signal() }
-        if removed.wait(timeout: .now() + 1) == .timedOut {
+        if removed.wait(timeout: .now() + Self.removalTimeout) == .timedOut {
             logger.warning("iOS did not confirm that the notifications are removed")
         }
     }
