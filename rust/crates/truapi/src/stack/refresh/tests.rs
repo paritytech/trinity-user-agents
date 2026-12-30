@@ -23,7 +23,7 @@ use crate::{
 	stack::{StackFetchAnswer, StackMismatch, StackRefreshOutcome, fixtures},
 	test_support::{
 		MemoryStackRecords, StubPlatform, TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, finish,
-		on_testnet, published_test_descriptor, published_test_descriptor_at,
+		on_testnet, paying_in, published_test_descriptor, published_test_descriptor_at,
 		recorded_rpc_method_count, redeployed_reserved_test_descriptor, refused_for_its_tld,
 		reserved_test_descriptor, sign_test_descriptor, stack_status, stored_test_record,
 		wait_until, with_host_services, without_bulletin,
@@ -1448,13 +1448,8 @@ fn an_opened_imported_stack_runs_only_from_its_stored_copy() {
 /// stack it imported follows its publisher.
 #[test]
 fn a_host_keeps_its_imported_stack_when_a_newer_copy_drops_a_service() {
-	let paying = |sequence: u32| {
-		let mut descriptor = with_host_services(published_test_descriptor_at(sequence));
-		descriptor["assets"] = serde_json::json!([
-			{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 1984 },
-		]);
-		descriptor
-	};
+	let paying =
+		|sequence| paying_in(with_host_services(published_test_descriptor_at(sequence)), 1984);
 	let held = paying(2);
 	let mut without_gateway = paying(3);
 	without_gateway["services"]

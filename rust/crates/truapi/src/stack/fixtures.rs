@@ -2,8 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use parity_scale_codec::Encode;
-
 use super::{HeldAsset, HostChain, PaymentAsset, PaymentAssetIds, StackServices, Token};
 use crate::{
 	chain::Node,
@@ -87,6 +85,8 @@ pub fn pusd_metadata() -> AssetMetadata {
 /// Makes `node` an Asset Hub that issues pUSD as asset `id` of its `Assets`
 /// pallet, which has index 50.
 pub fn issue_pusd(node: &mut Node, id: u32) {
+	use parity_scale_codec::Encode;
+
 	node.metadata = ASSET_HUB_METADATA_BYTES;
 	node.store_at_every_block(asset_metadata_key(id), pusd_metadata().encode());
 }
