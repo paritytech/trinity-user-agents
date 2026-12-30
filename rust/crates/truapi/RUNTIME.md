@@ -357,8 +357,9 @@ A host imports a stack before its first run:
    temporary directory first moves it to the stack's own, because the stack
    cannot start before that. Importing the stack again gives the same prompt, and
    the host asks again.
-4. If they decline, delete the stack's storage, where a native import has
-   already created a core database. Keep it if they had confirmed the stack
+4. If they decline or the import fails, delete the temporary directory, or the
+   stack's storage if the host used none. A native import creates a core
+   database there. Keep the stack's storage if they had confirmed the stack
    before, because it holds what they did there.
 
 The import answers `Bundled` when there is no link or the link names the build's
