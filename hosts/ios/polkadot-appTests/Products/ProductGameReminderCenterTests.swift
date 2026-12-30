@@ -75,6 +75,22 @@ struct ProductGameReminderCenterTests {
         #expect(fakes.alarm(for: productId).cancelCount == 1)
     }
 
+    @Test("A dropped reminder takes the notification time an older build stored for its product, and no other")
+    func dropClearsStoredNotificationTime() async {
+        let settings = InMemorySettingsManager()
+        let (center, _) = makeSUT(now: startsAt.addingTimeInterval(-3_600), settings: settings)
+        let key = "productGameStartNotificationDate.game.dot"
+        let otherKey = "productGameStartNotificationDate.other.dot"
+        settings.set(value: 1, for: key)
+        settings.set(value: 2, for: otherKey)
+        await center.schedule(productId: productId, startsAt: startsAt, addCalendarEvent: false)
+
+        center.cancel(productId: productId)
+
+        #expect(settings.integer(for: key) == nil)
+        #expect(settings.integer(for: otherKey) == 2)
+    }
+
     @Test("A product replaces its own reminder with a new start")
     func productReplacesOwnReminder() async {
         let (center, fakes) = makeSUT(now: startsAt.addingTimeInterval(-3_600))
@@ -217,6 +233,29 @@ struct ProductGameReminderCenterTests {
 
         #expect(relaunched.slots == [.init(productId: productId, startsAt: startsAt, ringAlarm: false)])
         #expect(relaunched.pill == ProductGamePill(productId: productId, startsAt: startsAt))
+    }
+
+    /// Changing stacks cancels what iOS holds, and the app keeps only the slots.
+    @Test("A start sets the held reminders again the way they were asked for, except one whose time has passed")
+    func setsHeldRemindersAgain() async throws {
+        let settings = InMemorySettingsManager()
+        let missed = try ProductId("missed.dot")
+        let (first, _) = makeSUT(now: startsAt.addingTimeInterval(-3_600), settings: settings)
+        await first.schedule(productId: productId, startsAt: startsAt, addCalendarEvent: true)
+        await first.schedule(productId: other, startsAt: startsAt, ringAlarm: false, addCalendarEvent: false)
+        await first.schedule(
+            productId: missed,
+            startsAt: startsAt.addingTimeInterval(-1_800),
+            addCalendarEvent: false
+        )
+
+        let (returned, fakes) = makeSUT(now: startsAt.addingTimeInterval(-600), settings: settings)
+
+        #expect(fakes.alarm(for: productId).scheduled == [reminderCall(startsAt, productId)])
+        #expect(fakes.notification(for: other).scheduled == [reminderCall(startsAt, other)])
+        #expect(fakes.alarm(for: missed).scheduled == [])
+        #expect(returned.slots == first.slots)
+        #expect(returned.slot(for: productId)?.calendarStartsAt == startsAt)
     }
 
     @Test("A cancel while calendar access is being asked adds no event")

@@ -12,6 +12,14 @@ protocol LogFlushing: Sendable {
     func flush()
 }
 
+extension LogFlushing {
+    /// Closes the app. The lines still waiting to be written would be lost without the flush.
+    func flushAndExit() -> Never {
+        flush()
+        exit(0)
+    }
+}
+
 final class Logger: Sendable {
     static let shared = Logger()
 

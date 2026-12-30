@@ -37,6 +37,19 @@ struct ProductNotificationSchedulerSweepTests {
         try await scheduler.schedule(productId: productId, title: nil, request: request)
     }
 
+    private func book(atMs scheduledAtMs: UInt64?) async throws -> UInt32 {
+        try await scheduler.schedule(
+            productId: productId,
+            title: "Daily Dollar",
+            request: .init(text: "Your card is ready", deeplink: "example.dot/card", scheduledAtMs: scheduledAtMs)
+        )
+    }
+
+    /// Every cancel sweeps first, and this one has nothing to cancel.
+    private func sweep() async throws {
+        try await scheduler.cancel(productId: productId, notificationId: 7)
+    }
+
     private func bookInBackground() -> Task<UInt32, any Error> {
         Task { [scheduler, productId, request] in
             try await scheduler.schedule(productId: productId, title: nil, request: request)
@@ -100,6 +113,62 @@ struct ProductNotificationSchedulerSweepTests {
         }
         let kept = ScheduledNotificationEntry(productId: productId, notificationId: keptId)
         #expect(await pendingIdentifiers() == [kept.unIdentifier])
+    }
+
+    /// Changing stacks cancels every notification of the app, and the bookings stay in the stack's store.
+    @Test func aBookingLostBeforeItsTimeIsSetAgain() async throws {
+        _ = try await book(atMs: inAnHour())
+        let booked = try #require(await center.inner.pendingNotificationRequests().first)
+        center.inner.losePending()
+
+        try await sweep()
+
+        let pending = await center.inner.pendingNotificationRequests()
+        #expect(pending.map(\.identifier) == [booked.identifier])
+        #expect(pending.map(\.content) == [booked.content])
+        let delay = try #require(pending.first?.trigger as? UNTimeIntervalNotificationTrigger).timeInterval
+        #expect(abs(delay - .secondsInHour) < .secondsInMinute)
+    }
+
+    @Test(arguments: [nil, 0, 1])
+    func aBookingLostAfterItsTimeIsNotSetAgain(scheduledAtMs: UInt64?) async throws {
+        _ = try await book(atMs: scheduledAtMs)
+        center.inner.losePending()
+
+        try await sweep()
+
+        #expect(await pendingIdentifiers() == [])
+    }
+
+    @Test func aBookingThatCannotBeSetAgainStopsNoOtherAndIsTriedAtTheNextSweep() async throws {
+        let lostId = try await book(atMs: inAnHour())
+        center.inner.losePending()
+        center.inner.refuseNextAdd()
+        let nextId = try await book(atMs: inAnHour())
+
+        try await sweep()
+
+        let expected = [nextId, lostId].map {
+            ScheduledNotificationEntry(productId: productId, notificationId: $0).unIdentifier
+        }
+        #expect(await pendingIdentifiers() == expected)
+    }
+
+    @Test func aCancelledBookingIsNotSetAgain() async throws {
+        let cancelledId = try await book(atMs: inAnHour())
+        let keptId = try await book(atMs: inAnHour())
+        try await scheduler.cancel(productId: productId, notificationId: cancelledId)
+        center.inner.losePending()
+
+        try await sweep()
+
+        let kept = ScheduledNotificationEntry(productId: productId, notificationId: keptId)
+        #expect(await pendingIdentifiers() == [kept.unIdentifier])
+
+        try await scheduler.cancelAll(forProductId: productId)
+        try await sweep()
+
+        #expect(await pendingIdentifiers() == [])
     }
 
     @Test func aCancelOfAnUnknownBookingDoesNothingAndThrowsNothing() async throws {

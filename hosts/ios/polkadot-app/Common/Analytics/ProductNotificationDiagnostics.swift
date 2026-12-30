@@ -26,7 +26,7 @@ struct ProductNotificationDiagnostics: Sendable {
         markers = HostMarkerReporter(recorder: recorder, breadcrumbs: breadcrumbs, origin: origin)
     }
 
-    /// The host booked nothing because `booked` product notifications were already pending, on every stack together.
+    /// The host booked nothing because `booked` product notifications were already pending.
     func refused(productId: ProductId, booked: UInt64) {
         markers.report(.productNotificationLimitReached, attributes: [
             CoreAttribute(key: "product", value: .text(value: productId.rawValue)),

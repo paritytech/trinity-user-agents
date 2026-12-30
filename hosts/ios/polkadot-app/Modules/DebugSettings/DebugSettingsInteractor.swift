@@ -91,11 +91,12 @@ extension DebugSettingsInteractor: DebugSettingsInteractorInputProtocol {
 
     func restartApp() {
         Logger.shared.info("Debug settings changed — terminating for restart")
-        exit(0)
+        Logger.shared.flushAndExit()
     }
 
     func pickBundledStack() {
         SettingsManager.shared.pickBundledStack()
+        StackReminderCanceller.makeDefault().cancelReminders(of: .current, switchingTo: .bundled)
         restartApp()
     }
 

@@ -7,13 +7,28 @@ import Products
 import SwiftUI
 import Individuality
 
+protocol AlarmCancelling {
+    func alarmIds() throws -> [UUID]
+    func cancel(id: UUID) throws
+}
+
+extension AlarmCancelling {
+    /// A failure is only logged, so the caller can go on.
+    func cancel(id: UUID, logger: LoggerProtocol) {
+        do {
+            try cancel(id: id)
+            logger.debug("Alarm cancelled \(id)")
+        } catch {
+            logger.error("Failed to cancel alarm: \(error)")
+        }
+    }
+}
+
 /// The AlarmKit calls a game reminder makes, so the reminder can be exercised without the system alarm store.
 @available(iOS 26.1, *)
-protocol GameAlarmManaging {
+protocol GameAlarmManaging: AlarmCancelling {
     var isAuthorized: Bool { get }
-    func alarmIds() throws -> [UUID]
     func scheduleGameAlarm(id: UUID, at date: Date, playIntent: GameAlarmPlayIntent) async throws
-    func cancel(id: UUID) throws
 }
 
 @available(iOS 26.1, *)
@@ -114,12 +129,7 @@ final class AlarmKitGameReminder: GameStartReminderServicing {
         settingsManager.removeValue(for: keys.alarmId)
         settingsManager.removeValue(for: keys.alarmFireDate)
 
-        do {
-            try alarmManger.cancel(id: alarmId)
-            logger.debug("Alarm cancelled \(alarmId)")
-        } catch {
-            logger.error("Failed to cancel alarm: \(error)")
-        }
+        alarmManger.cancel(id: alarmId, logger: logger)
     }
 
     private func isAlarmScheduled(id: UUID) -> Bool {

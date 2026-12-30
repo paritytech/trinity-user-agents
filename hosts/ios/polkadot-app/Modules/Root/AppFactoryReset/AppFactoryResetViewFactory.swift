@@ -13,6 +13,7 @@
                     chainSync: ChainRegistryFacade.chainSync,
                     initializer: AppSharedInitializer.shared,
                     mnemonicBackupHelper: MnemonicBackupHelper(),
+                    reminders: .makeDefault(),
                     logger: Logger.shared
                 )
             )

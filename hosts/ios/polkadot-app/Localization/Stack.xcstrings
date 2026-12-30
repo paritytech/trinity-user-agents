@@ -20,7 +20,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The app will close. Open it again to use its own network. Your data from the imported network stays on this device."
+            "value" : "The app will close. Open it again to use its own network. Your data from the imported network stays on this device, but the reminders set there won't go off while you use another one."
           }
         }
       }
@@ -188,7 +188,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The app will close. Open it again to use this network. You'll have separate chats, coins and a username on it, but the app uses the same recovery phrase on every network. If this network is a copy of another one, people you pay here could also take the same coins on the original."
+            "value" : "The app will close. Open it again to use this network. You'll have separate chats, coins and a username on it, but the app uses the same recovery phrase on every network. Reminders set on the network you leave won't go off while you use this one. If this network is a copy of another one, people you pay here could also take the same coins on the original."
           }
         }
       }

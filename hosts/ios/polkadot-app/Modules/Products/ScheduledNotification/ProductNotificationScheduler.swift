@@ -46,6 +46,9 @@ actor ProductNotificationScheduler: ProductNotificationScheduling {
 
     // Actor methods interleave at each await, so a sweep could read the slot count a booking is about to change.
     private let operations = SerialOperationQueue()
+    /// Cancelled entries that the store may still have. A sweep prunes them, since setting them again would undo the
+    /// cancel.
+    private var undeletedIdentifiers: Set<String> = []
     private var becameActive: Task<Void, Never>?
 
     init(
@@ -145,8 +148,7 @@ private extension ProductNotificationScheduler {
     ) async throws -> UInt32 {
         let repository = createRepository()
         try await reporting(.sweepFailed, productId: productId) { try await sweep() }
-        // iOS has one limit for the whole app, and the store has only the bookings of the stack that runs. Game
-        // reminders are not counted.
+        // iOS has one limit for the whole app, so this counts what iOS holds. Game reminders are not counted.
         let currentCount = await notificationCenter.pendingNotificationRequests()
             .count { $0.identifier.hasPrefix(ScheduledNotificationEntry.unIdentifierPrefix) }
         let notificationId = try await reporting(.readFailed, productId: productId) {
@@ -160,11 +162,13 @@ private extension ProductNotificationScheduler {
 
         let entry = ScheduledNotificationEntry(
             productId: productId,
-            notificationId: notificationId
+            notificationId: notificationId,
+            title: title,
+            request: request
         )
 
         try await reporting(.addFailed, productId: productId, notificationId: notificationId) {
-            try await notificationCenter.add(makeRequest(entry: entry, title: title, request: request))
+            try await notificationCenter.add(makeRequest(entry: entry, request: request))
         }
         try await reporting(.storeFailed, productId: productId, notificationId: notificationId) {
             try await store(entry, in: repository)
@@ -203,12 +207,11 @@ private extension ProductNotificationScheduler {
 
     func makeRequest(
         entry: ScheduledNotificationEntry,
-        title: String?,
         request: ScheduledNotificationRequest
     ) -> UNNotificationRequest {
         UNNotificationRequest(
             identifier: entry.unIdentifier,
-            content: Self.makeContent(productId: entry.productId, title: title, request: request),
+            content: Self.makeContent(productId: entry.productId, title: entry.title, request: request),
             trigger: makeTrigger(scheduledAtMs: request.scheduledAtMs)
         )
     }
@@ -225,14 +228,16 @@ private extension ProductNotificationScheduler {
             withIdentifiers: [entry.unIdentifier]
         )
 
-        let repository = createRepository()
-        let storedEntry = try await repository.fetchOperation(by: { entry.identifier }, options: .init())
-            .asyncExecute()
-        guard storedEntry != nil else { return }
+        try await deleting([entry.identifier]) {
+            let repository = createRepository()
+            let storedEntry = try await repository.fetchOperation(by: { entry.identifier }, options: .init())
+                .asyncExecute()
+            guard storedEntry != nil else { return }
 
-        try await repository.saveOperation({ [] }, { [entry.identifier] }).asyncExecute()
+            try await repository.saveOperation({ [] }, { [entry.identifier] }).asyncExecute()
 
-        logger.debug("Cancelled notification \(notificationId) \(productId)")
+            logger.debug("Cancelled notification \(notificationId) \(productId)")
+        }
     }
 
     func cancelBookings(productId: ProductId) async throws {
@@ -246,9 +251,17 @@ private extension ProductNotificationScheduler {
         let unIdentifiers = entries.map(\.unIdentifier)
         notificationCenter.removePendingNotificationRequests(withIdentifiers: unIdentifiers)
 
-        try await repository.deleteAllOperation().asyncExecute()
+        try await deleting(entries.map(\.identifier)) {
+            try await repository.deleteAllOperation().asyncExecute()
+        }
 
         logger.debug("Cancelled notifications \(productId)")
+    }
+
+    func deleting(_ identifiers: [String], _ step: () async throws -> Void) async throws {
+        undeletedIdentifiers.formUnion(identifiers)
+        try await step()
+        undeletedIdentifiers.subtract(identifiers)
     }
 
     func createRepository() -> AnyDataProviderRepository<ScheduledNotificationEntry> {
@@ -293,6 +306,8 @@ private extension ProductNotificationScheduler {
         }
     }
 
+    /// Goes through the entries iOS does not hold. One whose time is ahead is set again, since `StackReminderCanceller`
+    /// may have removed it from iOS. The others are pruned, and so are those in `undeletedIdentifiers`.
     func sweep() async throws {
         let repository = createRepository()
         let dbEntries = try await repository.fetchAllOperation(with: .init()).asyncExecute()
@@ -301,13 +316,32 @@ private extension ProductNotificationScheduler {
         let pendingRequests = await notificationCenter.pendingNotificationRequests()
         let pendingIdentifiers = Set(pendingRequests.map(\.identifier))
 
-        let staleEntries = dbEntries.filter { !pendingIdentifiers.contains($0.unIdentifier) }
+        var staleEntries: [ScheduledNotificationEntry] = []
+        for entry in dbEntries where !pendingIdentifiers.contains(entry.unIdentifier) {
+            if !undeletedIdentifiers.contains(entry.identifier),
+               let request = entry.request, delay(until: request.scheduledAtMs) != nil {
+                await setAgain(entry, request: request)
+            } else {
+                staleEntries.append(entry)
+            }
+        }
 
         guard !staleEntries.isEmpty else { return }
 
-        try await repository.saveOperation({ [] }, { staleEntries.map(\.identifier) }).asyncExecute()
+        let staleIdentifiers = staleEntries.map(\.identifier)
+        try await repository.saveOperation({ [] }, { staleIdentifiers }).asyncExecute()
+        undeletedIdentifiers.subtract(staleIdentifiers)
 
         logger.debug("Pruned \(staleEntries.count) stale scheduled notification entries")
+    }
+
+    /// A failure is only logged, so it stops neither a booking nor the other entries. The next sweep tries again.
+    func setAgain(_ entry: ScheduledNotificationEntry, request: ScheduledNotificationRequest) async {
+        do {
+            try await notificationCenter.add(makeRequest(entry: entry, request: request))
+        } catch {
+            logger.warning("Failed to set notification \(entry.identifier) again: \(error)")
+        }
     }
 
     func generateUniqueId(productId: ProductId) async throws -> UInt32 {
@@ -335,17 +369,15 @@ private extension ProductNotificationScheduler {
     }
 
     func makeTrigger(scheduledAtMs: UInt64?) -> UNNotificationTrigger {
-        guard let scheduledAtMs, scheduledAtMs > 0 else {
-            return UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
+        UNTimeIntervalNotificationTrigger(timeInterval: delay(until: scheduledAtMs) ?? 1, repeats: false)
+    }
+
+    /// Nil without a time, or when it has passed.
+    func delay(until scheduledAtMs: UInt64?) -> TimeInterval? {
+        guard let scheduledAtMs else {
+            return nil
         }
-
-        let nowMs = UInt64(Date().timeIntervalSince1970.milliseconds)
-
-        guard scheduledAtMs > nowMs else {
-            return UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
-        }
-
-        let deltaSeconds = TimeInterval(scheduledAtMs - nowMs).seconds
-        return UNTimeIntervalNotificationTrigger(timeInterval: deltaSeconds, repeats: false)
+        let delay = Date(milliseconds: scheduledAtMs).timeIntervalSinceNow
+        return delay > 0 ? delay : nil
     }
 }

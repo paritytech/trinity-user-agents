@@ -36,6 +36,9 @@ The app writes the running stack's name to the app group at launch, before it op
 extension opens the same stack's stores. The system can keep the extension's process through an app relaunch. When the
 name has changed since that process started, the extension shows the generic message and leaves the database alone.
 
+Code that adds a kind of reminder has to store it with the stack and set it again at launch if its time is still ahead,
+or a stack change loses it. See `StackReminderCanceller`.
+
 ## CoreData
 
 ### Two Separate Models

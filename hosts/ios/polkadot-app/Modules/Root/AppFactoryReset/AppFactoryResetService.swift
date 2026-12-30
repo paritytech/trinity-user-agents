@@ -2,10 +2,8 @@
     import Foundation
     import Kingfisher
     import Security
-    import UserNotifications
     import Keystore_iOS
     import Operation_iOS
-    import AlarmKit
     import TrUAPIHost
 
     /// The scene restart that follows keeps the process, so in-memory state derived from the wiped data
@@ -16,7 +14,7 @@
         private let chainSync: ChainSyncService
         private let initializer: AppSharedInitializing
         private let mnemonicBackupHelper: MnemonicBackupHelperProtocol
-        private let notificationCenter: UNUserNotificationCenter
+        private let reminders: StackReminderCanceller
         private let logger: LoggerProtocol
 
         init(
@@ -25,7 +23,7 @@
             chainSync: ChainSyncService,
             initializer: AppSharedInitializing,
             mnemonicBackupHelper: MnemonicBackupHelperProtocol,
-            notificationCenter: UNUserNotificationCenter = .current(),
+            reminders: StackReminderCanceller,
             logger: LoggerProtocol
         ) {
             self.remoteConfig = remoteConfig
@@ -33,7 +31,7 @@
             self.chainSync = chainSync
             self.initializer = initializer
             self.mnemonicBackupHelper = mnemonicBackupHelper
-            self.notificationCenter = notificationCenter
+            self.reminders = reminders
             self.logger = logger
         }
 
@@ -41,9 +39,7 @@
             // The process survives the reset; the services must not outlive the data they were built on.
             await DashboardServices.manager.reset()
 
-            if #available(iOS 26.0, *) {
-                clearAlarmKitAlarms()
-            }
+            reminders.cancelAll()
             deleteAllKeychainItems()
             eraseAllUserDefaults()
             await remoteConfig.discardAppliedConfig()
@@ -53,9 +49,10 @@
             } catch {
                 logger.error("Failed to clear Remote Config overrides: \(error)")
             }
-            clearAllNotifications()
             deleteCloudBackup()
             deleteCoreDataDatabases()
+            // Again, because `ProductNotificationScheduler` could set the database's notifications until the wipe.
+            reminders.cancelAll()
             await StackDataEraser(logger: logger).erase()
             await clearSDKCaches()
             // Last: applying a config syncs the chain registry, which must not write into stores being deleted.
@@ -82,22 +79,6 @@
                     logger.error("Keychain wipe failed for class \(secClass), status=\(status)")
                 }
             }
-        }
-
-        @available(iOS 26.0, *)
-        func clearAlarmKitAlarms() {
-            do {
-                for alarm in try AlarmManager.shared.alarms {
-                    try AlarmManager.shared.cancel(id: alarm.id)
-                }
-            } catch {
-                logger.error("Failure to cancel alarm: \(error)")
-            }
-        }
-
-        func clearAllNotifications() {
-            notificationCenter.removeAllPendingNotificationRequests()
-            notificationCenter.removeAllDeliveredNotifications()
         }
 
         func deleteCloudBackup() {

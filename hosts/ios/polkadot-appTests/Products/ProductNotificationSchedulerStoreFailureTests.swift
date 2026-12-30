@@ -123,6 +123,28 @@ struct ProductNotificationSchedulerStoreFailureTests {
         #expect(recorder.events == [])
     }
 
+    @Test(arguments: [true, false])
+    func aBookingWhoseDeleteFailsStaysCancelled(cancelsAll: Bool) async throws {
+        let id = try await scheduler.schedule(
+            productId: productId,
+            title: nil,
+            request: .init(text: "Your game starts soon", deeplink: nil, scheduledAtMs: inAnHour())
+        )
+        storageFacade.refuseWrites()
+        await #expect(throws: StoreRefusingStorageFacade.WriteRefused.self) {
+            if cancelsAll {
+                try await scheduler.cancelAll(forProductId: productId)
+            } else {
+                try await scheduler.cancel(productId: productId, notificationId: id)
+            }
+        }
+        storageFacade.allowWrites()
+
+        let next = try await ScheduledNotificationEntry(productId: productId, notificationId: book())
+
+        #expect(await pendingIdentifiers() == [next.unIdentifier])
+    }
+
     @Test func aCancelAllWhoseDeleteFailsTakesTheBookingOffTheScreenAndRecordsNothing() async throws {
         _ = try await book()
         storageFacade.refuseWrites()

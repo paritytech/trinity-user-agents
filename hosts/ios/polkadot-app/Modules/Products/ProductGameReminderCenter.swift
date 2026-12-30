@@ -98,7 +98,12 @@ final class ProductGameReminderCenter: ProductGameReminderScheduling, ProductGam
         pillSubject.value
     }
 
+    /// Also sets the held reminders again, because `StackReminderCanceller` cancels them when the app changes stacks.
     func start() {
+        let now = dateProvider.now
+        for slot in slots where slot.startsAt > now {
+            deliver(slot)
+        }
         observeBecomingActive()
         refresh()
     }
@@ -240,6 +245,8 @@ private extension ProductGameReminderCenter {
         let reminders = reminders(for: productId)
         reminders.alarm?.cancelReminder()
         reminders.notification.cancelReminder()
+        // Older builds stored the notification's time here, and nothing else clears it.
+        settingsManager.removeValue(for: "productGameStartNotificationDate.\(productId)")
     }
 
     func store(_ slot: Slot) {

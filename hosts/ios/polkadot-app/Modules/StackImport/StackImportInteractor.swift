@@ -10,6 +10,7 @@ final class StackImportInteractor {
     private let running: Result<BundledStack, Error>
     private let importer: StackImporting
     private let settings: SettingsManagerProtocol
+    private let reminders: StackReminderCanceller
     private let logger: LoggerProtocol
     private let state = OSAllocatedUnfairLock(initialState: State.idle)
 
@@ -17,11 +18,13 @@ final class StackImportInteractor {
         running: Result<BundledStack, Error>,
         importer: StackImporting,
         settings: SettingsManagerProtocol,
+        reminders: StackReminderCanceller,
         logger: LoggerProtocol
     ) {
         self.running = running
         self.importer = importer
         self.settings = settings
+        self.reminders = reminders
         self.logger = logger
     }
 }
@@ -45,13 +48,18 @@ extension StackImportInteractor: StackImportInteractorInputProtocol {
     func confirm() throws -> Bool {
         guard case let .offered(offer) = state.withLock({ $0 }) else { return false }
 
+        let old = try running.get().storage()
+        let new: StackStorage
         switch offer {
         case .bundled:
             settings.pickBundledStack()
+            new = .bundled
         case let .imported(link, name, storage, staging):
             if let staging { try move(staging, to: storage.applicationSupportDirectory) }
             settings.pickImportedStack(link: link, name: name)
+            new = storage
         }
+        reminders.cancelReminders(of: old, switchingTo: new)
         state.withLock { $0 = .idle }
         return true
     }

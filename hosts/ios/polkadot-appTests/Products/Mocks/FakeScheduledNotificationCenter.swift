@@ -11,6 +11,7 @@ final class FakeScheduledNotificationCenter: ScheduledNotificationCentering, @un
     private var delivered: [UNNotification] = []
     private var attempted: [UNNotificationRequest] = []
     private var refusesAdd = false
+    private var refusesNextAdd = false
 
     /// The booking id of the last request handed to `add`, refused or not.
     var lastAttemptedBookingId: UInt32? {
@@ -20,6 +21,10 @@ final class FakeScheduledNotificationCenter: ScheduledNotificationCentering, @un
 
     func refuseAdd() {
         lock.withLock { refusesAdd = true }
+    }
+
+    func refuseNextAdd() {
+        lock.withLock { refusesNextAdd = true }
     }
 
     /// The pending notifications fire and their banners stay in Notification Center.
@@ -38,7 +43,8 @@ final class FakeScheduledNotificationCenter: ScheduledNotificationCentering, @un
     func add(_ request: UNNotificationRequest) async throws {
         try lock.withLock {
             attempted.append(request)
-            guard !refusesAdd else {
+            guard !refusesAdd, !refusesNextAdd else {
+                refusesNextAdd = false
                 throw AddRefused()
             }
             pending.append(request)

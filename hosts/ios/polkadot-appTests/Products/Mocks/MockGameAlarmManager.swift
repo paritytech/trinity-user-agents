@@ -5,6 +5,9 @@ import Foundation
 final class MockGameAlarmManager: GameAlarmManaging, @unchecked Sendable {
     var isAuthorized = true
     var scheduleError: Error?
+    var refusedCancel: UUID?
+    /// One element for each scheduled alarm.
+    let schedules = AsyncStream<Void>.makeStream()
     private(set) var scheduled: [(id: UUID, date: Date)] = []
     private(set) var cancelled: [UUID] = []
 
@@ -17,9 +20,13 @@ final class MockGameAlarmManager: GameAlarmManaging, @unchecked Sendable {
             throw scheduleError
         }
         scheduled.append((id, date))
+        schedules.continuation.yield()
     }
 
     func cancel(id: UUID) throws {
+        if id == refusedCancel {
+            throw CocoaError(.featureUnsupported)
+        }
         cancelled.append(id)
     }
 }

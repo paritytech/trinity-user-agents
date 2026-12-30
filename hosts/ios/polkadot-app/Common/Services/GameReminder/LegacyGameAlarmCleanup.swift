@@ -6,13 +6,12 @@ import Keystore_iOS
 ///
 /// That game is gone, but an alarm it scheduled stays with AlarmKit until
 /// something cancels it, and nothing else holds its id any more. Reuses the
-/// reminders so the stored keys are read and cleared the way they were written.
+/// reminders so the stored alarm keys are read and cleared the way they were written.
 /// Doing this twice is harmless: the second run finds nothing to cancel.
 enum LegacyGameAlarmCleanup {
     private static let keys = GameReminderStorageKeys(
         alarmId: "gameAlarmId",
         alarmFireDate: "gameAlarmFireDate",
-        notificationDate: "gameStartNotificationDate",
         notificationIdentifier: "game_start"
     )
 
@@ -22,9 +21,9 @@ enum LegacyGameAlarmCleanup {
     ) {
         LocalNotificationGameReminder(
             localNotificationService: localNotificationService,
-            settingsManager: settingsManager,
             keys: keys
         ).cancelReminder()
+        settingsManager.removeValue(for: "gameStartNotificationDate")
 
         if #available(iOS 26.1, *) {
             AlarmKitGameReminder(
