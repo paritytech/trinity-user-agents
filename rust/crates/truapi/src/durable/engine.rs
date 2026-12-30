@@ -6,6 +6,7 @@ mod pass;
 mod recovery;
 mod registration;
 mod reporting;
+mod scan;
 mod tracker;
 mod verdict;
 
@@ -21,6 +22,7 @@ use super::{
 	oracle::DurableRegistry,
 	ownership::Ownership,
 	policy::PendingSubmissionWaitTag,
+	search::Scanned,
 	wait_tag_signals::WaitTagSignals,
 };
 use crate::{
@@ -30,7 +32,7 @@ use crate::{
 	time::Timer,
 	wake::WakeSignal,
 };
-use executor::SubmissionExecutor;
+use executor::{SubmissionExecutor, Worker};
 
 pub use recovery::RecoveryError;
 pub use registration::{
@@ -85,12 +87,17 @@ pub struct DurableTxEngine {
 	reporter: Mutex<Option<AbortHandle>>,
 	/// Held for its builder, which stops when the engine is dropped.
 	_executor: SubmissionExecutor,
+	/// Finalized blocks read while their chain had live transactions.
+	scanned: Arc<Scanned>,
+	/// Held for the finalized scan, which stops when the engine is dropped.
+	_scan: Worker,
 }
 
 impl DurableTxEngine {
 	/// An engine over `deps`.
 	pub fn new(deps: DurableDeps) -> Arc<Self> {
 		let (executor, builder) = SubmissionExecutor::new();
+		let (scan, scanning) = AbortHandle::new_pair();
 		let engine = Arc::new(Self {
 			db: deps.db,
 			registry: Arc::new(deps.registry),
@@ -107,8 +114,11 @@ impl DurableTxEngine {
 			pass_lock: futures::lock::Mutex::new(()),
 			reporter: Mutex::new(None),
 			_executor: executor,
+			scanned: Arc::default(),
+			_scan: Worker(scan),
 		});
 		engine.start_builder(builder);
+		engine.start_scan(scanning);
 		engine
 	}
 

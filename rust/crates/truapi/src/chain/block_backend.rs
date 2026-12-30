@@ -1,5 +1,6 @@
 //! [`BlockBackend`]: block data at any block the node still keeps.
 
+use futures::stream::BoxStream;
 use subxt::utils::H256;
 
 use super::HashAndNumber;
@@ -34,6 +35,11 @@ pub trait BlockBackend: Send + Sync {
 		genesis: H256,
 		at: H256,
 	) -> Result<Option<Vec<H256>>, RuntimeFailure>;
+
+	/// Each block the chain finalizes from now on with the hashes of its
+	/// extrinsics, read as the chain reports it. A block that cannot be read
+	/// then is left out.
+	fn finalized_bodies(&self, genesis: H256) -> BoxStream<'static, (HashAndNumber, Vec<H256>)>;
 
 	/// How the extrinsic with hash `extrinsic_hash` dispatched in block `at`,
 	/// or `None` when the block does not contain it.

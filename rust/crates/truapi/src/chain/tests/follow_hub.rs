@@ -374,6 +374,27 @@ fn a_block_the_follow_pins_is_read_without_the_legacy_methods() {
 }
 
 #[test]
+fn finalized_bodies_reads_each_block_the_follow_finalizes_on_a_lease() {
+	let mut node = Node::new(3, 5);
+	let [third, fourth, fifth] = [3, 4, 5].map(|number| node.block(number));
+	// A block whose body cannot be read is left out, not reported as empty.
+	node.unservable_bodies.insert(fourth.hash);
+	node.bodies.insert(fifth.hash, vec![extrinsic(1).bytes().to_vec()]);
+	let finalizes = [4, 5].map(|number| node.head_event(WatchedHead::Finalized, number));
+	let (node, provider, chain) = serve(node);
+	let mut bodies = chain.finalized_bodies(GENESIS);
+
+	assert_eq!(next(&mut bodies), Some((third, vec![])));
+	for event in &finalizes {
+		announce(&node, &provider, event);
+	}
+	assert_eq!(next(&mut bodies), Some((fifth, vec![extrinsic(1).hash()])));
+	assert_eq!(method_count(&provider, "chainHead_v1_body"), 3);
+	assert_eq!(method_count(&provider, "chainHead_v1_follow"), 1);
+	assert_eq!(method_count(&provider, "chain_getBlock"), 0);
+}
+
+#[test]
 fn block_hash_takes_finalized_blocks_from_the_follow() {
 	// A light client answers null for every height, which above finality is no block.
 	let mut node = Node::new(3, 5);

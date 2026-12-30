@@ -224,7 +224,7 @@ impl DurableTxEngine {
 	}
 
 	/// The chains `domains` live on, skipping unregistered domains.
-	fn chains_of(&self, domains: &[DomainId]) -> BTreeSet<H256> {
+	pub(super) fn chains_of(&self, domains: &[DomainId]) -> BTreeSet<H256> {
 		domains.iter().filter_map(|domain| self.registry.chain(domain)).collect()
 	}
 }
