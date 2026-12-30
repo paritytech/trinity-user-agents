@@ -1074,8 +1074,9 @@ impl HostRuntime<SigningHost> {
 
 	/// Take over `funding`, which `provider_id` began outside the core: each
 	/// becomes an open session that provider serves, whether or not the host
-	/// offers it. Funding whose intent the core already holds is left as it
-	/// is. Returns the intents adopted.
+	/// offers it, and funding that already ended becomes history. Funding
+	/// whose intent the core already holds is left as it is. Returns the
+	/// intents of the sessions the provider now serves.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.adopt_funding_sessions"))]
 	pub async fn adopt_funding_sessions(
 		&self,
@@ -1097,7 +1098,7 @@ impl HostRuntime<SigningHost> {
 	///
 	/// Fails with nothing adopted when no wallet is signed in or a value
 	/// cannot be stored or read back, and can be called again. Returns the
-	/// intents adopted.
+	/// intents of the sessions the provider now serves.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.adopt_getcash_funding"))]
 	pub async fn adopt_getcash_funding(
 		&self,
@@ -1123,6 +1124,46 @@ impl HostRuntime<SigningHost> {
 			.adopt_getcash_funding(provider_id, held_under(TOP_UPS_KEY), held_under(WITHDRAWALS_KEY))
 			.await?;
 		Ok(adopted)
+	}
+
+	/// Take what the host recorded for getcash as `provider_id`'s funding
+	/// history: each top-up it settled and each payment it made from the
+	/// user's balance.
+	///
+	/// A record of a job the core holds as a session is left out, which is
+	/// told from the jobs `provider_id`'s product storage holds for the
+	/// wallet signed in, so this follows [`Self::adopt_getcash_funding`].
+	/// Fails with nothing taken when no wallet is signed in or that storage
+	/// cannot be read, and can be called again.
+	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.adopt_getcash_history"))]
+	pub async fn adopt_getcash_history(
+		&self,
+		provider_id: &ProductId,
+		top_ups: Vec<crate::host_logic::funding::getcash_jobs::SettledTopUp>,
+		payments: Vec<crate::host_logic::funding::getcash_jobs::SettledPayment>,
+	) -> Result<(), v01::GenericError> {
+		use crate::host_logic::funding::getcash_jobs::{TOP_UPS_KEY, WITHDRAWALS_KEY};
+
+		let sessions = self.role.session_state();
+		sessions.restored().await;
+		let Some(session) = sessions.current() else {
+			return Err(v01::GenericError { reason: "no wallet is signed in".to_string() });
+		};
+		let scope = session.storage_scope();
+		let top_up_jobs =
+			self.services.read_product_storage(provider_id, scope, TOP_UPS_KEY).await?;
+		let withdrawal_jobs =
+			self.services.read_product_storage(provider_id, scope, WITHDRAWALS_KEY).await?;
+		self.services
+			.adopt_getcash_history(
+				provider_id,
+				scope,
+				top_up_jobs.as_deref(),
+				withdrawal_jobs.as_deref(),
+				top_ups,
+				payments,
+			)
+			.await
 	}
 
 	/// Hand open funding session `intent` to the provider the user chose,

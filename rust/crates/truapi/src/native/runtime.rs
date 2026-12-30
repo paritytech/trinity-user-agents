@@ -632,6 +632,18 @@ impl NativeTrUApiHostRuntime {
 		Ok(self.runtime.adopt_getcash_funding(&provider_id, values).await?)
 	}
 
+	/// Take what the host recorded for getcash as `provider_id`'s funding
+	/// history: the top-ups it settled and the payments it made from the
+	/// user's balance; see [`HostRuntime::adopt_getcash_history`].
+	pub async fn adopt_getcash_history(
+		&self,
+		provider_id: ProductId,
+		top_ups: Vec<crate::host_logic::funding::getcash_jobs::SettledTopUp>,
+		payments: Vec<crate::host_logic::funding::getcash_jobs::SettledPayment>,
+	) -> Result<(), HostRejection> {
+		Ok(self.runtime.adopt_getcash_history(&provider_id, top_ups, payments).await?)
+	}
+
 	/// Hand open funding session `intent` to the provider the user chose, by
 	/// product id, on the quote it was chosen by.
 	pub async fn select_funding_provider(

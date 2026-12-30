@@ -189,6 +189,11 @@ pub struct AdoptedFunding {
 	pub opened_at_ms: u64,
 	/// How far it had come.
 	pub progress: AdoptedProgress,
+	/// The rail and asset it ran on with what the user paid or received in
+	/// that asset, as a quote, when the provider recorded them.
+	pub choice: Option<FundingChoice>,
+	/// The provider's reference for it, when it recorded one.
+	pub reference: Option<String>,
 }
 
 /// How far funding had come when the core takes it over. The core holds only
@@ -236,6 +241,49 @@ pub enum AdoptedProgress {
 		/// Amount the top-up asks to credit, no more than the withdrawal's.
 		amount: u128,
 	},
+	/// A top-up that finished: history, with nothing left for its provider.
+	Delivered {
+		/// When the provider saw the user's payment, in Unix milliseconds.
+		received_at_ms: u64,
+		/// Amount credited to the user's balance.
+		credited: u128,
+		/// When it finished, in Unix milliseconds.
+		at_ms: u64,
+	},
+	/// A withdrawal that was paid out: history, with nothing left for its
+	/// provider.
+	PaidOut {
+		/// When the provider saw the payment, in Unix milliseconds.
+		released_at_ms: u64,
+		/// When the payout landed, in Unix milliseconds.
+		at_ms: u64,
+	},
+	/// Funding that failed with no money moved: history, with nothing left
+	/// for its provider.
+	Failed {
+		/// Why it failed.
+		reason: FundingFailure,
+		/// When it failed, in Unix milliseconds.
+		at_ms: u64,
+	},
+}
+
+/// Why funding in `direction` failed when its top-ups credited nothing or its
+/// payment did not leave the balance.
+fn nothing_moved(direction: FundingDirection) -> FundingFailure {
+	let (code, message) = match direction {
+		FundingDirection::In => ("not_claimed", "Nothing reached your balance"),
+		FundingDirection::Out => ("payment_failed", "Your payment did not go through"),
+	};
+	FundingFailure::Other { code: code.to_string(), message: message.to_string() }
+}
+
+impl AdoptedProgress {
+	/// Whether the funding ended before the core took it over, so it is kept
+	/// as history and never handed to a provider.
+	pub fn is_ended(&self) -> bool {
+		matches!(self, Self::Delivered { .. } | Self::PaidOut { .. } | Self::Failed { .. })
+	}
 }
 
 /// What the core knows about one session, independent of any host surface.
@@ -940,19 +988,28 @@ impl FundingSession {
 		}
 	}
 
-	/// A session for `funding`, open and assigned to `provider_id` at `now_ms`
-	/// with no quote and no owner product, so its provider's silence is
-	/// counted from `now_ms`. It starts where `funding.progress` says, with
-	/// each time held between when it opened and `now_ms`. `None` when the
-	/// progress does not fit the direction.
+	/// A session for `funding`, assigned to `provider_id` at `now_ms` with no
+	/// quote and no owner product, so its provider's silence is counted from
+	/// `now_ms`. It starts where `funding.progress` says, with each time held
+	/// between when it opened and `now_ms`; funding that finished is an ended
+	/// session the user was already told about. `None` when the progress does
+	/// not fit the direction.
 	pub fn adopted(funding: AdoptedFunding, provider_id: &ProductId, now_ms: u64) -> Option<Self> {
-		let AdoptedFunding { intent, direction, amount, opened_at_ms, progress } = funding;
+		let AdoptedFunding { intent, direction, amount, opened_at_ms, progress, choice, reference } =
+			funding;
 		let opened_at_ms = opened_at_ms.min(now_ms);
 		let mut session = Self {
 			provider_id: Some(provider_id.clone()),
 			assigned_at_ms: Some(now_ms),
+			choice,
 			..Self::new(intent, None, direction, Some(amount), opened_at_ms)
 		};
+		if reference.is_some() {
+			session.updates.push(FundingUpdateRecord {
+				update: FundingUpdate::Details { transaction_id: None, reference },
+				at_ms: opened_at_ms,
+			});
+		}
 		let within = |at_ms: u64| at_ms.clamp(opened_at_ms, now_ms);
 		let received = |finalized, at_ms| FundingUpdateRecord {
 			update: FundingUpdate::In(FundingInboundUpdate::PaymentReceived {
@@ -1010,6 +1067,31 @@ impl FundingSession {
 				let top_up = held(top_up_id, refund);
 				session.started.push(top_up.clone());
 				session.refund = Some(FundingRefund { top_up, refunded: None });
+			},
+			(
+				AdoptedProgress::Delivered { received_at_ms, credited, at_ms },
+				FundingDirection::In,
+			) => {
+				session.updates.push(received(true, received_at_ms));
+				session.stage = FundingStage::Delivered { credited, settled_at_ms: within(at_ms) };
+				session.acknowledged = true;
+			},
+			(AdoptedProgress::PaidOut { released_at_ms, at_ms }, FundingDirection::Out) => {
+				session.stage = FundingStage::Released {
+					debited: amount,
+					settled_at_ms: within(released_at_ms),
+				};
+				session.updates.push(FundingUpdateRecord {
+					update: FundingUpdate::Out(FundingOutboundUpdate::Payout {
+						outcome: FundingPayout::PaidOut,
+					}),
+					at_ms: within(at_ms),
+				});
+				session.acknowledged = true;
+			},
+			(AdoptedProgress::Failed { reason, at_ms }, _) => {
+				session.stage = FundingStage::Failed { reason, settled_at_ms: within(at_ms) };
+				session.acknowledged = true;
 			},
 			_ => return None,
 		}
@@ -1846,19 +1928,8 @@ impl FundingSession {
 			return false;
 		}
 		self.stage = match (moved, self.direction) {
-			(0, FundingDirection::In) => FundingStage::Failed {
-				reason: FundingFailure::Other {
-					code: "not_claimed".to_string(),
-					message: "Nothing reached your balance".to_string(),
-				},
-				settled_at_ms: now_ms,
-			},
-			(0, FundingDirection::Out) => FundingStage::Failed {
-				reason: FundingFailure::Other {
-					code: "payment_failed".to_string(),
-					message: "Your payment did not go through".to_string(),
-				},
-				settled_at_ms: now_ms,
+			(0, direction) => {
+				FundingStage::Failed { reason: nothing_moved(direction), settled_at_ms: now_ms }
 			},
 			(credited, FundingDirection::In) => {
 				FundingStage::Delivered { credited, settled_at_ms: now_ms }

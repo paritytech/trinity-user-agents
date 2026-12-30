@@ -45,6 +45,20 @@ impl RuntimeServices {
 		Ok(held)
 	}
 
+	/// The value `product_id` holds under `key` in `scope`, if any.
+	pub async fn read_product_storage(
+		&self,
+		product_id: &ProductId,
+		scope: ProductStorageScope,
+		key: &str,
+	) -> Result<Option<Vec<u8>>, GenericError> {
+		let stored = ProductStorageKey::new(product_id.clone(), scope, key.to_string()).encode();
+		self.platform
+			.read(stored)
+			.await
+			.map_err(|error| GenericError { reason: error.to_string() })
+	}
+
 	/// Removes every value `product_id` keeps in product storage: each
 	/// wallet's, the signed-out state's, and its unscoped ones that have not
 	/// moved yet.

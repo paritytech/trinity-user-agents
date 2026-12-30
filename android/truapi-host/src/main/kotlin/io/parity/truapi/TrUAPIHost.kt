@@ -126,6 +126,8 @@ import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.ProductId
 import uniffi.truapi.ProductValue
+import uniffi.truapi.SettledPayment
+import uniffi.truapi.SettledTopUp
 import uniffi.truapi.HostContactPick
 import uniffi.truapi.HostContactUsernames
 import uniffi.truapi.NativeContactsCallbacks
@@ -1465,6 +1467,20 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     @Throws(HostRejection::class)
     suspend fun adoptGetcashFunding(providerId: ProductId, values: List<ProductValue>): List<String> =
         inner.adoptGetcashFunding(providerId, values)
+
+    /**
+     * Take what the host recorded for getcash as provider [providerId]'s
+     * funding history: each top-up it settled and each payment it made from
+     * the user's balance. A record of a job the core holds as a session is
+     * left out, so call it after [adoptGetcashFunding]. Throws with nothing
+     * taken when no wallet is signed in, and can be called again.
+     */
+    @Throws(HostRejection::class)
+    suspend fun adoptGetcashHistory(
+        providerId: ProductId,
+        topUps: List<SettledTopUp>,
+        payments: List<SettledPayment>,
+    ) = inner.adoptGetcashHistory(providerId, topUps, payments)
 
     // Co-own the payment adapters for as long as the runtime holds them.
     private var topUpRetainer: NativeTopUpCallbacks? = null

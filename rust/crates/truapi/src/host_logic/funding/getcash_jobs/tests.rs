@@ -316,6 +316,222 @@ fn records_that_owe_nothing_or_do_not_read_are_passed_over() {
 	);
 }
 
+// The host's records of a job the core holds are that job's session, not
+// history: the top-up its claim is registered under, the top-up carrying a
+// held withdrawal's key home, and the payment sent to that key. The records
+// of a job the core does not hold are history.
+#[test]
+fn records_of_a_job_the_core_holds_are_not_history() {
+	let claim = |byte: &str| json!({ "claim": { "phase": "claiming", "id": byte.repeat(32) } });
+	let top_up_jobs = stored(vec![
+		top_up_job("dot:held", "claim", claim("0a")),
+		top_up_job("dot:gone", "done", claim("0b")),
+		top_up_job("usdt:held/residue", "claim", {
+			let mut home = claim("0c");
+			merge(&mut home, json!({ "wayHome": true }));
+			home
+		}),
+	]);
+	let key = |byte: &str| format!("0x{}", byte.repeat(32));
+	let withdrawal_jobs = stored(vec![
+		withdrawal_job(
+			"usdt:held",
+			"failed",
+			json!({
+				"keyPublicKeyHex": key("11"),
+				"residue": { "whole": true, "sessionId": "usdt:held/residue" },
+			}),
+		),
+		withdrawal_job("usdt:gone", "done", json!({ "done": true, "keyPublicKeyHex": key("22") })),
+	]);
+	let top_up = |byte: &str| SettledTopUp {
+		id: format!("0x{}", byte.repeat(32)),
+		amount: 100,
+		started_at_ms: CREATED,
+		credited: 100,
+	};
+	let payment = |id: &str, destination: u8| SettledPayment {
+		id: id.to_string(),
+		amount: 100,
+		destination: vec![destination; 32],
+		created_at_ms: CREATED,
+		settled_at_ms: SEEN,
+		paid: 100,
+	};
+
+	let history = history(
+		Some(&top_up_jobs),
+		Some(&withdrawal_jobs),
+		vec![top_up("0a"), top_up("0b"), top_up("0c"), top_up("0d")],
+		vec![payment("held", 0x11), payment("gone", 0x22)],
+		|session_id| session_id.ends_with(":held"),
+	)
+	.expect("read");
+
+	assert_eq!(
+		history.into_iter().map(|row| row.funding(None).intent).collect::<Vec<_>>(),
+		vec![
+			format!("top-up:0x{}", "0b".repeat(32)),
+			format!("top-up:0x{}", "0d".repeat(32)),
+			"payment:gone".to_string()
+		]
+	);
+}
+
+// History keeps the newest records of each kind, and needs the job stores to
+// read as jobs to tell which records are a held job's.
+#[test]
+fn history_keeps_the_newest_records_and_needs_readable_jobs() {
+	let top_ups = |count: u64| {
+		(0..count)
+			.map(|n| SettledTopUp {
+				id: format!("{n:064x}"),
+				amount: 1,
+				started_at_ms: CREATED + n,
+				credited: 1,
+			})
+			.collect::<Vec<_>>()
+	};
+
+	let kept = history(None, None, top_ups(HISTORY_LIMIT as u64 + 1), Vec::new(), |_| false)
+		.expect("read");
+	let unreadable = history(Some(b"[]"), None, top_ups(1), Vec::new(), |_| false).err();
+
+	assert_eq!(
+		(kept.len(), kept.first().map(|row| row.funding.opened_at_ms), unreadable),
+		(HISTORY_LIMIT, Some(CREATED + 1), Some(UnreadableJobs { key: TOP_UPS_KEY }))
+	);
+}
+
+// A record of a job getcash still stores carries what the job ran on, as the
+// quote a session is chosen on: a card top-up what the request says the user
+// paid, a crypto withdrawal what its destination received, a bank withdrawal
+// the fiat its sale quoted. One whose asset or amount nothing states carries
+// no quote.
+#[test]
+fn a_record_of_a_stored_job_carries_what_the_job_ran_on() {
+	let claim = |byte: &str| json!({ "claim": { "phase": "claimed", "id": byte.repeat(32) } });
+	let top_up_jobs = stored(vec![
+		top_up_job("meld-card:1", "done", claim("0a")),
+		top_up_job("dot-assethub:7", "done", claim("0b")),
+	]);
+	let withdrawal = |id: &str, key: &str, extra: Value| {
+		let mut job = json!({ "done": true, "keyPublicKeyHex": format!("0x{}", key.repeat(32)) });
+		merge(&mut job, extra);
+		withdrawal_job(id, "done", job)
+	};
+	let to_usdt = json!({ "chain": "Polkadot", "asset": "USDT", "address": "5Dest" });
+	let withdrawal_jobs = stored(vec![
+		withdrawal(
+			"wd:usdt-assethub:2",
+			"11",
+			json!({ "destination": to_usdt, "state": { "received": "3950000" } }),
+		),
+		withdrawal(
+			"wd:dot-assethub:3",
+			"22",
+			json!({
+				"destination": { "chain": "Polkadot", "asset": "DOT", "address": "5Dest" },
+				"deliver": true,
+				"state": { "received": "1" },
+				"leg": { "paid": true, "amount": "12000000000" },
+			}),
+		),
+		withdrawal("wd:meld-bank:4", "33", json!({ "rail": "meld" })),
+	]);
+	let top_up = |byte: &str| SettledTopUp {
+		id: byte.repeat(32),
+		amount: 50_000_000,
+		started_at_ms: CREATED,
+		credited: 50_000_000,
+	};
+	let payment = |id: &str, destination: u8| SettledPayment {
+		id: id.to_string(),
+		amount: 4_000_000,
+		destination: vec![destination; 32],
+		created_at_ms: CREATED,
+		settled_at_ms: SEEN,
+		paid: 4_000_000,
+	};
+	let requests = |key: &str| match key {
+		"getsome:request:meld-card:1" => Some(json!({
+			"sourceAmount": "52.06",
+			"sourceSymbol": "USD",
+			"sourceFee": "1.5",
+			"meldFundingRequestId": "mfr-1",
+		})),
+		"getsome:request:7" => Some(json!({ "chain": "Polkadot", "sourceSymbol": "DOT" })),
+		"getsome:request:wd:meld-bank:4" => Some(json!({
+			"sale": { "fiat": "EUR", "quotedPayout": "3.4", "fundingRequestId": "mfr-4" },
+		})),
+		_ => None,
+	};
+
+	let rows = history(
+		Some(&top_up_jobs),
+		Some(&withdrawal_jobs),
+		vec![top_up("0a"), top_up("0b"), top_up("0c")],
+		vec![payment("usdt", 0x11), payment("dot", 0x22), payment("bank", 0x33)],
+		|_| false,
+	)
+	.expect("read");
+	let told: Vec<_> = rows
+		.into_iter()
+		.map(|row| {
+			let request = row.request_keys().iter().find_map(|key| requests(key));
+			let funding = row.funding(request.map(|request| request.to_string().into_bytes()).as_deref());
+			let ran_on = funding.choice.map(|choice| {
+				let quote = choice.quote;
+				(
+					(choice.rail, choice.asset, choice.network),
+					(quote.send_amount, quote.receive_amount, quote.asset_decimals),
+					quote.provider_fee,
+				)
+			});
+			(funding.intent, ran_on, funding.reference)
+		})
+		.collect();
+
+	let on = |rail, asset: &str, network: Option<&str>| {
+		(rail, asset.to_string(), network.map(str::to_string))
+	};
+	assert_eq!(
+		told,
+		vec![
+			(
+				format!("top-up:{}", "0a".repeat(32)),
+				Some((on(FundingRail::Card, "USD", None), (5_206, 50_000_000, 2), 150)),
+				Some("mfr-1".to_string()),
+			),
+			(format!("top-up:{}", "0b".repeat(32)), None, None),
+			(format!("top-up:{}", "0c".repeat(32)), None, None),
+			(
+				"payment:usdt".to_string(),
+				Some((
+					on(FundingRail::Crypto, "USDT", Some("Polkadot")),
+					(4_000_000, 3_950_000, 6),
+					0
+				)),
+				None,
+			),
+			(
+				"payment:dot".to_string(),
+				Some((
+					on(FundingRail::Crypto, "DOT", Some("Polkadot")),
+					(4_000_000, 12_000_000_000, 10),
+					0
+				)),
+				None,
+			),
+			(
+				"payment:bank".to_string(),
+				Some((on(FundingRail::Bank, "EUR", None), (4_000_000, 34, 1), 0)),
+				Some("mfr-4".to_string()),
+			),
+		]
+	);
+}
+
 // A stored value that is not a map of jobs is an error naming its key, so it
 // is not taken for a store that owes nothing. No value is no funding.
 #[test]
