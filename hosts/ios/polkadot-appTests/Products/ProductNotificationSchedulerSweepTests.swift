@@ -17,7 +17,6 @@ struct ProductNotificationSchedulerSweepTests {
     private let center = HoldingNotificationCenter()
     private let recorder = RecordingHostEventRecorder()
     private let applicationEvents = NotificationCenter()
-    private let inAnHour = UInt64(Date(timeIntervalSinceNow: .secondsInHour).timeIntervalSince1970.milliseconds)
 
     private let scheduler: ProductNotificationScheduler
 
@@ -118,7 +117,7 @@ struct ProductNotificationSchedulerSweepTests {
 
     /// Changing stacks cancels every notification of the app, and the bookings stay in the stack's store.
     @Test func aBookingLostBeforeItsTimeIsSetAgain() async throws {
-        _ = try await book(atMs: inAnHour)
+        _ = try await book(atMs: inAnHour())
         let booked = try #require(await center.inner.pendingNotificationRequests().first)
         center.inner.losePending()
 
@@ -142,10 +141,10 @@ struct ProductNotificationSchedulerSweepTests {
     }
 
     @Test func aBookingThatCannotBeSetAgainStopsNoOtherAndIsTriedAtTheNextSweep() async throws {
-        let lostId = try await book(atMs: inAnHour)
+        let lostId = try await book(atMs: inAnHour())
         center.inner.losePending()
         center.inner.refuseNextAdd()
-        let nextId = try await book(atMs: inAnHour)
+        let nextId = try await book(atMs: inAnHour())
 
         try await sweep()
 
@@ -156,8 +155,8 @@ struct ProductNotificationSchedulerSweepTests {
     }
 
     @Test func aCancelledBookingIsNotSetAgain() async throws {
-        let cancelledId = try await book(atMs: inAnHour)
-        let keptId = try await book(atMs: inAnHour)
+        let cancelledId = try await book(atMs: inAnHour())
+        let keptId = try await book(atMs: inAnHour())
         try await scheduler.cancel(productId: productId, notificationId: cancelledId)
         center.inner.losePending()
 

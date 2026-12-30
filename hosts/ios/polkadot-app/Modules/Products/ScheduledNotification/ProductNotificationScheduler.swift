@@ -307,7 +307,7 @@ private extension ProductNotificationScheduler {
     }
 
     /// Goes through the entries iOS does not hold. One whose time is ahead is set again, since `StackReminderCanceller`
-    /// may have cancelled it. The others are pruned.
+    /// may have removed it from iOS. The others are pruned, and so are those in `undeletedIdentifiers`.
     func sweep() async throws {
         let repository = createRepository()
         let dbEntries = try await repository.fetchAllOperation(with: .init()).asyncExecute()

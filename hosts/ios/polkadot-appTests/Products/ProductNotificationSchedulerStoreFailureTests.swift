@@ -125,11 +125,10 @@ struct ProductNotificationSchedulerStoreFailureTests {
 
     @Test(arguments: [true, false])
     func aBookingWhoseDeleteFailsStaysCancelled(cancelsAll: Bool) async throws {
-        let inAnHour = UInt64(Date(timeIntervalSinceNow: .secondsInHour).timeIntervalSince1970.milliseconds)
         let id = try await scheduler.schedule(
             productId: productId,
             title: nil,
-            request: .init(text: "Your game starts soon", deeplink: nil, scheduledAtMs: inAnHour)
+            request: .init(text: "Your game starts soon", deeplink: nil, scheduledAtMs: inAnHour())
         )
         storageFacade.refuseWrites()
         await #expect(throws: StoreRefusingStorageFacade.WriteRefused.self) {
