@@ -24,10 +24,14 @@ use truapi::Bytes32;
 
 mod bulletin_cid;
 mod image_reference;
+#[cfg(not(target_arch = "wasm32"))]
+mod paired_host_slots;
 mod product_brand;
 
 pub use bulletin_cid::{BulletinCid, BulletinCidError};
 pub use image_reference::{ImageFormat, ImageReference};
+#[cfg(not(target_arch = "wasm32"))]
+pub use paired_host_slots::{PairedHostSlotError, PairedHostSlots};
 pub use product_brand::ProductBrand;
 
 #[cfg(feature = "mock")]
@@ -2706,7 +2710,7 @@ pub struct PairedSsoPeer {
 ///
 /// Sanitized for direct rendering: every value is trimmed, stripped of control
 /// characters and bidirectional overrides, capped at
-/// [`MAX_PAIRING_METADATA_CHARS`](crate::runtime::MAX_PAIRING_METADATA_CHARS)
+/// `MAX_PAIRING_METADATA_CHARS`
 /// characters, and left `None` when nothing survives. A value the peer did not
 /// send is `None` too.
 ///

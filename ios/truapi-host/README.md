@@ -375,8 +375,8 @@ reads a pairing code, asks the user through `confirmUserAction(review:)` with
 host in the core database and answers the handshake. It returns `.paired`,
 `.alreadyPaired` or `.declined`, and throws `PairHostError`: `.NoFreeSlot` is
 the case to show the device limit for, and `.UnsupportedVersion` names a code
-this build does not read. The pairing host has been told of every failure that
-follows the user's approval. `unpairHost(peer:)` tells the peer, stops serving
+this build does not read. After announcing allocation, the core tries to tell
+the peer if pairing fails. `unpairHost(peer:)` tells the peer, stops serving
 it and removes it, also when the peer could not be told. `pairedHosts()` lists
 the active wallet's hosts and `pairedHostChanges()` reports each one added or
 removed, including a host that ended the session from its side.

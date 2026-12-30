@@ -16,21 +16,23 @@ use std::time::Duration;
 use web_time::Duration;
 
 use crate::{
+	PairingCode,
 	chain_runtime::{GenesisCheck, GenesisHashes},
 	host_internal::sso_messages::{RemoteMessage, RemoteMessageData, v1},
 	host_logic::{
 		session::{SessionInfo, SsoSessionInfo},
 		sso::pairing,
-		statement_store::SUBMIT_STATEMENT_METHOD,
+		statement_store::{self, SUBMIT_STATEMENT_METHOD, VerifiedStatementData},
 	},
 };
 
 use crate::platform::{
-	AccountAccessReview, AuthPresenter, AuthState, ChainProvider, ContentReview, PairHostReview,
+	AccountAccessReview, AuthPresenter, AuthState, ChainProvider, ContentReview,
 	CoreStorage as PlatformCoreStorage, CoreStorageKey, CreateTransactionReview,
 	Features as PlatformFeatures, HostInfo, JsonRpcConnection, LocaleHost,
 	Navigation as PlatformNavigation, NftPurseDrainReview, Notifications as PlatformNotifications,
-	PairingHostConfig, Permissions as PlatformPermissions, PlatformInfo, PreimageHost,
+	PairHostReview, PairedSsoPeer, PairingHostConfig, Permissions as PlatformPermissions,
+	PlatformInfo, PreimageHost,
 	ProductContext, ProductId, ProductStorage as PlatformProductStorage, ProductStorageKey,
 	ProductSubtreeReview, ProviderError, ResourceAllocationReview, SignPayloadReview,
 	SignRawReview, SignVrfReview, StatementStoreProductSignReview, ThemeHost, UserConfirmation,
@@ -45,7 +47,6 @@ use schnorrkel::{ExpansionMode, MiniSecretKey};
 use truapi::{
 	latest, v01,
 	versioned::{
-		IntoLatest,
 		account::{HostAccountCreateProofRequest, HostAccountGetAliasRequest},
 		resource_allocation::HostRequestResourceAllocationRequest,
 	},
@@ -384,7 +385,35 @@ pub type StorageChangeSender = futures::channel::mpsc::UnboundedSender<
 	Result<v01::HostLocalStorageChangeItem, v01::GenericError>,
 >;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[async_trait::async_trait]
+impl crate::PairedHostSlots for StubPlatform {
+	async fn allocate(&self, _peer: PairedSsoPeer) -> Result<(), crate::PairedHostSlotError> {
+		Ok(())
+	}
+
+	async fn release(&self, _peer: PairedSsoPeer) {}
+}
+
 impl StubPlatform {
+	/// Verified statements submitted by the host, oldest first.
+	pub fn submitted_statements(&self) -> Vec<VerifiedStatementData> {
+		self.sent_rpc
+			.lock()
+			.expect("rpc list mutex poisoned")
+			.iter()
+			.map(|request| serde_json::from_str::<serde_json::Value>(request).unwrap())
+			.filter(|request| request["method"] == SUBMIT_STATEMENT_METHOD)
+			.map(|request| {
+				statement_store::decode_verified_statement_data(
+					&submitted_statement(&request),
+					None,
+				)
+				.unwrap()
+			})
+			.collect()
+	}
+
 	/// Fail every open subscription on `key`, as a host whose store broke
 	/// mid-stream would.
 	pub fn fail_storage_subscriptions(&self, key: &str, reason: &str) {
@@ -946,6 +975,21 @@ pub fn recorded_rpc_method_count(sent_rpc: &Mutex<Vec<String>>, method: &str) ->
 		.count()
 }
 
+/// Statement store responses in the order the host submits its statements.
+pub fn statement_submissions(statuses: &[&str]) -> Vec<(&'static str, String)> {
+	statuses
+		.iter()
+		.map(|status| {
+			(SUBMIT_STATEMENT_METHOD, serde_json::json!({ "status": status }).to_string())
+		})
+		.collect()
+}
+
+fn submitted_statement(request: &serde_json::Value) -> Vec<u8> {
+	let statement_hex = request["params"][0].as_str().unwrap();
+	hex::decode(statement_hex.strip_prefix("0x").unwrap_or(statement_hex)).unwrap()
+}
+
 /// Last submitted SSO remote message decoded from the stub RPC log.
 pub fn submitted_remote_message(
 	platform: &Arc<StubPlatform>,
@@ -978,9 +1022,7 @@ pub fn submitted_sso_request_from_submit(
 	session: &SessionInfo,
 ) -> (String, RemoteMessage) {
 	let value: serde_json::Value = serde_json::from_str(submit).unwrap();
-	let statement_hex = value["params"][0].as_str().unwrap();
-	let statement = hex::decode(statement_hex.strip_prefix("0x").unwrap_or(statement_hex)).unwrap();
-	let encrypted = crate::host_logic::statement_store::decode_statement_data(&statement)
+	let encrypted = statement_store::decode_statement_data(&submitted_statement(&value))
 		.expect("statement data should decode");
 	let data = pairing::decrypt_session_statement_data(session.sso.as_ref().unwrap(), &encrypted)
 		.expect("statement data should decrypt");
@@ -1213,21 +1255,26 @@ pub fn sso_statement(
 	signed_test_statement(encrypted)
 }
 
-fn core_encryption_public_key_from_deeplink(deeplink: &str) -> [u8; 32] {
-	pairing_device_from_deeplink(deeplink).1
+/// The deeplink a pairing host with these keys presents.
+pub fn pairing_deeplink(peer: PairedSsoPeer) -> String {
+	let config = pairing_config_on(dot_test_stack());
+	pairing::build_pairing_deeplink(
+		&config.pairing_deeplink_scheme,
+		peer.statement_account_id,
+		peer.encryption_public_key,
+		&config,
+	)
+}
+
+/// A pairing code as the signing host reads the encoded proposal.
+pub fn pairing_code(proposal: pairing::VersionedHandshakeProposal) -> PairingCode {
+	PairingCode::from_deeplink(&hex::encode(proposal.encode())).expect("the proposal decodes")
 }
 
 /// Pairing device statement and encryption keys encoded in a deeplink.
 pub fn pairing_device_from_deeplink(deeplink: &str) -> ([u8; 32], [u8; 32]) {
-	let encoded = deeplink
-		.split("handshake=")
-		.nth(1)
-		.expect("pairing deeplink should include handshake");
-	let handshake = hex::decode(encoded).expect("handshake should be hex");
-	let proposal = pairing::VersionedHandshakeProposal::decode(&mut handshake.as_slice())
-		.expect("handshake should decode")
-		.into_latest();
-	(proposal.device.statement_account_id, proposal.device.encryption_public_key)
+	let peer = PairingCode::from_deeplink(deeplink).unwrap().peer();
+	(peer.statement_account_id, peer.encryption_public_key)
 }
 
 /// Signed wallet handshake statement answering `deeplink` with pairing success.
@@ -1235,7 +1282,6 @@ pub fn wallet_handshake_statement(deeplink: &str) -> Vec<u8> {
 	wallet_handshake_statement_with_response(
 		deeplink,
 		pairing::v2::EncryptedResponse::Success(Box::new(wallet_handshake_success())),
-		0x44,
 	)
 }
 
@@ -1243,7 +1289,6 @@ fn pending_wallet_handshake_statement(deeplink: &str) -> Vec<u8> {
 	wallet_handshake_statement_with_response(
 		deeplink,
 		pairing::v2::EncryptedResponse::Pending(pairing::v2::Status::AllowanceAllocation),
-		0x43,
 	)
 }
 
@@ -1252,7 +1297,6 @@ pub fn failed_wallet_handshake_statement(deeplink: &str, reason: &str) -> Vec<u8
 	wallet_handshake_statement_with_response(
 		deeplink,
 		pairing::v2::EncryptedResponse::Failed(reason.to_string()),
-		0x45,
 	)
 }
 
@@ -1279,13 +1323,15 @@ fn wallet_handshake_success() -> pairing::v2::Success {
 fn wallet_handshake_statement_with_response(
 	deeplink: &str,
 	answer: pairing::v2::EncryptedResponse,
-	_nonce_seed: u8,
 ) -> Vec<u8> {
-	let core_public_key = core_encryption_public_key_from_deeplink(deeplink);
-	let handshake = pairing::VersionedHandshakeResponse::V2(
-		pairing::encrypt_v2_handshake_response(core_public_key, &answer)
-			.expect("wallet handshake response should encrypt"),
-	);
+	use truapi::versioned::{FromLatest, IntoLatest, Versioned};
+
+	let proposal = pairing::decode_pairing_deeplink(deeplink).unwrap();
+	let version = proposal.version();
+	let peer = proposal.into_latest().device;
+	let sealed = pairing::encrypt_v2_handshake_response(peer.encryption_public_key, &answer)
+		.expect("wallet handshake response should encrypt");
+	let handshake = pairing::VersionedHandshakeResponse::from_latest(sealed, version);
 
 	signed_test_statement(handshake.encode())
 }

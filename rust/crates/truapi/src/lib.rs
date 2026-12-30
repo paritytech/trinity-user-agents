@@ -460,6 +460,8 @@ cfg_select! {
 
 		#[cfg(not(target_arch = "wasm32"))]
 		pub mod native;
+		#[cfg(not(target_arch = "wasm32"))]
+		mod subscribers;
 
 		#[cfg(target_arch = "wasm32")]
 		pub mod wasm;
@@ -558,6 +560,8 @@ cfg_select! {
 			PermissionAuthorizationRequest, PermissionAuthorizationStatus, Platform,
 			ProductContext, SigningHostConfig, describe_core_storage_key,
 		};
+		#[cfg(not(target_arch = "wasm32"))]
+		pub use platform::{PairedHostSlotError, PairedHostSlots};
 		pub use public_profile::{
 			PROFILE_RECORD_KEY, ProfileAvatar, ProfileRecord, ProfileRecordLocation, PublicProfile,
 			PublicProfileError, PublicProfileResolutionOptions,
@@ -577,7 +581,7 @@ cfg_select! {
 		#[cfg(not(target_arch = "wasm32"))]
 		pub use runtime::{
 			PairHostError, PairHostOutcome, PairedHost, PairedHostChange, PairedHostRemoval,
-			PairedHostSlotError, PairedHostSlots, ServePairedHostsError, UnpairHostError, Unpaired,
+			ServePairedHostsError, UnpairHostError, Unpaired,
 		};
 		pub use unix_time::current_unix_millis;
 

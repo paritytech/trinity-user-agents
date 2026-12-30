@@ -1,9 +1,12 @@
 use parity_scale_codec::Encode;
 use qrcode::{Color, QrCode};
 use tempfile::tempdir;
-use truapi::host_logic::sso::pairing::{
-	VersionedHandshakeProposal,
-	v2::{Device, MetadataEntry, MetadataKey, Proposal},
+use truapi::{
+	host_logic::sso::pairing::{
+		VersionedHandshakeProposal,
+		v2::{MetadataEntry, MetadataKey, Proposal},
+	},
+	platform::PairedSsoPeer,
 };
 
 use super::*;
@@ -123,7 +126,7 @@ fn pairing_deeplink_with_metadata(account_byte: u8, metadata_len: usize) -> Stri
 		.map(|index| char::from(b'!' + u8::try_from((index * 47 + 11) % 90).expect("below 90")))
 		.collect();
 	let proposal = VersionedHandshakeProposal::V2(Proposal {
-		device: Device {
+		device: PairedSsoPeer {
 			statement_account_id: std::array::from_fn(|index| {
 				account_byte
 					.wrapping_add(u8::try_from(index).expect("index fits in u8").wrapping_mul(17))

@@ -1619,7 +1619,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         try await inner.clearProductState(productId: productId)
     }
 
-    /// Pair with the host behind `deeplink` and start serving it.
+    /// Pair with the host behind `deeplink`. Serve it through ``servePairedHosts()``.
     ///
     /// The core asks the user through
     /// ``HostBridge/confirmUserAction(review:)`` with `.pairHost`, then asks
@@ -1628,8 +1628,8 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     /// which needs a statement slot of its own before this runs.
     ///
     /// `PairHostError.NoFreeSlot` is what the host shows its device limit
-    /// for. The pairing host has been told of every failure that follows the
-    /// user's approval. Cancelling this call before the user approves pairs
+    /// for. After announcing allocation, the core tries to tell the peer
+    /// if pairing fails. Cancelling this call before the user approves pairs
     /// nothing. After that the pairing still runs to its end, and
     /// ``pairedHostChanges()`` reports the host if it pairs.
     public func pairHost(deeplink: String) async throws -> PairHostOutcome {
@@ -1672,16 +1672,14 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     /// disconnected can leave that host removed with no change yielded and
     /// its slot held.
     public func servePairedHosts() -> AsyncThrowingStream<PairedHostChange, Error> {
-        let (changes, continuation) = AsyncThrowingStream.makeStream(of: PairedHostChange.self)
-        let subscription = inner.observePairedHosts(
-            observer: PairedHostChangesStreamObserver(continuation: continuation)
-        )
-        inner.startServingPairedHosts()
-        continuation.onTermination = { @Sendable [inner] _ in
-            inner.stopServingPairedHosts()
-            subscription.cancel()
+        observedStream(
+            PairedHostChangesStreamObserver.init(continuation:),
+            onTermination: { [inner] in inner.stopServingPairedHosts() }
+        ) { observer in
+            let subscription = inner.observePairedHosts(observer: observer)
+            inner.startServingPairedHosts()
+            return subscription
         }
-        return changes
     }
 
     /// Reads the core data that `key` names, for the phone that replaces this
@@ -2124,11 +2122,13 @@ private let hostRejectionReasonMaxCharacters = 256
 /// A core stream that `observer` feeds, cancelled when the stream terminates.
 private func observedStream<Element, Observer>(
     _ observer: (AsyncThrowingStream<Element, Error>.Continuation) -> Observer,
+    onTermination: (@Sendable () -> Void)? = nil,
     _ subscribe: (Observer) throws -> NativeSubscription
 ) rethrows -> AsyncThrowingStream<Element, Error> {
     let (stream, continuation) = AsyncThrowingStream.makeStream(of: Element.self)
     let subscription = try subscribe(observer(continuation))
     continuation.onTermination = { @Sendable _ in
+        onTermination?()
         subscription.cancel()
     }
     return stream

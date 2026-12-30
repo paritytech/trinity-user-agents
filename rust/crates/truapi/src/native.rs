@@ -36,7 +36,6 @@ mod product_storage;
 mod public_profile;
 mod runtime;
 mod sso;
-mod subscribers;
 mod subscription;
 mod ws_bridge;
 

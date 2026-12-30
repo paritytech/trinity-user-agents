@@ -12,7 +12,7 @@
 //! handshake codec:
 //! <https://github.com/paritytech/triangle-js-sdks/blob/afb26e2c78bf1134886c1248c1bf2b6b4dc1fce9/packages/host-papp/src/sso/auth/scale/handshakeV2.ts>
 
-use crate::platform::PairingHostConfig;
+use crate::platform::{PairedSsoPeer, PairingHostConfig};
 #[cfg(test)]
 use crate::platform::{HostInfo, PlatformInfo};
 use parity_scale_codec::{Decode, Encode};
@@ -540,7 +540,7 @@ pub fn build_pairing_deeplink(
 	config: &PairingHostConfig,
 ) -> String {
 	let handshake = VersionedHandshakeProposal::V2(v2::Proposal {
-		device: v2::Device {
+		device: PairedSsoPeer {
 			statement_account_id: statement_store_public_key,
 			encryption_public_key,
 		},

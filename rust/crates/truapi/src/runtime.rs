@@ -31,6 +31,7 @@ mod host_grants;
 mod host_session;
 mod identity;
 mod key_hash;
+mod keyed_locks;
 pub mod login_failure;
 pub mod membership;
 mod pairing_host;
@@ -103,8 +104,7 @@ pub use sso_account_holder_service::SsoAccountHolderService;
 #[cfg(not(target_arch = "wasm32"))]
 pub use paired_hosts::{
 	PairHostError, PairHostOutcome, PairedHost, PairedHostChange, PairedHostRemoval,
-	PairedHostSlotError, PairedHostSlots, ServePairedHostsError, UnpairHostError,
-	Unpaired,
+	ServePairedHostsError, UnpairHostError, Unpaired, serving_pauses,
 };
 pub use sso_responder_service::{MAX_PAIRING_METADATA_CHARS, PairingCode};
 use versioning::version;

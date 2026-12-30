@@ -723,20 +723,22 @@ as `pair_host`, `unpair_host`, `paired_hosts`, `observe_paired_hosts` and
 native host, and serves for it between `start_serving_paired_hosts` and
 `stop_serving_paired_hosts`, starting again after a failure.
 
-`pair_host(deeplink)` reads the pairing code, asks the user through
-`UserConfirmationReview::PairHost`, tells the pairing host that pairing
-started, asks the host for the peer's statement slot, stores the paired host
-and answers the handshake in the version the code is written in. A failure
-after the first notice is reported to the pairing host, which otherwise waits
-on its code screen without a deadline. What follows the user's approval runs
-on the core's spawner, one pairing at a time, so it reaches its end when the
-caller stops waiting. A host that pairs again is answered
-again and keeps its record. A paired host is its two keys, and a statement
-account has one: a host that pairs on it under another encryption key takes
-the place of the one stored, which is reported as removed.
+`pair_host(deeplink)` reads the pairing code. A caller that validates it
+before preparing its wallet can pass the decoded `PairingCode` to
+`pair_host_code`. Both ask the user through `UserConfirmationReview::PairHost`.
+The core checks that the approving wallet is still active before asking
+the host to allocate a statement slot. The allocator may switch wallets
+to find a slot. The core stores the host for the wallet that supplies it
+and answers the handshake in the version the peer sent.
+
+Approved pairings run one at a time on the core's spawner, even if the caller
+stops waiting. The core tries to tell the peer when allocation starts and
+if pairing then fails. A host that pairs again keeps its record. A new
+encryption key on the same statement account replaces the original pairing
+only on success. A failed answer restores the original record and keeps its slot.
 
 The core does not allocate statement slots. The embedder installs a
-[`PairedHostSlots`](src/runtime/paired_hosts.rs) once through
+[`PairedHostSlots`](src/platform/paired_host_slots.rs) once through
 `HostRuntime::<SigningHost>::set_paired_host_slots`, and a native host answers
 `HostCallbacks::allocate_paired_host_slot` and `release_paired_host_slot`.
 The slot belongs to the peer's statement account: a host that pairs on that

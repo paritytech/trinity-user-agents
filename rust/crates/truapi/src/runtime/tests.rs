@@ -160,21 +160,28 @@ pub fn services_on_asset_hub(
 	platform: Arc<dyn Platform>,
 	asset_hub_chain_genesis_hash: [u8; 32],
 ) -> Arc<RuntimeServices> {
-	let config = crate::platform::SigningHostConfig::new(
+	services_on_stack(
+		platform,
+		crate::test_support::test_stack("dot", [0; 32], [0xbb; 32], asset_hub_chain_genesis_hash),
+		truapi::latest::HostPlatform::Ios,
+	)
+}
+
+/// A signing host's services on the stack and platform it reports to products.
+pub fn services_on_stack(
+	platform: Arc<dyn Platform>,
+	stack: Stack,
+	host_platform: truapi::latest::HostPlatform,
+) -> Arc<RuntimeServices> {
+	RuntimeServices::new(
+		platform,
 		crate::platform::HostInfo {
 			name: "Polkadot Mobile".to_string(),
 			icon: None,
 			version: None,
-			platform: truapi::latest::HostPlatform::Ios,
+			platform: host_platform,
 		},
-		crate::platform::PlatformInfo::default(),
-		crate::test_support::test_stack("dot", [0; 32], [0xbb; 32], asset_hub_chain_genesis_hash),
-	)
-	.expect("signing host config is valid");
-	RuntimeServices::new(
-		platform.clone(),
-		config.host.host_info.clone(),
-		config.stack.clone(),
+		stack,
 		Spawner::for_test(),
 	)
 }

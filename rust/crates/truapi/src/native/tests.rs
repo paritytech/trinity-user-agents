@@ -29,7 +29,7 @@ use crate::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
-	test_support::{AssetMetadata, asset_metadata_key},
+	test_support::{self, AssetMetadata, asset_metadata_key},
 };
 
 use super::{
@@ -924,24 +924,6 @@ pub fn native_product_execution(
 	open_app(&host, callbacks, product_id)
 }
 
-/// Build a deeplink carrying `peer`, the way a pairing host puts its QR
-/// together.
-fn pairing_deeplink(peer: PairedSsoPeer) -> String {
-	use crate::host_logic::sso::pairing::{VersionedHandshakeProposal, v2};
-
-	let proposal = VersionedHandshakeProposal::V2(v2::Proposal {
-		device: v2::Device {
-			statement_account_id: peer.statement_account_id,
-			encryption_public_key: peer.encryption_public_key,
-		},
-		metadata: Vec::new(),
-	});
-	format!(
-		"polkadotapp://pair?handshake={}",
-		hex::encode(parity_scale_codec::Encode::encode(&proposal))
-	)
-}
-
 /// A host tells its user to update only for a code in a newer version, so
 /// the native entry point has to reach the core's decoder and keep its
 /// failure typed.
@@ -976,7 +958,7 @@ fn the_paired_host_entry_points_need_an_active_wallet() {
 
 	assert_eq!(
 		(
-			futures::executor::block_on(host.pair_host(pairing_deeplink(peer))),
+			futures::executor::block_on(host.pair_host(test_support::pairing_deeplink(peer))),
 			futures::executor::block_on(host.unpair_host(peer)),
 			callbacks.slot_calls.lock().expect("slot call mutex poisoned").clone(),
 		),

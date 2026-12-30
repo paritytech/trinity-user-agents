@@ -3,11 +3,12 @@ mod workers;
 
 use super::*;
 use crate::{
-	CoreRemoteConfig, CoreRemoteConfigValue, PairedSsoPeer,
+	CoreRemoteConfig, CoreRemoteConfigValue,
 	native::tests::*,
 	nft::PurseId,
 	platform::{PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision},
-	store::{Db, core_db_config},
+	store::{Db, DbError, core_db_config},
+	test_support,
 };
 use futures::stream::StreamExt;
 use std::sync::{Arc, atomic::Ordering};
@@ -99,18 +100,12 @@ fn a_host_pushed_storage_change_reaches_the_products_subscription() {
 /// with no allocator to ask.
 #[test]
 fn the_native_runtime_installs_the_paired_host_slots() {
-	struct Inert;
-	#[async_trait::async_trait]
-	impl crate::PairedHostSlots for Inert {
-		async fn allocate(&self, _peer: PairedSsoPeer) -> Result<(), crate::PairedHostSlotError> {
-			Ok(())
-		}
-		async fn release(&self, _peer: PairedSsoPeer) {}
-	}
-
 	let host = native_host_runtime(Arc::new(EventCallbacks::new()), native_host_runtime_config());
 
-	assert!(!host.runtime.set_paired_host_slots(Arc::new(Inert)));
+	assert!(
+		!host.runtime.set_paired_host_slots(test_support::stub_platform()),
+		"the runtime has already installed the host's slots"
+	);
 }
 
 /// A host turns serving off when it lets go of a runtime, and an app that
@@ -122,23 +117,25 @@ fn the_paired_hosts_are_served_from_the_start_to_the_stop() {
 
 	let host = native_host_runtime(Arc::new(EventCallbacks::new()), native_host_runtime_config());
 	let served = || {
-		host.runtime.serve_paired_hosts().now_or_never() ==
-			Some(Err(crate::ServePairedHostsError::AlreadyServing))
+		matches!(
+			host.runtime.serve_paired_hosts().now_or_never(),
+			Some(Err(ServePairedHostsError::AlreadyServing))
+		)
 	};
 
 	host.start_serving_paired_hosts();
-	crate::test_support::wait_until(served, "the paired hosts are served once started");
+	test_support::wait_until(served, "the paired hosts are served once started");
 	host.stop_serving_paired_hosts();
-	crate::test_support::wait_until(|| !served(), "the paired hosts are not served once stopped");
+	test_support::wait_until(|| !served(), "the paired hosts are not served once stopped");
 	host.start_serving_paired_hosts();
-	crate::test_support::wait_until(served, "the paired hosts are served once started again");
+	test_support::wait_until(served, "the paired hosts are served once started again");
 }
 
 /// The pauses `keep_serving_paired_hosts` takes on a clock the test moves,
 /// when serving runs for each of `served_for` and then ends in `failure`.
 fn pauses_between_serving(
 	served_for: &[Duration],
-	failure: fn() -> crate::ServePairedHostsError,
+	failure: fn() -> ServePairedHostsError,
 ) -> Vec<Duration> {
 	use futures::FutureExt;
 
@@ -155,9 +152,9 @@ fn pauses_between_serving(
 
 	let mut pauses = Vec::new();
 	for served_for in served_for {
-		assert!(serving.as_mut().now_or_never().is_none());
+		assert!(serving.as_mut().now_or_never().is_none(), "serving continues after the pause");
 		timer.advance(*served_for);
-		assert!(serving.as_mut().now_or_never().is_none());
+		assert!(serving.as_mut().now_or_never().is_none(), "a failure schedules another attempt");
 		pauses.extend(timer.remaining());
 		timer.advance(Duration::from_secs(60));
 	}
@@ -169,9 +166,9 @@ fn pauses_between_serving(
 /// long run starts from the first pause, not from what an old outage built up.
 #[test]
 fn serving_that_fails_is_started_again_after_a_pause() {
-	let storage = || crate::ServePairedHostsError::Storage { reason: "closed".to_string() };
+	let storage = || ServePairedHostsError::Storage(DbError::Closed);
 	let at_once = Duration::ZERO;
-	let long_run = RESET_PAUSES_AFTER + Duration::from_secs(1);
+	let long_run = Duration::from_secs(31);
 
 	assert_eq!(
 		pauses_between_serving(&[at_once, at_once, long_run, at_once], storage),
@@ -184,7 +181,7 @@ fn serving_that_fails_is_started_again_after_a_pause() {
 /// hosts unserved for seconds each time the app comes back.
 #[test]
 fn serving_takes_over_from_a_server_that_is_letting_go_without_a_failure_pause() {
-	let already_serving = || crate::ServePairedHostsError::AlreadyServing;
+	let already_serving = || ServePairedHostsError::AlreadyServing;
 
 	assert_eq!(
 		pauses_between_serving(&[Duration::ZERO, Duration::ZERO], already_serving),

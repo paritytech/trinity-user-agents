@@ -1865,38 +1865,16 @@ fn dispose_cancels_active_subscriptions() {
 
 /// A slot is released by the allocator that gave it, so a second installer
 /// must not take over between a pairing and its removal.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_paired_host_slots_are_installed_once() {
-	use crate::platform::{HostInfo, PlatformInfo, SigningHostConfig};
+	let (runtime, platform) = test_signing_runtime();
 
-	struct Inert;
-	#[async_trait::async_trait]
-	impl crate::PairedHostSlots for Inert {
-		async fn allocate(&self, _peer: PairedSsoPeer) -> Result<(), crate::PairedHostSlotError> {
-			Ok(())
-		}
-		async fn release(&self, _peer: PairedSsoPeer) {}
-	}
-
-	let config = SigningHostConfig::new(
-		HostInfo {
-			name: "Polkadot Mobile".to_string(),
-			icon: None,
-			version: None,
-			platform: truapi::latest::HostPlatform::Unknown,
-		},
-		PlatformInfo::default(),
-		crate::test_support::dot_test_stack(),
-	)
-	.expect("signing host config is valid");
-	let runtime = HostRuntime::<SigningHost>::new(
-		Arc::new(StubPlatform::default()),
-		config,
-		Spawner::for_test(),
+	assert!(runtime.set_paired_host_slots(platform), "the first installer owns the slots");
+	assert!(
+		!runtime.set_paired_host_slots(crate::test_support::stub_platform()),
+		"the slots cannot change owners"
 	);
-
-	assert!(runtime.set_paired_host_slots(Arc::new(Inert)));
-	assert!(!runtime.set_paired_host_slots(Arc::new(Inert)));
 }
 
 /// A signing host runtime over a stub platform, with no core database.

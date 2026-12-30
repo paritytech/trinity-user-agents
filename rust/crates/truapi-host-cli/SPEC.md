@@ -694,7 +694,7 @@ Commands start with `/`. There are no `q`, `quit`, `exit`, or non-slash aliases.
 | `/devices --list` | no | yes | List paired devices saved for the active managed session. |
 | `/devices --remove <statement-account-id>` | no | yes | Disconnect and remove one paired device by its 32-byte statement account ID. Its pairing is removed even if it cannot be told. |
 | `/approval` | no | yes | Print the current manual or automatic approval mode. TUI only. |
-| `/approval manual` | no | yes | Prompt for every future confirmation. TUI only. |
+| `/approval manual` | no | yes | Prompt for product actions. Supplying a pairing code approves the pairing. TUI only. |
 | `/approval automatic` | no | yes | Approve every future confirmation automatically. TUI only. |
 | `/product` | yes | yes | Print the current product id. |
 | `/product <id>` | yes | yes | Switch product and reset product connections. |
@@ -1176,28 +1176,28 @@ cancels that login attempt.
 
 ### 11.2 Signing-host response
 
-The Rust core pairs with the host behind a link. The CLI ensures a signer,
-gives the core the link, and allocates the Statement Store allowances when the
-core asks for the candidate's slot. Together they:
+The CLI treats the operator's pairing code as approval and records the
+decision as `pair host` in the approvals log when enabled.
 
-1. ensure a signer;
-2. decode the V2 or V3 handshake;
-3. derive the RFC-0028 `peopl.<tld>` identity account;
-4. read the pairing device Statement Store account from the proposal;
-5. find the signer's rings through the pairing-attestation bootstrap `peopl.<tld>`
-   keys, index 0 for `People` and index 1 for `LitePeople`, scanning back from
-   the current ring in each (RFC-0024 operational key selection uses the
-   registry instead);
-6. grant or reuse Statement Store allowance for the identity account;
-7. grant or reuse allowance for every saved pairing device and the
-   candidate;
-8. store the candidate in the core database (§13.4);
-9. submit the encrypted handshake response, in the version of the link, and
-   forget a newly stored candidate again if the submission fails; and
-10. start the resumable SSO responder.
+1. The CLI asks the core to decode the V2 or V3 handshake before it provisions
+   a signer or clears any pairing from a previous mnemonic session.
+2. The CLI prepares a signer and requests a Statement Store allowance for
+   its RFC-0028 `peopl.<tld>` identity account. It finds the signer's rings
+   through the pairing-attestation bootstrap `peopl.<tld>` keys, index 0 for
+   `People` and index 1 for `LitePeople`, scanning back from the current ring
+   in each. RFC-0024 operational key selection uses the registry.
+3. The core asks for confirmation, sends a pending notice and requests a
+   statement slot for the candidate.
+4. The CLI grants or reuses allowances for the identity account, existing
+   devices and the candidate. A signer without a free slot may rotate (§12.5).
+5. The core saves the candidate (§13.4) and submits an encrypted answer in
+   the version of the code. A failed submission undoes the new pairing.
+6. The core serves the wallet's saved hosts while the CLI holds the service
+   open.
 
-The statement account ID is the key. Pairing the same host again updates its
-public key and display metadata, answers again and keeps its responder.
+A repeat code with the same two keys gets a fresh answer and keeps the
+original record and responder. A new encryption key for the same statement
+account replaces that record and responder, keeping the statement slot.
 Responders for other statement accounts keep running.
 
 Interactive mode and `--serve` serve every saved peer of the selected
@@ -1304,8 +1304,8 @@ Explicit mnemonic mode:
 
 It can answer a deeplink for the current process, but it keeps no pairing
 from one run to the next. The core saves the peer under the mnemonic's wallet in
-the bootstrap core database, so before the first pairing of a run the host
-unpairs the peers an earlier run left there. It does not restore paired hosts,
+the bootstrap core database. After validating the first code of a run, the
+host unpairs the peers an earlier run left there. It does not restore paired hosts,
 and `/devices` is unavailable.
 
 Explicit account mode looks up a named record in the default account store and
@@ -1664,8 +1664,8 @@ The Rust core keeps paired hosts in the session's core database
   stack metadata when the proposal supplied them; and
 - when the peer was first paired.
 
-`/pair` updates the matching record without replacing unrelated peers, and
-keeps the time it was first paired. Removal deletes exactly one matching
+`/pair` keeps the original pairing time for the same two keys. A new
+encryption key starts a fresh pairing. Removal deletes exactly one matching
 record. `/devices` lists the records of the active wallet in stable
 statement-account order.
 

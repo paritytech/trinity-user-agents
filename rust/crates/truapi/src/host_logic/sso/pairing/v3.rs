@@ -5,15 +5,15 @@
 //! steps over an entry whose key it does not know. A new key takes the next
 //! free index without a new version.
 
-use parity_scale_codec::{Compact, Decode, Encode, Error, Input};
+use parity_scale_codec::{Decode, Encode, Error, Input};
 
-use super::v2::Device;
+use crate::platform::PairedSsoPeer;
 
 /// Handshake proposal sent by the host.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct Proposal {
 	/// Keys the pairing host advertises for the handshake.
-	pub device: Device,
+	pub device: PairedSsoPeer,
 	/// Display metadata describing the proposing host.
 	pub metadata: Metadata,
 }
@@ -59,15 +59,13 @@ pub enum MetadataKey {
 
 impl Decode for Metadata {
 	fn decode<I: Input>(input: &mut I) -> Result<Self, Error> {
-		let Compact(count) = Compact::<u32>::decode(input)?;
-		let mut entries = Vec::new();
-		for _ in 0..count {
-			let key = input.read_byte()?;
-			let value = String::decode(input)?;
-			if let Ok(key) = MetadataKey::decode(&mut &[key][..]) {
-				entries.push(MetadataEntry { key, value });
-			}
-		}
+		let entries: Vec<MetadataEntry> = Vec::<(u8, String)>::decode(input)?
+			.into_iter()
+			.filter_map(|(key, value)| {
+				let key = MetadataKey::decode(&mut &[key][..]).ok()?;
+				Some(MetadataEntry { key, value })
+			})
+			.collect();
 		Ok(Self(entries))
 	}
 }

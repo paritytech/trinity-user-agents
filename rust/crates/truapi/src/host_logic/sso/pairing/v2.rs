@@ -6,22 +6,15 @@
 
 use parity_scale_codec::{Decode, Encode};
 
+use crate::platform::PairedSsoPeer;
+
 /// Handshake proposal sent by the host.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct Proposal {
 	/// Keys the pairing host advertises for the handshake.
-	pub device: Device,
+	pub device: PairedSsoPeer,
 	/// Display metadata describing the proposing host.
 	pub metadata: Vec<MetadataEntry>,
-}
-
-/// Device keys advertised in the handshake proposal.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-pub struct Device {
-	/// Pairing host's sr25519 statement-store public key; keys the answer topic.
-	pub statement_account_id: [u8; 32],
-	/// Pairing host's raw X25519 key the wallet encrypts the answer to.
-	pub encryption_public_key: [u8; 32],
 }
 
 /// Metadata key/value entry attached to a handshake proposal.

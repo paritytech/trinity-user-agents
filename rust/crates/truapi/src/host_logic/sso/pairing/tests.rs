@@ -107,8 +107,8 @@ fn app_handshake_codec_uses_32_byte_ephemeral_key() {
 	assert_eq!(decode_app_handshake_data(&answer.encode()).unwrap(), answer);
 }
 
-fn device() -> v2::Device {
-	v2::Device { statement_account_id: SS_PUBLIC, encryption_public_key: [0xee; 32] }
+fn device() -> PairedSsoPeer {
+	PairedSsoPeer { statement_account_id: SS_PUBLIC, encryption_public_key: [0xee; 32] }
 }
 
 /// The bytes of [`device`] on the wire: the two keys, one after the other.

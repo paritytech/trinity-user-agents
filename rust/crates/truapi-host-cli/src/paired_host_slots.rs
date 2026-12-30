@@ -1,7 +1,7 @@
 //! The statement slots this host gives its paired hosts, kept in the core's
 //! renewal ledger.
 
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Mutex, Weak};
 
 use tokio::sync::{mpsc, oneshot};
 use truapi::{
@@ -16,15 +16,13 @@ pub struct SlotAllocation {
 	pub answer: oneshot::Sender<Result<(), PairedHostSlotError>>,
 }
 
-/// The pairing a session waits on, the only one it allocates a statement slot
-/// for.
+/// The session allocates slots because it may need to switch signers.
 ///
-/// The core finishes an approved pairing without its caller, so it can ask for
-/// the slot of a pairing the session has left. That request is refused, which
-/// makes the core fail the pairing and tell its host.
-#[derive(Clone, Default)]
-pub struct PairingSlotRequests {
-	awaited: Arc<Mutex<Option<AwaitedPairing>>>,
+/// The core can finish an approved pairing after its caller stops waiting.
+/// Only the peer the session still waits for may request a slot.
+pub struct CliPairedHostSlots {
+	runtime: Weak<HostRuntime<SigningHost>>,
+	awaited: Mutex<Option<AwaitedPairing>>,
 }
 
 struct AwaitedPairing {
@@ -32,49 +30,26 @@ struct AwaitedPairing {
 	allocations: mpsc::UnboundedSender<SlotAllocation>,
 }
 
-impl PairingSlotRequests {
-	/// Wait on the pairing of `peer` in place of any earlier pairing. The
-	/// session answers what the receiver yields. Dropping the receiver
-	/// refuses the rest.
+impl CliPairedHostSlots {
+	/// Manage statement slots in the runtime's renewal ledger.
+	///
+	/// The runtime owns the allocator, so a weak reference avoids a cycle.
+	pub fn new(runtime: Weak<HostRuntime<SigningHost>>) -> Self {
+		Self { runtime, awaited: Mutex::new(None) }
+	}
+
+	/// Accept slot requests for `peer` while the session waits for it.
+	///
+	/// Dropping the receiver refuses any pending or later requests.
+	///
+	/// # Panics
+	///
+	/// Panics if another thread poisoned the pairing lock.
 	pub fn await_pairing(&self, peer: PairedSsoPeer) -> mpsc::UnboundedReceiver<SlotAllocation> {
 		let (allocations, requested) = mpsc::unbounded_channel();
 		*self.awaited.lock().expect("awaited pairing mutex poisoned") =
 			Some(AwaitedPairing { peer, allocations });
 		requested
-	}
-
-	/// Ask the session for the slot of `peer`. `None` when the session does
-	/// not wait on the pairing of that host.
-	fn request(
-		&self,
-		peer: PairedSsoPeer,
-	) -> Option<oneshot::Receiver<Result<(), PairedHostSlotError>>> {
-		let (answer, answered) = oneshot::channel();
-		self.awaited
-			.lock()
-			.expect("awaited pairing mutex poisoned")
-			.as_ref()
-			.filter(|pairing| pairing.peer == peer)?
-			.allocations
-			.send(SlotAllocation { peer, answer })
-			.ok()?;
-		Some(answered)
-	}
-}
-
-/// Hands each allocation to the session, which owns the signer and may have to
-/// move to another one to find a slot, and releases a slot by ending its
-/// renewal.
-pub struct CliPairedHostSlots {
-	runtime: Weak<HostRuntime<SigningHost>>,
-	requests: PairingSlotRequests,
-}
-
-impl CliPairedHostSlots {
-	/// Slots renewed by `runtime`, allocated by the pairing `requests` waits
-	/// on.
-	pub fn new(runtime: Weak<HostRuntime<SigningHost>>, requests: PairingSlotRequests) -> Self {
-		Self { runtime, requests }
 	}
 }
 
@@ -84,8 +59,30 @@ impl PairedHostSlots for CliPairedHostSlots {
 		let not_awaited = || PairedHostSlotError::Failed {
 			reason: "the session does not wait for this pairing".to_string(),
 		};
-		let answered = self.requests.request(peer).ok_or_else(not_awaited)?;
-		answered.await.map_err(|_| not_awaited())?
+		let (answer, answered) = oneshot::channel();
+		{
+			let awaited = self.awaited.lock().expect("awaited pairing mutex poisoned");
+			let pairing = awaited
+				.as_ref()
+				.filter(|pairing| pairing.peer == peer)
+				.ok_or_else(not_awaited)?;
+			pairing
+				.allocations
+				.send(SlotAllocation { peer, answer })
+				.map_err(|_| not_awaited())?;
+		}
+		if let Ok(result) = answered.await {
+			return result;
+		}
+		if let Some(runtime) = self.runtime.upgrade() &&
+			let Ok(hosts) = runtime.paired_hosts().await &&
+			!hosts
+				.iter()
+				.any(|host| host.peer.statement_account_id == peer.statement_account_id)
+		{
+			self.release(peer).await;
+		}
+		Err(not_awaited())
 	}
 
 	async fn release(&self, peer: PairedSsoPeer) {

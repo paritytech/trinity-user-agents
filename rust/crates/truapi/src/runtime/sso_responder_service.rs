@@ -14,7 +14,7 @@
 mod replay;
 
 use crate::runtime::{
-	AccountHolder, SsoAccountHolderService, authority::AuthoritySession,
+	AccountHolder, SsoAccountHolderService, authority::AuthoritySession, keyed_locks::KeyedLocks,
 	product_consent::ProductConsent, signing_host::WalletAccountHolder,
 };
 use std::{
@@ -62,7 +62,7 @@ use crate::{
 	time::{Backoff, retry},
 	unix_time::current_unix_secs as statement_current_unix_secs,
 };
-use replay::{ReplayExecution, ReplayRequest, SsoReplayLocks, SsoReplayScope, execute_once};
+use replay::{ReplayExecution, ReplayRequest, SsoReplayScope, execute_once};
 
 /// Upper bound on undecodable request ids acknowledged within one serve loop.
 const MAX_DECODE_FAILURE_REQUEST_IDS: usize = 1024;
@@ -157,14 +157,14 @@ pub enum ResumePairingError {
 
 /// A pairing deeplink as read: the host that shows it, and the version it is
 /// written in, which its answer follows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct PairingCode {
 	/// Key material the pairing is established and resumed on.
-	pub peer: PairedSsoPeer,
+	peer: PairedSsoPeer,
 	/// How the host describes itself on the pairing prompt.
-	pub metadata: PairingProposalMetadata,
+	metadata: PairingProposalMetadata,
 	/// The handshake version of the deeplink.
-	pub version: u8,
+	version: u8,
 }
 
 impl PairedSsoPeer {
@@ -182,6 +182,16 @@ impl PairedSsoPeer {
 pub const MAX_PAIRING_METADATA_CHARS: usize = 512;
 
 impl PairingCode {
+	/// The two public keys for which the host needs a statement slot.
+	pub fn peer(&self) -> PairedSsoPeer {
+		self.peer
+	}
+
+	/// The peer's description, sanitized for a pairing prompt.
+	pub fn metadata(&self) -> &PairingProposalMetadata {
+		&self.metadata
+	}
+
 	/// Decode a pairing deeplink of any version this host reads.
 	pub fn from_deeplink(deeplink: &str) -> Result<Self, PairingDeeplinkDecodeError> {
 		use truapi::versioned::{IntoLatest, Versioned};
@@ -200,14 +210,7 @@ impl PairingCode {
 				v3::MetadataKey::Stack => metadata.stack = value,
 			}
 		}
-		Ok(Self {
-			peer: PairedSsoPeer {
-				statement_account_id: device.statement_account_id,
-				encryption_public_key: device.encryption_public_key,
-			},
-			metadata,
-			version,
-		})
+		Ok(Self { peer: device, metadata, version })
 	}
 }
 
@@ -240,7 +243,7 @@ pub struct SsoResponderService {
 	wallet: Arc<WalletAccountHolder>,
 	consent: Arc<ProductConsent>,
 	/// Serializes replay-ledger updates within each wallet and peer scope.
-	replay_locks: SsoReplayLocks,
+	replay_locks: KeyedLocks<SsoReplayScope>,
 	unpublished_answers: UnpublishedAnswers,
 }
 
@@ -292,7 +295,7 @@ impl SsoResponderService {
 			services,
 			wallet,
 			consent,
-			replay_locks: SsoReplayLocks::default(),
+			replay_locks: KeyedLocks::default(),
 			unpublished_answers: UnpublishedAnswers::default(),
 		}
 	}
@@ -304,13 +307,6 @@ impl SsoResponderService {
 			self.services.platform.clone(),
 			session,
 		)
-	}
-
-	/// The wallet activation a pairing operation answers under.
-	fn wallet_session(&self) -> Result<AuthoritySession, String> {
-		self.wallet
-			.current_session()
-			.ok_or_else(|| "signing host has no active local session".to_string())
 	}
 
 	/// Answer the handshake of `code` under `wallet_session`.
@@ -339,26 +335,29 @@ impl SsoResponderService {
 	/// Resume a previously paired SSO session from its persisted public peer keys.
 	pub async fn resume_pairing(
 		&self,
+		wallet_session: &AuthoritySession,
 		peer: PairedSsoPeer,
 	) -> Result<ResponderExit, ResumePairingError> {
 		let cannot_serve = |reason| ResumePairingError::CannotServe { reason };
-		let wallet_session = self.wallet_session().map_err(cannot_serve)?;
 		let session = self
 			.wallet
-			.sso_session(&wallet_session, peer)
+			.sso_session(wallet_session, peer)
 			.map_err(|error| cannot_serve(error.to_string()))?;
 		let replay_scope = peer.replay_scope(wallet_session.public_key);
-		serve_session(self, session, replay_scope, wallet_session)
+		serve_session(self, session, replay_scope, wallet_session.clone())
 			.await
 			.map_err(|reason| ResumePairingError::Interrupted { reason })
 	}
 
 	/// Notify a paired host that this signing host is ending their SSO session.
-	pub async fn disconnect_paired_host(&self, peer: PairedSsoPeer) -> Result<(), String> {
-		let wallet_session = self.wallet_session()?;
+	pub async fn disconnect_paired_host(
+		&self,
+		wallet_session: &AuthoritySession,
+		peer: PairedSsoPeer,
+	) -> Result<(), String> {
 		let session = self
 			.wallet
-			.sso_session(&wallet_session, peer)
+			.sso_session(wallet_session, peer)
 			.map_err(|error| error.to_string())?;
 		let message_id = sso_message_id();
 		let message = RemoteMessage {
@@ -384,13 +383,13 @@ impl SsoResponderService {
 	/// fails leaves it waiting forever unless it is told.
 	pub async fn notify_pairing_allowance_allocation(
 		&self,
+		wallet_session: &AuthoritySession,
 		code: &PairingCode,
 	) -> Result<AnnouncedPairing, String> {
 		let (peer, version) = (code.peer, code.version);
-		let wallet_session = self.wallet_session()?;
 		let transport = self
 			.wallet
-			.sso_session(&wallet_session, peer)
+			.sso_session(wallet_session, peer)
 			.map_err(|error| error.to_string())?;
 		let pending = v2::EncryptedResponse::Pending(v2::Status::AllowanceAllocation);
 		let statement = prepare_handshake_answer(&transport, peer, version, &pending)?;
