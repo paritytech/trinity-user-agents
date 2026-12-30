@@ -230,8 +230,8 @@ build ships beside its copy of the stack. If the core downloads a newer copy of
 the stack with a different payment asset, that file doesn't describe the new
 asset. The app then keeps the old one until the core has read the new one from
 the chain. The address prefix always comes from the file, and is 42 when the file
-gives none. An imported stack has no such file, so its import reads the same
-values from the chains.
+gives none. An imported stack has no such file, so its import reads these values
+from the chains the app needs.
 
 **Chain ids.** A chain's id is its role in the stack, such as `People`, `AssetHub`, `Bulletin` or
 `Relay`, the same in every environment. `AppConfig.Chains` (`polkadot-app/AppConfig/AppConfig+Chains.swift`)
