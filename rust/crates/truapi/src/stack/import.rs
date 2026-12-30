@@ -323,9 +323,7 @@ impl BuildConfig {
 			.await
 			.map_err(|error| StackImportError::StorageUnavailable { reason: error.to_string() })?;
 		if found.fetched.is_some() || !stored.is_some_and(|facts| facts.cover(&services)) {
-			let stack_id = found.source.stack_id();
-			let read =
-				BundledChainFacts::read_from_nodes(stack_id, services, CHAIN_READ_TIMEOUT, spawner);
+			let read = BundledChainFacts::read_from_nodes(services, CHAIN_READ_TIMEOUT, spawner);
 			let facts = read.await?;
 			let write = facts.store(db).map_err(|error| error.to_string().into());
 			refresh::within_store_timeout(write, timer)
