@@ -33,6 +33,8 @@ The core gets one paired hosts service. It pairs, serves, unpairs and stores the
 
 The app scans the pairing code and passes its text to `pair_host`. The core runs every step after that. It calls the app twice: once to show the pairing sheet and once to ask for a statement slot (later RFC will move slot allocation into the core and remove that second call).
 
+If pairing fails after the user accepts, the core removes the new record, releases the slot and tries to tell the pairing host. A host that was already paired stays paired.
+
 ```rust
 impl HostRuntime<SigningHost> {
     /// Pair with the host behind `deeplink`.
