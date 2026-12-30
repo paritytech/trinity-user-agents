@@ -56,7 +56,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This network's details have expired, and the app found no newer ones."
+            "value" : "This network's details have expired, and the app found no newer ones it can use."
           }
         }
       }
