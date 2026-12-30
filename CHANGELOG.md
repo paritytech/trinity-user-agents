@@ -5,6 +5,13 @@ All notable changes to the TrUAPI protocol are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 generated from [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.36.0] - 2026-12-30
+
+### Changed
+
+- name the pairing host's stack in the pairing handshake (#2823)
+- import a Trinity stack from a link (#2822)
+
 ## [0.35.0] - 2026-12-28
 
 ### Added
@@ -29,6 +36,7 @@ generated from [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Changed
 
+- @parity/trinity-stack 0.5.0, @parity/truapi 0.35.0, @parity/truapi-host 0.35.0, @parity/truapi-provider 0.8.0 (#2762)
 - ship each chain's token, prefix and payment asset with the app (#2841)
 - give native hosts the stack's payment asset (#2644)
 - list the stack's chains and no others (#2643)

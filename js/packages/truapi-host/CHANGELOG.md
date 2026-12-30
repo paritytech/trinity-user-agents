@@ -1,5 +1,57 @@
 # @parity/truapi-host
 
+## 0.36.0
+
+### Major Changes
+
+- 402bb10: The pairing handshake names the pairing host's stack in a custom `stack` metadata entry: the stack's key in
+  hex, or its normalised URL when opened by a link without a key. A stack with no link adds no entry. Signing hosts on
+  older cores and the released Polkadot apps ignore the entry. A signed stack makes the deeplink 150 characters longer.
+
+  Before it sends anything, a signing host on this core refuses a handshake that names another stack, or its own signed
+  stack when only one host opened it by a link with the key. If its own stack has no link, it refuses every handshake
+  that names a stack.
+
+  `NativePairingError` is now `PairingError` (`PairingException` in Kotlin). `establishPairing` and
+  `notifyPairingAllowanceAllocation` throw its new case, `StackRefused`, with the name and link of the stack to open on
+  the pairing host. `Stack.checkPairingDeeplink` replaces `parsePairingDeeplink`: it returns the same proposal after
+  checking the stack. Rust hosts call `PairingProposal::answerable_on` instead of `from_deeplink`, and
+  `establish_pairing` then `resume_pairing` instead of `respond_to_pairing`. `HostRuntime::establish_pairing` and
+  `HostRuntime::notify_pairing_allowance_allocation` fail with `PairingError`.
+
+  `truapi-host signing-host` run from a local descriptor file needs `--stack <link>` to pair with a host that names its
+  stack. The CLI draws pairing and `stack link` QR codes with less error correction and stops sending its platform
+  version, so a signed stack's pairing code fits an 80x40 terminal and an iPhone shows only `(cli)` under the CLI's
+  name. An unsigned stack with a long URL gets only the link there.
+
+- 43e25b3: A host can run a Trinity stack from a link, even if the app wasn't built with that stack. This is for testers
+  who want to try a test network created after their build was made. The build config has to set the new optional
+  `imports`, as Parity's nightly and preview configs do, and `truapi-host stack verify --config` accepts it.
+
+  The host sets the link in `BundledStack.imported` and calls `importStack` before the stack's first run. The core
+  fetches the stack's descriptor, checks it and saves it, then returns what to show in the confirmation prompt. If the
+  import fails, the `StackImportError` says why. Once the person confirms, the host starts the core with the same
+  `BundledStack`.
+
+  On native, `importStack` is a method on `BundledStack`. It takes a database directory for that stack, which
+  `BundledStack.storageName()` names, and a `NativeStackFetcher` that downloads the descriptor. `Stack.openBundled`
+  needs the same directory to open an imported stack. On the web, `importStack` is in `@parity/truapi-host/wasm/web`,
+  and the `/web` entry cannot import a stack yet.
+
+  The details `parsePairingDeeplink` returns about another device, such as its name, now also lose zero-width spaces,
+  line and paragraph separators and tag characters. A detail with nothing visible left is dropped.
+
+  Breaking: `NativeRuntimeConfigError` has two more cases, so a native host that handles every case has to add them. The
+  core fails with `NotImported` when it has no stored copy of the stack it can run, and with `ImportsNotAccepted` when
+  the build does not accept imports. `HostChain` has a new `stackId`, so an app that builds one, for instance in its
+  tests, has to pass it.
+
+### Patch Changes
+
+- Updated dependencies [402bb10]
+- Updated dependencies [43e25b3]
+  - @parity/truapi@0.36.0
+
 ## 0.35.0
 
 ### Major Changes

@@ -1,5 +1,13 @@
 # @parity/truapi-debugger
 
+## 0.1.23
+
+### Patch Changes
+
+- Updated dependencies [402bb10]
+- Updated dependencies [43e25b3]
+  - @parity/truapi@0.36.0
+
 ## 0.1.22
 
 ### Patch Changes
