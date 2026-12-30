@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import AsyncExtensions
 import Foundation
 import os
@@ -47,6 +48,10 @@ final class InMemoryIncomingPaymentStore: IncomingPaymentStoring, @unchecked Sen
 
     func fetchActivePayments() async throws -> [IncomingPayment] {
         state.withLock { $0.activePayments }
+    }
+
+    func fetchSettledPayments(productId: ProductId) async throws -> [IncomingPayment] {
+        state.withLock { $0.payments.values.filter { $0.productId == productId && $0.outcome != nil } }
     }
 
     func settle(groupId: CoinageTxGroupId, outcome: IncomingPaymentTerminalOutcome) async throws {

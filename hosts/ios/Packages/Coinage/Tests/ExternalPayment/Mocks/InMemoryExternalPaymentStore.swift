@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import AsyncExtensions
 import Foundation
 import os
@@ -36,6 +37,10 @@ final class InMemoryExternalPaymentStore: ExternalPaymentStoring, @unchecked Sen
         subject
             .map { $0.first { $0.identifier == id } }
             .eraseToAnyAsyncSequence()
+    }
+
+    func fetchTerminalPayments(productId: ProductId) async throws -> [ExternalPayment] {
+        all().filter { $0.productId == productId && $0.stage.isTerminal }
     }
 
     func observeNonTerminalPayments() -> AnyAsyncSequence<[ExternalPayment]> {
