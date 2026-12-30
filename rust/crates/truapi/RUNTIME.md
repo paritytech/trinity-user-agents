@@ -882,6 +882,9 @@ stops waiting. The core tries to tell the peer when allocation starts and
 if pairing then fails. A host that pairs again keeps its record. A new
 encryption key on the same statement account replaces the original pairing
 only on success. A failed answer restores the original record and keeps its slot.
+The responder can serve the host while the answer is in flight. A call to
+`paired_hosts` waits for the result so an app never starts sync with a
+provisional pairing id.
 
 For device sync, keep the `PairedHost.pairing_id` the session started with.
 `device_sync_checkpoint` reads the last completed outgoing scan time and

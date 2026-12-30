@@ -138,6 +138,14 @@ impl Fixture {
 		self.signing_host.paired_hosts()
 	}
 
+	fn hold_answer(&self) -> oneshot::Sender<()> {
+		let (send_answer, answer_held) = oneshot::channel();
+		let answer_gate = self.platform.rpc_method_responses_gate.clone();
+		*self.slots.during_allocation.lock().unwrap() =
+			Some(async move { *answer_gate.lock().unwrap() = Some(answer_held) }.boxed());
+		send_answer
+	}
+
 	fn peer(&self) -> PairedSsoPeer {
 		PairedSsoPeer {
 			statement_account_id: self.pairing_host.statement_store_public_key,
@@ -339,6 +347,10 @@ fn an_approved_pairing_holds_the_next_off_until_it_ends() {
 	let reporting_the_next_held_off = |report: oneshot::Sender<bool>| {
 		let hosts = fixture.hosts().clone();
 		let reporting = async move {
+			assert!(
+				hosts.list().await.unwrap().is_empty(),
+				"slot callbacks must be able to check which hosts are still paired"
+			);
 			let _ = report.send(hosts.pairing.try_lock().is_none());
 		};
 		Some(reporting.boxed())
@@ -348,7 +360,8 @@ fn an_approved_pairing_holds_the_next_off_until_it_ends() {
 	*fixture.slots.during_allocation.lock().unwrap() = reporting_the_next_held_off(allocating);
 	*fixture.slots.during_release.lock().unwrap() = reporting_the_next_held_off(taking_back);
 
-	let unanswered = fixture.pair().is_err();
+	let unanswered =
+		test_support::finish(SCRIPT_LIMIT, fixture.hosts().pair(fixture.code())).is_err();
 
 	assert_eq!(
 		(
@@ -910,10 +923,7 @@ fn a_host_that_disconnects_is_forgotten() {
 #[test]
 fn a_host_whose_answer_never_landed_is_not_left_served() {
 	let fixture = Fixture::accepting(&["new", "ignored", "new"]);
-	let (send_answer, answer_held) = oneshot::channel();
-	let answer_gate = fixture.platform.rpc_method_responses_gate.clone();
-	*fixture.slots.during_allocation.lock().unwrap() =
-		Some(async move { *answer_gate.lock().unwrap() = Some(answer_held) }.boxed());
+	let send_answer = fixture.hold_answer();
 	let (events, mut serving) = mpsc::unbounded();
 
 	let served = while_serving(&fixture, reporting_server(events, None), async {
@@ -1136,12 +1146,24 @@ fn an_unanswered_replacement_keeps_the_original_host_and_its_slot() {
 	let original = futures::executor::block_on(fixture.store_synced_host(previous));
 	let mut changes = hosts.observe();
 
-	let outcome = fixture.pair();
+	let send_answer = fixture.hold_answer();
+	let (events, serving) = mpsc::unbounded();
+	let (outcome, listed) = while_serving(&fixture, reporting_server(events, None), async {
+		let reconnect = async {
+			let replacement = Serving::Started(fixture.peer());
+			assert!(
+				serving.any(|event| future::ready(event == replacement)).await,
+				"the app must reconnect while the replacement can still fail"
+			);
+			futures::join!(hosts.list(), async { send_answer.send(()).unwrap() }).0.unwrap()
+		};
+		futures::join!(hosts.pair(fixture.code()), reconnect)
+	});
 
 	assert_eq!(
 		(
 			outcome,
-			futures::executor::block_on(hosts.list()).unwrap(),
+			listed,
 			futures::executor::block_on(hosts.device_sync_checkpoint(original.pairing_id)),
 			fixture.slot_calls(),
 			changes.next().now_or_never()
