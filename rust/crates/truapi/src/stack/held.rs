@@ -3,10 +3,12 @@
 //! A [`HeldCopy`] is a copy that passed [`CopyRules`]. Start, fetch and the
 //! record store all ask the same rules, so they agree on which copies count.
 //! A fetch for a stack a native host imported asks one more: the copy has to
-//! name every service the host needs.
+//! name every service, and the payment asset, the host needs.
 
 use trinity_stack::{Descriptor, Pointer, Refresh, StackReader, Verified, open};
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::StackServices;
 use super::{
 	AppIds, ReservedValuesPolicy, Stack, StackError, host_chain::HostChain, pinned::Pinned,
 	services::NamedServices,
@@ -105,6 +107,23 @@ impl CopyRules {
 	/// The stack's pointer.
 	pub fn pointer(&self) -> &Pointer {
 		&self.pointer
+	}
+
+	/// The [`StackServices`] of `copy`, a copy [`Self::hold`] gave.
+	///
+	/// Fails with [`StackError::MissingService`] for one `copy` lacks. When the
+	/// build ships no copy of the stack but keeps payment assets under ids of
+	/// its own, that includes a payment asset. `truapi-host stack verify` checks
+	/// that the copy a build ships has one.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn launch_services(&self, copy: &HeldCopy) -> Result<StackServices, StackError> {
+		let services = StackServices::try_from(copy)?;
+		let pays_in_nothing =
+			services.payment_asset.is_none() && !self.app_ids.payment_asset().is_empty();
+		if self.bundled_services.is_none() && pays_in_nothing {
+			return Err(StackError::MissingService { service: "payment asset the app can use" });
+		}
+		Ok(services)
 	}
 
 	/// Checks `verified`, a copy already verified under the pointer.

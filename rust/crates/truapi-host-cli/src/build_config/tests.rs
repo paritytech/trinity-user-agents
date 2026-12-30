@@ -7,7 +7,7 @@ use std::{
 use anyhow::bail;
 use serde_json::{Value, json};
 use trinity_stack::{DEFAULT_LINK_BASE, Pointer, known_stack};
-use truapi::platform::BundledChainFacts;
+use truapi::platform::StackChainFacts;
 
 use super::*;
 use crate::stack_descriptor::light_client_chains;
@@ -123,7 +123,7 @@ fn test_stacks_chain_facts() {
 				path.display()
 			)
 		});
-		let bundled = BundledChainFacts::parse(&file).expect("the facts file parses");
+		let bundled = StackChainFacts::parse(&file).expect("the facts file parses");
 		check_chain_facts(&services, &bundled).expect("a build can ship the file");
 		let facts = bundled.facts_of(&services);
 
@@ -162,7 +162,7 @@ fn check_chain_facts_refuses_a_file_that_does_not_describe_the_copy() {
 
 	let files = [own, previewnet, without_people, of_another_asset, without_asset];
 	let is_accepted = files.map(|file| {
-		let bundled = BundledChainFacts::parse(file.to_string().as_bytes()).expect("they parse");
+		let bundled = StackChainFacts::parse(file.to_string().as_bytes()).expect("they parse");
 		check_chain_facts(&services, &bundled).is_ok()
 	});
 

@@ -8,7 +8,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use truapi::{
-	platform::{BuildConfig, BundledChainFacts, Stack, StackRefresh, StackServices},
+	platform::{BuildConfig, Stack, StackChainFacts, StackRefresh, StackServices},
 	time::{RealTimer, SystemClock},
 };
 
@@ -95,7 +95,7 @@ pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<StackServices> {
 /// would then lack a token or the payment asset until the core has read the
 /// chains, and never get that chain's address prefix. An entry without a token
 /// or a prefix passes, since not every chain names them.
-pub fn check_chain_facts(services: &StackServices, bundled: &BundledChainFacts) -> Result<()> {
+pub fn check_chain_facts(services: &StackServices, bundled: &StackChainFacts) -> Result<()> {
 	if !bundled.cover(services) {
 		bail!(
 			"the chain facts are another stack's, or lack one of the stack's chains or the asset it \

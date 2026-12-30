@@ -474,11 +474,11 @@ impl StackSource {
 		}
 	}
 
-	/// This source, refusing each fetched copy that lacks a service the host
-	/// needs.
+	/// This source, refusing each fetched copy that lacks a service or payment
+	/// asset the host needs.
 	///
-	/// An imported stack has no bundled copy to take that service from, so the
-	/// host's own features could not launch on such a copy.
+	/// An imported stack has no bundled copy to fill the gap, so the host's own
+	/// features could not launch on such a copy.
 	#[cfg(not(target_arch = "wasm32"))]
 	#[must_use]
 	pub fn requiring_host_services(self) -> Self {
@@ -507,7 +507,7 @@ impl StackSource {
 	/// Fails with [`StackError::MissingService`] when one is still missing.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn launch_services(&self) -> Result<StackServices, StackError> {
-		StackServices::try_from(&self.running)
+		self.rules.launch_services(&self.running)
 	}
 
 	/// Tells the source the host runs on `launch_services` until it restarts.
@@ -695,7 +695,7 @@ impl StackSource {
 	/// store is done. Until then [`Self::status`] is from before this fetch.
 	///
 	/// Refuses a copy the core cannot run, that changes a pinned field or that
-	/// lacks a service `Self::requiring_host_services` asks for. After a
+	/// lacks what `Self::requiring_host_services` asks for. After a
 	/// refused or failed fetch the record is the copy the core already had,
 	/// without its `ETag`.
 	#[must_use = "the record is the copy the next start reads"]
@@ -860,7 +860,7 @@ impl StackSource {
 		#[cfg(not(target_arch = "wasm32"))]
 		let taken = taken.and_then(|copy| {
 			if self.requires_host_services {
-				StackServices::try_from(&copy)?;
+				self.rules.launch_services(&copy)?;
 			}
 			Ok(copy)
 		});

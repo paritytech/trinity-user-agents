@@ -1,6 +1,10 @@
-use std::sync::Mutex;
+use std::{collections::BTreeSet, sync::Mutex};
 
-use futures::executor::block_on;
+use futures::{
+	StreamExt,
+	executor::block_on,
+	future::{Either, select},
+};
 use serde_json::{Value, json};
 use trinity_stack::Descriptor;
 
@@ -39,8 +43,8 @@ fn nightly_file() -> Value {
 	})
 }
 
-fn parse(file: &Value) -> Result<BundledChainFacts, serde_json::Error> {
-	BundledChainFacts::parse(file.to_string().as_bytes())
+fn parse(file: &Value) -> Result<StackChainFacts, serde_json::Error> {
+	StackChainFacts::parse(file.to_string().as_bytes())
 }
 
 /// A testnet restarts every few days, and a host left without these facts
@@ -113,7 +117,7 @@ fn read(
 	services: &StackServices,
 	people: Option<Value>,
 	people_genesis: [u8; 32],
-) -> Result<BundledChainFacts, String> {
+) -> Result<StackChainFacts, String> {
 	let provider = Arc::new(scripted(people, people_genesis));
 	read_over(services, |_, _| provider.clone())
 }
@@ -123,7 +127,7 @@ fn read(
 fn read_over(
 	services: &StackServices,
 	nodes: impl Fn(&HostChain, usize) -> Arc<ScriptedProvider>,
-) -> Result<BundledChainFacts, String> {
+) -> Result<StackChainFacts, String> {
 	read_pausing_on(&RecordingTimer::default(), services, nodes).map_err(|error| error.to_string())
 }
 
@@ -132,11 +136,11 @@ fn read_pausing_on(
 	timer: &RecordingTimer,
 	services: &StackServices,
 	nodes: impl Fn(&HostChain, usize) -> Arc<ScriptedProvider>,
-) -> Result<BundledChainFacts, ChainFactsReadError> {
+) -> Result<StackChainFacts, ChainFactsReadError> {
 	let connect =
 		|chain: &HostChain, node| ChainRuntime::new(nodes(chain, node), Spawner::for_test());
 	let limit = Duration::from_secs(60);
-	block_on(BundledChainFacts::read(services, limit, PAUSES, timer, connect))
+	block_on(StackChainFacts::read(services, limit, PAUSES, timer, connect))
 }
 
 /// The nodes [`read`] describes.
@@ -290,7 +294,7 @@ fn a_written_file_holds_what_the_chains_say() {
 		serde_json::from_str::<Value>(&read.to_file()).expect("a JSON file"),
 		nightly_file()
 	);
-	assert_eq!(BundledChainFacts::parse(read.to_file().as_bytes()).expect("the file parses"), read);
+	assert_eq!(StackChainFacts::parse(read.to_file().as_bytes()).expect("the file parses"), read);
 }
 
 /// A stack need not name a payment asset, and a new install on such a stack
@@ -321,30 +325,39 @@ fn a_chain_that_cannot_be_read_fails_the_read_by_name() {
 
 /// A node that serves another chain, as one does after a testnet restarted,
 /// would have the job write that chain's token and prefix for every new
-/// install.
+/// install. The stack is at fault only when all its nodes serve another chain,
+/// since a node that is down may still serve the right one.
 #[test]
 fn a_node_of_another_chain_fails_the_read() {
-	let error = read(&fixtures::nightly("0xkey:first"), Some(json!({})), [0xa2; 32])
-		.expect_err("the People node is another chain's");
+	let restarted = [0xa2; 32];
+	let on_another_chain = Arc::new(scripted(Some(json!({})), restarted));
+	let people_down = Arc::new(scripted(None, fixtures::PEOPLE));
+	let read_with_second = |second: &Arc<ScriptedProvider>| {
+		let services = with_nodes(&["wss://node.example"; 2]);
+		let error = read_pausing_on(&RecordingTimer::default(), &services, |_, node| {
+			if node == 0 { on_another_chain.clone() } else { second.clone() }
+		})
+		.expect_err("no People node is the right chain's");
+		(error.is_permanent(), error.to_string())
+	};
 
+	let (is_permanent, reason) = read_with_second(&people_down);
 	assert!(
-		error.starts_with("the People chain cannot be read: ") && error.contains("genesis hash"),
-		"the failure names the chain and why it is refused: {error}"
+		!is_permanent && reason.starts_with("the People chain cannot be read: "),
+		"the failure is the one of the node that is down: {reason}"
 	);
-}
-
-/// Reads `services` over their own nodes, waiting for at most `limit`.
-fn read_within(
-	limit: Duration,
-	services: StackServices,
-) -> Result<BundledChainFacts, ChainFactsReadError> {
-	let runtime = tokio::runtime::Builder::new_multi_thread()
-		.worker_threads(1)
-		.enable_all()
-		.build()
-		.expect("a Tokio runtime");
-	let spawner = Spawner::new(runtime.handle().clone());
-	block_on(BundledChainFacts::read_from_nodes(services, limit, PAUSES, spawner))
+	assert_eq!(
+		read_with_second(&on_another_chain),
+		(
+			true,
+			StackMismatch::GenesisHash {
+				role: "People".to_owned(),
+				named: fixtures::PEOPLE,
+				answered: restarted,
+			}
+			.to_string(),
+		)
+	);
 }
 
 /// A person waits on an import, and a node can take a connection and then say
@@ -353,29 +366,68 @@ fn read_within(
 fn a_chain_that_never_answers_ends_the_read() {
 	let (_silent, url) = local_node();
 	let waited = Duration::from_millis(20);
+	let runtime = node_runtime();
 
-	let read = read_within(waited, with_nodes(&[&url]));
+	let read = block_on(StackChainFacts::read_from_nodes(
+		with_nodes(&[&url]),
+		waited,
+		PAUSES,
+		Spawner::new(runtime.handle().clone()),
+	));
 
 	std::assert_matches!(read, Err(ChainFactsReadError::TimedOut { waited: limit, .. }) if limit == waited);
+}
+
+/// The Tokio runtime [`StackChainFacts::read_from_nodes`] dials on.
+fn node_runtime() -> tokio::runtime::Runtime {
+	tokio::runtime::Builder::new_multi_thread()
+		.worker_threads(1)
+		.enable_all()
+		.build()
+		.expect("a Tokio runtime")
 }
 
 /// If every host started at a chain's first node, that node would serve all the
 /// stack's users. So each read starts at a random one.
 #[test]
 fn a_read_can_start_at_any_node_of_a_chain() {
-	let (_first, first_url) = local_node();
-	let (second, second_url) = local_node();
-	second.set_nonblocking(true).expect("the listener turns nonblocking");
+	let (dialled, dials) = futures::channel::mpsc::unbounded();
+	let [first_url, second_url] = ["first", "second"].map(|node| {
+		let (listener, url) = local_node();
+		let dialled = dialled.clone();
+		std::thread::spawn(move || {
+			// Each connection stays open and silent, so no read moves on from it.
+			let mut open = Vec::new();
+			while let Ok(connection) = listener.accept() {
+				open.push(connection);
+				if dialled.unbounded_send(node).is_err() {
+					return;
+				}
+			}
+		});
+		url
+	});
 	let services = with_nodes(&[&first_url, &second_url]);
+	let runtime = node_runtime();
+	let mut dials = dials.take(64);
 
-	let starts_at_the_second = (0..64).any(|_| {
-		let read = read_within(Duration::from_millis(20), services.clone());
-		assert!(read.is_err(), "a node that never answers cannot be read");
-		second.accept().is_ok()
+	let started_at: BTreeSet<&str> = block_on(async {
+		let mut started_at = BTreeSet::new();
+		while started_at.len() < 2 {
+			let spawner = Spawner::new(runtime.handle().clone());
+			let read = StackChainFacts::read_from_nodes(
+				services.clone(),
+				Duration::from_secs(60),
+				PAUSES,
+				spawner,
+			);
+			let Either::Right((Some(node), _)) = select(Box::pin(read), dials.next()).await else {
+				break;
+			};
+			started_at.insert(node);
+		}
+		started_at
 	});
 
-	assert!(
-		starts_at_the_second,
-		"neither node answers, so a read dials only the one it starts at"
-	);
+	assert_eq!(started_at, BTreeSet::from(["first", "second"]));
 }
