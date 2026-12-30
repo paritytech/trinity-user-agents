@@ -714,9 +714,9 @@ markers! {
 
 	/// A product asked for a notification while the host already had as many
 	/// booked as it allows, so the host booked nothing. The cap counts every
-	/// product's bookings together, on iOS those of every stack, so `product`
-	/// names which one was refused rather than which one filled it, and
-	/// `booked` is how many the host counted.
+	/// product's bookings together, so `product` names which one was refused
+	/// rather than which one filled it, and `booked` is how many the host
+	/// counted.
 	///
 	/// This is the host working rather than failing, and it is a warning
 	/// because the product's intent went unserved and a host at its cap
