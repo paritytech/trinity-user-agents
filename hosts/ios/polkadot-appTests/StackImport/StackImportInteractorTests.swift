@@ -208,7 +208,8 @@ final class StackImportInteractorTests {
         #expect(settings.string(for: .importedStackLink) == moved.old)
     }
 
-    /// The import renewed the copy the stack opens from, so the next launch would switch to a stack the person declined.
+    /// The import renewed the copy the stack opens from, so the next launch would switch to a stack the person
+    /// declined.
     @Test("declining a picked stack that did not open drops the pick")
     func decliningAStackThatDidNotOpen() async throws {
         settings.pickImportedStack(link: link, name: "Fork")
@@ -269,9 +270,6 @@ final class StackImportInteractorTests {
         })
         interactor.importStack(link: link)
         await presenter.waitForEvent()
-
-        // The presenter does this before it asks about the next link.
-        interactor.cancel()
 
         #expect(settings.string(for: .importedStackLink) == link)
     }

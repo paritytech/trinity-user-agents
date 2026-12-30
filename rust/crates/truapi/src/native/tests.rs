@@ -5648,6 +5648,7 @@ fn a_signed_stack_keeps_its_data_under_its_key() {
 /// and the build's own stack stays at the URL in the build config.
 #[test]
 fn a_stack_is_at_the_url_of_its_link() {
+	let bundled_secret = Some(&crate::test_support::TEST_STACK_SECRET);
 	let secret = Some(&crate::test_support::IMPORTED_STACK_SECRET);
 	let link_at = |url, secret| {
 		crate::test_support::test_stack_pointer_at(url, secret)
@@ -5655,26 +5656,23 @@ fn a_stack_is_at_the_url_of_its_link() {
 	};
 	let old = "https://old.test.invalid/stack.json";
 	let new = "https://new.test.invalid/stack.json";
+	let old_in_other_words = "https://old.test.invalid/stack%2Ejson#top";
 	let bundled = importing_stack(true, None);
-	let ParsedStack { config, .. } = bundled.parse().expect("the config parses");
-	let bundled_link = config.pointer().to_link(trinity_stack::DEFAULT_LINK_BASE);
 	let signed = importing_stack(true, Some(link_at(old, secret)));
 	let unsigned = importing_stack(true, Some(link_at(old, None)));
-	let is_at = |stack: &BundledStack, link: &str| stack.is_at(link.to_owned());
 
-	assert_eq!(
-		[
-			is_at(&signed, &link_at(old, secret)),
-			is_at(&signed, &link_at(new, secret)),
-			is_at(&signed, &link_at(old, None)),
-			is_at(&signed, &bundled_link),
-			is_at(&unsigned, &link_at("https://old.test.invalid/stack%2Ejson#top", None)),
-			is_at(&unsigned, &link_at(new, None)),
-			is_at(&bundled, &bundled_link),
-			is_at(&bundled, &link_at(old, secret)),
-		],
-		[Ok(true), Ok(false), Ok(false), Ok(false), Ok(true), Ok(false), Ok(true), Ok(false)]
-	);
+	for (stack, link, is_at) in [
+		(&signed, link_at(old, secret), true),
+		(&signed, link_at(new, secret), false),
+		(&signed, link_at(old, None), false),
+		(&signed, link_at(old, bundled_secret), false),
+		(&unsigned, link_at(old_in_other_words, None), true),
+		(&unsigned, link_at(new, None), false),
+		(&bundled, link_at(new, bundled_secret), true),
+		(&bundled, link_at(new, secret), false),
+	] {
+		assert_eq!(stack.is_at(link.clone()), Ok(is_at), "{:?} at {link}", stack.imported);
+	}
 }
 
 /// An app opens its wallet and pays only with the stack's payment asset. An

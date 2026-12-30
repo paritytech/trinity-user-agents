@@ -5,7 +5,8 @@ protocol StackImportInteractorInputProtocol: AnyObject {
     func importStack(link: String)
     /// Stops the import, or drops the stack it offered.
     func cancel()
-    /// ``cancel()``, because the person said no. If they picked that stack before and it did not open, the pick goes too.
+    /// ``cancel()``, because the person said no. If they picked that stack before and it did not open, the pick goes
+    /// too.
     func decline()
     /// Picks the stack the output last offered for the next launch. `false` when that offer is gone. Throws, and picks
     /// nothing, when the stack's files cannot be kept.
