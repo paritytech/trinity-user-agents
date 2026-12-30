@@ -1,15 +1,14 @@
 package io.paritytech.polkadotapp.feature_device_sync_impl.domain
 
 import io.paritytech.polkadotapp.chains.multiNetwork.ChainRegistry
-import io.paritytech.polkadotapp.chains.multiNetwork.KnownChains
 import io.paritytech.polkadotapp.common.data.storage.DatabaseWriteLock
-import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.utils.CollectionDiffer
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.childScope
 import io.paritytech.polkadotapp.common.utils.diffed
 import io.paritytech.polkadotapp.common.utils.mapListNotNull
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
+import io.paritytech.polkadotapp.feature_account_api.data.repository.getWalletAccountIdIn
 import io.paritytech.polkadotapp.feature_device_sync_api.domain.DeviceSyncCoordinator
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.storage.SyncUpdateIdProvider
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.engine.DeviceSyncEngine
@@ -23,10 +22,8 @@ import io.paritytech.polkadotapp.feature_sso_api.domain.OwnDevicesJournal
 import io.paritytech.polkadotapp.tools_media_connection_api.domain.PeerChannelFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
-import kotlinx.coroutines.flow.update
 import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -38,7 +35,6 @@ class RealDeviceSyncCoordinator @Inject constructor(
     private val peerChannelFactory: PeerChannelFactory,
     private val accountRepository: AccountRepository,
     private val chainRegistry: ChainRegistry,
-    private val knownChains: KnownChains,
     private val ownDevicesJournal: OwnDevicesJournal,
     private val syncUpdateIdProvider: SyncUpdateIdProvider,
     private val collectors: List<@JvmSuppressWildcards SyncEntityCollector>,
@@ -50,7 +46,7 @@ class RealDeviceSyncCoordinator @Inject constructor(
 ) : DeviceSyncCoordinator, CoroutineScope {
     override val coroutineContext = dispatchers.io + SupervisorJob()
 
-    private val engines = MutableStateFlow<Map<String, DeviceSyncEngine>>(emptyMap())
+    private val engines = mutableMapOf<String, DeviceSyncEngine>()
 
     override fun startSubscriptions() {
         Timber.i("DeviceSyncCoordinator: starting")
@@ -67,14 +63,15 @@ class RealDeviceSyncCoordinator @Inject constructor(
         // Removed devices go first, and each engine has stopped writing before its checkpoints go: a device that
         // pairs again on the same statement account must sync from the start.
         diff.removed.forEach { session ->
-            engines.value[session.identifier]?.dispose()
-            engines.update { it - session.identifier }
+            engines.remove(session.identifier)?.dispose()
             ownDevicesJournal.forget(session.statementAccountId)
 
             Timber.d("Device ${session.host.metadata.hostName}-${session.identifier} stopped sync")
         }
 
-        val ourStatementAccountId = ourStatementAccountId()
+        if (diff.added.isEmpty()) return
+
+        val ourStatementAccountId = accountRepository.getWalletAccountIdIn(chainRegistry.peopleChain())
 
         diff.added.forEach { session ->
             Timber.d("Device ${session.host.metadata.hostName}-${session.identifier} started sync")
@@ -93,13 +90,8 @@ class RealDeviceSyncCoordinator @Inject constructor(
                 scope = engineScope,
             )
             engine.start()
-            engines.update { it + (session.identifier to engine) }
+            engines[session.identifier] = engine
         }
-    }
-
-    private suspend fun ourStatementAccountId(): AccountId {
-        val walletAccount = accountRepository.getWalletAccount()
-        return walletAccount.accountIdIn(chainRegistry.getChain(knownChains.people))
     }
 
     private fun OwnDeviceSession.getIfSyncableOrNull() = takeIf { host.metadata.hostName == SYNCABLE_HOST_NAME }

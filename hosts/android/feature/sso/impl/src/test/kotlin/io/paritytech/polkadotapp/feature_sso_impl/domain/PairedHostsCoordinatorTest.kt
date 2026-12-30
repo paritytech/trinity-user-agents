@@ -21,10 +21,7 @@ class PairedHostsCoordinatorTest {
     private val desktop = PairedSsoPeer(ByteArray(32) { 1 }, ByteArray(32) { 2 })
     private val laptop = PairedSsoPeer(ByteArray(32) { 3 }, ByteArray(32) { 4 })
     private val pairedHosts = mockk<PairedHosts>()
-    private val broadcasts = mockk<BroadcastDeviceLifecycleUseCase> {
-        coEvery { broadcastDeviceAdded(any(), any()) } returns Result.success(Unit)
-        coEvery { broadcastDeviceRemoved(any()) } returns Result.success(Unit)
-    }
+    private val broadcasts = mockk<BroadcastDeviceLifecycleUseCase>()
 
     /**
      * A host the pairing host disconnected is removed by the core alone, so the change is the only notice the app
@@ -32,6 +29,8 @@ class PairedHostsCoordinatorTest {
      */
     @Test
     fun `contacts are told of a host the core removes`() = runTest {
+        coEvery { broadcasts.broadcastDeviceRemoved(any()) } returns Result.success(Unit)
+
         follow(PairedHostChange.Removed(desktop, PairedHostRemoval.PEER_DISCONNECTED))
 
         coVerifySequence { broadcasts.broadcastDeviceRemoved(desktop.statementAccountId.intoAccountId()) }
@@ -44,6 +43,7 @@ class PairedHostsCoordinatorTest {
     @Test
     fun `a change contacts could not be told of does not stop the changes that follow`() = runTest {
         coEvery { broadcasts.broadcastDeviceRemoved(any()) } throws IllegalStateException("closed")
+        coEvery { broadcasts.broadcastDeviceAdded(any(), any()) } returns Result.success(Unit)
 
         follow(PairedHostChange.Removed(desktop, PairedHostRemoval.UNPAIRED_HERE), added(laptop))
 

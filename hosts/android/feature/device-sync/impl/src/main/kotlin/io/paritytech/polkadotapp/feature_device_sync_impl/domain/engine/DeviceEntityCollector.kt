@@ -1,8 +1,8 @@
 package io.paritytech.polkadotapp.feature_device_sync_impl.domain.engine
 
-import io.paritytech.polkadotapp.common.domain.model.intoAccountId
-import io.paritytech.polkadotapp.common.domain.model.requireX25519PublicKey
 import io.paritytech.polkadotapp.feature_sso_api.domain.PairedHosts
+import io.paritytech.polkadotapp.feature_sso_api.domain.accountId
+import io.paritytech.polkadotapp.feature_sso_api.domain.publicKey
 import kotlinx.coroutines.flow.first
 import uniffi.truapi.PairedHost
 import javax.inject.Inject
@@ -24,8 +24,8 @@ class DeviceEntityCollector @Inject constructor(
 
 private fun PairedHost.toSyncedDevice(): SyncedDevice {
     return SyncedDevice(
-        statementAccountId = peer.statementAccountId.intoAccountId(),
-        encryptionPublicKey = peer.encryptionPublicKey.requireX25519PublicKey(),
+        statementAccountId = peer.accountId,
+        encryptionPublicKey = peer.publicKey,
         lastUpdate = Instant.fromEpochSeconds(pairedAt.toLong()),
     )
 }

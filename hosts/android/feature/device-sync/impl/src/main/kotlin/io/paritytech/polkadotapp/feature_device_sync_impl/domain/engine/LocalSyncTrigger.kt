@@ -1,12 +1,12 @@
 package io.paritytech.polkadotapp.feature_device_sync_impl.domain.engine
 
+import io.paritytech.polkadotapp.common.utils.mapToUnit
 import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.AddContactUseCase
 import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ApplyRemoteChatMessageUseCase
 import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ChatStateSyncUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinageStateSyncUseCase
 import io.paritytech.polkadotapp.feature_sso_api.domain.PairedHosts
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import javax.inject.Inject
 
@@ -22,6 +22,6 @@ class LocalSyncTrigger @Inject constructor(
         applyRemoteChatMessageUseCase.observeLocalMessageChanges(),
         chatStateSyncUseCase.observeChatStateChanges(),
         coinageStateSyncUseCase.observeHandoffChanges(),
-        pairedHosts.observe().map { },
+        pairedHosts.observe().mapToUnit(),
     )
 }

@@ -5,12 +5,12 @@ import io.mockk.every
 import io.mockk.mockk
 import io.parity.truapi.TrUAPIHostRuntime
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
@@ -34,24 +34,11 @@ class TrUAPIPairedHostsTest {
         pairedAt = 1_700_000_000uL,
     )
     private val walletSwitches = MutableStateFlow(0)
+    private val hostChanges = MutableSharedFlow<PairedHostChange>()
     private val added = PairedHostChange.Added(desktop)
     private val serves = mutableListOf<String>()
-    private val runtime = mockk<TrUAPIHostRuntime> {
-        every { pairedHostChanges() } returns emptyFlow()
-        every { servePairedHosts() } returns flow {
-            serves += "started"
-            try {
-                emit(added)
-                awaitCancellation()
-            } finally {
-                serves += "stopped"
-            }
-        }
-    }
-    private val runtimeProvider = mockk<TrUAPIHostRuntimeProvider> {
-        coEvery { runtime() } returns Result.success(runtime)
-        every { walletSwitches } returns this@TrUAPIPairedHostsTest.walletSwitches
-    }
+    private val runtime = mockk<TrUAPIHostRuntime>()
+    private val runtimeProvider = mockk<TrUAPIHostRuntimeProvider>()
     private val pairedHosts = TrUAPIPairedHosts(runtimeProvider, PendingHostPairing())
 
     /**
@@ -60,6 +47,9 @@ class TrUAPIPairedHostsTest {
      */
     @Test
     fun `a second caller is served once the first has stopped`() = runTest(UnconfinedTestDispatcher()) {
+        coEvery { runtimeProvider.runtime() } returns Result.success(runtime)
+        withServing()
+
         val changes = mutableListOf<PairedHostChange>()
         val first = launch { pairedHosts.serve().toList(changes) }
         val second = launch { pairedHosts.serve().collect() }
@@ -76,6 +66,7 @@ class TrUAPIPairedHostsTest {
     fun `a runtime that failed to boot is asked for again before serving`() = runTest(UnconfinedTestDispatcher()) {
         coEvery { runtimeProvider.runtime() } returnsMany
             listOf(Result.failure(IllegalStateException("offline")), Result.success(runtime))
+        withServing()
 
         val serving = launch { pairedHosts.serve().collect() }
         assertEquals(emptyList<String>(), serves)
@@ -88,16 +79,12 @@ class TrUAPIPairedHostsTest {
     /** The core keeps the list and only says that it changed, so each change it reports is a list to read again. */
     @Test
     fun `the paired hosts are read again when the core adds or removes one`() = runTest(UnconfinedTestDispatcher()) {
-        val changes = MutableSharedFlow<PairedHostChange>()
-        every { runtime.pairedHostChanges() } returns changes
-        coEvery { runtime.pairedHosts() } returnsMany listOf(emptyList(), listOf(desktop))
+        withHostLists(emptyList(), listOf(desktop))
 
-        val lists = mutableListOf<List<PairedHost>>()
-        val observing = launch { pairedHosts.observe().take(2).toList(lists) }
-        changes.emit(added)
-        observing.join()
+        val lists = async { pairedHosts.observe().take(2).toList() }
+        hostChanges.emit(added)
 
-        assertEquals(listOf(emptyList(), listOf(desktop)), lists)
+        assertEquals(listOf(emptyList(), listOf(desktop)), lists.await())
     }
 
     /**
@@ -106,13 +93,30 @@ class TrUAPIPairedHostsTest {
      */
     @Test
     fun `the paired hosts are read again when the wallet changes`() = runTest(UnconfinedTestDispatcher()) {
-        coEvery { runtime.pairedHosts() } returnsMany listOf(listOf(desktop), emptyList())
+        withHostLists(listOf(desktop), emptyList())
 
-        val lists = mutableListOf<List<PairedHost>>()
-        val observing = launch { pairedHosts.observe().take(2).toList(lists) }
+        val lists = async { pairedHosts.observe().take(2).toList() }
         walletSwitches.value = 1
-        observing.join()
 
-        assertEquals(listOf(listOf(desktop), emptyList()), lists)
+        assertEquals(listOf(listOf(desktop), emptyList()), lists.await())
+    }
+
+    private fun withHostLists(initial: List<PairedHost>, updated: List<PairedHost>) {
+        coEvery { runtimeProvider.runtime() } returns Result.success(runtime)
+        every { runtimeProvider.walletSwitches } returns walletSwitches
+        every { runtime.pairedHostChanges() } returns hostChanges
+        coEvery { runtime.pairedHosts() } returnsMany listOf(initial, updated)
+    }
+
+    private fun withServing() {
+        every { runtime.servePairedHosts() } returns flow {
+            serves += "started"
+            try {
+                emit(added)
+                awaitCancellation()
+            } finally {
+                serves += "stopped"
+            }
+        }
     }
 }
