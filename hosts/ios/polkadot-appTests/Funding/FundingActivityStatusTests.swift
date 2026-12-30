@@ -19,7 +19,7 @@ struct FundingActivityStatusTests {
     @Test
     func aCancelInProgressStaysInFlight() {
         #expect(FundingStatus.cancelRequested.isInFlight)
-        #expect(FundingStatus.cancelOffered(fee: "1", refund: "1").isInFlight)
+        #expect(FundingStatus.cancelOffered(fee: 1, refund: 1).isInFlight)
         #expect(FundingStatus.cancelRefused(reason: "no").isInFlight)
         #expect(FundingStatus.cancelling.isInFlight)
         #expect(!FundingStatus.cancelled(refunded: nil).isInFlight)

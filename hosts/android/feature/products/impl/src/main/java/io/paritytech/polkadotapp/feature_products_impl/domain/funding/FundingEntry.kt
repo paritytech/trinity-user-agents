@@ -1,7 +1,7 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.funding
 
 import io.paritytech.polkadotapp.chains.network.binding.Balance
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.toBalanceOrNull
+import io.paritytech.polkadotapp.chains.network.binding.intoBalance
 import uniffi.truapi.FundingDirection
 import uniffi.truapi.FundingFailure
 import uniffi.truapi.FundingOptions
@@ -59,7 +59,7 @@ data class FundingEntry(
         ) = FundingEntry(
             id = id,
             direction = session?.direction ?: summary?.direction ?: fallbackDirection,
-            amount = (session?.amount ?: summary?.amount)?.toBalanceOrNull() ?: fallbackAmount,
+            amount = (session?.amount ?: summary?.amount)?.intoBalance() ?: fallbackAmount,
             openedAtMs = session?.openedAtMs ?: summary?.openedAtMs ?: 0uL,
             session = session,
             progress = progress,

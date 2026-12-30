@@ -105,7 +105,7 @@ private extension FundingSummaryScreenTests {
         FundingFixtures.selecting(quotes: FundingFixtures.quotes(
             [
                 ("ramp", .quoted(quote: FundingFixtures.quote("ramp"))),
-                ("moon", .quoted(quote: FundingFixtures.quote("moon", send: "5300"))),
+                ("moon", .quoted(quote: FundingFixtures.quote("moon", send: 5_300))),
                 ("sun", .pending)
             ],
             best: "ramp"

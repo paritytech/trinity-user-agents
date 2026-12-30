@@ -213,7 +213,7 @@ class FundingSheetViewModelTest {
         val sheet = sheet()
         advanceUntilIdle()
 
-        service.entry.emit(entry(session = running.copy(cancel = FundingCancel.Offered("1", "9", null)), isPresented = false))
+        service.entry.emit(entry(session = running.copy(cancel = FundingCancel.Offered(1.toBigInteger(), 9.toBigInteger(), null)), isPresented = false))
         advanceUntilIdle()
         assertEquals(FundingScreen.CANCEL_OFFER, sheet.screen.value?.screen)
 
@@ -248,7 +248,7 @@ class FundingSheetViewModelTest {
         address = "1Address",
         network = "polkadot",
         asset = "DOT",
-        amount = "10000000000",
+        amount = 10000000000L.toBigInteger(),
         decimals = 10u,
         exact = true,
         uri = null,
@@ -256,7 +256,7 @@ class FundingSheetViewModelTest {
     )
 
     private val bankDeposit = FundingDeposit.Bank(
-        amount = "5000",
+        amount = 5000.toBigInteger(),
         currency = "EUR",
         decimals = 2u,
         beneficiary = "Ramp",

@@ -60,8 +60,8 @@ extension FundingEndedSession {
     /// The CASH credited or debited, once it was.
     var settledAmount: Balance? {
         switch summary.stage {
-        case let .delivered(credited, _): Balance(units: credited)
-        case let .released(debited, _): Balance(units: debited)
+        case let .delivered(credited, _): credited
+        case let .released(debited, _): debited
         case .open,
              .failed: nil
         }
@@ -78,21 +78,20 @@ extension FundingEndedSession {
     /// The CASH that moved, or for a session that did not go through, the
     /// CASH it was for.
     var cashAmount: Balance? {
-        Balance(units: summary.ended.cashAmount)
+        summary.ended.cashAmount
     }
 
     /// What the user paid for value in, or receives for value out, in the
     /// asset of the quote the session ran on.
     var quotedAmount: QuotedAmount? {
-        guard let quote, let asset = summary.choice?.asset,
-              let amount = Balance(units: direction == .in ? quote.sendAmount : quote.receiveAmount)
-        else { return nil }
+        guard let quote, let asset = summary.choice?.asset else { return nil }
+        let amount = direction == .in ? quote.sendAmount : quote.receiveAmount
         return QuotedAmount(amount: amount, asset: asset, decimals: quote.assetDecimals)
     }
 
     /// The CASH asked for, when the CASH that moved differs from it.
     var differingRequestedAmount: Balance? {
-        Balance(units: summary.ended.differingRequested)
+        summary.ended.differingRequested
     }
 
     /// The payout state of value out that the provider released.

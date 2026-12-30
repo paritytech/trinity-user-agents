@@ -63,7 +63,7 @@ final class FundingService: FundingServiceProtocol, @unchecked Sendable {
     }
 
     func open(_ direction: FundingDirection, amount: Balance?) async throws -> String? {
-        try await runtimeSlot.built().openFunding(direction: direction, amount: amount?.units)
+        try await runtimeSlot.built().openFunding(direction: direction, amount: amount)
     }
 
     func select(_ selection: FundingSelection, for entryId: String) {
@@ -83,13 +83,13 @@ final class FundingService: FundingServiceProtocol, @unchecked Sendable {
         let ask = state.withLock { $0.quotes[entryId, default: FundingSessionQuotes()].ask() }
         publish(entryId)
         calls.async { [weak self] in
-            let requestId = self?.runtime?.getFundingQuote(intent: entryId, amount: amount.units)
+            let requestId = self?.runtime?.getFundingQuote(intent: entryId, amount: amount)
             self?.take(requestId, of: ask, for: entryId)
         }
     }
 
     func amountIssue(_ amount: Balance, spendable: Balance?, for entryId: String) -> FundingAmountIssue? {
-        runtime?.fundingAmountIssue(intent: entryId, amount: amount.units, spendable: spendable?.units)
+        runtime?.fundingAmountIssue(intent: entryId, amount: amount, spendable: spendable)
     }
 
     func start(_ entryId: String, provider: ProductId?) async throws {
@@ -203,7 +203,7 @@ extension FundingService: FundingCoreEventHandling {
                 state.withLock { state in
                     state.presentations[intent] = Presentation(
                         direction: direction,
-                        amount: Balance(units: amount),
+                        amount: amount,
                         answer: continuation
                     )
                 }
@@ -445,7 +445,7 @@ private extension FundingService {
             FundingEntry(
                 id: item.session.intent,
                 direction: item.session.direction,
-                amount: Balance(units: item.session.amount),
+                amount: item.session.amount,
                 session: item.session,
                 progress: item.progress,
                 summary: item.session.stage.isOpen ? nil : runtime.fundingSummary(intent: item.session.intent),
@@ -458,7 +458,7 @@ private extension FundingService {
             FundingEntry(
                 id: summary.intent,
                 direction: summary.direction,
-                amount: Balance(units: summary.amount),
+                amount: summary.amount,
                 session: nil,
                 progress: nil,
                 summary: summary,

@@ -81,7 +81,7 @@ class FundingEndedMapperTest {
                 FundingEndedOutcome.PayoutFailed("rejected"),
                 payout = FundingPayout.Failed("rejected"),
                 payoutState = FundingPayoutState.FAILED,
-                refunded = "49000000",
+                refunded = 49000000,
                 stoppedAt = FundingStep.SENT,
             ),
         )
@@ -108,7 +108,7 @@ class FundingEndedMapperTest {
     @Test
     fun `rows hold only what the summary knows`() {
         val ended = map(
-            summary(FundingDirection.IN, delivered(), FundingEndedOutcome.Succeeded, differingRequested = "60000000", transactionId = "tx-1"),
+            summary(FundingDirection.IN, delivered(), FundingEndedOutcome.Succeeded, differingRequested = 60000000, transactionId = "tx-1"),
         )
 
         assertEquals(
@@ -128,7 +128,7 @@ class FundingEndedMapperTest {
     @Test
     fun `a session's quote shows what was paid and the core's name for its crypto network`() {
         val choice = FundingChoice(
-            quote = FundingQuote("q", "2500000", "50000000", "0", "0", null, null, 6u),
+            quote = FundingQuote("q", 2500000.toBigInteger(), 50000000.toBigInteger(), 0.toBigInteger(), 0.toBigInteger(), null, null, 6u),
             rail = FundingRail.CRYPTO,
             asset = "USDC",
             network = "polkadot",
@@ -154,9 +154,9 @@ class FundingEndedMapperTest {
 
     private fun map(summary: FundingSessionSummary) = requireNotNull(mapper.map(summary))
 
-    private fun delivered() = FundingStage.Delivered(credited = "50000000", settledAtMs = SETTLED_MS)
+    private fun delivered() = FundingStage.Delivered(credited = 50000000.toBigInteger(), settledAtMs = SETTLED_MS)
 
-    private fun released() = FundingStage.Released(debited = "50000000", settledAtMs = SETTLED_MS)
+    private fun released() = FundingStage.Released(debited = 50000000.toBigInteger(), settledAtMs = SETTLED_MS)
 
     private fun failed(reason: FundingFailure) = FundingStage.Failed(reason = reason, settledAtMs = SETTLED_MS)
 
@@ -166,8 +166,8 @@ class FundingEndedMapperTest {
         outcome: FundingEndedOutcome,
         payout: FundingPayout? = null,
         payoutState: FundingPayoutState? = null,
-        refunded: String? = null,
-        differingRequested: String? = null,
+        refunded: Int? = null,
+        differingRequested: Int? = null,
         stoppedAt: FundingStep? = null,
         transactionId: String? = null,
         choice: FundingChoice? = CARD,
@@ -175,14 +175,14 @@ class FundingEndedMapperTest {
         intent = "fs_1",
         ownerProductId = null,
         direction = direction,
-        amount = "50000000",
+        amount = 50000000.toBigInteger(),
         stage = stage,
         openedAtMs = OPENED_MS,
         providerId = ramp,
         choice = choice,
         status = FundingStatus.ToppedUp,
         payout = payout,
-        refunded = refunded,
+        refunded = refunded?.toBigInteger(),
         transactionId = transactionId,
         reference = null,
         moneyMoved = true,
@@ -190,8 +190,8 @@ class FundingEndedMapperTest {
             atMs = SETTLED_MS,
             outcome = outcome,
             payoutState = payoutState,
-            cashAmount = "50000000",
-            differingRequested = differingRequested,
+            cashAmount = 50000000.toBigInteger(),
+            differingRequested = differingRequested?.toBigInteger(),
             stoppedAt = stoppedAt,
             steps = emptyList(),
             waitingAt = null,
@@ -202,7 +202,7 @@ class FundingEndedMapperTest {
         const val OPENED_MS = 1_000uL
         const val SETTLED_MS = 2_000uL
         val CARD = FundingChoice(
-            quote = FundingQuote("q", "5100", "50000000", "0", "0", null, null, 2u),
+            quote = FundingQuote("q", 5100.toBigInteger(), 50000000.toBigInteger(), 0.toBigInteger(), 0.toBigInteger(), null, null, 2u),
             rail = FundingRail.CARD,
             asset = "USD",
             network = null,

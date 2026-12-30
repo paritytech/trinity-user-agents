@@ -1,10 +1,10 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.funding
 
 import io.paritytech.polkadotapp.chains.network.binding.Balance
+import io.paritytech.polkadotapp.chains.network.binding.intoBalance
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.common.utils.logFailure
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.toBalanceOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.BufferOverflow
@@ -268,7 +268,7 @@ class RealFundingSessions @Inject constructor(
             FundingEntry.of(
                 id = intentId,
                 fallbackDirection = session.direction,
-                fallbackAmount = session.amount?.toBalanceOrNull(),
+                fallbackAmount = session.amount?.intoBalance(),
                 session = session,
                 progress = item.progress,
                 // As the history has it, which leaves out a cancel that moved no money.
@@ -284,7 +284,7 @@ class RealFundingSessions @Inject constructor(
             FundingEntry.of(
                 id = FundingIntentId(summary.intent),
                 fallbackDirection = summary.direction,
-                fallbackAmount = summary.amount?.toBalanceOrNull(),
+                fallbackAmount = summary.amount?.intoBalance(),
                 session = null,
                 progress = null,
                 summary = summary,

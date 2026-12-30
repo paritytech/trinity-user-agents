@@ -1,7 +1,6 @@
 package io.paritytech.polkadotapp.feature_products_impl.presentation.funding
 
 import io.paritytech.polkadotapp.chains.network.binding.intoBalance
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.toBalanceOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -125,7 +124,7 @@ class FundingUiMapperTest {
 
     private fun FundingFlowState.asked(): FundingFlowState = withQuotes(null, askAmount, failed = false)
 
-    private fun FundingFlowState.received(list: FundingQuoteList?): FundingFlowState = withQuotes(list, list?.let { askedAmount ?: it.amount.toBalanceOrNull() }, failed = false)
+    private fun FundingFlowState.received(list: FundingQuoteList?): FundingFlowState = withQuotes(list, list?.let { askedAmount ?: it.amount.intoBalance() }, failed = false)
 
     private fun flow() = FundingFlowState.initial(
         direction = FundingDirection.IN,
@@ -203,24 +202,24 @@ class FundingUiMapperTest {
 
     private fun bothQuoted() = FundingQuoteList(
         requestId = 1u,
-        rows = listOf(quoted(providerA, send = "5200", expiresAt = 90_000uL), quoted(providerB, send = "5100", expiresAt = 60_000uL)),
+        rows = listOf(quoted(providerA, send = 5200, expiresAt = 90_000uL), quoted(providerB, send = 5100, expiresAt = 60_000uL)),
         best = providerB,
         refreshAtMs = 60_000uL,
-        amount = "50000000",
+        amount = 50000000.toBigInteger(),
         refusal = null,
         issue = null,
         complete = true,
     )
 
-    private fun quoted(providerId: ProductId, send: String, expiresAt: ULong) = FundingQuoteRow(
+    private fun quoted(providerId: ProductId, send: Int, expiresAt: ULong) = FundingQuoteRow(
         providerId = providerId,
         state = FundingQuoteState.Quoted(
             FundingQuote(
                 quoteId = "q-$providerId",
-                sendAmount = send,
-                receiveAmount = "50000000",
-                providerFee = "90",
-                networkFee = "10",
+                sendAmount = send.toBigInteger(),
+                receiveAmount = 50000000.toBigInteger(),
+                providerFee = 90.toBigInteger(),
+                networkFee = 10.toBigInteger(),
                 etaSecs = null,
                 expiresAt = expiresAt,
                 assetDecimals = 2u,

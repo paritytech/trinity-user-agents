@@ -10,8 +10,7 @@ import TrUAPIHost
 ///
 /// The core checks the session, the source keys and balance access itself, so none of that is
 /// repeated here, and a short balance is always `InsufficientBalance`: the core turns it into
-/// `Rejected` for a product without balance access. Amounts arrive as decimal strings, so they are
-/// still parsed here, and one that does not parse to a positive number is `InvalidAmount`.
+/// `Rejected` for a product without balance access. An amount of zero is `InvalidAmount`.
 ///
 /// The core decides which ids and when the balance to follow, and keeps the latest status of each.
 /// A follow call streams the engine's statuses to the runtime until a final one or the stream's end.
@@ -50,7 +49,8 @@ final class RustPaymentsBridge: TopUpHostBridge, PaymentHostBridge, BalanceHostB
         guard request.into == nil else {
             throw TrUAPIHostPaymentTopUpError.Unknown(reason: Self.onlyMainPurse)
         }
-        guard let amount = BigUInt(request.amount), amount > 0 else {
+        let amount = request.amount
+        guard amount > 0 else {
             throw TrUAPIHostPaymentTopUpError.InvalidAmount
         }
         guard let source = try? request.source.toAppSource() else {
@@ -88,7 +88,8 @@ final class RustPaymentsBridge: TopUpHostBridge, PaymentHostBridge, BalanceHostB
         guard request.from == nil else {
             throw HostPaymentError.Unknown(reason: Self.onlyMainPurse)
         }
-        guard let amount = BigUInt(request.amount), amount > 0 else {
+        let amount = request.amount
+        guard amount > 0 else {
             throw HostPaymentError.InvalidAmount
         }
 
@@ -144,7 +145,7 @@ final class RustPaymentsBridge: TopUpHostBridge, PaymentHostBridge, BalanceHostB
     func followBalance() async throws {
         do {
             for try await balance in try await payments.balanceStream() {
-                target.runtime?.notifyBalance(available: String(balance.spendableByPayment))
+                target.runtime?.notifyBalance(available: balance.spendableByPayment)
             }
         } catch is CancellationError {
             throw CancellationError()
@@ -253,7 +254,7 @@ private extension IncomingPaymentStatus {
         case .detecting: .detecting
         case .claiming: .claiming
         case let .claimed(finalized): .claimed(finalized: finalized)
-        case let .claimedPartially(actualClaimed): .claimedPartially(actualClaimed: String(actualClaimed))
+        case let .claimedPartially(actualClaimed): .claimedPartially(actualClaimed: actualClaimed)
         case .notClaimed: .notClaimed
         }
     }
@@ -264,7 +265,7 @@ private extension ExternalPaymentStatus {
         switch self {
         case .processing: .processing
         case .completed: .completed
-        case let .partiallyCompleted(settled): .claimedPartially(actualClaimed: String(settled))
+        case let .partiallyCompleted(settled): .claimedPartially(actualClaimed: settled)
         // The engine's reason can name a shortfall the core masks; products get a fixed one.
         case .failed: .failed(reason: RustPaymentsBridge.paymentDidNotComplete)
         }

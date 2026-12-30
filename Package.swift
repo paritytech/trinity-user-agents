@@ -77,6 +77,9 @@ let package = Package(
         .library(name: "TrUAPIHost", targets: ["TrUAPIHost"]),
         .library(name: "TrUAPIProvider", targets: ["TrUAPIProvider"]),
     ],
+    dependencies: [
+        .package(url: "https://github.com/attaswift/BigInt", from: "5.5.1"),
+    ],
     targets: [
         .systemLibrary(
             name: "truapiFFI",
@@ -89,6 +92,7 @@ let package = Package(
             name: "TrUAPIHost",
             dependencies: [
                 "truapiFFI", "truapiFFI_binary",
+                .product(name: "BigInt", package: "BigInt"),
             ],
             path: "ios/truapi-host/Sources/TrUAPIHost",
             resources: [.copy("Resources/truapi-container.js")]

@@ -5,3 +5,15 @@ lower = "{}.rawValue"
 [bindings.kotlin.custom_types.ProductId]
 lift = "ProductId.fromRust({})"
 lower = "{}.value"
+
+[bindings.swift.custom_types.u128]
+type_name = "BigUInt"
+imports = ["BigInt"]
+lift = "BigUInt({})!"
+lower = "String({})"
+
+[bindings.kotlin.custom_types.u128]
+type_name = "BigInteger"
+imports = ["java.math.BigInteger"]
+lift = "BigInteger({})"
+lower = "{}.toString()"

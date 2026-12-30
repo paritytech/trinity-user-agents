@@ -1,9 +1,9 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.funding.history
 
+import io.paritytech.polkadotapp.chains.network.binding.intoBalance
 import io.paritytech.polkadotapp.feature_products_api.domain.funding.FundingActivityStatus
 import io.paritytech.polkadotapp.feature_products_api.domain.funding.FundingActivityStep
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.toReason
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.toBalanceOrNull
 import uniffi.truapi.FundingStatus
 
 internal fun FundingStatus.toActivityStatus(): FundingActivityStatus = when (this) {
@@ -22,14 +22,14 @@ internal fun FundingStatus.toActivityStatus(): FundingActivityStatus = when (thi
     FundingStatus.ToppedUp -> FundingActivityStatus.ToppedUp
     FundingStatus.Sent, FundingStatus.PaidOutAfterCancel -> FundingActivityStatus.Sent
     FundingStatus.Refunded -> FundingActivityStatus.Refunded
-    is FundingStatus.PayoutFailed -> FundingActivityStatus.PayoutFailed(refunded?.toBalanceOrNull())
+    is FundingStatus.PayoutFailed -> FundingActivityStatus.PayoutFailed(refunded?.intoBalance())
     is FundingStatus.Failed -> FundingActivityStatus.Failed(reason.toReason())
 
     FundingStatus.CancelRequested -> inProgress(FundingActivityStep.CancelRequested)
     is FundingStatus.CancelOffered -> inProgress(FundingActivityStep.CancelOffered)
     is FundingStatus.CancelRefused -> inProgress(FundingActivityStep.CancelRefused(reason))
     FundingStatus.Cancelling -> inProgress(FundingActivityStep.Cancelling)
-    is FundingStatus.Cancelled -> FundingActivityStatus.Cancelled(refunded?.toBalanceOrNull())
+    is FundingStatus.Cancelled -> FundingActivityStatus.Cancelled(refunded?.intoBalance())
 }
 
 private fun inProgress(step: FundingActivityStep) = FundingActivityStatus.InProgress(step)

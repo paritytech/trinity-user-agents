@@ -82,7 +82,7 @@ flowchart LR
 skipped and logged. A provider whose dotNS manifest can't be read or doesn't parse is not offered, and the rest still
 are.
 
-Session id: `fs_` + nanoid(10). Another product's session reads as `NotFound`. Amounts cross the FFI as decimal strings.
+Session id: `fs_` + nanoid(10). Another product's session reads as `NotFound`. Amounts reach Swift as `BigUInt` and Kotlin as `BigInteger`.
 
 ### The host loop
 
