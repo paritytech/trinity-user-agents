@@ -5,6 +5,7 @@ import Keystore_iOS
 import PolkadotUI
 import Products
 import UIKit
+import UIKitExt
 @testable import polkadot_app
 
 final class GameReminderCenterFakes: @unchecked Sendable {

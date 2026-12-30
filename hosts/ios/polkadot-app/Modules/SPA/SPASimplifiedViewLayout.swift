@@ -12,7 +12,7 @@ final class SPASimplifiedViewLayout: UIView {
     let activityIndicatorView = PolkadotLogoLoadingView()
 
     /// On screen in the full-screen layout only.
-    let topBarContainer = TopBarContainerView()
+    let topBar = TopBarView(logo: UIImage(resource: .polkadotLogoLoading))
     let statusButton = TopBarStatusButton()
 
     let loadProgressView: UIProgressView = {
@@ -103,17 +103,17 @@ final class SPASimplifiedViewLayout: UIView {
         }
         webView.scrollView.contentInsetAdjustmentBehavior = .never
 
-        addSubview(topBarContainer)
-        topBarContainer.snp.makeConstraints { make in
+        addSubview(topBar)
+        topBar.snp.makeConstraints { make in
             make.leading.trailing.top.equalToSuperview()
             make.bottom.equalTo(safeAreaLayoutGuide.snp.top)
         }
 
-        topBarContainer.topBar.accessoryView = statusButton
+        topBar.accessoryView = statusButton
 
         setupActivityIndicatorLayout()
         setupLoadProgressLayout()
-        topBarContainer.bindScrollEdge(to: webView.scrollView)
+        topBar.bindScrollEdge(to: webView.scrollView)
     }
 }
 

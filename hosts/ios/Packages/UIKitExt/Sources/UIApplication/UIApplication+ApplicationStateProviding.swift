@@ -1,7 +1,7 @@
 import UIKit
 
 @MainActor
-protocol ApplicationStateProviding {
+public protocol ApplicationStateProviding {
     var applicationState: UIApplication.State { get }
 }
 

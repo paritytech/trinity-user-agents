@@ -6,17 +6,17 @@ import UIKit
 
 extension MainTabBarViewController {
     func installTopBar() {
-        view.addSubview(topBarContainer)
-        topBarContainer.snp.makeConstraints { make in
+        view.addSubview(topBar)
+        topBar.snp.makeConstraints { make in
             make.leading.trailing.top.equalToSuperview()
             make.bottom.equalTo(view.safeAreaLayoutGuide.snp.top).offset(TopBarView.safeAreaHeight)
         }
 
-        topBarContainer.onStatusBarStyleChange = { [weak self] in
+        topBar.onStatusBarStyleChange = { [weak self] in
             self?.setNeedsStatusBarAppearanceUpdate()
         }
 
-        topBarContainer.topBar.accessoryView = statusButton
+        topBar.accessoryView = statusButton
         statusButton.addAction(UIAction { [weak self] _ in
             self?.presenter.didRequestNetworks()
         }, for: .touchUpInside)
@@ -52,7 +52,7 @@ private extension MainTabBarViewController {
         guard showsTopBar(on: screen) else {
             return
         }
-        topBarContainer.topBar.bind(makeTopBarItem(showing: screen), fadeDuration: isTopBarShown ? duration : 0)
+        topBar.bind(makeTopBarItem(showing: screen), fadeDuration: isTopBarShown ? duration : 0)
     }
 
     var selectedScreen: UIViewController? {
@@ -137,7 +137,7 @@ extension MainTabBarViewController {
         let showsBar = showsTopBar(on: target)
         changeTopBarContent(showing: target, alongside: coordinator)
         if showsBar {
-            topBarContainer.isHidden = false
+            topBar.isHidden = false
         } else {
             isTopBarShown = false
         }
@@ -145,15 +145,15 @@ extension MainTabBarViewController {
         animateWithTransition(
             coordinator,
             changes: { [weak self] in
-                self?.topBarContainer.alpha = showsBar ? 1 : 0
-                self?.topBarContainer.topBar.showCrossfadeTarget()
+                self?.topBar.alpha = showsBar ? 1 : 0
+                self?.topBar.showCrossfadeTarget()
             },
             completion: { [weak self] context in
                 guard let self, topBarTransitionID == transitionID else {
                     return
                 }
                 topBarTransitionID = nil
-                topBarContainer.topBar.endCrossfade(isCancelled: context.isCancelled)
+                topBar.endCrossfade(isCancelled: context.isCancelled)
                 let landedScreen = context.isCancelled ? context.viewController(forKey: .from) : target
                 refreshTopBar(showing: landedScreen)
                 settleTopBar(showing: landedScreen)
@@ -182,7 +182,7 @@ extension MainTabBarViewController {
     /// Draws the scroll edge effect under the bar for `controller`'s content, and none where the bar is hidden.
     func bindTopBarScrollEdge(to controller: UIViewController?) {
         let screen = (controller as? UINavigationController)?.topViewController ?? controller
-        topBarContainer.bindScrollEdge(toContentOf: showsTopBar(on: screen) ? screen : nil)
+        topBar.bindScrollEdge(toContentOf: showsTopBar(on: screen) ? screen : nil)
     }
 }
 
@@ -200,12 +200,12 @@ private extension MainTabBarViewController {
         guard showsTopBar(on: target), !(coordinator.viewController(forKey: .from) is PocketItemScreen) else {
             return
         }
-        topBarContainer.topBar.beginCrossfade(to: makeTopBarItem(showing: target))
+        topBar.beginCrossfade(to: makeTopBarItem(showing: target))
     }
 
     func dropTopBarTransition() {
         topBarTransitionID = nil
-        topBarContainer.topBar.endCrossfade(isCancelled: true)
+        topBar.endCrossfade(isCancelled: true)
     }
 
     /// A Mounted product always has the bar. A native screen has it unless it shows the system navigation bar.
@@ -216,8 +216,8 @@ private extension MainTabBarViewController {
     /// Hidden rather than only clear, so VoiceOver skips it.
     func settleTopBar(showing screen: UIViewController?) {
         let showsBar = showsTopBar(on: screen)
-        topBarContainer.isHidden = !showsBar
-        topBarContainer.alpha = showsBar ? 1 : 0
+        topBar.isHidden = !showsBar
+        topBar.alpha = showsBar ? 1 : 0
         isTopBarShown = showsBar
     }
 }

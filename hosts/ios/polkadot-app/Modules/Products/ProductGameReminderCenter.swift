@@ -5,6 +5,7 @@ import FoundationExt
 import Keystore_iOS
 import Products
 import UIKit
+import UIKitExt
 
 /// One game reminder per product, driving its alarm, the calendar event, the countdown pill it
 /// publishes and opening the product at the start. A schedule replaces the reminder the same

@@ -1,4 +1,5 @@
 import UIKit
+import UIKitExt
 import WebKit
 
 /// Reads the colour of the page band under the Top bar from the web view's own pixels, without anything from the

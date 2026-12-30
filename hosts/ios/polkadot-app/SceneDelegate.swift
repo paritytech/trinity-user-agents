@@ -2,6 +2,7 @@ import ChainRegistry
 import DesignSystem
 import StructuredConcurrency
 import UIKit
+import UIKitExt
 
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?

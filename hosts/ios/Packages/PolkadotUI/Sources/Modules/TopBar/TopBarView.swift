@@ -1,35 +1,85 @@
 import DesignSystem
 import UIKit
+import UIKitExt
+import WebKit
 
 internal import SnapKit
 
-/// The app's bar under the system status bar: Back, the name of what is on screen and its buttons, and the host's
-/// accessory at the trailing end.
+/// The app's bar, from the top edge of the screen to the content below it. It is clear, so the content shows between
+/// its controls. Only the system status bar has a tint behind it: the top scroll edge effect of the bound scroll view
+/// on iOS 26 and later, or a wash before that.
 public final class TopBarView: UIView {
-    public static let height: CGFloat = 44
-    /// Space between the bar and the content below it.
-    public static let contentGap = DSSpacings.small
     /// What the bar adds to the top safe area of the content below it.
-    public static let safeAreaHeight = height + contentGap
+    public static let safeAreaHeight = TopBarControlsView.height + contentGap
     public static let titleFadeDuration: TimeInterval = 0.324
+
+    /// The space under the controls.
+    private static let contentGap = DSSpacings.small
+    /// How far the tint reaches into the bar.
+    private static let tintReach: CGFloat = 20
+
+    private let controls: TopBarControlsView
+    /// The edge effect grows to cover all that is in the view of its interaction, so the controls stay out of this one.
+    private let statusBarTint = UIView()
+    private var scrollEdgeInteraction: UIInteraction?
+    private let themeWash = TopBarThemeWashView()
+    private var pageSampler: TopBarPageSampler?
+    private var pageColor: UIColor?
+
+    /// The system status bar's style over a page that is dark in a light theme, or light in a dark one. Nil leaves it
+    /// to the screen, as it always is from iOS 26, where the edge effect sets it.
+    public private(set) var pageStatusBarStyle: UIStatusBarStyle? {
+        didSet {
+            guard pageStatusBarStyle != oldValue else { return }
+            onStatusBarStyleChange?()
+        }
+    }
+
+    public var onStatusBarStyleChange: (() -> Void)?
 
     /// The view at the trailing end. It keeps its own width, and the name shrinks to make room for it.
     public var accessoryView: UIView? {
-        didSet { replaceAccessory(oldValue) }
+        get { controls.accessoryView }
+        set { controls.accessoryView = newValue }
     }
-
-    private let logo: UIImage
-    private var contentView: TopBarContentView
-    /// The content a crossfade brings in. Nil while none runs.
-    private var incomingContentView: TopBarContentView?
-    private let accessorySlot = TopBarAccessorySlot()
 
     /// `logo` is drawn as a template beside the title of an item that shows it.
     public init(logo: UIImage) {
-        self.logo = logo
-        contentView = TopBarContentView(logo: logo)
+        controls = TopBarControlsView(logo: logo)
         super.init(frame: .zero)
-        setupLayout()
+
+        statusBarTint.isUserInteractionEnabled = false
+        addSubview(statusBarTint)
+        statusBarTint.snp.makeConstraints { make in
+            make.leading.trailing.top.equalToSuperview()
+            make.bottom.equalToSuperview().inset(Self.safeAreaHeight - Self.tintReach)
+        }
+
+        statusBarTint.addSubview(themeWash)
+        themeWash.snp.makeConstraints { make in
+            make.leading.trailing.top.equalToSuperview()
+            make.bottom.equalToSuperview().offset(TopBarThemeWashView.overhang)
+        }
+        themeWash.isHidden = !Self.needsThemeWash
+        if Self.needsThemeWash {
+            registerForTraitChanges([DSThemeTrait.self]) { (view: Self, _) in
+                view.tintWash()
+            }
+        }
+
+        if #available(iOS 26.0, *) {
+            let interaction = UIScrollEdgeElementContainerInteraction()
+            interaction.edge = .top
+            statusBarTint.addInteraction(interaction)
+            scrollEdgeInteraction = interaction
+            addEdgeEffectShape()
+        }
+
+        addSubview(controls)
+        controls.snp.makeConstraints { make in
+            make.leading.trailing.equalTo(safeAreaLayoutGuide)
+            make.bottom.equalToSuperview().inset(Self.contentGap)
+        }
     }
 
     @available(*, unavailable)
@@ -40,23 +90,35 @@ public final class TopBarView: UIView {
     /// Shows `item`. What changed fades and moves over `fadeDuration`, or changes at once when it is zero. Does
     /// nothing while a crossfade runs, so bind again when it ends.
     public func bind(_ item: TopBarItem, fadeDuration: TimeInterval = TopBarView.titleFadeDuration) {
-        guard incomingContentView == nil else {
-            return
-        }
-        contentView.bind(item, fadeDuration: fadeDuration)
+        controls.bind(item, fadeDuration: fadeDuration)
     }
 
-    /// Only a control takes a touch. Every other touch reaches the content under the bar.
+    /// A touch outside the bar's controls reaches the screen below.
     override public func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hitView = super.hitTest(point, with: event)
-        var candidate = hitView
-        while let view = candidate, view !== self {
-            if view is UIControl {
-                return hitView
-            }
-            candidate = view.superview
+        return hitView === self ? nil : hitView
+    }
+
+    public func bindScrollEdge(toContentOf controller: UIViewController?) {
+        let content = (controller as? UINavigationController)?.topViewController ?? controller
+        bindScrollEdge(to: content?.contentScrollView(for: .top))
+    }
+
+    public func bindScrollEdge(to scrollView: UIScrollView?) {
+        followPageColor(of: scrollView?.superview as? WKWebView)
+
+        guard
+            #available(iOS 26.0, *),
+            let interaction = scrollEdgeInteraction as? UIScrollEdgeElementContainerInteraction
+        else {
+            return
         }
-        return nil
+
+        if scrollView === interaction.scrollView {
+            return
+        }
+        scrollView?.topEdgeEffect.style = .soft
+        interaction.scrollView = scrollView
     }
 }
 
@@ -67,80 +129,129 @@ public final class TopBarView: UIView {
 public extension TopBarView {
     /// Lays out `item` over the current content, still unseen.
     func beginCrossfade(to item: TopBarItem) {
-        endCrossfade(isCancelled: true)
-
-        UIView.performWithoutAnimation {
-            let incoming = TopBarContentView(logo: logo)
-            incoming.bind(item, fadeDuration: 0)
-            incoming.alpha = 0
-            incoming.isUserInteractionEnabled = false
-            install(incoming)
-            layoutIfNeeded()
-            incomingContentView = incoming
-        }
+        controls.beginCrossfade(to: item)
     }
 
     /// Shows the incoming content in place of the current one. Call it inside the animation. Does nothing without a
     /// crossfade.
     func showCrossfadeTarget() {
-        guard let incomingContentView else {
-            return
-        }
-        incomingContentView.alpha = 1
-        contentView.alpha = 0
+        controls.showCrossfadeTarget()
     }
 
     /// Keeps the incoming content, or the one it was to replace when cancelled.
     func endCrossfade(isCancelled: Bool) {
-        guard let incoming = incomingContentView else {
-            return
-        }
-        incomingContentView = nil
-
-        let kept = isCancelled ? contentView : incoming
-        let dropped = isCancelled ? incoming : contentView
-        dropped.removeFromSuperview()
-        kept.alpha = 1
-        kept.isUserInteractionEnabled = true
-        contentView = kept
+        controls.endCrossfade(isCancelled: isCancelled)
     }
 }
 
 private extension TopBarView {
-    func setupLayout() {
-        snp.makeConstraints { make in
-            make.height.equalTo(Self.height)
-        }
-
-        addSubview(accessorySlot)
-        accessorySlot.snp.makeConstraints { make in
-            make.trailing.equalToSuperview().inset(DSSpacings.smallIncreased)
-            make.top.bottom.equalToSuperview()
-            make.width.equalTo(0).priority(.low)
-        }
-
-        install(contentView)
-    }
-
-    func install(_ content: TopBarContentView) {
-        insertSubview(content, belowSubview: accessorySlot)
-        content.snp.makeConstraints { make in
-            make.leading.top.bottom.equalToSuperview()
-            make.trailing.equalTo(accessorySlot.snp.leading)
-        }
-    }
-
-    func replaceAccessory(_ previousView: UIView?) {
-        previousView?.removeFromSuperview()
-
-        guard let accessoryView else {
+    /// iOS 26 draws the edge effect only around labels, images and controls. iOS 27 draws it for an empty view too.
+    func addEdgeEffectShape() {
+        if #available(iOS 27.0, *) {
             return
         }
-        accessoryView.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        accessoryView.setContentCompressionResistancePriority(.required, for: .horizontal)
-        accessorySlot.addSubview(accessoryView)
-        accessoryView.snp.makeConstraints { make in
-            make.leading.trailing.centerY.equalToSuperview()
+
+        let shape = UILabel()
+        shape.text = " "
+        shape.isAccessibilityElement = false
+        statusBarTint.addSubview(shape)
+        shape.snp.makeConstraints { make in
+            make.edges.equalToSuperview()
         }
+    }
+
+    /// The gap between the two keeps a page whose colour sits near the middle from flipping the bar back and forth.
+    static let darkPageLuminance: CGFloat = 0.4
+    static let lightPageLuminance: CGFloat = 0.6
+
+    /// Follows the colour of the page under the bar, whose light or dark style the bar's controls take.
+    func followPageColor(of webView: WKWebView?) {
+        pageSampler?.stop()
+        pageSampler = nil
+        guard let webView else {
+            overrideUserInterfaceStyle = .unspecified
+            pageColor = nil
+            tintWash()
+            return
+        }
+
+        pageSampler = TopBarPageSampler(
+            webView: webView,
+            applicationState: UIApplication.shared
+        ) { [weak self, weak webView] color in
+            guard let webView else { return }
+            self?.applyPageColor(color, to: webView)
+        }
+    }
+
+    func applyPageColor(_ pageColor: UIColor, to webView: WKWebView) {
+        let luminance = pageColor.luminance
+        if luminance < Self.darkPageLuminance {
+            overrideUserInterfaceStyle = .dark
+        } else if luminance > Self.lightPageLuminance {
+            overrideUserInterfaceStyle = .light
+        }
+
+        if Self.needsThemeWash {
+            self.pageColor = pageColor
+            tintWash()
+        } else {
+            tintEdgeEffect(of: webView, with: pageColor)
+        }
+    }
+
+    /// iOS 27 tints the edge effect with the background of the web view.
+    func tintEdgeEffect(of webView: WKWebView, with pageColor: UIColor) {
+        let currentColor = webView.backgroundColor?.resolvedColor(with: traitCollection)
+        let isCurrentColor = currentColor.map { pageColor.isClose(to: $0) } ?? false
+        if !isCurrentColor {
+            webView.backgroundColor = pageColor
+        }
+    }
+
+    /// The wash keeps the theme's colour over a page that is as light or dark as the theme, so what scrolls under the
+    /// bar does not tint it.
+    func tintWash() {
+        let themeColor = UIColor.bgSurfaceMain.resolvedColor(with: traitCollection)
+        let themeStyle: UIUserInterfaceStyle = themeColor.isLight ? .light : .dark
+        let pageStyle = overrideUserInterfaceStyle
+        guard let pageColor, pageStyle != .unspecified, pageStyle != themeStyle else {
+            themeWash.pageColor = nil
+            pageStatusBarStyle = nil
+            return
+        }
+
+        themeWash.pageColor = pageColor
+        pageStatusBarStyle = pageStyle == .dark ? .lightContent : .darkContent
+    }
+
+    /// Before iOS 26 there is no edge effect, so the wash is all the bar has. From iOS 26 the edge effect tints
+    /// the band behind the bar.
+    static var needsThemeWash: Bool {
+        if #available(iOS 26.0, *) {
+            return false
+        }
+
+        return true
+    }
+}
+
+private extension UIColor {
+    var luminance: CGFloat {
+        let (red, green, blue) = rgb
+        return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+    }
+
+    func isClose(to other: UIColor) -> Bool {
+        let (red, green, blue) = rgb
+        let (otherRed, otherGreen, otherBlue) = other.rgb
+        return max(abs(red - otherRed), abs(green - otherGreen), abs(blue - otherBlue)) < 0.05
+    }
+
+    // swiftlint:disable:next large_tuple
+    private var rgb: (red: CGFloat, green: CGFloat, blue: CGFloat) {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        return (red, green, blue)
     }
 }
