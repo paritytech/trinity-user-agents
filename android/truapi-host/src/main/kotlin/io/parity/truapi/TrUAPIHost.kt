@@ -125,6 +125,7 @@ import uniffi.truapi.WsBridgeStartException
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.ProductId
+import uniffi.truapi.ProductValue
 import uniffi.truapi.HostContactPick
 import uniffi.truapi.HostContactUsernames
 import uniffi.truapi.NativeContactsCallbacks
@@ -1451,6 +1452,19 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     @Throws(HostRejection::class)
     suspend fun adoptFundingSessions(providerId: ProductId, funding: List<AdoptedFunding>): List<String> =
         inner.adoptFundingSessions(providerId, funding)
+
+    /**
+     * Take over what getcash kept outside the core, as provider [providerId]'s.
+     * [values] is everything its earlier product storage held, each under the
+     * key getcash named: they are stored as that product's for the wallet
+     * signed in, keeping any value it already holds, and its jobs that still
+     * owe the user something become sessions it serves. Throws with nothing
+     * adopted when no wallet is signed in or a value cannot be stored, and can
+     * be called again. Answers the intents adopted.
+     */
+    @Throws(HostRejection::class)
+    suspend fun adoptGetcashFunding(providerId: ProductId, values: List<ProductValue>): List<String> =
+        inner.adoptGetcashFunding(providerId, values)
 
     // Co-own the payment adapters for as long as the runtime holds them.
     private var topUpRetainer: NativeTopUpCallbacks? = null

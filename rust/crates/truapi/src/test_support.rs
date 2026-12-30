@@ -372,6 +372,8 @@ pub struct StubPlatform {
 	/// When set, listing product storage keys fails with this reason while
 	/// every other storage call works.
 	pub product_storage_listing_error: Mutex<Option<&'static str>>,
+	/// When set, product storage writes succeed and keep nothing.
+	pub product_storage_keeps_nothing: bool,
 }
 
 /// One product storage write as the platform saw it: namespaced key and bytes.
@@ -1609,6 +1611,9 @@ impl PlatformProductStorage for StubPlatform {
 			.lock()
 			.expect("local storage writes mutex poisoned")
 			.push((key.clone(), value.clone()));
+		if self.product_storage_keeps_nothing {
+			return Ok(());
+		}
 		self.local_storage
 			.lock()
 			.expect("local storage mutex poisoned")

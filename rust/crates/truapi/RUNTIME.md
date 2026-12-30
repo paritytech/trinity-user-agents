@@ -1057,7 +1057,7 @@ for raw bytes signed inside the `<Bytes>` watermark.
   `set_funding_callbacks` (the overlay), `open_funding`,
   `set_funding_providers`, `get_funding_quote`, `select_funding_options`, `select_funding_provider`, `cancel_funding`,
   `confirm_funding_cancel`, `acknowledge_funding_session` and
-  `adopt_funding_sessions`. Each of these
+  `adopt_funding_sessions` and `adopt_getcash_funding`. Each of these
   reports something the user did or the host owns. The core tells the host
   what changed with `funding_changed(intent, kind)` (`Session`, `Options`,
   `Quotes` or `Providers`), and the host reads it back:
@@ -1206,13 +1206,48 @@ for raw bytes signed inside the `<Bytes>` watermark.
   quotes are dropped once it is assigned or ends.
   `adopt_funding_sessions(provider_id, funding)` takes over funding a
   provider began outside the core: each `AdoptedFunding` (the provider's own
-  id for it, its direction, its amount and when it began) becomes an open
+  id for it, its direction, its amount, when it began and how far it had
+  come) becomes a
   session assigned to that provider with no quote and no owner product. The
   provider need not be one the host offers, and receives each in `assign`
   under the id it already knows. Its silence is counted from the adoption.
   Funding whose id the core already holds, as a session or in history, is
   left as it is, so the call can be repeated; it answers the ids it adopted.
   Funding with an empty id or a zero amount is passed over.
+  Its `progress` sets where the session starts, with only what changes the
+  core's own rules: `NotStarted` is an open session nothing happened on;
+  `PaymentReceived` is a top-up whose payment the provider saw, so no deadline
+  ends it and a cancel is a request to the provider; `Crediting` also names a
+  top-up the host already holds, under the id the host knows it by with
+  nothing hashed in, so the core follows that one once the provider reports
+  `Delivered`; `Released` is a withdrawal whose payment reached the provider,
+  released for the amount it sought and kept with the provider until it
+  reports the payout, and a cancel of it is a request to the provider;
+  `Refunding` is a released withdrawal whose payout failed and whose payment
+  already goes home through a top-up the host holds, for no more than the
+  withdrawal, so the core follows that top-up as the refund and the provider
+  has nothing left to report. Every other step is the provider's to report.
+  Progress the direction cannot have is passed over.
+  `adopt_getcash_funding(provider_id, values)` takes over what getcash kept
+  outside the core. `values` is everything its earlier product storage held,
+  each a `ProductValue` of the key getcash named and the bytes under it. The
+  core stores them as `provider_id`'s for the wallet signed in, keeping any
+  value that wallet already holds under the same key, so getcash's worker
+  finds its records where it reads them. It then reads the job records that
+  storage holds under `getsome.funding.jobs` and `getsome.withdraw.jobs`, and
+  adopts each job that still owes the user something: a finished job, a
+  failed one with nothing on its key, a withdrawal's own way home, and a
+  record of another version or shape are passed over, and at most 64 jobs of
+  each kind are read, those whose money moved before the newest of the rest.
+  A top-up is read as not started, payment received once its deposit was
+  seen, or crediting once its claim is registered with the host; a
+  withdrawal as not started, released once its payment was seen, or
+  refunding once its whole payment goes home on a claim registered with the
+  host. The call
+  fails with nothing adopted when no wallet is signed in, when a value cannot
+  be stored or read back, or when a job store is not a map of jobs, and it
+  can be repeated: a host removes its own copy of the values only after it
+  succeeds.
   `funding_progress(intent)` gives the session's progress: the milestones it draws, each with when it was reached: in, `Started`, `Received` (the
   provider saw the payment) and `Added`; out, `Started`, `Received` (released
   to the provider) and `Sent` (paid out). A milestone the provider skipped

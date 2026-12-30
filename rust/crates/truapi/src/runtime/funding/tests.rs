@@ -1,12 +1,12 @@
 use super::*;
-use crate::latest::{FundingInboundUpdate, FundingOutboundUpdate};
+use crate::latest::{FundingInboundUpdate, FundingOutboundUpdate, FundingPayout};
 
 use futures::executor::block_on;
 use parity_scale_codec::Encode;
 
 use super::store::{put_session_row, rows};
 use crate::{
-	host_logic::funding::FundingStage,
+	host_logic::funding::{AdoptedProgress, FundingStage},
 	store::{Db, open_memory_core_db},
 };
 
@@ -1244,6 +1244,7 @@ fn adopted(intent: &str, opened_at_ms: u64) -> AdoptedFunding {
 		direction: FundingDirection::In,
 		amount: 100,
 		opened_at_ms,
+		progress: AdoptedProgress::NotStarted,
 	}
 }
 
@@ -1381,4 +1382,186 @@ fn an_adopted_session_takes_its_providers_reports() {
 		(other.is_err(), own, registry.get("job_1").map(|session| session.stage)),
 		(true, Ok(()), Some(FundingStage::Open))
 	);
+}
+
+// A top-up adopted after its payment arrived counts as money moved from the
+// start: no deadline ends it, and the user's cancel is a request to its
+// provider however often it is made.
+#[test]
+fn an_adopted_top_up_whose_payment_arrived_is_not_expired_or_cancelled() {
+	let registry = registry_on(&open_memory_core_db());
+	let funding = AdoptedFunding {
+		progress: AdoptedProgress::PaymentReceived { at_ms: NOW - DAY_MS, finalized: false },
+		..adopted("job_1", NOW - 2 * DAY_MS)
+	};
+	block_on(registry.adopt(NOW, &ramp(), vec![funding])).expect("adopted");
+
+	block_on(registry.sweep(NOW + 30 * DAY_MS)).expect("swept");
+	let first = block_on(registry.cancel(NOW + 30 * DAY_MS, "job_1")).expect("cancelled");
+	let second = block_on(registry.cancel(NOW + 30 * DAY_MS + 1, "job_1")).expect("cancelled");
+	let finalized =
+		FundingUpdate::In(FundingInboundUpdate::PaymentReceived { finalized: true, mismatch: None });
+	let reported =
+		block_on(registry.report(NOW + 30 * DAY_MS + 2, &worker("ramp.dot"), "job_1", finalized))
+			.expect("stored");
+
+	let session = registry.get("job_1").expect("held");
+	assert_eq!(
+		(first, second, reported, session.stage, session.updates[0].at_ms),
+		(
+			CancelOutcome::Requested,
+			CancelOutcome::Pending,
+			Ok(()),
+			FundingStage::Open,
+			NOW - DAY_MS
+		)
+	);
+}
+
+// A top-up the host already holds is named on the adopted session under the
+// id the host knows it by, so the provider hands the outcome over without
+// starting another and cannot name that one again.
+#[test]
+fn an_adopted_top_up_being_credited_names_the_hosts_top_up() {
+	let registry = registry_on(&open_memory_core_db());
+	let crediting = || FundingInboundUpdate::Crediting { top_up_id: [7; 32], amount: 90 };
+	let funding = AdoptedFunding {
+		progress: AdoptedProgress::Crediting {
+			received_at_ms: NOW - DAY_MS,
+			top_up_id: [7; 32],
+			amount: 90,
+		},
+		..adopted("job_1", NOW - 2 * DAY_MS)
+	};
+	block_on(registry.adopt(NOW, &ramp(), vec![funding])).expect("adopted");
+
+	let again = block_on(registry.report(
+		NOW + 1,
+		&worker("ramp.dot"),
+		"job_1",
+		FundingUpdate::In(crediting()),
+	))
+	.expect("stored");
+	let delivered = block_on(registry.report(
+		NOW + 2,
+		&worker("ramp.dot"),
+		"job_1",
+		FundingUpdate::In(FundingInboundUpdate::Delivered),
+	))
+	.expect("stored");
+
+	let session = registry.get("job_1").expect("held");
+	let due = match session.settlement_due() {
+		Some(Settlement::TopUps(top_ups)) => {
+			top_ups.iter().map(|funds| (funds.host_id, funds.amount)).collect()
+		},
+		_ => Vec::new(),
+	};
+	assert_eq!(
+		(again, delivered, due),
+		(Err(HostFundingReportError::OutOfOrder), Ok(()), vec![([7; 32], 90)])
+	);
+}
+
+// A withdrawal adopted after the user's payment reached its provider is
+// released for the amount it sought and stays with the provider, which
+// reports the payout. Its money moved, so a cancel is a request to the
+// provider however often it is made.
+#[test]
+fn an_adopted_withdrawal_that_was_paid_is_released_and_awaits_its_payout() {
+	let registry = registry_on(&open_memory_core_db());
+	let funding = AdoptedFunding {
+		direction: FundingDirection::Out,
+		progress: AdoptedProgress::Released { at_ms: NOW - DAY_MS },
+		..adopted("job_1", NOW - 2 * DAY_MS)
+	};
+	block_on(registry.adopt(NOW, &ramp(), vec![funding])).expect("adopted");
+	let released = registry.get("job_1").map(|session| session.stage);
+	let handed = registry.pending_calls(&ramp()).len();
+	let first = block_on(registry.cancel(NOW, "job_1")).expect("cancelled");
+	let second = block_on(registry.cancel(NOW + 1, "job_1")).expect("cancelled");
+
+	let paid_out = block_on(registry.report(
+		NOW + 1,
+		&worker("ramp.dot"),
+		"job_1",
+		FundingUpdate::Out(FundingOutboundUpdate::Payout { outcome: FundingPayout::PaidOut }),
+	))
+	.expect("stored");
+
+	assert_eq!(
+		(released, handed, first, second, paid_out),
+		(
+			Some(FundingStage::Released { debited: 100, settled_at_ms: NOW - DAY_MS }),
+			1,
+			CancelOutcome::Requested,
+			CancelOutcome::Pending,
+			Ok(())
+		)
+	);
+}
+
+// A withdrawal adopted while its payment goes home through a top-up the host
+// already holds is owed that refund: the core follows the top-up under the
+// host's id, with nothing left for the provider to report or the user to
+// cancel. A refund of more than the withdrawal is not a session.
+#[test]
+fn an_adopted_withdrawal_going_home_is_refunded_through_the_hosts_top_up() {
+	let registry = registry_on(&open_memory_core_db());
+	let refunding = |intent: &str, amount| AdoptedFunding {
+		direction: FundingDirection::Out,
+		progress: AdoptedProgress::Refunding {
+			released_at_ms: NOW - DAY_MS,
+			reason: "rail-failed".to_string(),
+			top_up_id: [7; 32],
+			amount,
+		},
+		..adopted(intent, NOW - 2 * DAY_MS)
+	};
+
+	let taken =
+		block_on(registry.adopt(NOW, &ramp(), vec![refunding("job_1", 90), refunding("job_2", 101)]))
+			.expect("adopted");
+
+	let session = registry.get("job_1").expect("held");
+	let followed = match session.settlement_due() {
+		Some(Settlement::Refund(top_up)) => Some((top_up.host_id, top_up.amount)),
+		_ => None,
+	};
+	let cancel = block_on(registry.cancel(NOW, "job_1")).expect("answered");
+	assert_eq!(
+		(taken, followed, session.awaits_refund(), cancel, session.stage),
+		(
+			vec!["job_1".to_string()],
+			Some(([7; 32], 90)),
+			false,
+			CancelOutcome::Refused,
+			FundingStage::Released { debited: 100, settled_at_ms: NOW - DAY_MS },
+		)
+	);
+}
+
+// Progress only the other direction can have is not a session.
+#[test]
+fn funding_further_than_its_direction_goes_is_not_adopted() {
+	let registry = registry_on(&open_memory_core_db());
+
+	let intents = block_on(registry.adopt(
+		NOW,
+		&ramp(),
+		vec![
+			AdoptedFunding {
+				progress: AdoptedProgress::Released { at_ms: NOW },
+				..adopted("job_in", NOW)
+			},
+			AdoptedFunding {
+				direction: FundingDirection::Out,
+				progress: AdoptedProgress::PaymentReceived { at_ms: NOW, finalized: true },
+				..adopted("job_out", NOW)
+			},
+		],
+	))
+	.expect("adopted");
+
+	assert_eq!(intents, Vec::<String>::new());
 }

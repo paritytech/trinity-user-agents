@@ -619,6 +619,19 @@ impl NativeTrUApiHostRuntime {
 		Ok(self.runtime.adopt_funding_sessions(&provider_id, funding).await?)
 	}
 
+	/// Take over what getcash kept outside the core, as `provider_id`'s:
+	/// `values`, everything its earlier product storage held, are stored as
+	/// that product's for the wallet signed in, and its jobs that still owe
+	/// the user something become sessions it serves; see
+	/// [`HostRuntime::adopt_getcash_funding`]. Returns the intents adopted.
+	pub async fn adopt_getcash_funding(
+		&self,
+		provider_id: ProductId,
+		values: Vec<crate::platform::ProductValue>,
+	) -> Result<Vec<String>, HostRejection> {
+		Ok(self.runtime.adopt_getcash_funding(&provider_id, values).await?)
+	}
+
 	/// Hand open funding session `intent` to the provider the user chose, by
 	/// product id, on the quote it was chosen by.
 	pub async fn select_funding_provider(
