@@ -117,12 +117,14 @@ pub fn create_purse(
 ///
 /// Nobody knows any more which product the purse belonged to, so its tag is empty.
 pub fn create_recovered_purse(tx: &Transaction<'_>, id: PurseId, now: u64) -> Result<(), DbError> {
+	if read_purse_state(tx, id)?.is_some() {
+		return Ok(());
+	}
 	let name = format!("Recovered purse {id}");
 	tx.execute(
 		r#"
 			INSERT INTO coinage_purse (id, name, created_at, tag, state, origin)
 			VALUES (:id, :name, :created_at, x'', 'OPEN', 'RECOVERED')
-			ON CONFLICT (id) DO NOTHING
 		"#,
 		named_params! { ":id": id.0, ":name": name, ":created_at": now },
 	)?;
