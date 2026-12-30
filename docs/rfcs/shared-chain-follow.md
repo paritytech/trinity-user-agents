@@ -39,7 +39,7 @@ Each core chain connection carries a follow hub, and the hub and the connection'
 opens a follow on it. The hub opens one follow, with `withRuntime: true` so it can serve `chainHead_v1_call` and track
 the runtime of each pinned block. It uses the follow, storage, call, header, body and unpin methods `ChainRuntime`
 already has, and reads values and hashes only. The hub opens the follow when the first read asks for it and keeps it
-while idle.
+while idle. When the connection is lost, the head streams end and the next read opens a new follow.
 
 ### Leases
 
@@ -65,9 +65,9 @@ Storage, call and body operations share one limit per follow, below the 16 opera
 key counts against the limit, so the hub splits a read's keys into storage operations no larger than the limit, all on
 the same lease. When a lease ends with operations running, the hub sends `chainHead_v1_stopOperation` for each.
 
-`operationError` and `operationInaccessible` fail the lease. `limitReached` and `null` from `chainHead_v1_header` mean
-the follow is stale, `-32801` means the node no longer holds a block the hub pinned, and the hub handles all three as a
-stop.
+`operationError` and `operationInaccessible` fail the lease. `limitReached`, a storage operation with discarded items
+and `null` from `chainHead_v1_header` mean the follow is stale, `-32801` means the node no longer holds a block the hub
+pinned, and the hub handles all four as a stop.
 
 ### Block events
 
@@ -119,7 +119,7 @@ impl FollowHub {
     /// The newest finalized head, without waiting for the follow to name a best block.
     pub async fn finalized(&self) -> Result<HashAndNumber, HubError>;
 
-    /// Heads of one kind, starting with the current one and kept open across stops.
+    /// Heads of one kind, starting with the current one, kept open across stops and ended when the connection is lost.
     pub fn heads(&self, kind: WatchedHead) -> BoxStream<'static, HashAndNumber>;
 
     /// The hash of a finalized block the follow has reported, for checking that a block is canonical. The hub may

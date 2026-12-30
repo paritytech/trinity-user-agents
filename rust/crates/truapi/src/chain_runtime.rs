@@ -239,6 +239,8 @@ pub struct RuntimeFailure {
 	kind: RuntimeFailureKind,
 	method: &'static str,
 	reason: Option<String>,
+	/// The code of the JSON-RPC error the node answered with, if it did.
+	code: Option<i32>,
 	/// Chain the call was made against, where the failure knows it.
 	///
 	/// Kept beside the reason rather than inside it, because the reason is what
@@ -252,7 +254,7 @@ impl RuntimeFailure {
 	/// Backend refused the call for unavailability reasons (no provider, the
 	/// connection died, etc.).
 	pub fn unavailable(method: &'static str) -> Self {
-		Self { kind: RuntimeFailureKind::Unavailable, method, reason: None, chain: None }
+		Self { kind: RuntimeFailureKind::Unavailable, method, reason: None, code: None, chain: None }
 	}
 
 	/// Backend produced a structural error (malformed json-rpc, unexpected
@@ -262,6 +264,7 @@ impl RuntimeFailure {
 			kind: RuntimeFailureKind::HostFailure,
 			method,
 			reason: Some(reason.into()),
+			code: None,
 			chain: None,
 		}
 	}
@@ -273,6 +276,7 @@ impl RuntimeFailure {
 			kind: RuntimeFailureKind::Unavailable,
 			method,
 			reason: Some(reason.into()),
+			code: None,
 			chain: None,
 		}
 	}
@@ -302,6 +306,11 @@ impl RuntimeFailure {
 		self.chain.as_deref()
 	}
 
+	/// The code of the JSON-RPC error the node answered with, if it did.
+	pub fn code(&self) -> Option<i32> {
+		self.code
+	}
+
 	/// Diagnostic reason. Always non-empty for `HostFailure`.
 	pub fn reason(&self) -> String {
 		match &self.reason {
@@ -318,6 +327,7 @@ impl RuntimeFailure {
 			kind: self.kind,
 			method,
 			reason: Some(self.reason()),
+			code: self.code,
 			chain: self.chain.clone(),
 		}
 	}
@@ -780,6 +790,16 @@ impl ChainRuntime {
 		&self,
 		request: RemoteChainHeadStorageRequest,
 	) -> Result<RemoteChainHeadStorageResponse, RuntimeFailure> {
+		let started = self.start_storage(request).await?;
+		Ok(RemoteChainHeadStorageResponse { operation: operation_started_result(started)? })
+	}
+
+	/// Starts a chainHead_v1_storage operation, with the node's own reply,
+	/// which says how many of the items it discarded.
+	async fn start_storage(
+		&self,
+		request: RemoteChainHeadStorageRequest,
+	) -> Result<subxt_chain::MethodResponse, RuntimeFailure> {
 		let method = "remote_chain_head_storage";
 		let connection = self.connection_for(method, &request.genesis_hash).await?;
 		let remote_follow_id = self
@@ -788,7 +808,7 @@ impl ChainRuntime {
 
 		let items = request.items.iter().map(map_storage_query_item).collect::<Vec<_>>();
 
-		let operation = connection
+		connection
 			.methods
 			.chainhead_v1_storage(
 				&remote_follow_id,
@@ -798,8 +818,6 @@ impl ChainRuntime {
 			)
 			.await
 			.map_err(|err| rpc_failure(method, err).on_chain(&connection.genesis_hash))
-			.and_then(operation_started_result)?;
-		Ok(RemoteChainHeadStorageResponse { operation })
 	}
 
 	/// Start a chainHead_v1_call operation.
@@ -2602,11 +2620,15 @@ fn is_transport_loss(error: &SubxtRpcError) -> bool {
 }
 
 /// A failed or closed transport is `Unavailable`; any other error is a
-/// `HostFailure`.
+/// `HostFailure`, with the node's error code if it answered with one.
 pub fn rpc_failure(method: &'static str, error: SubxtRpcError) -> RuntimeFailure {
 	match error {
 		SubxtRpcError::Client(_) | SubxtRpcError::DisconnectedWillReconnect(_) => {
 			RuntimeFailure::unavailable_with_reason(method, error.to_string())
+		},
+		SubxtRpcError::User(ref user) => {
+			let code = Some(user.code);
+			RuntimeFailure { code, ..RuntimeFailure::host_failure(method, error.to_string()) }
 		},
 		error => RuntimeFailure::host_failure(method, error.to_string()),
 	}

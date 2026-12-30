@@ -67,8 +67,9 @@ pub struct Node {
 	follows: Vec<String>,
 	/// Whether a follow opens without sending an event.
 	silent_follows: bool,
-	/// Whether `chainHead_v1_storage` answers `limitReached`.
-	storage_limit_reached: bool,
+	/// The `result` or `error` member `chainHead_v1_storage` answers with, in
+	/// place of an operation that reads the keys.
+	storage_answer: Option<Value>,
 	/// Whether a `chainHead_v1_call` is started and never finished.
 	unfinished_calls: bool,
 	/// Whether a `chainHead_v1_stopOperation` goes unanswered.
@@ -108,7 +109,7 @@ impl Node {
 			watch_events: Vec::new(),
 			follows: Vec::new(),
 			silent_follows: false,
-			storage_limit_reached: false,
+			storage_answer: None,
 			unfinished_calls: false,
 			unanswered_stops: false,
 			replayed_finalized: 0,
@@ -348,8 +349,11 @@ impl Node {
 				};
 				self.operation(&response, params, vec![done])
 			},
-			"chainHead_v1_storage" if self.storage_limit_reached => {
-				vec![response(json!({"result": "limitReached"}))]
+			"chainHead_v1_storage" if self.storage_answer.is_some() => {
+				let mut answer = self.storage_answer.clone().unwrap();
+				answer["jsonrpc"] = json!("2.0");
+				answer["id"] = id.clone();
+				vec![answer.to_string()]
 			},
 			"chainHead_v1_storage" => {
 				let hash = parse_hash(&params[1]).unwrap();

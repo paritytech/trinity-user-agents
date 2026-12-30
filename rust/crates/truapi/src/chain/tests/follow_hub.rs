@@ -17,8 +17,12 @@ use super::{
 	WatchedHead, extrinsic, method_count, serve,
 };
 use crate::{
-	chain_runtime::{At, ChainRuntime, HubError, Lease, RunError},
+	Spawner,
+	chain_runtime::{
+		At, ChainRuntime, HubError, Lease, RunError, RuntimeChainProvider, RuntimeFailure,
+	},
 	host_internal::extrinsic::tests::system_events,
+	platform::JsonRpcConnection,
 	test_support::{ANSWER_WAIT, ScriptedProvider, finish, next, notification_sender, wait_until},
 	time::ManualTimer,
 };
@@ -53,6 +57,13 @@ fn end_reopen_pause(timer: &ManualTimer) {
 	let pause = Duration::from_secs(1);
 	wait_until(|| timer.remaining().contains(&pause), "the hub pauses before reopening");
 	timer.advance(pause);
+}
+
+/// Lets the hub settle, then act on a minute passing.
+fn pass_time_unread(timer: &ManualTimer) {
+	thread::sleep(Duration::from_millis(50));
+	timer.advance(Duration::from_secs(60));
+	thread::sleep(Duration::from_millis(50));
 }
 
 /// The result of a run on another thread, which has to end by itself.
@@ -127,27 +138,119 @@ fn a_stop_while_a_run_waits_for_its_block_moves_the_wait_to_the_new_follow() {
 	assert_eq!(read.unwrap(), sixth);
 }
 
-#[test]
-fn limit_reached_stops_the_follow_and_the_operation_reruns_once() {
+/// Why a read fails on a node that answers every storage request with
+/// `answer`, and how many follows it opened.
+fn read_answered(answer: Value) -> (RunError<HubError>, usize) {
 	let mut node = Node::new(3, 5);
-	node.storage_limit_reached = true;
+	node.storage_answer = Some(answer);
 	let (_node, provider, chain, timer) = serve_timed(node);
 	let hub = &block_on(chain.follow_hub(GENESIS)).unwrap();
 
-	let (read, follows, storage) = thread::scope(|scope| {
+	thread::scope(|scope| {
 		let op = |lease: Lease| async move { lease.storage(vec![vec![1]]).await };
 		let _end = EndRuns(&timer);
 		let run = scope.spawn(move || block_on(hub.run(At::Best, op)));
-		end_reopen_pause(&timer);
-		let read = joined(run);
+		let pause = Duration::from_secs(1);
+		wait_until(
+			|| run.is_finished() || timer.remaining().contains(&pause),
+			"the read ends or the hub pauses before reopening",
+		);
+		if !run.is_finished() {
+			timer.advance(pause);
+		}
+		let error = joined(run).unwrap_err();
 		// Counted while the hub still pauses before its third follow.
-		let follows = method_count(&provider, "chainHead_v1_follow");
-		(read, follows, method_count(&provider, "chainHead_v1_storage"))
+		(error, method_count(&provider, "chainHead_v1_follow"))
+	})
+}
+
+#[test]
+fn an_answer_that_means_the_follow_is_stale_reruns_the_read_once_on_a_new_one() {
+	let stale = [
+		json!({"result": {"result": "limitReached"}}),
+		// The node read fewer keys than it was given.
+		json!({"result": {"result": "started", "operationId": "1", "discardedItems": 1}}),
+		json!({"error": {"code": -32801, "message": "Invalid block hash"}}),
+	];
+	for answer in stale {
+		let (error, follows) = read_answered(answer.clone());
+		assert!(matches!(error, RunError::Op(HubError::Stopped)), "{answer}: {error:?}");
+		assert_eq!(follows, 2, "{answer}");
+	}
+
+	// Another error fails its read alone, whatever its message holds.
+	let (error, follows) =
+		read_answered(json!({"error": {"code": -32603, "message": "not -32801"}}));
+	assert!(matches!(error, RunError::Op(HubError::Failed(_))), "{error:?}");
+	assert_eq!(follows, 1);
+}
+
+#[test]
+fn an_operation_the_node_pauses_fails_its_read_and_is_stopped_on_the_node() {
+	let mut node = Node::new(3, 5);
+	node.storage_answer = Some(json!({"result": {"result": "started", "operationId": "paused"}}));
+	let (node, provider, chain, timer) = serve_timed(node);
+	let hub = &block_on(chain.follow_hub(GENESIS)).unwrap();
+
+	let read = thread::scope(|scope| {
+		let _end = EndRuns(&timer);
+		let op = |lease: Lease| async move { lease.storage(vec![vec![1]]).await };
+		let run = scope.spawn(move || block_on(hub.run(At::Best, op)));
+		wait_until(|| method_count(&provider, "chainHead_v1_storage") == 1, "the read starts");
+		let paused = json!({"event": "operationWaitingForContinue", "operationId": "paused"});
+		announce(&node, &provider, &paused);
+		joined(run)
 	});
 
-	assert!(matches!(read, Err(RunError::Op(HubError::Stopped))), "{read:?}");
-	assert_eq!(follows, 2);
-	assert_eq!(storage, 2);
+	assert!(matches!(read, Err(RunError::Op(HubError::Failed(_)))), "{read:?}");
+	let stops = || requests(&provider, "chainHead_v1_stopOperation");
+	wait_until(|| stops().len() == 1, "the operation is stopped");
+	assert_eq!(stops()[0]["params"][1], "paused");
+}
+
+#[test]
+fn a_lost_connection_ends_the_heads_and_the_next_read_opens_a_new_follow() {
+	let (_node, provider, chain, timer) = serve_timed(Node::new(3, 3));
+	let mut events = block_on(chain.head_events(GENESIS)).unwrap();
+	assert!(matches!(next(&mut events), Some(Ok(_))));
+	assert!(matches!(next(&mut events), Some(Ok(_))));
+
+	provider.sender.lock().unwrap().take();
+	assert!(next(&mut events).is_none());
+
+	// Nothing reads, so nothing opens a follow however long it takes.
+	pass_time_unread(&timer);
+	assert_eq!(method_count(&provider, "chainHead_v1_follow"), 1);
+	assert_eq!(finish(ANSWER_WAIT, chain.finalized_block(GENESIS)).unwrap().number, 3);
+	assert_eq!(method_count(&provider, "chainHead_v1_follow"), 2);
+}
+
+/// A provider that reaches no chain, counting the attempts.
+#[derive(Default)]
+struct Unreachable(AtomicUsize);
+
+#[async_trait::async_trait]
+impl RuntimeChainProvider for Unreachable {
+	async fn connect(&self, _: Vec<u8>) -> Result<Arc<dyn JsonRpcConnection>, RuntimeFailure> {
+		self.0.fetch_add(1, Ordering::SeqCst);
+		Err(RuntimeFailure::unavailable("remote_chain_connect"))
+	}
+}
+
+#[test]
+fn a_chain_that_cannot_be_reached_is_tried_only_when_something_reads() {
+	let provider = Arc::new(Unreachable::default());
+	let timer = Arc::new(ManualTimer::default());
+	let chain =
+		ChainRuntime::new(provider.clone(), Spawner::for_test()).with_timer(timer.clone());
+	let hub = block_on(chain.follow_hub(GENESIS)).unwrap();
+
+	for attempt in 1..=3 {
+		assert_eq!(finish(ANSWER_WAIT, hub.current()), Err(HubError::Stopped));
+		assert!(finish(ANSWER_WAIT, hub.heads(WatchedHead::Best).next()).is_none());
+		pass_time_unread(&timer);
+		assert_eq!(provider.0.load(Ordering::SeqCst), 2 * attempt);
+	}
 }
 
 #[test]

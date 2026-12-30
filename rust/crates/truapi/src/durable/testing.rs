@@ -199,6 +199,8 @@ pub struct ChainState {
 	/// Chains whose heads reads and head subscriptions never complete.
 	pub unresponsive: HashSet<H256>,
 	pub validation: Result<ValidationResult, RuntimeFailure>,
+	/// Whether a validation never answers.
+	pub validation_hangs: bool,
 	pub submit_fails: bool,
 	pub submitted: Vec<EncodedExtrinsic>,
 	pub watches: VecDeque<mpsc::UnboundedReceiver<WatchEvent>>,
@@ -222,6 +224,7 @@ impl FakeChain {
 				unreadable_outcomes: HashSet::new(),
 				heads_unavailable: false,
 				unresponsive: HashSet::new(),
+				validation_hangs: false,
 				validation: Ok(ValidationResult::Valid(TransactionValid {
 					priority: 0,
 					requires: Vec::new(),
@@ -393,6 +396,9 @@ impl TxValidator for FakeChain {
 		_genesis: H256,
 		_extrinsic: &EncodedExtrinsic,
 	) -> Result<ValidationResult, RuntimeFailure> {
+		if self.state.lock().validation_hangs {
+			return core::future::pending().await;
+		}
 		self.state.lock().validation.clone()
 	}
 }

@@ -300,12 +300,28 @@ fn a_validation_the_node_cannot_answer_still_submits() {
 	wait_until(|| fixture.chain.state().submitted.len() == 1, "the extrinsic is submitted");
 }
 
+/// A light client that is still starting takes minutes to validate.
+#[test]
+fn a_validation_that_takes_too_long_still_submits() {
+	let (fixture, _) = register(|chain| {
+		chain.state().validation_hangs = true;
+		None
+	});
+	wait_until(|| fixture.timer.sleeps() == 1, "the submission waits for its validation");
+	assert_eq!(fixture.chain.state().submitted.len(), 0);
+
+	fixture.timer.advance(VALIDATION_TIMEOUT);
+
+	wait_until(|| fixture.chain.state().submitted.len() == 1, "the extrinsic is submitted");
+}
+
 /// The node stops reporting without closing the subscription. Recovery
 /// takes over long before the era could end.
 #[test]
 fn a_silent_watch_releases_after_the_timeout() {
 	let (mut fixture, _events) = watched();
-	wait_until(|| fixture.timer.sleeps() > 0, "the watch waits for an event");
+	// The first sleep bounded the validation.
+	wait_until(|| fixture.timer.sleeps() == 2, "the watch waits for an event");
 	assert!(fixture.engine.ownership.is_owned(fixture.id));
 
 	fixture.timer.advance(SILENCE_TIMEOUT);

@@ -7,7 +7,7 @@
 //! operation events to the reads that started them, unpins blocks no lease
 //! holds, and opens a new follow after a stop.
 
-use core::{future::Future, mem, pin::pin, time::Duration};
+use core::{future::Future, mem, time::Duration};
 use std::{
 	collections::{BTreeMap, HashMap, VecDeque},
 	sync::{Arc, Weak},
@@ -31,10 +31,13 @@ use truapi::v01::{
 	RemoteChainHeadStorageRequest, RemoteChainHeadUnpinRequest, StorageQueryItem, StorageQueryType,
 };
 
-use super::{ChainRuntime, ConnectionScope, RuntimeFailure, RuntimeFailureKind};
+use super::{
+	ChainRuntime, ConnectionScope, RuntimeFailure, RuntimeFailureKind, operation_started_result,
+	subxt_chain,
+};
 use crate::{
 	chain::{HashAndNumber, Heads, WatchedHead},
-	time::{Backoff, Timer},
+	time::{Backoff, Timer, bounded},
 };
 
 /// How long one operation has, queue time and every attempt included. It is
@@ -51,6 +54,8 @@ const FIRST_BLOCK_WAIT: Duration = Duration::from_secs(120);
 const REMEMBERED_BLOCKS: usize = 512;
 const FIRST_REOPEN_PAUSE: Duration = Duration::from_secs(1);
 const LONGEST_REOPEN_PAUSE: Duration = Duration::from_secs(30);
+/// The JSON-RPC error for a block the follow does not pin.
+const INVALID_BLOCK_HASH: i32 = -32801;
 
 /// A handle on the one shared chainHead follow of a core chain connection,
 /// cheap to clone.
@@ -179,7 +184,7 @@ struct State {
 	subscribers: Vec<(WatchedHead, mpsc::UnboundedSender<HashAndNumber>)>,
 	/// Woken on every change a waiter may be waiting for.
 	waiters: Vec<oneshot::Sender<()>>,
-	/// The task's command queue, until the first read starts the task.
+	/// The task's command queue, while the task is not running.
 	unstarted: Option<mpsc::UnboundedReceiver<Command>>,
 }
 
@@ -211,9 +216,9 @@ impl State {
 	}
 
 	/// `head` once the follow has reported it, or an error once a follow
-	/// stopped or failed to open since `seen` was first filled.
-	fn live<T>(&self, seen: &mut Option<u64>, head: Option<T>) -> Option<Result<T, HubError>> {
-		let stopped = *seen.get_or_insert(self.generation) != self.generation;
+	/// stopped or failed to open since the follow `seen`.
+	fn live<T>(&self, seen: u64, head: Option<T>) -> Option<Result<T, HubError>> {
+		let stopped = seen != self.generation;
 		head.map(Ok).or(stopped.then_some(Err(HubError::Stopped)))
 	}
 
@@ -313,14 +318,6 @@ impl Shared {
 			let _ = changed.await;
 		}
 	}
-
-	/// `future`'s output, or `None` once `limit` passed first.
-	async fn bounded<T>(&self, limit: Duration, future: impl Future<Output = T>) -> Option<T> {
-		match select(pin!(future), self.timer.sleep(limit)).await {
-			Either::Left((output, _)) => Some(output),
-			Either::Right(_) => None,
-		}
-	}
 }
 
 impl FollowHub {
@@ -355,7 +352,7 @@ impl FollowHub {
 				rerun = true;
 			}
 		};
-		let ended = self.shared.bounded(DEADLINE, attempts).await;
+		let ended = bounded(&*self.shared.timer, DEADLINE, attempts).await;
 		ended.unwrap_or(Err(RunError::Hub(HubError::Deadline)))
 	}
 
@@ -373,16 +370,15 @@ impl FollowHub {
 
 	/// What `head` reads from the follow, waited for until its first block is due.
 	async fn first<T>(&self, head: impl Fn(&State) -> Option<T>) -> Result<T, HubError> {
-		self.open();
-		let mut seen = None;
-		let live = self.shared.wait(|state| state.live(&mut seen, head(state)));
-		self.shared.bounded(FIRST_BLOCK_WAIT, live).await.unwrap_or(Err(HubError::Deadline))
+		let seen = self.open();
+		let live = self.shared.wait(|state| state.live(seen, head(state)));
+		let ended = bounded(&*self.shared.timer, FIRST_BLOCK_WAIT, live).await;
+		ended.unwrap_or(Err(HubError::Deadline))
 	}
 
-	/// Heads of one kind, starting with the current one and kept open across
-	/// stops.
+	/// Heads of one kind, starting with the current one, kept open across
+	/// stops and ended when the connection is lost.
 	pub fn heads(&self, kind: WatchedHead) -> BoxStream<'static, HashAndNumber> {
-		self.open();
 		let (sender, heads) = mpsc::unbounded();
 		let mut state = self.shared.state.lock();
 		let current = match kind {
@@ -393,6 +389,9 @@ impl FollowHub {
 			let _ = sender.unbounded_send(block);
 		}
 		state.subscribers.push((kind, sender));
+		drop(state);
+		// Opened last, so a follow that fails at once ends this stream too.
+		self.open();
 		heads.boxed()
 	}
 
@@ -412,21 +411,26 @@ impl FollowHub {
 		self.shared.state.lock().operations.len()
 	}
 
-	/// Starts the hub's task the first time a read asks for the follow.
-	fn open(&self) {
-		let Some(commands) = self.shared.state.lock().unstarted.take() else { return };
+	/// Starts the hub's task unless it runs, and returns the follow it is on.
+	fn open(&self) -> u64 {
+		let (generation, unstarted) = {
+			let mut state = self.shared.state.lock();
+			(state.generation, state.unstarted.take())
+		};
+		let Some(commands) = unstarted else { return generation };
 		// The task's runtime does not hold the hubs, so a hub nobody can reach
 		// any more drops, which ends its task and its follow.
 		let runtime = ChainRuntime { follow_hubs: Arc::default(), ..self.runtime.clone() };
 		self.runtime
 			.spawner
 			.spawn(drive(Arc::downgrade(&self.shared), runtime, commands));
+		generation
 	}
 
 	async fn lease(&self, at: At) -> Result<Lease, HubError> {
-		let mut seen = None;
+		let seen = self.open();
 		let pinned = |state: &mut State| {
-			let hash = match state.live(&mut seen, at.known(state))? {
+			let hash = match state.live(seen, at.known(state))? {
 				Ok(hash) => hash,
 				Err(error) => return Some(Err(error)),
 			};
@@ -521,7 +525,17 @@ impl Lease {
 				child_trie: None,
 			};
 			let runtime = self.hub.runtime.clone();
-			let started = async move { Ok(runtime.remote_chain_head_storage(request).await?.operation) };
+			let started = async move {
+				match runtime.start_storage(request).await? {
+					// A key the node discards would read as an absent entry.
+					subxt_chain::MethodResponse::Started(started)
+						if started.discarded_items.is_some_and(|discarded| discarded > 0) =>
+					{
+						Ok(OperationStartedResult::LimitReached)
+					},
+					started => operation_started_result(started),
+				}
+			};
 			found.extend(self.operate(keys.len(), started).await?);
 		}
 		Ok(keys.iter().map(|key| found.get(key).cloned()).collect())
@@ -609,21 +623,26 @@ impl Lease {
 			state.settle(&operation_id);
 		}
 		let end = end.await.unwrap_or(Err(HubError::Stopped));
-		running.operation_id = None;
+		// An operation the node paused ends as failed, and holds its slots on
+		// the node until it is told to stop.
+		if !matches!(end, Err(HubError::Failed(_))) {
+			running.operation_id = None;
+		}
 		end
 	}
 
 	/// What a failed request to start an operation means for this lease.
 	fn failed(&self, failure: &RuntimeFailure) -> HubError {
-		let reason = failure.reason();
 		// The node no longer holds the pinned block, or the connection is gone.
-		if reason.contains("-32801") || failure.kind() == RuntimeFailureKind::Unavailable {
+		if failure.code() == Some(INVALID_BLOCK_HASH) ||
+			failure.kind() == RuntimeFailureKind::Unavailable
+		{
 			return self.stale();
 		}
 		if self.hub.shared.state.lock().generation != self.generation {
 			return HubError::Stopped;
 		}
-		HubError::Failed(reason)
+		HubError::Failed(failure.reason())
 	}
 
 	/// Stops the follow this lease found stale.
@@ -661,7 +680,8 @@ impl Follow {
 		};
 		let (runtime, hub) = (self.runtime.clone(), self.hub.clone());
 		self.runtime.spawner.spawn(async move {
-			let _ = hub.bounded(DEADLINE, runtime.remote_chain_head_unpin(request)).await;
+			let unpin = runtime.remote_chain_head_unpin(request);
+			let _ = bounded(&*hub.timer, DEADLINE, unpin).await;
 		});
 	}
 
@@ -672,9 +692,8 @@ impl Follow {
 			follow_subscription_id: follow_id(self.generation),
 			hash: hash.as_bytes().to_vec(),
 		};
-		let response = self
-			.hub
-			.bounded(DEADLINE, self.runtime.remote_chain_head_header(request))
+		let header = self.runtime.remote_chain_head_header(request);
+		let response = bounded(&*self.hub.timer, DEADLINE, header)
 			.await
 			.ok_or("the node did not answer chainHead_v1_header")?
 			.map_err(|failure| failure.reason())?;
@@ -803,7 +822,7 @@ impl Follow {
 				let (runtime, hub) = (self.runtime.clone(), self.hub.clone());
 				self.runtime.spawner.spawn(async move {
 					let stop = runtime.remote_chain_head_stop_operation(request);
-					let _ = hub.bounded(DEADLINE, stop).await;
+					let _ = bounded(&*hub.timer, DEADLINE, stop).await;
 					let mut state = hub.state.lock();
 					// An event that crossed the stop recorded the operation again.
 					if state.generation == generation {
@@ -821,7 +840,9 @@ impl Follow {
 	}
 }
 
-/// The hub's task: keeps one follow open for as long as the hub lives.
+/// The hub's task: keeps one follow open across stops for as long as the hub
+/// lives. It ends when a follow fails with no head stream open, and the next
+/// read starts it again.
 async fn drive(
 	shared: Weak<Shared>,
 	runtime: ChainRuntime,
@@ -842,16 +863,32 @@ async fn drive(
 			let next = select(events.next(), commands.next()).await;
 			let Some(hub) = shared.upgrade() else { return };
 			let follow = Follow { runtime: runtime.clone(), hub, generation };
+			// Whether the follow failed, and whether its connection is lost.
+			let (mut failed, mut lost) = (false, false);
 			let handled = match next {
 				Either::Left((Some(Ok(event)), _)) => follow.on_event(event).await,
-				Either::Left((Some(Err(failure)), _)) => Err(failure.reason()),
-				Either::Left((None, _)) => Err("the follow ended".into()),
+				Either::Left((Some(Err(failure)), _)) => {
+					(failed, lost) = (true, failure.kind() == RuntimeFailureKind::Unavailable);
+					Err(failure.reason())
+				},
+				Either::Left((None, _)) => {
+					(failed, lost) = (true, true);
+					Err("the follow ended".into())
+				},
 				Either::Right((Some(command), _)) => follow.on_command(command),
 				Either::Right((None, _)) => return,
 			};
 			if let Err(why) = handled {
-				follow.hub.state.lock().stop(generation);
 				warn!(chain = ?follow.hub.genesis, %why, "the follow hub's follow stopped");
+				let mut state = follow.hub.state.lock();
+				state.subscribers.retain(|(_, heads)| !lost && !heads.is_closed());
+				// A read that found this follow stale waits for the next one.
+				let awaited = state.generation != generation || !state.subscribers.is_empty();
+				state.stop(generation);
+				if failed && !awaited {
+					state.unstarted = Some(commands);
+					return;
+				}
 				break;
 			}
 		}
