@@ -234,9 +234,9 @@ impl<Keys: KeyRange + ?Sized, Lookup: ?Sized, Store> PurseScanner<Keys, Lookup, 
 		holdings: Arc<Lookup>,
 		installations: Vec<InstallationId>,
 		store: Store,
-		scan: impl Into<IndexScan>,
+		scan: IndexScan,
 	) -> Self {
-		Self { keys, holdings, installations, store, scan: scan.into(), progress: None }
+		Self { keys, holdings, installations, store, scan, progress: None }
 	}
 
 	/// The same scanner, which goes on from the progress in `progress` and saves its position
@@ -328,6 +328,7 @@ where
 		installation: InstallationId,
 	) -> Result<ScanPosition, PurseScanError> {
 		let mut progress = self.read_progress(purse, installation).await?;
+		// Without saved progress all of it is recorded in one write at the end.
 		let mut unrecorded = Vec::new();
 		while let Some(indices) = self.scan.next_batch_indices(&progress) {
 			let hits = self.find_held_keys(purse, installation, indices.clone()).await?;

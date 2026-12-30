@@ -100,13 +100,14 @@ impl ScannedPursesStore<u32, (u32, u32), ()> for RecordedKeys {
 	}
 }
 
-fn config(gap_size: u32, batch_size: u32) -> GapScanConfig {
-	GapScanConfig { gap_size, batch_size: NonZeroU32::new(batch_size).unwrap() }
+fn until_gap(gap_size: u32, batch_size: u32) -> IndexScan {
+	let batch_size = NonZeroU32::new(batch_size).unwrap();
+	IndexScan::UntilGap(GapScanConfig { gap_size, batch_size })
 }
 
 /// What a scan of purse 0 until its gap finds, and the number of keys it reads.
-async fn scan_first_purse(chain: ScriptedChain, config: GapScanConfig) -> (Vec<u32>, usize) {
-	let scanner = PurseScanner { scan: config.into(), ..scanner(chain) };
+async fn scan_first_purse(chain: ScriptedChain, scan: IndexScan) -> (Vec<u32>, usize) {
+	let scanner = PurseScanner { scan, ..scanner(chain) };
 	scanner.scan_purse_passes(&[listed([0])]).await.unwrap();
 	let found = scanner.store.0.lock().unwrap().iter().map(|(_, index)| *index).collect();
 	(found, scanner.holdings.keys_read())
@@ -117,9 +118,9 @@ async fn scan_first_purse(chain: ScriptedChain, config: GapScanConfig) -> (Vec<u
 #[tokio::test]
 async fn the_scan_reads_past_exactly_the_gap_and_stops_one_key_later() {
 	let (after_exactly_the_gap, _) =
-		scan_first_purse(ScriptedChain::holding([1000]), config(1000, 1)).await;
+		scan_first_purse(ScriptedChain::holding([1000]), until_gap(1000, 1)).await;
 	let (after_one_more, keys_read) =
-		scan_first_purse(ScriptedChain::holding([1001]), config(1000, 1)).await;
+		scan_first_purse(ScriptedChain::holding([1001]), until_gap(1000, 1)).await;
 
 	assert_eq!(after_exactly_the_gap, [1000]);
 	assert_eq!(after_one_more, Vec::<u32>::new());
@@ -132,7 +133,7 @@ async fn the_scan_reads_past_exactly_the_gap_and_stops_one_key_later() {
 async fn a_hit_in_the_batch_that_crosses_the_gap_restarts_the_run() {
 	let chain = ScriptedChain::holding([1400, 2300]);
 
-	let (found, _) = scan_first_purse(chain, config(1000, 500)).await;
+	let (found, _) = scan_first_purse(chain, until_gap(1000, 500)).await;
 
 	assert_eq!(found, [1400, 2300]);
 }
@@ -164,7 +165,7 @@ fn scanner(chain: ScriptedChain) -> PurseScanner<IndexKeys, ScriptedChain, Recor
 		holdings: Arc::new(chain),
 		installations: vec![INSTALLATION],
 		store: RecordedKeys::default(),
-		scan: config(0, 1).into(),
+		scan: until_gap(0, 1),
 		progress: None,
 	}
 }
@@ -303,7 +304,7 @@ impl ScanProgressStore<u32> for SavedScan {
 fn resuming_scanner(
 	chain: ScriptedChain,
 	store: &SavedScan,
-	scan: impl Into<IndexScan>,
+	scan: IndexScan,
 ) -> PurseScanner<IndexKeys, ScriptedChain, SavedScan> {
 	let (keys, chain) = (Arc::default(), Arc::new(chain));
 	PurseScanner::new(keys, chain, vec![INSTALLATION], store.clone(), scan)
@@ -321,13 +322,16 @@ async fn a_scan_goes_on_from_its_saved_position() {
 		ScriptedChain { held: held.clone(), failing: Some(stopped_at), ..ScriptedChain::default() };
 	let store = SavedScan::default();
 	let walk = [sequential_with_gap(3)];
-	resuming_scanner(stopping, &store, config(3, 2))
+	resuming_scanner(stopping, &store, until_gap(3, 2))
 		.scan_purse_passes(&walk)
 		.await
 		.unwrap_err();
 
-	let resumed =
-		resuming_scanner(ScriptedChain { held, ..ScriptedChain::default() }, &store, config(3, 2));
+	let resumed = resuming_scanner(
+		ScriptedChain { held, ..ScriptedChain::default() },
+		&store,
+		until_gap(3, 2),
+	);
 	resumed.scan_purse_passes(&walk).await.unwrap();
 
 	assert_eq!(*store.recorded.0.lock().unwrap(), [(0, 1), (3, 0)]);
@@ -341,7 +345,7 @@ async fn a_scan_that_stops_keeps_what_its_batches_found() {
 	let chain = ScriptedChain { failing: Some((0, 2)), ..ScriptedChain::holding([1]) };
 	let store = SavedScan::default();
 
-	let stopped = resuming_scanner(chain, &store, config(3, 2))
+	let stopped = resuming_scanner(chain, &store, until_gap(3, 2))
 		.scan_purse_passes(&[listed([0])])
 		.await;
 
@@ -397,7 +401,7 @@ async fn a_scan_without_saved_progress_records_a_purse_in_one_write() {
 		chain,
 		vec![INSTALLATION],
 		CountedWrites::default(),
-		config(3, 2),
+		until_gap(3, 2),
 	);
 
 	scanner.scan_purse_passes(&[listed([0])]).await.unwrap();
@@ -425,7 +429,7 @@ async fn the_installations_of_a_purse_are_scanned_at_the_same_time() {
 	let lookup = Arc::new(WaitForBoth(tokio::sync::Barrier::new(2)));
 	let installations = vec![INSTALLATION, InstallationId([0x2b; 32])];
 	let (keys, store) = (Arc::<IndexKeys>::default(), RecordedKeys::default());
-	let scanner = PurseScanner::new(keys, lookup, installations, store, config(0, 1));
+	let scanner = PurseScanner::new(keys, lookup, installations, store, until_gap(0, 1));
 	let passes = [listed([0])];
 
 	let scan = scanner.scan_purse_passes(&passes);

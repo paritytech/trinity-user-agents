@@ -1,28 +1,25 @@
-//! [`RecoveredAssets`]: records what a scan finds, and how far it has come.
+//! [`RecoveredAssetsStore`]: records what a scan finds.
 
 use std::sync::Arc;
 
-use super::{ReconstructionDeps, index_keys::IndexKeys};
+use super::{ReconstructionDeps, asset_lookup::UsedIndex, index_keys::IndexKeys};
 use crate::{
 	coinage::{
 		PurseId,
-		ledger::{
-			FoundAssets, create_recovered_purse, read_scan_progress, record_found_assets,
-			save_scan_position,
-		},
+		ledger::{FoundAssets, create_recovered_purse, record_found_assets},
 	},
-	gap_scan::{FoundKey, IndexSpaceProgress, ScanPosition, ScanProgressStore, ScannedPursesStore},
+	gap_scan::{FoundKey, ScannedPursesStore},
 	installation::InstallationId,
 	store::DbError,
 };
 
 /// Records found assets with the values that were read, and creates their purse.
-pub struct RecoveredAssets {
+pub struct RecoveredAssetsStore {
 	deps: Arc<ReconstructionDeps>,
 	ring_page_size: u32,
 }
 
-impl RecoveredAssets {
+impl RecoveredAssetsStore {
 	/// Records into the store of `deps`.
 	pub fn new(deps: Arc<ReconstructionDeps>, ring_page_size: u32) -> Self {
 		Self { deps, ring_page_size }
@@ -30,18 +27,15 @@ impl RecoveredAssets {
 }
 
 #[async_trait::async_trait]
-impl ScannedPursesStore<PurseId, IndexKeys, FoundAssets> for RecoveredAssets {
+impl ScannedPursesStore<PurseId, IndexKeys, UsedIndex> for RecoveredAssetsStore {
 	async fn record_recovered_keys(
 		&self,
 		purse: &PurseId,
 		_installation: InstallationId,
-		found: &[FoundKey<IndexKeys, FoundAssets>],
+		found: &[FoundKey<IndexKeys, UsedIndex>],
 	) -> Result<(), DbError> {
-		let usable: Vec<FoundAssets> = found
-			.iter()
-			.map(|index| index.holding.clone())
-			.filter(|found| !found.is_empty())
-			.collect();
+		let usable: Vec<FoundAssets> =
+			found.iter().filter_map(|index| index.holding.to_found_assets()).collect();
 		if usable.is_empty() {
 			return Ok(());
 		}
@@ -53,29 +47,5 @@ impl ScannedPursesStore<PurseId, IndexKeys, FoundAssets> for RecoveredAssets {
 				.try_for_each(|found| record_found_assets(tx, found, now, page_size))
 		});
 		record.await
-	}
-}
-
-#[async_trait::async_trait]
-impl ScanProgressStore<PurseId> for ReconstructionDeps {
-	async fn read_progress(
-		&self,
-		purse: &PurseId,
-		installation: InstallationId,
-	) -> Result<IndexSpaceProgress, DbError> {
-		let purse = *purse;
-		self.store.read(move |conn| read_scan_progress(conn, installation, purse)).await
-	}
-
-	async fn save_position(
-		&self,
-		purse: &PurseId,
-		installation: InstallationId,
-		position: ScanPosition,
-	) -> Result<(), DbError> {
-		let purse = *purse;
-		self.store
-			.write(move |tx| save_scan_position(tx, installation, purse, position))
-			.await
 	}
 }

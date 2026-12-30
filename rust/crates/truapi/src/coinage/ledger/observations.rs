@@ -80,13 +80,13 @@ pub struct FinalizedBlock {
 }
 
 impl FinalizedBlock {
-	/// Whether a node that shows `newest` as its newest block of `run` is behind this block. The
-	/// node still syncs then, and nothing that it shows as absent is evidence.
+	/// Whether a node whose newest block of `run` is `node_block` is behind this block. The node
+	/// still syncs then, and nothing that it shows as absent is evidence.
 	///
-	/// It says nothing about another run than its own. After a wipe a chain starts again at
-	/// block zero, and its reads would count as failed until it passes the old height.
-	pub fn is_ahead_of(&self, newest: u64, run: &StackRun) -> bool {
-		self.run == *run && newest < self.number
+	/// Always false for another run. After a wipe a chain starts again at block zero, so the
+	/// numbers of two runs cannot be compared.
+	pub fn shows_node_behind(&self, node_block: u64, run: &StackRun) -> bool {
+		self.run == *run && node_block < self.number
 	}
 }
 

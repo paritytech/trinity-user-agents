@@ -1470,11 +1470,11 @@ F4 rebuilds a wallet from the seed when the durable local state is lost. This is
 
 ```rust
 struct ScanConfig {               // part of the layer's configuration, given at start (G1 start)
-    key_gap: GapScanConfig,       // a first scan ends after more than 2,000 empty indices in a row; every batch has 500
-    deep_search_batches: u32,     // how many batches the deep search reads past the end of the finished scans: 10
+    first_scan: IndexScan,        // until more than 2,000 empty indices in a row, in batches of 500
+    deep_search: IndexScan,       // 10 batches of 500 past the end of the finished scans
     purse_gap: u32,               // consecutive empty purses that end the search for unknown purses: 10
 }
-// GapScanConfig: the core's `gap_scan` module (§1)
+// IndexScan: the core's `gap_scan` module (§1)
 
 async fn add_registered_installations() -> Result<(), ReconstructError>;          // adds those the registry lists
 async fn run_first_scans(params: ChainParams) -> Result<(), ReconstructError>;    // the first scan of each known installation (invariant 5)

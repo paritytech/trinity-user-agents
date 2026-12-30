@@ -16,10 +16,7 @@ use crate::{
 			stack_run,
 		},
 	},
-	installation_registry::{
-		DataStoreKeys,
-		testing::{registered_installations, registered_installations_at},
-	},
+	installation_registry::{DataStoreKeys, testing::registered_installations_at},
 	runtime::membership::{MemberInclusion, RingState},
 };
 
@@ -35,10 +32,10 @@ const OTHER: InstallationId = InstallationId([6; 32]);
 /// Four keys are read at a time, and four empty ones in a row end a first scan. The deep search
 /// reads eight more. Two empty purses in a row end the search for unknown ones.
 const SHALLOW: ScanConfig = {
-	let two = NonZeroU32::new(2).unwrap();
+	let (two, batch_size) = (NonZeroU32::new(2).unwrap(), NonZeroU32::new(4).unwrap());
 	ScanConfig {
-		key_gap: GapScanConfig { gap_size: 3, batch_size: NonZeroU32::new(4).unwrap() },
-		deep_search_batches: two,
+		first_scan: IndexScan::UntilGap(GapScanConfig { gap_size: 3, batch_size }),
+		deep_search: IndexScan::PastFinishedScans { batches: two, batch_size },
 		purse_gap: two,
 	}
 };
@@ -55,7 +52,7 @@ struct Bench {
 impl Bench {
 	/// A new wallet whose registry lists `listed`.
 	fn listing(listed: &[InstallationId]) -> Self {
-		Self::with_registry(registered_installations(listed))
+		Self::with_registry(registered_installations_at(NOW, listed))
 	}
 
 	fn with_registry(

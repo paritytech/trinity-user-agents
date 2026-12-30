@@ -9,7 +9,6 @@ use super::{StorageWatchError, WatchedStorage};
 use crate::chain_runtime::RuntimeFailure;
 
 /// A block and the time that it carries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TimedBlock {
 	/// The block's hash.
 	pub hash: H256,

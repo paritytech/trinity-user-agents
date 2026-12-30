@@ -25,7 +25,6 @@ use crate::{
 	Spawner,
 	chain::{ContractResult, ExecReturnValue, MortalExtrinsic, Node, StorageDeposit, Weight},
 	chain_runtime::{ChainAccess, ChainRuntime},
-	coinage::testing::NOW,
 	durable::{DurableRegistry, DurableTxEngine, DurableTxId, engine_on, extrinsic},
 	host_internal::extrinsic::Sr25519Signer,
 	installation::{InstallationId, InstallationProvider},
@@ -37,6 +36,9 @@ use crate::{
 
 /// The contract that the tests register in.
 pub const CONTRACT: [u8; 20] = [0x58; 20];
+
+/// The time of the blocks of a node, unless a test names another one, in Unix seconds.
+const BLOCK_TIME: u64 = 1_000_000;
 
 /// The account that owns the list and pays for the writes.
 pub const PAYER: AccountId32 = AccountId32([0x77; 32]);
@@ -165,7 +167,7 @@ pub fn stored_writes(db: &Db, write: RegistryWrite) -> Vec<StoredWrite> {
 pub fn registered_installations(
 	listed: &[InstallationId],
 ) -> (Arc<dyn DataStoreKeys>, RegisteredInstallations) {
-	registered_installations_at(NOW, listed)
+	registered_installations_at(BLOCK_TIME, listed)
 }
 
 /// The same, on a node whose blocks have the time `block_time`, in Unix seconds.
@@ -181,7 +183,7 @@ pub fn registered_installations_at(
 pub fn registered_installations_by_block(
 	listed_at: impl Fn(H256) -> Vec<InstallationId> + Send + Sync + 'static,
 ) -> (Arc<dyn DataStoreKeys>, RegisteredInstallations) {
-	read_installations_through(NOW, listed_at)
+	read_installations_through(BLOCK_TIME, listed_at)
 }
 
 fn read_installations_through(
@@ -228,7 +230,7 @@ pub fn asset_hub_metadata() -> Metadata {
 pub fn scripted_asset_hub(
 	answer: impl Fn(&str, &Value) -> Option<Vec<u8>> + Send + Sync + 'static,
 ) -> ChainAccess {
-	asset_hub_with_block_time(NOW, answer)
+	asset_hub_with_block_time(BLOCK_TIME, answer)
 }
 
 /// The same, on a node whose finalized block has the time `block_time`, in Unix seconds.

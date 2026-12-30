@@ -47,12 +47,6 @@ impl IndexScan {
 	}
 }
 
-impl From<GapScanConfig> for IndexScan {
-	fn from(config: GapScanConfig) -> Self {
-		Self::UntilGap(config)
-	}
-}
-
 /// How far a scan of one index space has come. The default is the start.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ScanPosition {

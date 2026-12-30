@@ -87,15 +87,16 @@ impl Snapshot {
 	fn holding_purse(&self, asset: &Asset) -> Option<PurseId> {
 		let purse = asset.purse()?;
 		let is_current = asset.installation() == self.current_installation;
-		Some(if is_current { purse } else { self.find_purse_for_recovered(purse) })
+		Some(if is_current { purse } else { self.resolve_recovered_purse(purse) })
 	}
 
 	/// The purse that holds what another installation left in its purse `id`.
 	///
-	/// A purse that this installation created can belong to somebody else than the one of the
-	/// other installation, and its owner must not see the money. The main purse holds it
-	/// then. The value of a closed purse is in the purse that it was drained into.
-	fn find_purse_for_recovered(&self, id: PurseId) -> PurseId {
+	/// Two installations can give the same id to purses of different products. If this
+	/// installation has created the purse `id`, the main purse holds what was found, so that the
+	/// wrong product does not see it. The value of a closed purse is in the purse that it was
+	/// drained into.
+	fn resolve_recovered_purse(&self, id: PurseId) -> PurseId {
 		let Some(purse) = self.purses.get(&id).filter(|purse| !purse.created_here) else {
 			return PurseId::MAIN;
 		};
@@ -144,7 +145,7 @@ impl Snapshot {
 	pub fn is_node_behind(&self, best: u64, run: &StackRun) -> bool {
 		self.highest_finalized
 			.as_ref()
-			.is_some_and(|block| block.is_ahead_of(best, run))
+			.is_some_and(|block| block.shows_node_behind(best, run))
 	}
 
 	/// The asset's disclosure mark.

@@ -1,6 +1,6 @@
 //! What a scan reads, and where it ends or goes on.
 
-use core::pin::pin;
+use core::pin::{Pin, pin};
 use std::collections::HashMap;
 
 use futures::{channel::oneshot, poll};
@@ -38,8 +38,12 @@ impl Bench {
 		view.all_assets().count()
 	}
 
-	fn is_coin_read_held_back(&self) -> bool {
-		self.chain.next_coin_read_gate.lock().is_none()
+	/// Lets `scan` run until the gate holds back its read of coins.
+	async fn run_until_held_back(&self, scan: &mut Pin<&mut impl Future>) {
+		while self.chain.next_coin_read_gate.lock().is_some() {
+			assert!(poll!(scan.as_mut()).is_pending(), "the scan reads coins");
+			std::thread::yield_now();
+		}
 	}
 }
 
@@ -116,10 +120,7 @@ fn a_deep_search_waits_for_the_scan_that_runs() {
 
 	block_on(async {
 		let mut first_scan = pin!(bench.reconstructor.run_first_scans(&params));
-		while !bench.is_coin_read_held_back() {
-			assert!(poll!(first_scan.as_mut()).is_pending(), "the scan reads coins");
-			std::thread::yield_now();
-		}
+		bench.run_until_held_back(&mut first_scan).await;
 		bench.chain.best_state.coins.lock().insert(account, usable_coin());
 		let mut deep_search = pin!(bench.reconstructor.run_deep_search(&params));
 		// Only the first read of coins is held back. A deep search that does not wait ends
@@ -309,10 +310,7 @@ fn each_batch_is_read_at_the_finalized_block_of_its_moment() {
 
 	block_on(async {
 		let mut scan = pin!(bench.reconstructor.run_first_scans(&params));
-		while !bench.is_coin_read_held_back() {
-			assert!(poll!(scan.as_mut()).is_pending(), "the scan reads coins");
-			std::thread::yield_now();
-		}
+		bench.run_until_held_back(&mut scan).await;
 		*bench.chain.finalized.lock() = Some(300);
 		open_gate.send(()).unwrap();
 		scan.await.unwrap();

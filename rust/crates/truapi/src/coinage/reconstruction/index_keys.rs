@@ -34,8 +34,8 @@ impl KeyRange for AssetKeys {
 		indices: Range<u32>,
 	) -> anyhow::Result<Vec<IndexKeys>> {
 		let purse = *purse;
-		let accounts = self.coin_accounts(purse, installation, indices.clone())?;
-		let members = self.members(purse, installation, indices.clone())?;
+		let accounts = self.derive_coin_accounts(purse, installation, indices.clone())?;
+		let members = self.derive_members(purse, installation, indices.clone())?;
 		let keys = izip!(indices, accounts, members).map(|(index, account, member)| IndexKeys {
 			coin: Asset::Coin { purse, installation, index },
 			account,

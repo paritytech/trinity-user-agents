@@ -93,9 +93,9 @@ impl AssetKeys {
 			.get_or_derive(*asset, || Ok(coin_account(&parent, index)))
 	}
 
-	/// The accounts of the coins at `indices` of `purse` under `installation`, in order. They
-	/// are not remembered, because a scan reads each of them once.
-	pub fn coin_accounts(
+	/// Derives the accounts of the coins at `indices` of `purse` under `installation`, in order.
+	/// They are not kept, because a scan reads each of them once.
+	pub fn derive_coin_accounts(
 		&self,
 		purse: PurseId,
 		installation: InstallationId,
@@ -121,9 +121,9 @@ impl AssetKeys {
 			.get_or_derive(*asset, || Ok(self.vrf.member(self.entry_seed(asset)?.as_bytes())?))
 	}
 
-	/// The keys that rings list the entries at `indices` of `purse` under `installation` by, in
-	/// order. They are not remembered either.
-	pub fn members(
+	/// Derives the keys that rings list the entries at `indices` of `purse` under `installation`
+	/// by, in order. They are not kept, because a scan reads each of them once.
+	pub fn derive_members(
 		&self,
 		purse: PurseId,
 		installation: InstallationId,

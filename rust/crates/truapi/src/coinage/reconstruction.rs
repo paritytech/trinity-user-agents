@@ -21,6 +21,7 @@
 mod asset_lookup;
 mod index_keys;
 mod recovered_assets;
+mod saved_scan_progress;
 mod scan_block;
 
 use core::{iter, num::NonZeroU32, time::Duration};
@@ -29,7 +30,8 @@ use std::sync::Arc;
 use futures::lock::Mutex;
 
 use self::{
-	asset_lookup::AssetLookup, recovered_assets::RecoveredAssets, scan_block::check_is_recent,
+	asset_lookup::AssetLookup, recovered_assets::RecoveredAssetsStore,
+	saved_scan_progress::SavedScanProgress, scan_block::check_block_is_recent,
 };
 use super::{
 	ChainParams, PurseId, Snapshot,
@@ -52,23 +54,24 @@ use crate::{
 /// How far the scans read.
 #[derive(Clone, Copy)]
 pub struct ScanConfig {
-	/// When the first scan of a purse ends, and how many keys one batch of any scan has.
-	pub key_gap: GapScanConfig,
-	/// How many batches the deep search reads past the end of the scans before it.
-	pub deep_search_batches: NonZeroU32,
+	/// How the first scan of an installation reads each of its purses.
+	pub first_scan: IndexScan,
+	/// How the deep search reads each purse.
+	pub deep_search: IndexScan,
 	/// How many empty purses in a row end the search for unknown purses.
 	pub purse_gap: NonZeroU32,
 }
 
 impl ScanConfig {
 	/// The scans the core runs. The numbers of keys are those of both apps.
-	pub const SHIPPED: Self = Self {
-		key_gap: GapScanConfig {
-			gap_size: 2000,
-			batch_size: NonZeroU32::new(500).expect("500 is not zero"),
-		},
-		deep_search_batches: NonZeroU32::new(10).expect("10 is not zero"),
-		purse_gap: NonZeroU32::new(10).expect("10 is not zero"),
+	pub const SHIPPED: Self = {
+		let batch_size = NonZeroU32::new(500).expect("500 is not zero");
+		let ten = NonZeroU32::new(10).expect("10 is not zero");
+		Self {
+			first_scan: IndexScan::UntilGap(GapScanConfig { gap_size: 2000, batch_size }),
+			deep_search: IndexScan::PastFinishedScans { batches: ten, batch_size },
+			purse_gap: ten,
+		}
 	};
 }
 
@@ -155,7 +158,7 @@ impl Reconstructor {
 	pub async fn add_registered_installations(&self) -> Result<(), ReconstructError> {
 		let Some(registered) = &self.deps.registered else { return Ok(()) };
 		let block = registered.read_finalized_block().await?;
-		check_is_recent(block.time, (self.deps.clock)())?;
+		check_block_is_recent(block.time, (self.deps.clock)())?;
 		let listed = registered.read_installations(block.hash).await?;
 		let listed: Vec<InstallationId> = listed.into_iter().collect();
 		self.deps.store.write(move |tx| add_installations(tx, &listed)).await?;
@@ -215,9 +218,9 @@ impl Reconstructor {
 		view: &Snapshot,
 		params: &ChainParams,
 	) -> Result<(), ReconstructError> {
-		// Every batch chooses its block again. This one is only a question, so that no key is
-		// derived while the node still syncs.
-		self.deps.choose_block().await?;
+		// Fails early while the node still syncs, before any key is derived. Every batch reads the
+		// finalized block again.
+		self.deps.read_synced_finalized_block().await?;
 		tracing::info!(?kind, installations = installations.len(), "coinage recovery scans");
 		let scanner = self.open_scanner(kind, installations.clone(), params).await?;
 		scanner.scan_purse_passes(&self.scan_passes(kind, view)).await?;
@@ -231,21 +234,17 @@ impl Reconstructor {
 		kind: ScanKind,
 		installations: Vec<InstallationId>,
 		params: &ChainParams,
-	) -> Result<PurseScanner<AssetKeys, AssetLookup, RecoveredAssets>, ReconstructError> {
+	) -> Result<PurseScanner<AssetKeys, AssetLookup, RecoveredAssetsStore>, ReconstructError> {
 		let keys = AssetKeys::load(&*self.deps.seed).await?;
 		let lookup = AssetLookup::new(self.deps.clone(), keys.clone(), params.clone());
-		let assets = RecoveredAssets::new(self.deps.clone(), params.config().ring_page_size);
-		let ScanConfig { key_gap, deep_search_batches, .. } = self.deps.scan_config;
+		let assets = RecoveredAssetsStore::new(self.deps.clone(), params.config().ring_page_size);
 		let scan = match kind {
-			ScanKind::First => IndexScan::UntilGap(key_gap),
-			ScanKind::Deep => IndexScan::PastFinishedScans {
-				batches: deep_search_batches,
-				batch_size: key_gap.batch_size,
-			},
+			ScanKind::First => self.deps.scan_config.first_scan,
+			ScanKind::Deep => self.deps.scan_config.deep_search,
 		};
 		let scanner =
 			PurseScanner::new(Arc::new(keys), Arc::new(lookup), installations, assets, scan);
-		Ok(scanner.with_saved_progress(self.deps.clone()))
+		Ok(scanner.with_saved_progress(Arc::new(SavedScanProgress::new(self.deps.store.clone()))))
 	}
 
 	/// The main purse and the other known ones. The first scan then counts up from purse 0 until

@@ -104,7 +104,6 @@ pub fn total_value<'a>(records: impl IntoIterator<Item = &'a AssetRecord>) -> u6
 }
 
 /// The assets that a scan found at one block, each with the value it read.
-#[derive(Clone)]
 pub struct FoundAssets {
 	/// The block the scan read.
 	pub at: HashAndNumber,
@@ -112,13 +111,6 @@ pub struct FoundAssets {
 	pub coins: Vec<(Asset, CoinOnChain)>,
 	/// The entries.
 	pub entries: Vec<(AssetRecord, EntryRead)>,
-}
-
-impl FoundAssets {
-	/// Whether nothing was found.
-	pub fn is_empty(&self) -> bool {
-		self.coins.is_empty() && self.entries.is_empty()
-	}
 }
 
 /// Every coin and entry the layer knows whose exponent is known, by asset.

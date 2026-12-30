@@ -42,8 +42,8 @@ pub struct PurseRecord {
 	pub tag: Vec<u8>,
 	/// Its state.
 	pub state: PurseState,
-	/// Whether [`create_purse`] made it on this store. Another installation can have had a purse
-	/// of somebody else under the same identifier then.
+	/// Whether [`create_purse`] made it on this store, and not recovery. Another installation can
+	/// then have given the same identifier to the purse of another product.
 	pub created_here: bool,
 }
 

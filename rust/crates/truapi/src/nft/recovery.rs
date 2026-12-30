@@ -31,7 +31,7 @@ use super::{HeldItem, ItemKey, ItemKeyDeriver, dao};
 use crate::{
 	BackgroundTask, Spawner,
 	chain_runtime::RuntimeFailure,
-	gap_scan::{GapScanConfig, HoldingLookup, PurseScanError, PurseScanner},
+	gap_scan::{GapScanConfig, HoldingLookup, IndexScan, PurseScanError, PurseScanner},
 	host_logic::session::SessionState,
 	installation::{InstallationId, InstallationProvider, InstallationStatus},
 	installation_registry::RegistryReadError,
@@ -330,7 +330,7 @@ async fn recover_installations(
 		holdings,
 		installations.clone(),
 		store,
-		deps.scan_config,
+		IndexScan::UntilGap(deps.scan_config),
 	);
 	let recorded = deps.db.read(dao::purse_ids).await?;
 	scanner.scan_purse_passes(&recovery_passes(recorded)).await?;
