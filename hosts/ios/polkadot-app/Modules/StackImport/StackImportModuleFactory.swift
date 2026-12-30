@@ -13,7 +13,7 @@ enum StackImportModuleFactory {
         )
         let presenter = StackImportPresenter(
             interactor: interactor,
-            wireframe: StackImportWireframe(application: .shared)
+            wireframe: StackImportWireframe(application: .shared, logger: Logger.shared)
         )
         interactor.presenter = presenter
 

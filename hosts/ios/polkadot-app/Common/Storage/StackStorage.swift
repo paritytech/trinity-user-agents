@@ -47,7 +47,7 @@ extension StackStorage {
     }
 }
 
-// MARK: - The stack the app runs, for the notification extension
+// MARK: - The stack the app runs, for the notification extension and the next launch
 
 extension StackStorage {
     /// The stack the app was running when it last launched.

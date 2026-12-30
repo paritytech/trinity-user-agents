@@ -364,12 +364,7 @@ private extension StackImportInteractorTests {
             running: .success(running ?? bundled),
             importer: importer,
             settings: settings,
-            reminders: StackReminderCanceller(
-                notificationService: notifications,
-                alarms: nil,
-                settings: settings,
-                logger: StubLogger()
-            ),
+            reminders: StackReminderCanceller(notifications: notifications, settings: settings),
             logger: StubLogger()
         )
         interactor.presenter = presenter

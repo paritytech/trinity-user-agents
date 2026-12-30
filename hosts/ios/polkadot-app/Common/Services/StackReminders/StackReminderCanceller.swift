@@ -23,13 +23,14 @@ struct StackReminderCanceller {
         self.logger = logger
     }
 
-    /// Cancels for good what products scheduled on `old`. Does nothing when `new` is the same stack.
+    /// Cancels every alarm and notification, and forgets the game reminders of `old`. The app does not restore them
+    /// when it returns to `old`. Does nothing when `new` is the same stack.
     func cancelReminders(of old: StackStorage, switchingTo new: StackStorage) {
         guard old != new else { return }
 
         cancelAll()
         // Otherwise the game still opens at its start once the app is back on `old`.
-        StackSettingsManager(settingsManager: settings, stack: old).removeValue(for: .productGameReminders)
+        ProductGameReminderCenter.forgetReminders(in: StackSettingsManager(settingsManager: settings, stack: old))
     }
 
     /// Cancels every alarm and removes every notification, scheduled or shown.
@@ -39,7 +40,7 @@ struct StackReminderCanceller {
 
         do {
             for id in try alarms.alarmIds() {
-                cancel(id, in: alarms)
+                alarms.cancel(id: id, logger: logger)
             }
         } catch {
             logger.error("Failed to list the alarms: \(error)")
@@ -57,16 +58,5 @@ extension StackReminderCanceller {
             settings: SettingsManager.shared,
             logger: Logger.shared
         )
-    }
-}
-
-private extension StackReminderCanceller {
-    /// Only logs a failure, so the other alarms are still cancelled.
-    func cancel(_ id: UUID, in alarms: AlarmCancelling) {
-        do {
-            try alarms.cancel(id: id)
-        } catch {
-            logger.error("Failed to cancel an alarm: \(error)")
-        }
     }
 }

@@ -37,7 +37,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         // A build whose bundled stack does not open stops here, before root setup waits on the network.
         _ = TrUAPIBundledStack.stack
 
-        // The app can change stacks without a switch, for instance when the picked one does not open.
+        // The app can change stacks without a switch, for instance when the picked one does not open. This has to run
+        // before `publishAsRunning()`, which overwrites the stack of the last launch.
         StackReminderCanceller.makeDefault().cancelReminders(of: .running(), switchingTo: .current)
 
         // Before anything opens a store, so the notification extension uses the same stack's.

@@ -91,6 +91,7 @@ extension DebugSettingsInteractor: DebugSettingsInteractorInputProtocol {
 
     func restartApp() {
         Logger.shared.info("Debug settings changed — terminating for restart")
+        Logger.shared.flush()
         exit(0)
     }
 

@@ -25,7 +25,8 @@ struct StackReminderCancellerTests {
         await old.schedule(productId: product, startsAt: startsAt, addCalendarEvent: false)
         await new.schedule(productId: product, startsAt: startsAt, addCalendarEvent: false)
 
-        makeCanceller(alarms: alarms).cancelReminders(of: .imported, switchingTo: .bundled)
+        StackReminderCanceller(notifications: notifications, alarms: alarms, settings: settings)
+            .cancelReminders(of: .imported, switchingTo: .bundled)
 
         #expect(try alarms.alarmIds() == [])
         #expect(notifications.scheduledIdentifiers == [])
@@ -42,7 +43,8 @@ struct StackReminderCancellerTests {
         try await alarms.scheduleGameAlarm(id: refused, at: startsAt, playIntent: GameAlarmPlayIntent())
         try await alarms.scheduleGameAlarm(id: UUID(), at: startsAt, playIntent: GameAlarmPlayIntent())
 
-        makeCanceller(alarms: alarms).cancelAll()
+        StackReminderCanceller(notifications: notifications, alarms: alarms, settings: settings)
+            .cancelAll()
 
         #expect(try alarms.alarmIds() == [refused])
     }
@@ -57,7 +59,8 @@ struct StackReminderCancellerTests {
         let center = makeCenter(on: .imported)
         await center.schedule(productId: product, startsAt: startsAt, addCalendarEvent: false)
 
-        makeCanceller(alarms: alarms).cancelReminders(of: .imported, switchingTo: .imported)
+        StackReminderCanceller(notifications: notifications, alarms: alarms, settings: settings)
+            .cancelReminders(of: .imported, switchingTo: .imported)
 
         #expect(try alarms.alarmIds().count == 1)
         #expect(notifications.scheduledIdentifiers == ["reminder"])
@@ -74,7 +77,8 @@ struct StackReminderCancellerTests {
         )
         services.makeNotification(for: product).scheduleReminder(gameDate: startsAt, productId: product)
         await schedules.next()
-        makeCanceller().cancelReminders(of: .bundled, switchingTo: .imported)
+        StackReminderCanceller(notifications: notifications, settings: settings)
+            .cancelReminders(of: .bundled, switchingTo: .imported)
 
         services.makeNotification(for: product).scheduleReminder(gameDate: startsAt, productId: product)
 
@@ -84,15 +88,6 @@ struct StackReminderCancellerTests {
 }
 
 private extension StackReminderCancellerTests {
-    func makeCanceller(alarms: AlarmCancelling? = nil) -> StackReminderCanceller {
-        StackReminderCanceller(
-            notificationService: notifications,
-            alarms: alarms,
-            settings: settings,
-            logger: StubLogger()
-        )
-    }
-
     func makeCenter(on stack: StackStorage) -> ProductGameReminderCenter {
         GameReminderCenterFakes.makeCenter(
             now: startsAt.addingTimeInterval(-3_600),

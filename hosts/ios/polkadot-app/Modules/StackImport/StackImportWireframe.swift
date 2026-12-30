@@ -6,10 +6,12 @@ final class StackImportWireframe: StackImportWireframeProtocol, AlertPresentable
     private final class AlertAnchor: UIViewController, ControllerBackedProtocol {}
 
     private let application: UIApplication
+    private let logger: LogFlushing
     private var window: PromptWindow?
 
-    init(application: UIApplication) {
+    init(application: UIApplication, logger: LogFlushing) {
         self.application = application
+        self.logger = logger
     }
 
     func showProgress(onCancel: @escaping () -> Void) {
@@ -38,6 +40,7 @@ final class StackImportWireframe: StackImportWireframeProtocol, AlertPresentable
     }
 
     func closeApp() {
+        logger.flush()
         exit(0)
     }
 }
