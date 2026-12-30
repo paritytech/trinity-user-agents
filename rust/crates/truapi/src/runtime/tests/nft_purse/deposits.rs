@@ -397,7 +397,7 @@ fn a_second_refund_answers_operation_exists() {
 #[test]
 fn a_refund_out_of_roots_purse_asks_the_user_and_a_refusal_is_denied() {
 	let platform = Arc::new(StubPlatform::default());
-	let purses = product_purses_over(platform.clone(), Arc::new(MemoryEncryptedStorage::default()));
+	let purses = product_purses_over(platform.clone(), Arc::new(MemorySecretStorage::default()));
 	let sender = purses.other_product();
 	create(&sender, "Sender").unwrap();
 	let items = purses.held_items(PurseId(SENDER_PURSE), 2);

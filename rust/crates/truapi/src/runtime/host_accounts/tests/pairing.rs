@@ -3,7 +3,7 @@
 use super::grant_revision;
 use crate::{
 	host_logic::root_entropy::RootEntropy,
-	platform::CoreStorageKey,
+	platform::{SecretKey, SettingsKey},
 	runtime::{
 		ProductRuntimeHost,
 		allowances::AllowanceResource,
@@ -147,7 +147,7 @@ fn auto_signing_logout_reset_clears_cached_and_persisted_capability() {
 			.local_storage
 			.lock()
 			.expect("local storage mutex poisoned")
-			.contains_key(&core_storage_test_key(CoreStorageKey::AutoSigningKeys))
+			.contains_key(&core_storage_test_key(SecretKey::AutoSigningKeys))
 	);
 
 	futures::executor::block_on(pairing_host.logout_and_reset_pairing()).unwrap();
@@ -157,7 +157,7 @@ fn auto_signing_logout_reset_clears_cached_and_persisted_capability() {
 			.local_storage
 			.lock()
 			.expect("local storage mutex poisoned")
-			.contains_key(&core_storage_test_key(CoreStorageKey::AutoSigningKeys))
+			.contains_key(&core_storage_test_key(SecretKey::AutoSigningKeys))
 	);
 	assert!(
 		!futures::executor::block_on(has_auto_key(&pairing_host, &session, "myapp.dot"))
@@ -228,7 +228,7 @@ fn stale_secret_allocations_cannot_persist_after_reset_and_same_owner_reactivati
 			.local_storage
 			.lock()
 			.expect("local storage mutex poisoned")
-			.contains_key(&core_storage_test_key(CoreStorageKey::AutoSigningKeys)),
+			.contains_key(&core_storage_test_key(SecretKey::AutoSigningKeys)),
 		"the stale allocation must not restore durable AutoSigning authority"
 	);
 	assert!(
@@ -492,7 +492,7 @@ fn identity_replacement_clears_all_stale_wallet_capabilities() {
 			.local_storage
 			.lock()
 			.expect("local storage mutex poisoned")
-			.contains_key(&core_storage_test_key(CoreStorageKey::AutoSigningKeys))
+			.contains_key(&core_storage_test_key(SecretKey::AutoSigningKeys))
 	);
 	assert!(
 		stored_besides_the_product_storage_owner(&platform).is_empty(),
@@ -536,7 +536,7 @@ fn auto_signing_restored_different_wallet_rejects_persisted_capability() {
 			.local_storage
 			.lock()
 			.expect("local storage mutex poisoned")
-			.contains_key(&core_storage_test_key(CoreStorageKey::AutoSigningKeys))
+			.contains_key(&core_storage_test_key(SecretKey::AutoSigningKeys))
 	);
 }
 
@@ -698,7 +698,7 @@ fn cache_sizes(pairing_host: &PairingHost) -> (usize, usize, usize, usize) {
 /// values, which a pairing host records when it installs a session and keeps
 /// with product storage after the session ends.
 fn stored_besides_the_product_storage_owner(platform: &StubPlatform) -> Vec<String> {
-	let owner = core_storage_test_key(CoreStorageKey::UnscopedProductStorageOwner);
+	let owner = core_storage_test_key(SettingsKey::UnscopedProductStorageOwner);
 	platform
 		.local_storage
 		.lock()

@@ -163,7 +163,7 @@ struct ProductExecutionServices {
             chainRegistry: chainRegistry,
             chainConnections: chainConnections,
             productStorage: TrUAPILocalStorage.createProductLocalStorage(productId: productId),
-            coreStorage: TrUAPILocalStorage.createCoreLocalStorage(),
+            settingsStorage: TrUAPILocalStorage.createCoreLocalStorage(),
             confirmationPresenter: TrUAPIConfirmationPresenter(routerFacade: routers),
             preimageCache: TrUAPIPreimageCache { [logger, ipfsFetcher] key in
                 do {

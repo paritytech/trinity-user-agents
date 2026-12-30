@@ -19,7 +19,7 @@ use super::{
 use crate::{
 	host_logic::x25519_seal::X25519PrivateKey,
 	nft::{ItemKey, TEST_MAXIMUM_MOVES, holding_after_moves},
-	platform::{NftPurseDrainDestination, NftPurseDrainReview},
+	platform::{NftPurseDrainDestination, NftPurseDrainReview, SecretKey},
 	store::DbError,
 };
 
@@ -27,19 +27,20 @@ use crate::{
 struct RejectingStorage;
 
 #[async_trait::async_trait]
-impl EncryptedStorage for RejectingStorage {
-	async fn read_encrypted(
-		&self,
-		_key: &[u8],
-	) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, v01::GenericError> {
+impl SecretStorage for RejectingStorage {
+	async fn read_secret(&self, _key: SecretKey) -> Result<Option<Vec<u8>>, v01::GenericError> {
 		Ok(None)
 	}
 
-	async fn write_encrypted(&self, _key: &[u8], _value: &[u8]) -> Result<(), v01::GenericError> {
+	async fn write_secret(
+		&self,
+		_key: SecretKey,
+		_value: Vec<u8>,
+	) -> Result<(), v01::GenericError> {
 		Err(v01::GenericError { reason: "this host keeps no encrypted storage".to_owned() })
 	}
 
-	async fn delete_encrypted(&self, _key: &[u8]) -> Result<(), v01::GenericError> {
+	async fn clear_secret(&self, _key: SecretKey) -> Result<(), v01::GenericError> {
 		Err(v01::GenericError { reason: "this host keeps no encrypted storage".to_owned() })
 	}
 }
@@ -77,7 +78,7 @@ fn recorded_receive_keys(purses: &Purses) -> Vec<([u8; 32], u32, String)> {
 /// is looked up by, and the key recorded with its purse and creator.
 #[test]
 fn a_receive_key_keeps_its_secret_in_encrypted_storage_and_records_its_purse() {
-	let encrypted = Arc::new(MemoryEncryptedStorage::default());
+	let encrypted = Arc::new(MemorySecretStorage::default());
 	let purses = product_purses_over(Arc::new(StubPlatform::default()), encrypted.clone());
 
 	let key = create_receive_key(&purses.host, TICKETS).unwrap();
@@ -104,7 +105,7 @@ fn a_receive_key_into_roots_purse_needs_no_grant() {
 
 #[test]
 fn a_receive_key_into_an_unknown_purse_is_refused() {
-	let encrypted = Arc::new(MemoryEncryptedStorage::default());
+	let encrypted = Arc::new(MemorySecretStorage::default());
 	let purses = product_purses_over(Arc::new(StubPlatform::default()), encrypted.clone());
 
 	let refused = create_receive_key(&purses.host, 7);

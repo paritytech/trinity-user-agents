@@ -10,12 +10,19 @@ const OTHER =
   "0x1111111111111111111111111111111111111111111111111111111111111111";
 
 const hostCallbacks = {
-  coreStorage: {
-    async readCoreStorage() {
+  settingsStorage: {
+    async readSetting() {
       return undefined;
     },
-    async writeCoreStorage() {},
-    async clearCoreStorage() {},
+    async writeSetting() {},
+    async clearSetting() {},
+  },
+  secretStorage: {
+    async readSecret() {
+      return undefined;
+    },
+    async writeSecret() {},
+    async clearSecret() {},
   },
   chain: {
     async connect(): Promise<never> {

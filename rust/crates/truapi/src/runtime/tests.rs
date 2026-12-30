@@ -1,5 +1,6 @@
 //! Shared runtime fixtures and cross-capability integration tests.
 
+use crate::platform::SecretKey;
 use std::sync::{
 	Mutex,
 	atomic::{AtomicBool, Ordering},
@@ -8,10 +9,10 @@ use std::sync::{
 use crate::{
 	host_logic::funding::{CancelConfirmation, CancelOutcome, FundingCancel},
 	platform::{
-		AccountAccessReview, AuthState, CoreStorage as PlatformCoreStorage, CoreStorageKey,
-		CreateTransactionReview, ExecutableKind, HostScan, LegacySigningAccount,
-		PermissionAuthorizationRequest, ProductStorageKey, ProductStorageScope,
-		ProductSubtreeReview, SignRawReview,
+		AccountAccessReview, AuthState, CreateTransactionReview, ExecutableKind, HostScan,
+		LegacySigningAccount, PermissionAuthorizationRequest, ProductStorageKey,
+		ProductStorageScope, ProductSubtreeReview, SettingsKey,
+		SettingsStorage as PlatformSettingsStorage, SignRawReview,
 	},
 };
 use parity_scale_codec::{Decode, Encode};
@@ -514,10 +515,7 @@ fn cache_manifest_at(platform: &StubPlatform, owner: &str, trusted: &str, fetche
 	);
 	let entry = encode_cached_root_manifest(&dot_test_stack().run(), Some(&json), fetched_at_secs);
 	futures::executor::block_on(
-		platform.write_core_storage(
-			CoreStorageKey::product_manifest(&ProductId::for_test(owner)),
-			entry,
-		),
+		platform.write_setting(SettingsKey::product_manifest(&ProductId::for_test(owner)), entry),
 	)
 	.expect("stub core storage accepts the entry");
 }
@@ -538,10 +536,7 @@ fn cache_manifest_entry_in(
 	let fetched_at_secs = current_unix_secs().saturating_sub(age_secs);
 	let entry = encode_cached_root_manifest(run, json.as_deref(), fetched_at_secs);
 	futures::executor::block_on(
-		platform.write_core_storage(
-			CoreStorageKey::product_manifest(&ProductId::for_test(owner)),
-			entry,
-		),
+		platform.write_setting(SettingsKey::product_manifest(&ProductId::for_test(owner)), entry),
 	)
 	.expect("stub core storage accepts the entry");
 }
@@ -794,8 +789,8 @@ fn store_grant_and_permission(
 	.expect("stub core storage accepts the decision");
 }
 
-fn identity_disclosure_key() -> CoreStorageKey {
-	CoreStorageKey::identity_disclosure_authorization(&ProductId::for_test("unknown.dot"))
+fn identity_disclosure_key() -> SettingsKey {
+	SettingsKey::identity_disclosure_authorization(&ProductId::for_test("unknown.dot"))
 }
 
 fn stored_identity_disclosure(
@@ -5693,8 +5688,7 @@ fn an_unserved_product_is_not_answered_with_its_namesakes_manifest() {
 	] {
 		let entry =
 			encode_cached_root_manifest(&dot_test_stack().run(), Some(json), current_unix_secs());
-		block_on(platform.write_core_storage(key, entry))
-			.expect("stub core storage accepts the entry");
+		block_on(platform.write_setting(key, entry)).expect("stub core storage accepts the entry");
 	}
 	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
 	let connection = &host.connection;
@@ -6019,7 +6013,7 @@ fn get_account_allow_once_answers_later_disclosures_without_saving() {
 			disclosed.push(response.account.public_key);
 		}
 		let saved = platform
-			.read_core_storage(CoreStorageKey::product_account_access_authorization(
+			.read_setting(SettingsKey::product_account_access_authorization(
 				&ProductId::for_test("myapp.dot"),
 				&ProductId::for_test("other.dot"),
 			))
@@ -7415,12 +7409,12 @@ fn every_product_moves_its_unscoped_values_to_the_same_owner() {
 struct StorageYieldingAfterReads(MemoryCoreStorage);
 
 #[async_trait::async_trait]
-impl PlatformCoreStorage for StorageYieldingAfterReads {
-	async fn read_core_storage(
+impl PlatformSettingsStorage for StorageYieldingAfterReads {
+	async fn read_setting(
 		&self,
-		key: CoreStorageKey,
+		key: SettingsKey,
 	) -> Result<Option<Vec<u8>>, truapi::latest::GenericError> {
-		let value = self.0.read_core_storage(key).await;
+		let value = self.0.read_setting(key).await;
 		let mut yielded = false;
 		futures::future::poll_fn(|cx| {
 			if yielded {
@@ -7434,19 +7428,16 @@ impl PlatformCoreStorage for StorageYieldingAfterReads {
 		value
 	}
 
-	async fn write_core_storage(
+	async fn write_setting(
 		&self,
-		key: CoreStorageKey,
+		key: SettingsKey,
 		value: Vec<u8>,
 	) -> Result<(), truapi::latest::GenericError> {
-		self.0.write_core_storage(key, value).await
+		self.0.write_setting(key, value).await
 	}
 
-	async fn clear_core_storage(
-		&self,
-		key: CoreStorageKey,
-	) -> Result<(), truapi::latest::GenericError> {
-		self.0.clear_core_storage(key).await
+	async fn clear_setting(&self, key: SettingsKey) -> Result<(), truapi::latest::GenericError> {
+		self.0.clear_setting(key).await
 	}
 }
 
@@ -7489,7 +7480,7 @@ fn an_unreadable_owner_leaves_unscoped_values_where_they_are() {
 		.expect("mutex")
 		.insert(unscoped_key("myapp.dot", "k"), b"from before".to_vec());
 	futures::executor::block_on(
-		platform.write_core_storage(CoreStorageKey::UnscopedProductStorageOwner, vec![9]),
+		platform.write_setting(SettingsKey::UnscopedProductStorageOwner, vec![9]),
 	)
 	.expect("seed an unreadable owner");
 	let host =
@@ -7757,7 +7748,7 @@ fn restoring_the_stored_session_lets_a_waiting_storage_call_through() {
 /// The owner of unscoped product storage values `platform` records.
 fn recorded_unscoped_storage_owner(platform: &StubPlatform) -> Option<ProductStorageScope> {
 	let stored = futures::executor::block_on(
-		platform.read_core_storage(CoreStorageKey::UnscopedProductStorageOwner),
+		platform.read_setting(SettingsKey::UnscopedProductStorageOwner),
 	)
 	.expect("the stub reads its core storage");
 	stored.map(|owner| {
@@ -8626,7 +8617,7 @@ fn a_broken_auto_signing_slot_fails_sign_raw_rather_than_prompting() {
 	request_auto_signing(&host, "auto-broken");
 
 	let expected_subtree = test_product_subtree("myapp.dot");
-	let storage_key = core_storage_test_key(CoreStorageKey::AutoSigningKeys);
+	let storage_key = core_storage_test_key(SecretKey::AutoSigningKeys);
 	{
 		let mut storage = platform.local_storage.lock().expect("local storage mutex poisoned");
 		let blob = storage.get_mut(&storage_key).expect("scoped AutoSigning capability persisted");
@@ -8802,7 +8793,7 @@ fn auto_signing_rejects_persisted_key_for_unexpected_product_subtree() {
 	request_auto_signing(&host, "auto-tamper");
 
 	let expected_subtree = test_product_subtree("myapp.dot");
-	let storage_key = core_storage_test_key(CoreStorageKey::AutoSigningKeys);
+	let storage_key = core_storage_test_key(SecretKey::AutoSigningKeys);
 	{
 		let mut storage = platform.local_storage.lock().expect("local storage mutex poisoned");
 		let blob = storage.get_mut(&storage_key).expect("scoped AutoSigning capability persisted");
@@ -8843,8 +8834,7 @@ fn auto_signing_rejects_and_erases_legacy_unscoped_secret() {
 		.derive_product_subtree_keypair(&ProductId::for_test("myapp.dot"))
 		.unwrap();
 	let platform = Arc::new(StubPlatform::default());
-	let legacy_key =
-		CoreStorageKey::AutoSigningKey { product_id: ProductId::for_test("myapp.dot") };
+	let legacy_key = SecretKey::AutoSigningKey { product_id: ProductId::for_test("myapp.dot") };
 	platform
 		.local_storage
 		.lock()
@@ -9124,9 +9114,9 @@ fn pairing_logout_clears_session_and_bootstrap_identity() {
 	install_pairing_session(&host, sso_session_info());
 	{
 		let mut storage = platform.local_storage.lock().expect("local storage mutex poisoned");
-		storage.insert(core_storage_test_key(CoreStorageKey::PairingDeviceIdentity), vec![1, 2, 3]);
+		storage.insert(core_storage_test_key(SecretKey::PairingDeviceIdentity), vec![1, 2, 3]);
 		storage.insert(
-			core_storage_test_key(CoreStorageKey::LastProcessedPairingStatement),
+			core_storage_test_key(SettingsKey::LastProcessedPairingStatement),
 			vec![4, 5, 6],
 		);
 	}
@@ -9135,10 +9125,9 @@ fn pairing_logout_clears_session_and_bootstrap_identity() {
 
 	assert!(host.test_session_state().current().is_none());
 	let storage = platform.local_storage.lock().expect("local storage mutex poisoned");
-	assert!(!storage.contains_key(&core_storage_test_key(CoreStorageKey::PairingDeviceIdentity)));
+	assert!(!storage.contains_key(&core_storage_test_key(SecretKey::PairingDeviceIdentity)));
 	assert!(
-		!storage
-			.contains_key(&core_storage_test_key(CoreStorageKey::LastProcessedPairingStatement))
+		!storage.contains_key(&core_storage_test_key(SettingsKey::LastProcessedPairingStatement))
 	);
 }
 
@@ -9151,7 +9140,7 @@ fn disconnect_clears_session_store_and_broadcasts_disconnected() {
 		.local_storage
 		.lock()
 		.expect("local storage mutex poisoned")
-		.insert(core_storage_test_key(CoreStorageKey::PairingDeviceIdentity), vec![1, 2, 3]);
+		.insert(core_storage_test_key(SecretKey::PairingDeviceIdentity), vec![1, 2, 3]);
 	let mut statuses = host.test_session_state().subscribe();
 	assert_eq!(
 		futures::executor::block_on(statuses.next()).unwrap(),
@@ -9169,7 +9158,7 @@ fn disconnect_clears_session_store_and_broadcasts_disconnected() {
 			.local_storage
 			.lock()
 			.expect("local storage mutex poisoned")
-			.contains_key(&core_storage_test_key(CoreStorageKey::PairingDeviceIdentity)),
+			.contains_key(&core_storage_test_key(SecretKey::PairingDeviceIdentity)),
 		"logout may leave the old pairing identity in storage; the next login rotates it before presenting QR"
 	);
 	assert_eq!(
@@ -10145,7 +10134,7 @@ fn a_listed_funding_provider_is_not_first_party() {
 		let host = signed_out_provider_worker(&services, product_id);
 		futures::executor::block_on(crate::host_internal::permissions::set_authorization_status(
 			platform.as_ref(),
-			CoreStorageKey::product_account_access_authorization(
+			SettingsKey::product_account_access_authorization(
 				&ProductId::for_test(product_id),
 				&ProductId::for_test("wallet.dot"),
 			),
@@ -12049,7 +12038,7 @@ fn quotes_ask_providers_routing_the_rail_and_learn_what_they_serve() {
 	// the saved records only once, so both have to be stored before it.
 	for _ in 0..200 {
 		let stored = futures::executor::block_on(
-			storage.read_core_storage(CoreStorageKey::FundingSupport),
+			storage.read_setting(SettingsKey::FundingSupport),
 		)
 		.ok()
 		.flatten()
@@ -12104,8 +12093,8 @@ fn learning_before_the_stored_records_load_keeps_them() {
 		max: None,
 		learned_at_ms: crate::unix_time::current_unix_millis(),
 	};
-	futures::executor::block_on(storage.write_core_storage(
-		CoreStorageKey::FundingSupport,
+	futures::executor::block_on(storage.write_setting(
+		SettingsKey::FundingSupport,
 		parity_scale_codec::Encode::encode(&vec![support("earlier.dot")]),
 	))
 	.expect("stored");
@@ -12115,20 +12104,17 @@ fn learning_before_the_stored_records_load_keeps_them() {
 
 	let mut stored = Vec::new();
 	for _ in 0..200 {
-		stored =
-			futures::executor::block_on(storage.read_core_storage(CoreStorageKey::FundingSupport))
-				.ok()
-				.flatten()
-				.and_then(|bytes| {
-					<Vec<LearnedSupport> as parity_scale_codec::Decode>::decode(
-						&mut bytes.as_slice(),
-					)
+		stored = futures::executor::block_on(storage.read_setting(SettingsKey::FundingSupport))
+			.ok()
+			.flatten()
+			.and_then(|bytes| {
+				<Vec<LearnedSupport> as parity_scale_codec::Decode>::decode(&mut bytes.as_slice())
 					.ok()
-				})
-				.unwrap_or_default()
-				.into_iter()
-				.map(|record| record.provider_id)
-				.collect::<Vec<_>>();
+			})
+			.unwrap_or_default()
+			.into_iter()
+			.map(|record| record.provider_id)
+			.collect::<Vec<_>>();
 		if stored.len() == 2 {
 			break;
 		}

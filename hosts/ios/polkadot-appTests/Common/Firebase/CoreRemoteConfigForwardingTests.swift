@@ -51,7 +51,7 @@ struct CoreRemoteConfigForwardingTests {
 
     @Test("Unreadable host storage leaves Firebase and defaults available without a runtime")
     func unavailableStorage() {
-        let store = CoreRemoteConfigStore.open(storage: CoreStorageBackend(storage: FailingProductStorage()))
+        let store = CoreRemoteConfigStore.open(storage: SettingsStorageBackend(storage: FailingProductStorage()))
         store.forwardRemoteValues { $0 == "app_update_minimum_build_ios" ? "120" : nil }
         #expect(store.number(.appUpdateMinimumBuildIos) == 120)
         #expect(throws: NativeRemoteConfigOverrideError.self) {

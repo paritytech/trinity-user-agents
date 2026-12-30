@@ -19,6 +19,7 @@ use std::{
 };
 
 use futures::stream::{self, BoxStream};
+use parity_scale_codec::Encode;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::{
@@ -29,11 +30,11 @@ use truapi::{
 	BulletinLookup, latest as api,
 	platform::{
 		AuthState, ChainProvider, ConfirmationBlock, ConfirmationOrigin, ConfirmationTitle,
-		ContentReview, CoreStorage, CoreStorageKey, CreateTransactionReview,
-		DevicePermissionStatus, Features, HonourNotice, HonourReview, HonourSheet,
-		HonourVoteRemoval, JsonRpcConnection, LocaleHost, Navigation, NftPurseDrainDestination,
-		Notifications, PermissionDecision, PermissionStatusHost, Permissions, PreimageHost,
-		ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError, SessionUiInfo,
+		ContentReview, CreateTransactionReview, DevicePermissionStatus, Features, HonourNotice,
+		HonourReview, HonourSheet, HonourVoteRemoval, JsonRpcConnection, LocaleHost, Navigation,
+		NftPurseDrainDestination, Notifications, PermissionDecision, PermissionStatusHost,
+		Permissions, PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey,
+		ProviderError, SecretKey, SecretStorage, SessionUiInfo, SettingsKey, SettingsStorage,
 		SignPayloadReview, SignRawReview, ThemeHost, UserConfirmation, UserConfirmationReview,
 	},
 	v01,
@@ -42,6 +43,7 @@ use truapi::{
 use crate::{
 	bulletin_lookup::BitswapRpc,
 	chain::CliChainProvider,
+	cleartext_storage::CliCleartextStorage,
 	file_access::{self, FileAccess},
 	stack_descriptor::Roles,
 	terminal_ui::{ApprovalKind, SystemEvent, UiHandle},
@@ -57,6 +59,9 @@ pub enum StorageError {
 	/// A storage directory could not be created.
 	#[display("create {}", path.display())]
 	Create { path: PathBuf, source: std::io::Error },
+	/// A storage file could not be read or decoded.
+	#[display("read {}", path.display())]
+	Read { path: PathBuf, source: std::io::Error },
 	/// A storage file could not be replaced with its new contents.
 	#[display("{_0}")]
 	#[from]
@@ -75,6 +80,7 @@ impl std::error::Error for StorageError {
 			Self::Serialize(source) => std::error::Error::source(source),
 			Self::Write(source) => std::error::Error::source(source),
 			Self::Create { source, .. } |
+			Self::Read { source, .. } |
 			Self::Remove { source, .. } |
 			Self::RecordNavigation { source, .. } => Some(source),
 		}
@@ -137,6 +143,60 @@ impl CliStoragePaths {
 	}
 }
 
+type SlotValues = HashMap<Vec<u8>, Vec<u8>>;
+
+struct SlotStorage {
+	path: Option<PathBuf>,
+	cached: Option<SlotValues>,
+}
+
+impl SlotStorage {
+	fn new(path: Option<PathBuf>) -> Self {
+		Self { path, cached: None }
+	}
+
+	fn values(&mut self) -> Result<&SlotValues, StorageError> {
+		match &mut self.cached {
+			Some(values) => Ok(values),
+			empty @ None => {
+				let values = match &self.path {
+					Some(path) => load_hex_key_map(path)
+						.map_err(|source| StorageError::Read { path: path.clone(), source })?,
+					None => SlotValues::new(),
+				};
+				Ok(empty.insert(values))
+			},
+		}
+	}
+
+	fn read(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, api::GenericError> {
+		Ok(self.values()?.get(key).cloned())
+	}
+
+	fn update(&mut self, key: Vec<u8>, value: Option<Vec<u8>>) -> Result<(), api::GenericError> {
+		let mut next = self.values()?.clone();
+		if let Some(value) = value {
+			next.insert(key, value);
+		} else if next.remove(&key).is_none() {
+			return Ok(());
+		}
+		self.store(next).map_err(Into::into)
+	}
+
+	fn store(&mut self, values: SlotValues) -> Result<(), StorageError> {
+		if let Some(path) = &self.path {
+			save_hex_key_map(path, &values)?;
+		}
+		self.cached = Some(values);
+		Ok(())
+	}
+}
+
+enum SecretStore<'host> {
+	Slots(&'host Mutex<SlotStorage>),
+	Nft(&'host CliCleartextStorage),
+}
+
 /// Headless-host platform shared by both roles.
 pub struct CliPlatform {
 	chain: Arc<CliChainProvider>,
@@ -144,14 +204,13 @@ pub struct CliPlatform {
 	/// `Features::feature_supported` answers from.
 	served_chains: Roles<[u8; 32]>,
 	product_storage: Mutex<HashMap<ProductId, HashMap<String, Vec<u8>>>>,
-	core_storage: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
+	core_storage: Mutex<SlotStorage>,
 	/// Device-scoped core slots, kept outside the per-user namespaces that
 	/// [`Self::switch_pairing_user_storage`] swaps. Peers address this install
 	/// by the key held here, so a user switch must not regenerate it.
-	device_storage: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
+	device_storage: Mutex<SlotStorage>,
 	product_storage_dir: Mutex<Option<PathBuf>>,
-	core_storage_path: Mutex<Option<PathBuf>>,
-	device_storage_path: Option<PathBuf>,
+	nft_storage: Option<CliCleartextStorage>,
 	state_dir: Mutex<Option<PathBuf>>,
 	pairing_scope: Option<PairingStorageScope>,
 	bulletin: BulletinLookup<BitswapRpc>,
@@ -209,7 +268,6 @@ impl CliPlatform {
 			})
 			.unwrap_or((None, None));
 		let product_storage = product_storage_dir.as_deref().map_or_default(load_product_storage);
-		let core_storage = core_storage_path.as_deref().map_or_default(load_hex_key_map);
 		// Anchored to the role-level bootstrap directory rather than the active
 		// user's, so switching users keeps this install's device identity.
 		let device_storage_path = storage.as_ref().map(|paths| {
@@ -227,7 +285,10 @@ impl CliPlatform {
 			}
 			directory.join("device-storage.json")
 		});
-		let device_storage = device_storage_path.as_deref().map_or_default(load_hex_key_map);
+
+		let nft_storage = device_storage_path
+			.as_ref()
+			.map(|path| CliCleartextStorage::new(path.with_file_name("cleartext-storage.json")));
 
 		let chain = Arc::new(CliChainProvider::new(network));
 		let bitswap = BitswapRpc::new(Arc::clone(&chain), network.genesis().bulletin);
@@ -235,11 +296,10 @@ impl CliPlatform {
 			chain,
 			served_chains: network.genesis(),
 			product_storage: Mutex::new(product_storage),
-			core_storage: Mutex::new(core_storage),
-			device_storage: Mutex::new(device_storage),
+			core_storage: Mutex::new(SlotStorage::new(core_storage_path)),
+			device_storage: Mutex::new(SlotStorage::new(device_storage_path)),
 			product_storage_dir: Mutex::new(product_storage_dir),
-			core_storage_path: Mutex::new(core_storage_path),
-			device_storage_path,
+			nft_storage,
 			state_dir: Mutex::new(storage.as_ref().map(|paths| paths.state_dir.clone())),
 			pairing_scope: storage.and_then(|paths| paths.pairing_scope),
 			bulletin: BulletinLookup::new(Arc::new(bitswap), Arc::new(truapi::time::RealTimer)),
@@ -278,11 +338,6 @@ impl CliPlatform {
 		}
 	}
 
-	fn core_key(key: &CoreStorageKey) -> Vec<u8> {
-		use parity_scale_codec::Encode;
-		key.encode()
-	}
-
 	fn persist_product_storage(
 		&self,
 		product_id: &ProductId,
@@ -317,29 +372,20 @@ impl CliPlatform {
 		}
 	}
 
-	/// Whether a slot belongs to the install rather than the signed-in user.
-	fn is_device_scoped(key: &CoreStorageKey) -> bool {
-		matches!(key, CoreStorageKey::DeviceEncryptionKey)
-	}
-
-	fn persist_device_storage(&self) -> Result<(), StorageError> {
-		let Some(path) = self.device_storage_path.as_deref() else {
-			return Ok(());
-		};
-		let storage = self.device_storage.lock().expect("device storage mutex poisoned");
-		save_hex_key_map(path, &storage)
-	}
-
-	/// Saves the core storage of the user mounted now. The path stays locked
-	/// until the save is done, so a user switch cannot move the storage to
-	/// another directory in between.
-	fn persist_core_storage(&self) -> Result<(), StorageError> {
-		let path = self.core_storage_path.lock().expect("core storage path mutex poisoned");
-		let Some(path) = path.as_deref() else {
-			return Ok(());
-		};
-		let storage = self.core_storage.lock().expect("core storage mutex poisoned");
-		save_hex_key_map(path, &storage)
+	fn secret_store(&self, key: &SecretKey) -> SecretStore<'_> {
+		match key {
+			SecretKey::AuthSession |
+			SecretKey::PairingDeviceIdentity |
+			SecretKey::AllowanceKeys { .. } |
+			SecretKey::AutoSigningKey { .. } |
+			SecretKey::AutoSigningKeys |
+			SecretKey::PendingSessionRotation => SecretStore::Slots(&self.core_storage),
+			SecretKey::DeviceEncryptionKey => SecretStore::Slots(&self.device_storage),
+			SecretKey::NftReceiveKey { .. } | SecretKey::NftItemSecret { .. } => self
+				.nft_storage
+				.as_ref()
+				.map_or(SecretStore::Slots(&self.device_storage), SecretStore::Nft),
+		}
 	}
 
 	/// Current identity-owned state directory (or the pairing bootstrap before
@@ -361,6 +407,7 @@ impl CliPlatform {
 		let target_state = scope.network_dir.join(format!("{user_id}_pairing_host"));
 		let current_state = self.state_dir.lock().expect("state path mutex poisoned").clone();
 		if current_state.as_ref() == Some(&target_state) {
+			self.core_storage.lock().expect("core storage mutex poisoned").values()?;
 			persist_current_pairing_user(&scope.bootstrap_dir, user_id)?;
 			return Ok(());
 		}
@@ -375,12 +422,11 @@ impl CliPlatform {
 		// mounted. Carry only that pairing bootstrap across namespaces; permissions,
 		// allowances, and product KV remain isolated to their previous user.
 		let transient_keys = [
-			CoreStorageKey::AuthSession,
-			CoreStorageKey::SessionTimes,
-			CoreStorageKey::PairingDeviceIdentity,
-			CoreStorageKey::LastProcessedPairingStatement,
-		]
-		.map(|key| Self::core_key(&key));
+			SecretKey::AuthSession.storage_key(),
+			SettingsKey::SessionTimes.encode(),
+			SecretKey::PairingDeviceIdentity.storage_key(),
+			SettingsKey::LastProcessedPairingStatement.encode(),
+		];
 		let mut target_products = load_product_storage(&target_product_dir);
 		if migrating_bootstrap {
 			target_products.extend(
@@ -391,31 +437,31 @@ impl CliPlatform {
 			}
 		}
 		let (written, left_behind) = {
-			// Keep the same path -> storage lock order used by persistence so
-			// an auth transition cannot deadlock with a concurrent core write.
-			let mut core_storage_path =
-				self.core_storage_path.lock().expect("core storage path mutex poisoned");
-			let mut core_storage = self.core_storage.lock().expect("core storage mutex poisoned");
-			let mut target_core = load_hex_key_map(&target_core_path);
-			target_core.extend(
-				core_storage
-					.iter()
-					.filter(|(key, _)| migrating_bootstrap || transient_keys.contains(key))
-					.map(|(key, value)| (key.clone(), value.clone())),
-			);
-			// The account's directory and `current-user` take the values before
-			// the directory they leave gives them up, so a switch cut short
-			// leaves them in both, never in neither. The account is mounted
-			// even when that write fails, so it is never served another's
-			// storage.
-			let written = save_hex_key_map(&target_core_path, &target_core)
-				.and_then(|()| persist_current_pairing_user(&scope.bootstrap_dir, user_id));
-			let previous_path = core_storage_path.replace(target_core_path);
-			let mut previous = std::mem::replace(&mut *core_storage, target_core);
-			previous.retain(|key, _| !transient_keys.contains(key));
-			let left_behind = previous_path
+			let mut core = self.core_storage.lock().expect("core storage mutex poisoned");
+			// Mount the new account even if its file is unreadable. A connected
+			// account must never see another account's secrets.
+			let mut previous =
+				std::mem::replace(&mut *core, SlotStorage::new(Some(target_core_path)));
+			let written = (|| {
+				let mut target = core.values()?.clone();
+				target.extend(
+					previous
+						.values()?
+						.iter()
+						.filter(|(key, _)| migrating_bootstrap || transient_keys.contains(key))
+						.map(|(key, value)| (key.clone(), value.clone())),
+				);
+				core.store(target)?;
+				persist_current_pairing_user(&scope.bootstrap_dir, user_id)
+			})();
+			let left_behind = previous
+				.path
+				.zip(previous.cached)
 				.filter(|_| written.is_ok() && !migrating_bootstrap)
-				.map(|path| (path, previous));
+				.map(|(path, mut values)| {
+					values.retain(|key, _| !transient_keys.contains(key));
+					(path, values)
+				});
 			(written, left_behind)
 		};
 		*self.product_storage.lock().expect("product storage mutex poisoned") = target_products;
@@ -625,45 +671,62 @@ impl ProductStorage for CliPlatform {
 }
 
 #[async_trait::async_trait]
-impl CoreStorage for CliPlatform {
-	async fn read_core_storage(
-		&self,
-		key: CoreStorageKey,
-	) -> Result<Option<Vec<u8>>, api::GenericError> {
-		let store =
-			if Self::is_device_scoped(&key) { &self.device_storage } else { &self.core_storage };
-		Ok(store
+impl SettingsStorage for CliPlatform {
+	async fn read_setting(&self, key: SettingsKey) -> Result<Option<Vec<u8>>, api::GenericError> {
+		self.core_storage
 			.lock()
 			.expect("core storage mutex poisoned")
-			.get(&Self::core_key(&key))
-			.cloned())
+			.read(&key.encode())
 	}
 
-	async fn write_core_storage(
+	async fn write_setting(
 		&self,
-		key: CoreStorageKey,
+		key: SettingsKey,
 		value: Vec<u8>,
 	) -> Result<(), api::GenericError> {
-		let device_scoped = Self::is_device_scoped(&key);
-		{
-			let store = if device_scoped { &self.device_storage } else { &self.core_storage };
-			store
-				.lock()
-				.expect("core storage mutex poisoned")
-				.insert(Self::core_key(&key), value);
-		}
-		if device_scoped { self.persist_device_storage() } else { self.persist_core_storage() }?;
-		Ok(())
+		self.core_storage
+			.lock()
+			.expect("core storage mutex poisoned")
+			.update(key.encode(), Some(value))
 	}
 
-	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), api::GenericError> {
-		let device_scoped = Self::is_device_scoped(&key);
-		{
-			let store = if device_scoped { &self.device_storage } else { &self.core_storage };
-			store.lock().expect("core storage mutex poisoned").remove(&Self::core_key(&key));
+	async fn clear_setting(&self, key: SettingsKey) -> Result<(), api::GenericError> {
+		self.core_storage
+			.lock()
+			.expect("core storage mutex poisoned")
+			.update(key.encode(), None)
+	}
+}
+
+#[async_trait::async_trait]
+impl SecretStorage for CliPlatform {
+	async fn read_secret(&self, key: SecretKey) -> Result<Option<Vec<u8>>, api::GenericError> {
+		match self.secret_store(&key) {
+			SecretStore::Slots(slots) => {
+				slots.lock().expect("secret storage mutex poisoned").read(&key.storage_key())
+			},
+			SecretStore::Nft(storage) => storage.read_secret(key).await,
 		}
-		if device_scoped { self.persist_device_storage() } else { self.persist_core_storage() }?;
-		Ok(())
+	}
+
+	async fn write_secret(&self, key: SecretKey, value: Vec<u8>) -> Result<(), api::GenericError> {
+		match self.secret_store(&key) {
+			SecretStore::Slots(slots) => slots
+				.lock()
+				.expect("secret storage mutex poisoned")
+				.update(key.storage_key(), Some(value)),
+			SecretStore::Nft(storage) => storage.write_secret(key, value).await,
+		}
+	}
+
+	async fn clear_secret(&self, key: SecretKey) -> Result<(), api::GenericError> {
+		match self.secret_store(&key) {
+			SecretStore::Slots(slots) => slots
+				.lock()
+				.expect("secret storage mutex poisoned")
+				.update(key.storage_key(), None),
+			SecretStore::Nft(storage) => storage.clear_secret(key).await,
+		}
 	}
 }
 
@@ -1334,76 +1397,33 @@ fn product_storage_path(directory: &Path, product_id: &ProductId) -> PathBuf {
 	directory.join(format!("{slug}--{}.json", hex::encode(digest)))
 }
 
-/// Extension appended to a storage file that could not be read, so its contents
-/// survive for manual recovery.
-const UNREADABLE_SUFFIX: &str = "unreadable";
-
-/// Load a storage file, treating an unreadable one as empty.
-///
-/// `read_string_map` collects into a `Result`, so one undecodable value fails the
-/// whole file. Returning an empty map on that would be silently destructive: the
-/// caller's next write persists the empty map over the file, taking every intact
-/// entry with it — including keys this run never touched. So the file is first
-/// moved aside to `<name>.unreadable`, which keeps the data recoverable and makes
-/// the warning actionable.
-fn load_string_map(path: &Path) -> HashMap<String, Vec<u8>> {
-	match read_string_map(path) {
-		Ok(values) => values,
-		Err(err) if err.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
-		Err(err) => {
-			let preserved = path.with_extension(UNREADABLE_SUFFIX);
-			match fs::rename(path, &preserved) {
-				Ok(()) => {
-					tracing::warn!(
-						path = %path.display(),
-						preserved = %preserved.display(),
-						%err,
-						"could not read CLI storage; moved it aside and started empty"
-					)
-				},
-				Err(rename_err) => {
-					tracing::warn!(
-						path = %path.display(),
-						%err,
-						%rename_err,
-						"could not read CLI storage, and could not move it aside; \
-						 the next write will overwrite it"
-					)
-				},
-			}
-			HashMap::new()
-		},
-	}
-}
-
-fn read_string_map(path: &Path) -> std::io::Result<HashMap<String, Vec<u8>>> {
-	let text = fs::read_to_string(path)?;
-	let json = serde_json::from_str::<JsonMap>(&text)
-		.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+fn load_hex_key_map(path: &Path) -> std::io::Result<SlotValues> {
+	let text = match fs::read_to_string(path) {
+		Ok(text) => text,
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(SlotValues::new()),
+		Err(error) => return Err(error),
+	};
+	let json: JsonMap = serde_json::from_str(&text)?;
+	let decode = |value: String| {
+		hex::decode(value)
+			.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+	};
 	json.values
 		.into_iter()
-		.map(|(key, value)| {
-			hex::decode(value)
-				.map(|bytes| (key, bytes))
-				.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
-		})
+		.map(|(key, value)| Ok((decode(key)?, decode(value)?)))
 		.collect()
 }
 
-fn save_string_map(path: &Path, values: &HashMap<String, Vec<u8>>) -> Result<(), StorageError> {
+fn save_hex_key_map(path: &Path, values: &SlotValues) -> Result<(), StorageError> {
 	let json = JsonMap {
-		values: values.iter().map(|(key, value)| (key.clone(), hex::encode(value))).collect(),
+		values: values
+			.iter()
+			.map(|(key, value)| (hex::encode(key), hex::encode(value)))
+			.collect(),
 	};
 	let text = serde_json::to_string_pretty(&json)?;
 	file_access::write_atomically(path, text.as_bytes(), FileAccess::Private)?;
 	Ok(())
-}
-
-fn load_hex_key_map(path: &Path) -> HashMap<Vec<u8>, Vec<u8>> {
-	load_string_map(path)
-		.into_iter()
-		.filter_map(|(key, value)| hex::decode(key).ok().map(|decoded| (decoded, value)))
-		.collect()
 }
 
 const CURRENT_PAIRING_USER_FILE: &str = "current-user";
@@ -1421,12 +1441,6 @@ fn persist_current_pairing_user(bootstrap_dir: &Path, user_id: &str) -> Result<(
 	let path = bootstrap_dir.join(CURRENT_PAIRING_USER_FILE);
 	file_access::write_atomically(&path, format!("{user_id}\n").as_bytes(), FileAccess::Private)?;
 	Ok(())
-}
-
-fn save_hex_key_map(path: &Path, values: &HashMap<Vec<u8>, Vec<u8>>) -> Result<(), StorageError> {
-	let keyed: HashMap<String, Vec<u8>> =
-		values.iter().map(|(key, value)| (hex::encode(key), value.clone())).collect();
-	save_string_map(path, &keyed)
 }
 
 #[cfg(test)]

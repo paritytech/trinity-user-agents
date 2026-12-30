@@ -1,5 +1,5 @@
 //! Permission authorization state machine (ask -> authorized | denied), backed
-//! by the platform [`CoreStorage`] trait with typed [`CoreStorageKey`] slots.
+//! by the platform [`SettingsStorage`] trait with typed [`SettingsKey`] slots.
 //!
 //! Device permissions (camera, mic, NFC, ...) are separate from remote
 //! permissions (domain access, chain submit, ...), so this module exposes two
@@ -37,15 +37,16 @@
 //! for as long as it is listed
 //! ([`PermissionsService::with_trusted_remote_permissions`]).
 
+use crate::storage::Storage;
 use std::{collections::HashSet, sync::Arc};
 
 use parity_scale_codec::{Decode, Encode};
 
 use crate::platform::{
-	BLESSED_REMOTE_DOMAINS, CoreStorage, CoreStorageKey, CrossProductSignatureKind,
-	DevicePermissionStatus, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
-	PermissionDecision, PermissionStatusHost, Permissions, ProductContext, ProductId, Stack,
-	is_valid_remote_domain_pattern, normalize_remote_domain, remote_domain_candidates,
+	BLESSED_REMOTE_DOMAINS, CrossProductSignatureKind, DevicePermissionStatus,
+	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
+	PermissionStatusHost, Permissions, ProductContext, ProductId, SettingsKey, SettingsStorage,
+	Stack, is_valid_remote_domain_pattern, normalize_remote_domain, remote_domain_candidates,
 };
 use truapi::latest::{
 	GenericError, HostDevicePermissionRequest, RemotePermission, RemotePermissionRequest,
@@ -102,8 +103,8 @@ pub fn cross_product_signature_key(
 	product_id: &ProductId,
 	target_product_id: &ProductId,
 	kind: CrossProductSignatureKind,
-) -> CoreStorageKey {
-	CoreStorageKey::product_signature_authorization(product_id, target_product_id, kind)
+) -> SettingsKey {
+	SettingsKey::product_signature_authorization(product_id, target_product_id, kind)
 }
 
 /// Permission prompts and one-use grants shared by a product execution's connections.
@@ -130,11 +131,11 @@ impl TemporaryPermissions {
 	}
 
 	/// Whether a grant covers `key`, consuming it when `consume` is set.
-	pub fn authorize(&self, key: &CoreStorageKey, consume: bool) -> bool {
+	pub fn authorize(&self, key: &SettingsKey, consume: bool) -> bool {
 		self.authorize_all(core::slice::from_ref(key), consume)
 	}
 
-	fn authorize_all(&self, keys: &[CoreStorageKey], consume: bool) -> bool {
+	fn authorize_all(&self, keys: &[SettingsKey], consume: bool) -> bool {
 		let keys: Vec<_> = keys.iter().map(Encode::encode).collect();
 		let mut grants = self.grants.lock().expect("temporary permissions mutex poisoned");
 		if !keys.iter().all(|key| grants.contains(key)) {
@@ -148,7 +149,7 @@ impl TemporaryPermissions {
 		true
 	}
 
-	fn revoke(&self, key: &CoreStorageKey) {
+	fn revoke(&self, key: &SettingsKey) {
 		self.grants
 			.lock()
 			.expect("temporary permissions mutex poisoned")
@@ -156,7 +157,7 @@ impl TemporaryPermissions {
 	}
 
 	/// Grant `key` until it is consumed or the product execution closes.
-	pub fn grant(&self, key: CoreStorageKey) {
+	pub fn grant(&self, key: SettingsKey) {
 		self.grants
 			.lock()
 			.expect("temporary permissions mutex poisoned")
@@ -165,7 +166,7 @@ impl TemporaryPermissions {
 }
 
 /// Coordinates saved and one-use permissions with the platform's prompts.
-pub struct PermissionsService<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> {
+pub struct PermissionsService<'a, S: SettingsStorage + ?Sized, P: Permissions + ?Sized> {
 	storage: &'a S,
 	prompt: &'a P,
 	product: &'a ProductContext,
@@ -182,7 +183,7 @@ pub struct PermissionsService<'a, S: CoreStorage + ?Sized, P: Permissions + ?Siz
 	temporary_permissions: Arc<TemporaryPermissions>,
 }
 
-impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a, S, P> {
+impl<'a, S: SettingsStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a, S, P> {
 	/// Construct a service backed by the given storage + prompt callbacks.
 	///
 	/// The product is privileged only when `stack` trusts it, so a trusted
@@ -259,7 +260,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		if self.privileged_product {
 			return Ok(PermissionAuthorizationStatus::Authorized);
 		}
-		let key = CoreStorageKey::device_permission_authorization(self.product_id(), permission);
+		let key = SettingsKey::device_permission_authorization(self.product_id(), permission);
 		self.cached_authorization(&key, false).await
 	}
 
@@ -276,7 +277,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 			if self.trusted_remote_permissions {
 				return Ok(PermissionAuthorizationStatus::Authorized);
 			}
-			let key = CoreStorageKey::remote_permission_authorization(self.product_id(), request);
+			let key = SettingsKey::remote_permission_authorization(self.product_id(), request);
 			return self.cached_authorization(&key, false).await;
 		};
 		match self.resolve_domains(domains).await?.0 {
@@ -294,7 +295,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 	async fn resolve_domains(
 		&self,
 		domains: &[String],
-	) -> Result<(BundleResolution, Vec<CoreStorageKey>), GenericError> {
+	) -> Result<(BundleResolution, Vec<SettingsKey>), GenericError> {
 		if domains.is_empty() ||
 			domains.iter().any(|domain| !is_valid_remote_domain_pattern(domain))
 		{
@@ -327,8 +328,8 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 
 	/// Key holding the answer to a bundle taken as a whole, which is where a
 	/// multi-domain denial lives. For one domain this is that domain's own key.
-	fn bundle_key(&self, domains: &[String]) -> CoreStorageKey {
-		CoreStorageKey::remote_permission_authorization(
+	fn bundle_key(&self, domains: &[String]) -> SettingsKey {
+		SettingsKey::remote_permission_authorization(
 			self.product_id(),
 			&remote_bundle_request(domains),
 		)
@@ -343,7 +344,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 	async fn effective_domain_status(
 		&self,
 		domain: &str,
-	) -> Result<(PermissionAuthorizationStatus, Option<CoreStorageKey>), GenericError> {
+	) -> Result<(PermissionAuthorizationStatus, Option<SettingsKey>), GenericError> {
 		let blessed = BLESSED_REMOTE_DOMAINS.contains(&normalize_remote_domain(domain).as_str());
 		let mut temporary_keys = Vec::new();
 		let mut fallback = if blessed {
@@ -352,7 +353,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 			PermissionAuthorizationStatus::NotDetermined
 		};
 		for candidate in remote_domain_candidates(domain) {
-			let key = CoreStorageKey::remote_domain_authorization(self.product_id(), &candidate);
+			let key = SettingsKey::remote_domain_authorization(self.product_id(), &candidate);
 			if let Some(stored) = peek_stored(self.storage, key.clone()).await? {
 				fallback = stored.into();
 				break;
@@ -372,7 +373,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 
 	async fn cached_authorization(
 		&self,
-		key: &CoreStorageKey,
+		key: &SettingsKey,
 		consume: bool,
 	) -> Result<PermissionAuthorizationStatus, GenericError> {
 		if let Some(stored) = peek_stored(self.storage, key.clone()).await? {
@@ -407,7 +408,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 			PermissionAuthorizationRequest::IdentityDisclosure => {
 				authorization_status(
 					self.storage,
-					CoreStorageKey::identity_disclosure_authorization(self.product_id()),
+					SettingsKey::identity_disclosure_authorization(self.product_id()),
 				)
 				.await
 			},
@@ -451,7 +452,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 	) -> Result<(), GenericError> {
 		let key = match request {
 			PermissionAuthorizationRequest::Device(permission) => {
-				CoreStorageKey::device_permission_authorization(self.product_id(), permission)
+				SettingsKey::device_permission_authorization(self.product_id(), permission)
 			},
 			PermissionAuthorizationRequest::Remote(request) => {
 				// This is the host's per-domain surface: it names the patterns it
@@ -461,7 +462,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 				if let Some(domains) = requested_domains(request) {
 					for domain in domains {
 						let key =
-							CoreStorageKey::remote_domain_authorization(self.product_id(), domain);
+							SettingsKey::remote_domain_authorization(self.product_id(), domain);
 						self.temporary_permissions.revoke(&key);
 						set_authorization_status(self.storage, key, status).await?;
 					}
@@ -471,13 +472,13 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 					}
 					return Ok(());
 				}
-				CoreStorageKey::remote_permission_authorization(self.product_id(), request)
+				SettingsKey::remote_permission_authorization(self.product_id(), request)
 			},
 			PermissionAuthorizationRequest::IdentityDisclosure => {
-				CoreStorageKey::identity_disclosure_authorization(self.product_id())
+				SettingsKey::identity_disclosure_authorization(self.product_id())
 			},
 			PermissionAuthorizationRequest::AccountAccess { target_product_id } => {
-				let key = CoreStorageKey::product_account_access_authorization(
+				let key = SettingsKey::product_account_access_authorization(
 					self.product_id(),
 					target_product_id,
 				);
@@ -488,7 +489,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 				// write leaves it in place.
 				return self
 					.storage
-					.clear_core_storage(CoreStorageKey::account_access_authorization(
+					.clear_slot(SettingsKey::account_access_authorization(
 						self.product_id(),
 						target_product_id,
 					))
@@ -546,7 +547,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		consume: bool,
 	) -> Result<PermissionAuthorizationStatus, GenericError> {
 		let _guard = self.temporary_permissions.authorization.lock().await;
-		let key = CoreStorageKey::device_permission_authorization(self.product_id(), &permission);
+		let key = SettingsKey::device_permission_authorization(self.product_id(), &permission);
 		if self.os_refuses(permission).await {
 			return Ok(PermissionAuthorizationStatus::Denied);
 		}
@@ -598,7 +599,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		}
 		let _guard = self.temporary_permissions.authorization.lock().await;
 		let Some(domains) = requested_domains(&request).map(<[String]>::to_vec) else {
-			let key = CoreStorageKey::remote_permission_authorization(self.product_id(), &request);
+			let key = SettingsKey::remote_permission_authorization(self.product_id(), &request);
 			match self.cached_authorization(&key, consume).await? {
 				PermissionAuthorizationStatus::NotDetermined => {},
 				decided => return Ok(decided),
@@ -645,7 +646,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 			PermissionDecision::AllowAlways | PermissionDecision::AllowOnce => {
 				for domain in &undecided {
 					self.record_decision(
-						CoreStorageKey::remote_domain_authorization(self.product_id(), domain),
+						SettingsKey::remote_domain_authorization(self.product_id(), domain),
 						authorization,
 						consume,
 					)
@@ -662,7 +663,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 
 	async fn record_decision(
 		&self,
-		key: CoreStorageKey,
+		key: SettingsKey,
 		decision: PermissionDecision,
 		consume: bool,
 	) -> Result<PermissionAuthorizationStatus, GenericError> {
@@ -685,18 +686,18 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 	/// Persist a fresh user decision and return its public status.
 	async fn persist_decision(
 		&self,
-		key: CoreStorageKey,
+		key: SettingsKey,
 		authorization: StoredAuthorizationStatus,
 	) -> Result<PermissionAuthorizationStatus, GenericError> {
-		self.storage.write_core_storage(key, authorization.encode()).await?;
+		self.storage.write_slot(key, authorization.encode()).await?;
 		Ok(authorization.into())
 	}
 }
 
 /// Read the decision stored under an encoded permission scope.
-pub async fn authorization_status<S: CoreStorage + ?Sized>(
+pub async fn authorization_status<S: SettingsStorage + ?Sized>(
 	storage: &S,
-	key: CoreStorageKey,
+	key: SettingsKey,
 ) -> Result<PermissionAuthorizationStatus, GenericError> {
 	Ok(peek_stored(storage, key)
 		.await?
@@ -715,21 +716,21 @@ pub async fn authorization_status<S: CoreStorage + ?Sized>(
 /// disagree.
 ///
 /// Fails when either entry cannot be read.
-pub async fn account_access_status<S: CoreStorage + ?Sized>(
+pub async fn account_access_status<S: SettingsStorage + ?Sized>(
 	storage: &S,
 	requester: &ProductId,
 	target: &ProductId,
 ) -> Result<PermissionAuthorizationStatus, GenericError> {
 	let product_decision = authorization_status(
 		storage,
-		CoreStorageKey::product_account_access_authorization(requester, target),
+		SettingsKey::product_account_access_authorization(requester, target),
 	)
 	.await?;
 	if product_decision == PermissionAuthorizationStatus::Denied {
 		return Ok(product_decision);
 	}
 	let executable_decision =
-		authorization_status(storage, CoreStorageKey::account_access_authorization(requester, target))
+		authorization_status(storage, SettingsKey::account_access_authorization(requester, target))
 			.await?;
 	Ok(match executable_decision {
 		PermissionAuthorizationStatus::Denied => PermissionAuthorizationStatus::Denied,
@@ -739,25 +740,25 @@ pub async fn account_access_status<S: CoreStorage + ?Sized>(
 	})
 }
 
-async fn peek_stored<S: CoreStorage + ?Sized>(
+async fn peek_stored<S: SettingsStorage + ?Sized>(
 	storage: &S,
-	key: CoreStorageKey,
+	key: SettingsKey,
 ) -> Result<Option<StoredAuthorizationStatus>, GenericError> {
-	let Some(raw) = storage.read_core_storage(key).await? else {
+	let Some(raw) = storage.read_slot(key).await? else {
 		return Ok(None);
 	};
 	Ok(StoredAuthorizationStatus::decode(&mut &*raw).ok())
 }
 
 /// Save or clear the decision stored under an encoded permission scope.
-pub async fn set_authorization_status<S: CoreStorage + ?Sized>(
+pub async fn set_authorization_status<S: SettingsStorage + ?Sized>(
 	storage: &S,
-	key: CoreStorageKey,
+	key: SettingsKey,
 	status: PermissionAuthorizationStatus,
 ) -> Result<(), GenericError> {
 	match status_into_stored(status) {
-		Some(stored) => storage.write_core_storage(key, stored.encode()).await,
-		None => storage.clear_core_storage(key).await,
+		Some(stored) => storage.write_slot(key, stored.encode()).await,
+		None => storage.clear_slot(key).await,
 	}
 }
 

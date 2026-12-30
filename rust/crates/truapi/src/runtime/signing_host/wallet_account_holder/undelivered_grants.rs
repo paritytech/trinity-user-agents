@@ -7,6 +7,7 @@
 //! and resource is served from what was already registered and the
 //! withdrawal costs the person nothing beyond the one slot.
 
+use crate::storage::Storage;
 use std::sync::{Arc, Weak};
 
 use futures::lock::Mutex;
@@ -16,7 +17,7 @@ use truapi::latest::{AllocatableResource, DerivationIndex};
 
 use super::WalletAccountHolder;
 use crate::{
-	platform::{CoreStorage, CoreStorageKey, ProductId},
+	platform::{ProductId, SettingsKey, SettingsStorage},
 	runtime::authority::AuthoritySession,
 };
 
@@ -107,8 +108,8 @@ impl UndeliveredGrantsState {
 }
 
 /// The stored set; an unreadable or undecodable one is empty.
-async fn read_grants(storage: &(impl CoreStorage + ?Sized)) -> Vec<UndeliveredGrant> {
-	let blob = match storage.read_core_storage(CoreStorageKey::UndeliveredGrants).await {
+async fn read_grants(storage: &(impl SettingsStorage + ?Sized)) -> Vec<UndeliveredGrant> {
+	let blob = match storage.read_slot(SettingsKey::UndeliveredGrants).await {
 		Ok(Some(blob)) => blob,
 		Ok(None) => return Vec::new(),
 		Err(reason) => {
@@ -130,11 +131,11 @@ async fn read_grants(storage: &(impl CoreStorage + ?Sized)) -> Vec<UndeliveredGr
 	}
 }
 
-async fn write_grants(storage: &(impl CoreStorage + ?Sized), grants: &[UndeliveredGrant]) {
+async fn write_grants(storage: &(impl SettingsStorage + ?Sized), grants: &[UndeliveredGrant]) {
 	let written = if grants.is_empty() {
-		storage.clear_core_storage(CoreStorageKey::UndeliveredGrants).await
+		storage.clear_slot(SettingsKey::UndeliveredGrants).await
 	} else {
-		storage.write_core_storage(CoreStorageKey::UndeliveredGrants, grants.encode()).await
+		storage.write_slot(SettingsKey::UndeliveredGrants, grants.encode()).await
 	};
 	if let Err(reason) = written {
 		warn!(%reason, "failed to store undelivered grants");

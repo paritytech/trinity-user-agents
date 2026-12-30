@@ -1974,31 +1974,14 @@ fn nft_purses_stay_off_without_an_installation_provider() {
 	assert!(runtime.services.nft_purses().is_none());
 }
 
-/// A receive key whose secret the host does not keep could never open a
-/// cheque, so without encrypted storage there are no purses at all.
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn nft_purses_stay_off_without_encrypted_storage() {
-	let (runtime, platform) = test_signing_runtime();
-	runtime.set_core_db(crate::store::open_memory_core_db());
-	runtime.set_installation_provider(platform);
-
-	futures::executor::block_on(runtime.start_core_services());
-
-	assert!(runtime.services.nft_purses().is_none());
-}
-
 /// The setters only store their inputs, so purses are served once the
 /// services start and not before.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn nft_purses_are_served_once_core_services_start() {
+fn nft_purses_use_the_platform_secret_store_when_services_start() {
 	let (runtime, platform) = test_signing_runtime();
 	runtime.set_core_db(crate::store::open_memory_core_db());
 	runtime.set_installation_provider(platform);
-	runtime.set_encrypted_storage(Arc::new(
-		crate::encrypted_storage::MemoryEncryptedStorage::default(),
-	));
 
 	futures::executor::block_on(runtime.start_core_services());
 
@@ -2014,9 +1997,6 @@ fn dropping_the_runtime_releases_nft_purse_services() {
 	let (runtime, platform) = test_signing_runtime();
 	runtime.set_core_db(crate::store::open_memory_core_db());
 	runtime.set_installation_provider(platform);
-	runtime.set_encrypted_storage(Arc::new(
-		crate::encrypted_storage::MemoryEncryptedStorage::default(),
-	));
 	futures::executor::block_on(runtime.start_core_services());
 	let services = Arc::downgrade(&runtime.services);
 

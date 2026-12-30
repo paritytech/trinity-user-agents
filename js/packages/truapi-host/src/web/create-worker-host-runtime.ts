@@ -74,7 +74,7 @@ export interface WorkerPairingHostRuntime {
   activateStoredSession(): Promise<void>;
   /**
    * Install an already-paired session the host holds itself, without copying
-   * it into core storage. Rejects on a disposed runtime, as
+   * it into secret storage. Rejects on a disposed runtime, as
    * {@link WorkerPairingHostRuntime.activateStoredSession} does.
    */
   activateExternalSession(blob: Uint8Array): Promise<void>;

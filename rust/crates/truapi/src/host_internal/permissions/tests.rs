@@ -31,28 +31,25 @@ struct MemStorage {
 }
 
 #[async_trait::async_trait]
-impl CoreStorage for MemStorage {
-	async fn read_core_storage(
-		&self,
-		key: CoreStorageKey,
-	) -> Result<Option<Vec<u8>>, v01::GenericError> {
+impl SettingsStorage for MemStorage {
+	async fn read_setting(&self, key: SettingsKey) -> Result<Option<Vec<u8>>, v01::GenericError> {
 		Ok(self.inner.lock().await.get(&test_key(key)).cloned())
 	}
-	async fn write_core_storage(
+	async fn write_setting(
 		&self,
-		key: CoreStorageKey,
+		key: SettingsKey,
 		value: Vec<u8>,
 	) -> Result<(), v01::GenericError> {
 		self.inner.lock().await.insert(test_key(key), value);
 		Ok(())
 	}
-	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), v01::GenericError> {
+	async fn clear_setting(&self, key: SettingsKey) -> Result<(), v01::GenericError> {
 		self.inner.lock().await.remove(&test_key(key));
 		Ok(())
 	}
 }
 
-fn test_key(key: CoreStorageKey) -> String {
+fn test_key(key: SettingsKey) -> String {
 	hex::encode(key.encode())
 }
 
@@ -1008,8 +1005,8 @@ fn a_trusted_product_grant_is_not_persisted() {
 	futures::executor::block_on(service.check_or_prompt_remote(request.clone())).unwrap();
 
 	assert_eq!(
-		futures::executor::block_on(storage.read_core_storage(
-			CoreStorageKey::remote_permission_authorization(
+		futures::executor::block_on(storage.read_setting(
+			SettingsKey::remote_permission_authorization(
 				&ProductId::for_test("peopl.dot"),
 				&request
 			)
@@ -1463,8 +1460,8 @@ fn account_access(target: &str) -> PermissionAuthorizationRequest {
 }
 
 /// The entry the account prompt reads and writes for `PRODUCT` and `target`.
-fn product_decision_key(target: &str) -> CoreStorageKey {
-	CoreStorageKey::product_account_access_authorization(
+fn product_decision_key(target: &str) -> SettingsKey {
+	SettingsKey::product_account_access_authorization(
 		&PRODUCT.product_id,
 		&ProductId::for_test(target),
 	)
@@ -1472,15 +1469,15 @@ fn product_decision_key(target: &str) -> CoreStorageKey {
 
 /// The entry filed for `PRODUCT`'s executable alone, which the manifest grant
 /// override still honours when it holds a refusal.
-fn executable_decision_key(target: &str) -> CoreStorageKey {
-	CoreStorageKey::account_access_authorization(&PRODUCT.product_id, &ProductId::for_test(target))
+fn executable_decision_key(target: &str) -> SettingsKey {
+	SettingsKey::account_access_authorization(&PRODUCT.product_id, &ProductId::for_test(target))
 }
 
-fn store(storage: &dyn CoreStorage, key: CoreStorageKey, status: PermissionAuthorizationStatus) {
+fn store(storage: &dyn SettingsStorage, key: SettingsKey, status: PermissionAuthorizationStatus) {
 	futures::executor::block_on(set_authorization_status(storage, key, status)).unwrap();
 }
 
-fn stored(storage: &dyn CoreStorage, key: CoreStorageKey) -> PermissionAuthorizationStatus {
+fn stored(storage: &dyn SettingsStorage, key: SettingsKey) -> PermissionAuthorizationStatus {
 	futures::executor::block_on(authorization_status(storage, key)).unwrap()
 }
 
@@ -1612,22 +1609,22 @@ fn a_settings_change_clears_the_executable_refusal() {
 struct RefusingWrites(MemStorage);
 
 #[async_trait::async_trait]
-impl CoreStorage for RefusingWrites {
-	async fn read_core_storage(
+impl SettingsStorage for RefusingWrites {
+	async fn read_setting(
 		&self,
-		key: CoreStorageKey,
+		key: SettingsKey,
 	) -> Result<Option<Vec<u8>>, truapi::latest::GenericError> {
-		self.0.read_core_storage(key).await
+		self.0.read_setting(key).await
 	}
-	async fn write_core_storage(
+	async fn write_setting(
 		&self,
-		_key: CoreStorageKey,
+		_key: SettingsKey,
 		_value: Vec<u8>,
 	) -> Result<(), truapi::latest::GenericError> {
 		Err(truapi::latest::GenericError { reason: "write failed".into() })
 	}
-	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), truapi::latest::GenericError> {
-		self.0.clear_core_storage(key).await
+	async fn clear_setting(&self, key: SettingsKey) -> Result<(), truapi::latest::GenericError> {
+		self.0.clear_setting(key).await
 	}
 }
 
@@ -1718,8 +1715,8 @@ fn prompt_failure_stays_not_determined_without_persisting() {
 fn corrupt_cache_entry_returns_none() {
 	let storage = MemStorage::default();
 	// Write garbage bytes under the canonical key.
-	futures::executor::block_on(storage.write_core_storage(
-		CoreStorageKey::device_permission_authorization(
+	futures::executor::block_on(storage.write_setting(
+		SettingsKey::device_permission_authorization(
 			&ProductId::for_test("product.dot"),
 			&HostDevicePermissionRequest::Camera,
 		),
@@ -1746,21 +1743,18 @@ fn corrupt_cache_entry_returns_none() {
 struct FailingStorage;
 
 #[async_trait::async_trait]
-impl CoreStorage for FailingStorage {
-	async fn read_core_storage(
-		&self,
-		_key: CoreStorageKey,
-	) -> Result<Option<Vec<u8>>, v01::GenericError> {
+impl SettingsStorage for FailingStorage {
+	async fn read_setting(&self, _key: SettingsKey) -> Result<Option<Vec<u8>>, v01::GenericError> {
 		Err(v01::GenericError { reason: "read failed".into() })
 	}
-	async fn write_core_storage(
+	async fn write_setting(
 		&self,
-		_key: CoreStorageKey,
+		_key: SettingsKey,
 		_value: Vec<u8>,
 	) -> Result<(), v01::GenericError> {
 		Err(v01::GenericError { reason: "write failed".into() })
 	}
-	async fn clear_core_storage(&self, _key: CoreStorageKey) -> Result<(), v01::GenericError> {
+	async fn clear_setting(&self, _key: SettingsKey) -> Result<(), v01::GenericError> {
 		Err(v01::GenericError { reason: "clear failed".into() })
 	}
 }

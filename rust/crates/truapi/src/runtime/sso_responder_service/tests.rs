@@ -1002,7 +1002,7 @@ fn status_read_outside_replay_ledger() {
 		let served = deliver_request(platform, request, 1).remove(0);
 		let scope = paired_replay_scope();
 		let key = crate::test_support::core_storage_test_key(
-			crate::platform::CoreStorageKey::SsoResponderRequestLedger {
+			crate::platform::SettingsKey::SsoResponderRequestLedger {
 				root_public_key: scope.root_public_key,
 				peer_statement_account_id: scope.peer_statement_account_id,
 				peer_encryption_public_key: scope.peer_encryption_public_key,

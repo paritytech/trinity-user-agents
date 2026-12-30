@@ -8,10 +8,7 @@ protocol TrUAPILocalStoring: AnyObject, Sendable {
     func keys(prefix: String) throws -> [String]
 }
 
-/// UserDefaults-backed KV store for the TrUAPI core; values are stored as
-/// raw `Data`. Product storage is product-scoped; core storage is
-/// host-GLOBAL — its prefix must NOT include a product id, the auth-session
-/// slot is shared across product cores.
+/// Product storage is scoped to a product. Settings are shared by the host.
 final class TrUAPILocalStorage: TrUAPILocalStoring, @unchecked Sendable {
     private static let productKeyPrefix = "io.polkadotapp.truapi.product.store"
     private static let coreKeyPrefix = "io.polkadotapp.truapi.core"
@@ -56,7 +53,11 @@ final class TrUAPILocalStorage: TrUAPILocalStoring, @unchecked Sendable {
     }
 
     func read(key: String) throws -> Data? {
-        defaults.data(forKey: "\(readPrefix(key)).\(key)")
+        let name = "\(readPrefix(key)).\(key)"
+        guard keyPrefix == Self.coreKeyPrefix else { return defaults.data(forKey: name) }
+        guard let value = defaults.object(forKey: name) else { return nil }
+        guard let data = value as? Data else { throw CocoaError(.coderReadCorrupt) }
+        return data
     }
 
     func write(key: String, value: Data) throws {

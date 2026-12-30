@@ -1,7 +1,14 @@
 import Foundation
+import KeyDerivation
 
 protocol DeviceEncryptionStoring {
     var deviceEncryptId: String { get }
+}
+
+extension DeviceEncryptionStoring {
+    var keyTag: String {
+        KeystoreTag.deviceEncryptionKeyTag(for: deviceEncryptId)
+    }
 }
 
 final class DeviceEncryptionStorage: DeviceEncryptionStoring {

@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-	platform::{CoreStorage, StackChains, StackIdentity},
+	platform::{SettingsStorage, StackChains, StackIdentity},
 	test_support::{StubPlatform, paseo_test_stack},
 };
 
@@ -69,8 +69,8 @@ fn listed(
 ) -> (Vec<(bool, bool)>, bool) {
 	let platform = Arc::new(StubPlatform::default());
 	let (root, owner) = ([1; 32], ProductId::for_test("owner.dot"));
-	let key = CoreStorageKey::RingVrfRegistry { root_public_key: root };
-	futures::executor::block_on(platform.write_core_storage(key, stored))
+	let key = SettingsKey::RingVrfRegistry { root_public_key: root };
+	futures::executor::block_on(platform.write_setting(key, stored))
 		.expect("stub core storage writes");
 	let store = RingVrfRegistryStore::new(platform, stack);
 	futures::executor::block_on(async {

@@ -45,7 +45,7 @@ use crate::{
 		product_account::{SR25519_SIGNING_CONTEXT, index_bytes},
 		root_entropy::RootEntropy,
 	},
-	platform::{CoreStorageKey, Platform, ProductContext, ProductId},
+	platform::{Platform, ProductContext, ProductId, SettingsKey},
 	runtime::{
 		membership::{
 			BEST_BLOCK, COLLECTION, GENESIS, MembersChain, MembershipProver, RING_REVISION,
@@ -266,13 +266,11 @@ fn cache_grant(platform: &StubPlatform, owner: &str, trusted_products: &str) {
 		Some(&json),
 		crate::unix_time::current_unix_secs(),
 	);
-	futures::executor::block_on(
-		<StubPlatform as crate::platform::CoreStorage>::write_core_storage(
-			platform,
-			CoreStorageKey::product_manifest(&ProductId::for_test(owner)),
-			entry,
-		),
-	)
+	futures::executor::block_on(<StubPlatform as crate::platform::SettingsStorage>::write_setting(
+		platform,
+		SettingsKey::product_manifest(&ProductId::for_test(owner)),
+		entry,
+	))
 	.expect("stub core storage accepts the entry");
 }
 
@@ -283,7 +281,7 @@ fn deny_account_access(platform: &StubPlatform, caller: &str, target: &str) {
 		// writes it in production.
 		crate::host_internal::permissions::set_authorization_status(
 			platform,
-			CoreStorageKey::product_account_access_authorization(
+			SettingsKey::product_account_access_authorization(
 				&ProductId::for_test(caller),
 				&ProductId::for_test(target),
 			),
@@ -565,9 +563,9 @@ fn refusal_lines_from_an_hour_old_cache(trusted_products: Option<&str>) -> Vec<S
 	let lines = host_lines_before_teardown(|| {
 		let _ = foreign_proof_through_with(Door::Product, None, |platform| {
 			futures::executor::block_on(
-				<StubPlatform as crate::platform::CoreStorage>::write_core_storage(
+				<StubPlatform as crate::platform::SettingsStorage>::write_setting(
 					platform,
-					CoreStorageKey::product_manifest(&ProductId::for_test("peopl.dot")),
+					SettingsKey::product_manifest(&ProductId::for_test("peopl.dot")),
 					crate::runtime::product_manifest::encode_cached_root_manifest(
 						&paseo_test_stack().run(),
 						json.as_deref(),
@@ -816,9 +814,9 @@ fn third_product_context(
 	match context_grants {
 		Some(grants) => cache_grant(&platform, "dim2.dot", grants),
 		None => futures::executor::block_on(
-			<StubPlatform as crate::platform::CoreStorage>::write_core_storage(
+			<StubPlatform as crate::platform::SettingsStorage>::write_setting(
 				&platform,
-				CoreStorageKey::product_manifest(&ProductId::for_test("dim2.dot")),
+				SettingsKey::product_manifest(&ProductId::for_test("dim2.dot")),
 				crate::runtime::product_manifest::encode_cached_root_manifest(
 					&paseo_test_stack().run(),
 					None,
@@ -1149,7 +1147,7 @@ fn a_refusal_recorded_before_this_release_still_overrides_a_grant() {
 	// Written exactly as the previous release wrote it: full ids, both sides.
 	futures::executor::block_on(crate::host_internal::permissions::set_authorization_status(
 		platform.as_ref(),
-		CoreStorageKey::account_access_authorization(
+		SettingsKey::account_access_authorization(
 			&ProductId::for_test("ordinary.dot"),
 			&ProductId::for_test("peopl.dot"),
 		),

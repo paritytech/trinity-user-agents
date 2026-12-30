@@ -646,12 +646,12 @@ fn a_reaction_names_its_message_as_an_identifier() {
 
 #[test]
 fn auth_session_storage_key_has_stable_encoding() {
-	assert_eq!(CoreStorageKey::AuthSession.encode(), [0]);
+	assert_eq!(SecretKey::AuthSession.encode(), [0]);
 }
 
 #[test]
 fn sso_responder_request_ledger_key_has_stable_encoding() {
-	let key = CoreStorageKey::SsoResponderRequestLedger {
+	let key = SettingsKey::SsoResponderRequestLedger {
 		root_public_key: [0x11; 32],
 		peer_statement_account_id: [0x22; 32],
 		peer_encryption_public_key: [0x33; 32],
@@ -710,7 +710,7 @@ fn product_context_decoding_normalizes_the_product_id() {
 
 #[test]
 fn core_storage_key_description_is_strict_and_product_scoped() {
-	let permission = CoreStorageKey::device_permission_authorization(
+	let permission = SettingsKey::device_permission_authorization(
 		&ProductId::for_test("product.dot"),
 		&HostDevicePermissionRequest::Camera,
 	)
@@ -722,52 +722,61 @@ fn core_storage_key_description_is_strict_and_product_scoped() {
 			owner: Some(CoreStorageKeyOwner::Product(ProductId::for_test("product.dot"))),
 		})
 	);
-	for (key, kind, owner) in [
-		(CoreStorageKey::AuthSession, "AuthSession", None),
-		(CoreStorageKey::PairingDeviceIdentity, "PairingDeviceIdentity", None),
+	for (encoded, kind, owner) in [
+		(SecretKey::DeviceEncryptionKey.encode(), "DeviceEncryptionKey", None),
+		(SecretKey::AuthSession.encode(), "AuthSession", None),
+		(SecretKey::PairingDeviceIdentity.encode(), "PairingDeviceIdentity", None),
 		(
-			CoreStorageKey::AllowanceKeys { session_id: "session".to_string() },
+			SecretKey::AllowanceKeys { session_id: "session".to_string() }.encode(),
 			"AllowanceKeys",
 			None,
 		),
-		(CoreStorageKey::LastProcessedPairingStatement, "LastProcessedPairingStatement", None),
 		(
-			CoreStorageKey::AutoSigningKey { product_id: ProductId::for_test("product.dot") },
+			SettingsKey::LastProcessedPairingStatement.encode(),
+			"LastProcessedPairingStatement",
+			None,
+		),
+		(
+			SecretKey::AutoSigningKey { product_id: ProductId::for_test("product.dot") }.encode(),
 			"AutoSigningKey",
 			Some(CoreStorageKeyOwner::Product(ProductId::for_test("product.dot"))),
 		),
-		(CoreStorageKey::AutoSigningKeys, "AutoSigningKeys", None),
-		(CoreStorageKey::RingVrfRegistry { root_public_key: [0x42; 32] }, "RingVrfRegistry", None),
-		(CoreStorageKey::StatementRenewalTargets, "StatementRenewalTargets", None),
-		(CoreStorageKey::DeviceEncryptionKey, "DeviceEncryptionKey", None),
+		(SecretKey::AutoSigningKeys.encode(), "AutoSigningKeys", None),
 		(
-			CoreStorageKey::SsoResponderRequestLedger {
+			SettingsKey::RingVrfRegistry { root_public_key: [0x42; 32] }.encode(),
+			"RingVrfRegistry",
+			None,
+		),
+		(SettingsKey::StatementRenewalTargets.encode(), "StatementRenewalTargets", None),
+		(
+			SettingsKey::SsoResponderRequestLedger {
 				root_public_key: [0x11; 32],
 				peer_statement_account_id: [0x22; 32],
 				peer_encryption_public_key: [0x33; 32],
-			},
+			}
+			.encode(),
 			"SsoResponderRequestLedger",
 			None,
 		),
 		(
-			CoreStorageKey::WorkerManifest { product_label: "ramp".to_string() },
+			SettingsKey::WorkerManifest { product_label: "ramp".to_string() }.encode(),
 			"WorkerManifest",
 			Some(CoreStorageKeyOwner::ProductLabel("ramp".to_string())),
 		),
-		(CoreStorageKey::FundingSupport, "FundingSupport", None),
-		(CoreStorageKey::StackRecord { stack_id: "stack".to_string() }, "StackRecord", None),
-		(CoreStorageKey::SessionTimes, "SessionTimes", None),
-		(CoreStorageKey::PendingSessionRotation, "PendingSessionRotation", None),
-		(CoreStorageKey::UndeliveredGrants, "UndeliveredGrants", None),
-		(CoreStorageKey::UnscopedProductStorageOwner, "UnscopedProductStorageOwner", None),
-		(CoreStorageKey::RemoteConfigOverrides, "RemoteConfigOverrides", None),
+		(SettingsKey::FundingSupport.encode(), "FundingSupport", None),
+		(SettingsKey::StackRecord { stack_id: "stack".to_string() }.encode(), "StackRecord", None),
+		(SettingsKey::SessionTimes.encode(), "SessionTimes", None),
+		(SecretKey::PendingSessionRotation.encode(), "PendingSessionRotation", None),
+		(SettingsKey::UndeliveredGrants.encode(), "UndeliveredGrants", None),
+		(SettingsKey::UnscopedProductStorageOwner.encode(), "UnscopedProductStorageOwner", None),
+		(SettingsKey::RemoteConfigOverrides.encode(), "RemoteConfigOverrides", None),
 		(
-			CoreStorageKey::AppManifest { product_label: "ramp".to_string() },
+			SettingsKey::AppManifest { product_label: "ramp".to_string() }.encode(),
 			"AppManifest",
 			Some(CoreStorageKeyOwner::ProductLabel("ramp".to_string())),
 		),
 	] {
-		let description = describe_core_storage_key(&key.encode()).expect("valid key");
+		let description = describe_core_storage_key(&encoded).expect("valid key");
 		assert_eq!(description, CoreStorageKeyDescription { kind, owner });
 	}
 
@@ -775,7 +784,7 @@ fn core_storage_key_description_is_strict_and_product_scoped() {
 		describe_core_storage_key(&[]),
 		Err(CoreStorageKeyDescriptionError::InvalidEncoding)
 	);
-	let mut trailing = CoreStorageKey::AuthSession.encode();
+	let mut trailing = SecretKey::AuthSession.encode();
 	trailing.push(0);
 	assert_eq!(
 		describe_core_storage_key(&trailing),
@@ -793,19 +802,19 @@ fn persisted_permission_and_manifest_scopes_keep_their_string_encoding() {
 	let target = ProductId::for_test("worker.target.dot");
 	let cases = [
 		(
-			CoreStorageKey::account_access_authorization(&caller, &target),
+			SettingsKey::account_access_authorization(&caller, &target),
 			(2u8, "app.caller.dot", 3u8, "worker.target.dot").encode(),
 			"PermissionAuthorization",
 			CoreStorageKeyOwner::Product(caller.clone()),
 		),
 		(
-			CoreStorageKey::product_account_access_authorization(&caller, &target),
+			SettingsKey::product_account_access_authorization(&caller, &target),
 			(2u8, "caller", 3u8, "target").encode(),
 			"PermissionAuthorization",
 			CoreStorageKeyOwner::ProductLabel("caller".to_string()),
 		),
 		(
-			CoreStorageKey::product_signature_authorization(
+			SettingsKey::product_signature_authorization(
 				&caller,
 				&target,
 				CrossProductSignatureKind::Raw,
@@ -815,7 +824,7 @@ fn persisted_permission_and_manifest_scopes_keep_their_string_encoding() {
 			CoreStorageKeyOwner::ProductLabel("caller".to_string()),
 		),
 		(
-			CoreStorageKey::product_manifest(&target),
+			SettingsKey::product_manifest(&target),
 			(12u8, "target").encode(),
 			"ProductManifest",
 			CoreStorageKeyOwner::ProductLabel("target".to_string()),
@@ -823,7 +832,7 @@ fn persisted_permission_and_manifest_scopes_keep_their_string_encoding() {
 	];
 	for (key, encoded, kind, owner) in cases {
 		assert_eq!(key.encode(), encoded);
-		assert_eq!(CoreStorageKey::decode(&mut encoded.as_slice()), Ok(key));
+		assert_eq!(SettingsKey::decode(&mut encoded.as_slice()), Ok(key));
 		assert_eq!(
 			describe_core_storage_key(&encoded),
 			Ok(CoreStorageKeyDescription { kind, owner: Some(owner) })
@@ -833,27 +842,27 @@ fn persisted_permission_and_manifest_scopes_keep_their_string_encoding() {
 
 #[test]
 fn permission_authorization_keys_separate_product_and_request_variants() {
-	let camera = CoreStorageKey::device_permission_authorization(
+	let camera = SettingsKey::device_permission_authorization(
 		&ProductId::for_test("product.dot"),
 		&HostDevicePermissionRequest::Camera,
 	);
-	let other_product = CoreStorageKey::device_permission_authorization(
+	let other_product = SettingsKey::device_permission_authorization(
 		&ProductId::for_test("other.dot"),
 		&HostDevicePermissionRequest::Camera,
 	);
-	let remote = CoreStorageKey::remote_permission_authorization(
+	let remote = SettingsKey::remote_permission_authorization(
 		&ProductId::for_test("product.dot"),
 		&RemotePermissionRequest { permission: RemotePermission::ChainSubmit },
 	);
 	let identity =
-		CoreStorageKey::identity_disclosure_authorization(&ProductId::for_test("product.dot"));
+		SettingsKey::identity_disclosure_authorization(&ProductId::for_test("product.dot"));
 	let other_product_identity =
-		CoreStorageKey::identity_disclosure_authorization(&ProductId::for_test("other.dot"));
-	let account_access = CoreStorageKey::account_access_authorization(
+		SettingsKey::identity_disclosure_authorization(&ProductId::for_test("other.dot"));
+	let account_access = SettingsKey::account_access_authorization(
 		&ProductId::for_test("product.dot"),
 		&ProductId::for_test("target.dot"),
 	);
-	let other_target = CoreStorageKey::account_access_authorization(
+	let other_target = SettingsKey::account_access_authorization(
 		&ProductId::for_test("product.dot"),
 		&ProductId::for_test("other.dot"),
 	);
@@ -941,11 +950,11 @@ fn remote_domain_normalization_is_shared_by_both_ends_of_a_lookup() {
 	// A canonicalized bundle keys the same as the candidate list built from
 	// a live host, which is what makes the grant visible to enforcement.
 	assert_eq!(
-		CoreStorageKey::remote_domain_authorization(
+		SettingsKey::remote_domain_authorization(
 			&ProductId::for_test("product.dot"),
 			"API.Example.COM."
 		),
-		CoreStorageKey::remote_domain_authorization(
+		SettingsKey::remote_domain_authorization(
 			&ProductId::for_test("product.dot"),
 			&remote_domain_candidates("api.example.com.")[0]
 		)
@@ -957,11 +966,11 @@ fn remote_domain_authorization_key_matches_the_one_element_bundle() {
 	// Enforcement keys a single host; a product granting that one domain
 	// must land in the same slot, or the grant is invisible to the gate.
 	assert_eq!(
-		CoreStorageKey::remote_domain_authorization(
+		SettingsKey::remote_domain_authorization(
 			&ProductId::for_test("product.dot"),
 			"Example.COM"
 		),
-		CoreStorageKey::remote_permission_authorization(
+		SettingsKey::remote_permission_authorization(
 			&ProductId::for_test("product.dot"),
 			&RemotePermissionRequest {
 				permission: RemotePermission::Remote { domains: vec!["example.com".to_string()] },
@@ -969,24 +978,21 @@ fn remote_domain_authorization_key_matches_the_one_element_bundle() {
 		)
 	);
 	assert_ne!(
-		CoreStorageKey::remote_domain_authorization(
+		SettingsKey::remote_domain_authorization(
 			&ProductId::for_test("product.dot"),
 			"example.com"
 		),
-		CoreStorageKey::remote_domain_authorization(
+		SettingsKey::remote_domain_authorization(
 			&ProductId::for_test("product.dot"),
 			"*.example.com"
 		)
 	);
 	assert_ne!(
-		CoreStorageKey::remote_domain_authorization(
+		SettingsKey::remote_domain_authorization(
 			&ProductId::for_test("product.dot"),
 			"example.com"
 		),
-		CoreStorageKey::remote_domain_authorization(
-			&ProductId::for_test("other.dot"),
-			"example.com"
-		)
+		SettingsKey::remote_domain_authorization(&ProductId::for_test("other.dot"), "example.com")
 	);
 }
 
@@ -1003,14 +1009,11 @@ fn remote_permission_authorization_key_canonicalizes_domain_sets() {
 		},
 	};
 	assert_eq!(
-		CoreStorageKey::remote_permission_authorization(
+		SettingsKey::remote_permission_authorization(
 			&ProductId::for_test("product.dot"),
 			&unsorted
 		),
-		CoreStorageKey::remote_permission_authorization(
-			&ProductId::for_test("product.dot"),
-			&sorted
-		)
+		SettingsKey::remote_permission_authorization(&ProductId::for_test("product.dot"), &sorted)
 	);
 
 	let mixed = RemotePermissionRequest {
@@ -1024,11 +1027,8 @@ fn remote_permission_authorization_key_canonicalizes_domain_sets() {
 		},
 	};
 	assert_eq!(
-		CoreStorageKey::remote_permission_authorization(
-			&ProductId::for_test("product.dot"),
-			&mixed
-		),
-		CoreStorageKey::remote_permission_authorization(
+		SettingsKey::remote_permission_authorization(&ProductId::for_test("product.dot"), &mixed),
+		SettingsKey::remote_permission_authorization(
 			&ProductId::for_test("product.dot"),
 			&canonical
 		)
@@ -1045,11 +1045,11 @@ fn remote_permission_authorization_key_handles_separator_chars_in_domains() {
 	let benign_same_set = RemotePermissionRequest {
 		permission: RemotePermission::Remote { domains: vec!["x".into(), "y".into(), "z".into()] },
 	};
-	let injecting_key = CoreStorageKey::remote_permission_authorization(
+	let injecting_key = SettingsKey::remote_permission_authorization(
 		&ProductId::for_test("product.dot"),
 		&injecting,
 	);
-	let benign_key = CoreStorageKey::remote_permission_authorization(
+	let benign_key = SettingsKey::remote_permission_authorization(
 		&ProductId::for_test("product.dot"),
 		&benign_same_set,
 	);
@@ -1058,10 +1058,7 @@ fn remote_permission_authorization_key_handles_separator_chars_in_domains() {
 	let webrtc = RemotePermissionRequest { permission: RemotePermission::WebRtc };
 	assert_ne!(
 		injecting_key,
-		CoreStorageKey::remote_permission_authorization(
-			&ProductId::for_test("product.dot"),
-			&webrtc
-		)
+		SettingsKey::remote_permission_authorization(&ProductId::for_test("product.dot"), &webrtc)
 	);
 
 	let injecting_reordered = RemotePermissionRequest {
@@ -1071,7 +1068,7 @@ fn remote_permission_authorization_key_handles_separator_chars_in_domains() {
 	};
 	assert_eq!(
 		injecting_key,
-		CoreStorageKey::remote_permission_authorization(
+		SettingsKey::remote_permission_authorization(
 			&ProductId::for_test("product.dot"),
 			&injecting_reordered
 		)
@@ -2127,4 +2124,32 @@ fn a_review_names_its_caller_or_else_the_signing_accounts_product() {
 		asking,
 		[Some("owner.dot".to_string()), Some("caller.dot".to_string()), None, Some("caller.dot".to_string())]
 	);
+}
+
+#[test]
+fn secret_slots_keep_their_identifiers_and_cannot_decode_as_settings() {
+	let product_id = ProductId::for_test("myapp.dot");
+	for (key, expected) in [
+		(SecretKey::AuthSession, vec![0]),
+		(SecretKey::PairingDeviceIdentity, vec![1]),
+		(SecretKey::AllowanceKeys { session_id: "abc".into() }, (3u8, "abc").encode()),
+		(SecretKey::AutoSigningKey { product_id }, (5u8, "myapp.dot").encode()),
+		(SecretKey::AutoSigningKeys, vec![6]),
+		(SecretKey::DeviceEncryptionKey, vec![9]),
+		(SecretKey::PendingSessionRotation, vec![19]),
+		(
+			SecretKey::NftReceiveKey { public_key: [1; 32] },
+			[b"nft/receive-key/".as_slice(), &[1; 32]].concat(),
+		),
+		(
+			SecretKey::NftItemSecret { public_key: [2; 32] },
+			[b"nft/item-secret/".as_slice(), &[2; 32]].concat(),
+		),
+	] {
+		assert_eq!(key.storage_key(), expected, "the host must find existing {key:?} records");
+		assert!(
+			SettingsKey::decode(&mut key.encode().as_slice()).is_err(),
+			"{key:?} must be inaccessible through settings"
+		);
+	}
 }

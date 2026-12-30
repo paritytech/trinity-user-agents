@@ -7,10 +7,12 @@ import {
 import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 
-import {
-  CoreStorageKey,
-  type JsonRpcConnection,
+import type {
+  JsonRpcConnection,
+  SecretKey,
+  SettingsKey,
 } from "../generated/host-callbacks.js";
+import { encodeCoreStorageKey } from "../runtime.js";
 import { createMockHost, mockRuntimeConfig } from "./create-mock-host.js";
 import type {
   BundledStack,
@@ -298,7 +300,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
   it("distinguishes product IDs from shared labels in persisted storage keys", async () => {
     const { initSync, describeCoreStorageKey } = await import(glueUrl.href);
     initSync({ module: readFileSync(wasmUrl) });
-    const keys: CoreStorageKey[] = [
+    const keys: (SettingsKey | SecretKey)[] = [
       { tag: "ProductManifest", value: { productLabel: "peopl" } },
       { tag: "AutoSigningKey", value: { productId: asProductId("peopl.dot") } },
       {
@@ -313,7 +315,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
       },
     ];
     expect(
-      keys.map((key) => describeCoreStorageKey(CoreStorageKey.enc(key))),
+      keys.map((key) => describeCoreStorageKey(encodeCoreStorageKey(key))),
     ).toEqual([
       { kind: "ProductManifest", productLabel: "peopl" },
       { kind: "AutoSigningKey", productId: "peopl.dot" },
@@ -329,11 +331,20 @@ suite("real WASM core ↔ createMockHost bridge", () => {
 
     const mock = createMockHost();
     const invoked: string[] = [];
-    const coreStorage = mock.callbacks.coreStorage;
-    const readCoreStorage = coreStorage.readCoreStorage.bind(coreStorage);
-    coreStorage.readCoreStorage = async (key) => {
-      invoked.push(`readCoreStorage:${key.tag}`);
-      return readCoreStorage(key);
+    const settingsStorage = mock.callbacks.settingsStorage;
+    const readSetting = settingsStorage.readSetting.bind(settingsStorage);
+    settingsStorage.readSetting = async (key) => {
+      invoked.push(`readSetting:${key.tag}`);
+      return readSetting(key);
+    };
+
+    const secretStorage = mock.callbacks.secretStorage;
+    const readSecret = secretStorage.readSecret.bind(secretStorage);
+    let sessionRead = Promise.withResolvers<void>();
+    secretStorage.readSecret = async (key) => {
+      invoked.push(`readSecret:${key.tag}`);
+      if (key.tag === "AuthSession") sessionRead.resolve();
+      return readSecret(key);
     };
 
     const raw = {
@@ -345,18 +356,21 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     // The core emits response frames through `emitFrame`; the worker supplies
     // it per-core outside the generated adapter, so the harness does too.
     runtime.productRuntime({ productId }, { emitFrame: () => {} });
-    // The real core reads its auth session on startup, which crosses the bridge
-    // into the mock's readCoreStorage with a SCALE-decoded CoreStorageKey.
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await sessionRead.promise;
+    expect(invoked).toContain("readSetting:StackRecord");
 
-    // Building the runtime also reads the stack record, so the auth session
-    // read is named: it is the one that proves the startup traffic crossed.
-    expect(invoked).toContain("readCoreStorage:AuthSession");
+    // Another tab can replace the paired session after this one starts.
+    sessionRead = Promise.withResolvers<void>();
+    runtime.notifySessionStoreChanged();
+    await sessionRead.promise;
+    expect(
+      invoked.filter((call) => call === "readSecret:AuthSession"),
+    ).toHaveLength(2);
 
     // The same traffic must be visible through the control surface, because
     // that count is what a harness waits on to decide the wire is live.
     expect(mock.getHostCallCount()).toBeGreaterThan(
-      invoked.filter((call) => call === "readCoreStorage:StackRecord").length,
+      invoked.filter((call) => call === "readSetting:StackRecord").length,
     );
   });
 
@@ -615,10 +629,10 @@ suite("real WASM core ↔ createMockHost bridge", () => {
           importing(unsignedLink("https://unsigned.test.invalid/expired.json")),
         ),
         kindOf(importing(unsignedLink(runnableUrl)), {
-          writeCoreStorage: failing,
+          writeSetting: failing,
         }),
         kindOf(importing(unsignedLink(runnableUrl)), {
-          readCoreStorage: failing,
+          readSetting: failing,
         }),
       ]),
     ).toEqual([

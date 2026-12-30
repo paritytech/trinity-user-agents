@@ -13,7 +13,7 @@ fn earlier_run() -> StackRun {
 
 /// What is stored for `session`, whichever run stored it.
 fn stored(storage: &MemoryCoreStorage, session: &SessionInfo) -> Option<Vec<u8>> {
-	futures::executor::block_on(storage.read_core_storage(storage_key(session).unwrap())).unwrap()
+	futures::executor::block_on(storage.read_secret(storage_key(session).unwrap())).unwrap()
 }
 
 #[test]
@@ -171,7 +171,7 @@ fn storage_with_two_keys(run: Option<&StackRun>) -> MemoryCoreStorage {
 	let entries = vec![bulletin_entry("dotli.dot", 1), bulletin_entry("other.dot", 2)].encode();
 	let stored = run.map_or(entries.clone(), |run| run.stamp(&entries));
 	futures::executor::block_on(
-		storage.write_core_storage(storage_key(&sso_session_info()).unwrap(), stored),
+		storage.write_secret(storage_key(&sso_session_info()).unwrap(), stored),
 	)
 	.unwrap();
 	storage

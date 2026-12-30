@@ -22,15 +22,16 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.truapi.CoreRemoteConfigStore
-import uniffi.truapi.HostCoreStorage
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.HostSettingsStorage
 import uniffi.truapi.InstallationStatus
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.RemotePermission
 import uniffi.truapi.Stack
+import uniffi.truapi.deviceEncryptionStorageKey
 import kotlin.io.path.createTempDirectory
 
 // sr25519 needs its native library, so this runs on a device rather than the JVM.
@@ -95,11 +96,14 @@ class SsoTransportIdentityTest {
             override suspend fun keys(prefix: String): List<String> = emptyList()
         }
 
-        override val coreStorage = object : HostCoreStorage {
+        override val settingsStorage = object : HostSettingsStorage {
             override fun read(key: ByteArray): ByteArray? = null
             override fun write(key: ByteArray, value: ByteArray) = Unit
             override fun clear(key: ByteArray) = Unit
         }
+
+        override suspend fun readSecret(key: ByteArray): ByteArray? =
+            if (key.contentEquals(deviceEncryptionStorageKey())) ByteArray(32) { 1 } else null
 
         override suspend fun navigateTo(url: String) = Unit
 

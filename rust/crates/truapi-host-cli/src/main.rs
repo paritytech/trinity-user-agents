@@ -1849,9 +1849,6 @@ fn build_signing_runtime(
 	.with_context(|| core_db_cleanup_request(&storage_path))?;
 	let installation_path = storage_path.join("installation");
 	let installation = Arc::new(installation::CliInstallation::new(installation_path));
-	let cleartext_storage_path = storage_path.join("cleartext-storage.json");
-	let cleartext_storage =
-		Arc::new(cleartext_storage::CliCleartextStorage::new(cleartext_storage_path));
 	let platform = CliPlatform::new(
 		network,
 		Some(CliStoragePaths::new(storage_path, profile.product_storage_dir.clone())),
@@ -1884,7 +1881,6 @@ fn build_signing_runtime(
 	runtime.set_scanner_platform(Arc::new(scanner::CliScannerHost));
 	runtime.set_core_db(core_db);
 	runtime.set_installation_provider(installation);
-	runtime.set_encrypted_storage(cleartext_storage);
 	futures::executor::block_on(runtime.start_core_services());
 	runtime.start_statement_allowance_renewal();
 	Ok((runtime, platform))

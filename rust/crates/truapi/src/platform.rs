@@ -1343,7 +1343,7 @@ impl ProductStorageKey {
 	///
 	/// An unscoped key, `truapi:product-storage:v1:<UTF-8 byte length of the
 	/// product id>:<product id>:<key>`, names no scope. The core moves its
-	/// value into the scope [`CoreStorageKey::UnscopedProductStorageOwner`]
+	/// value into the scope [`SettingsKey::UnscopedProductStorageOwner`]
 	/// records.
 	pub fn unscoped_owner_prefix(product_id: &ProductId) -> String {
 		owner_prefix_in(UNSCOPED_PRODUCT_STORAGE_KEY_PREFIX, product_id)
@@ -1703,41 +1703,95 @@ pub trait Features: Send + Sync {
 	) -> Result<HostFeatureSupportedResponse, GenericError>;
 }
 
+/// Secrets kept separately from ordinary host settings.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum SecretKey {
+	/// Opaque SSO/auth session blob.
+	#[codec(index = 0)]
+	AuthSession,
+	/// The pairing host's keys for its current login attempt. The core deletes
+	/// the slot once that session is committed.
+	#[codec(index = 1)]
+	PairingDeviceIdentity,
+	/// Persisted allowance-slot keys for one paired SSO session.
+	#[codec(index = 3)]
+	AllowanceKeys {
+		/// Stable host-derived SSO session id.
+		session_id: String,
+	},
+	/// Legacy unscoped RFC-0010 AutoSigning secret. Core only addresses this
+	/// slot to reject and erase pre-scoping entries.
+	#[codec(index = 5)]
+	AutoSigningKey {
+		/// Product whose hard subtree the legacy secret controlled.
+		product_id: ProductId,
+	},
+	/// Wallet-bound RFC-0010 AutoSigning capabilities for the active pairing.
+	#[codec(index = 6)]
+	AutoSigningKeys,
+	/// The installation's X25519 identity. Keep it across logout so peers can
+	/// still address this device. Each stack has its own identity.
+	#[codec(index = 9)]
+	DeviceEncryptionKey,
+	/// The pairing host's change to new session keys while the signing host
+	/// has not answered it, holding those keys. Kept beside
+	/// [`SecretKey::AuthSession`] and shared the same way, so whichever instance
+	/// finds it finishes the same change.
+	#[codec(index = 19)]
+	PendingSessionRotation,
+	/// One-time X25519 secret for receiving a cheque.
+	#[codec(index = 23)]
+	NftReceiveKey {
+		/// Public key advertised to the sender.
+		public_key: [u8; 32],
+	},
+	/// Signing secret for an imported item.
+	#[codec(index = 24)]
+	NftItemSecret {
+		/// Public key of the imported item.
+		public_key: [u8; 32],
+	},
+}
+
+impl SecretKey {
+	/// Stable identifier within the host's secret store.
+	pub fn storage_key(&self) -> Vec<u8> {
+		match self {
+			Self::DeviceEncryptionKey |
+			Self::AuthSession |
+			Self::PairingDeviceIdentity |
+			Self::AllowanceKeys { .. } |
+			Self::AutoSigningKey { .. } |
+			Self::AutoSigningKeys |
+			Self::PendingSessionRotation => self.encode(),
+			Self::NftReceiveKey { public_key } => {
+				[b"nft/receive-key/".as_slice(), public_key].concat()
+			},
+			Self::NftItemSecret { public_key } => {
+				[b"nft/item-secret/".as_slice(), public_key].concat()
+			},
+		}
+	}
+}
+
 /// Core-owned host-private storage slots. Products never address these slots;
 /// the host chooses the backing store for each slot.
 ///
 /// Storage is host-local; `storage.md` records the current status quo:
 /// <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/storage.md?plain=1#L1-L7>
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-pub enum CoreStorageKey {
-	/// Opaque SSO/auth session blob.
-	#[codec(index = 0)]
-	AuthSession,
-	/// The pairing host's keys for its current login attempt. The core deletes
-	/// the slot once that session is committed.
-	PairingDeviceIdentity,
+pub enum SettingsKey {
 	/// Persisted authorization for one product-scoped permission request.
+	#[codec(index = 2)]
 	PermissionAuthorization {
 		/// Stored full identifier or bare manifest label.
 		scope: String,
 		/// Permission encoded under this scope.
 		request: StoredPermissionRequest,
 	},
-	/// Persisted allowance-slot keys for one paired SSO session.
-	AllowanceKeys {
-		/// Stable host-derived SSO session id.
-		session_id: String,
-	},
 	/// Last processed SSO pairing response statement for the pairing device.
+	#[codec(index = 4)]
 	LastProcessedPairingStatement,
-	/// Legacy unscoped RFC-0010 AutoSigning secret. Core only addresses this
-	/// slot to reject and erase pre-scoping entries.
-	AutoSigningKey {
-		/// Product whose hard subtree the legacy secret controlled.
-		product_id: ProductId,
-	},
-	/// Wallet-bound RFC-0010 AutoSigning capabilities for the active pairing.
-	AutoSigningKeys,
 	/// Wallet-bound RFC-0024 ring-VRF registry snapshot.
 	#[codec(index = 7)]
 	RingVrfRegistry {
@@ -1747,17 +1801,6 @@ pub enum CoreStorageKey {
 	/// Statement-store allowance targets the signing host keeps renewed.
 	#[codec(index = 8)]
 	StatementRenewalTargets,
-	/// This device's long-lived X25519 encryption secret, advertised to peers
-	/// as the device encryption public key. Random rather than identity-derived
-	/// so devices restoring one identity stay individually addressable.
-	///
-	/// Hosts must back this slot with storage scoped to the install, outliving
-	/// logout and any per-user namespacing: once it changes, peers addressing
-	/// the previous key can no longer reach this device. A host that runs more
-	/// than one stack gives each stack its own `CoreStorage`, so each has its own
-	/// key.
-	#[codec(index = 9)]
-	DeviceEncryptionKey,
 	/// One product's hard-subtree public key, as the Account Holder answered it
 	/// for this paired session. Product account is a hard derivation, so the
 	/// answer is fixed for the pair and read back instead of re-asking the
@@ -1824,16 +1867,10 @@ pub enum CoreStorageKey {
 		stack_id: String,
 	},
 	/// When the pairing host's paired session began and when its keys last
-	/// changed. Kept beside [`Self::AuthSession`] rather than inside it, and
+	/// changed. Kept beside [`SecretKey::AuthSession`] rather than inside it, and
 	/// shared the same way.
 	#[codec(index = 18)]
 	SessionTimes,
-	/// The pairing host's change to new session keys while the signing host
-	/// has not answered it, holding those keys. Kept beside
-	/// [`Self::AuthSession`] and shared the same way, so whichever instance
-	/// finds it finishes the same change.
-	#[codec(index = 19)]
-	PendingSessionRotation,
 	/// Allowances the signing host registered for a product that no
 	/// request has yet carried to it: recorded as each registration lands,
 	/// cleared when a request granted the allowance ends with its answer on
@@ -1894,7 +1931,7 @@ impl From<PermissionAuthorizationRequest> for StoredPermissionRequest {
 	}
 }
 
-/// Stable metadata describing one strictly decoded [`CoreStorageKey`].
+/// Stable metadata describing one strictly decoded [`SettingsKey`] or [`SecretKey`].
 ///
 /// `kind` is the Rust variant name and is part of the host embedding contract.
 /// `owner` distinguishes full product identities from shared manifest labels.
@@ -1915,73 +1952,81 @@ pub enum CoreStorageKeyOwner {
 	ProductLabel(String),
 }
 
-/// Failure to decode exactly one [`CoreStorageKey`].
+/// Failure to decode exactly one [`SettingsKey`] or [`SecretKey`].
 #[derive(Debug, Clone, PartialEq, Eq, derive_more::Display, derive_more::Error)]
 pub enum CoreStorageKeyDescriptionError {
 	/// The bytes are not a valid SCALE-encoded key.
-	#[display("invalid CoreStorageKey encoding")]
+	#[display("invalid storage key encoding")]
 	InvalidEncoding,
 	/// A valid key was followed by additional bytes.
-	#[display("CoreStorageKey encoding contains trailing bytes")]
+	#[display("storage key encoding contains trailing bytes")]
 	TrailingBytes,
 }
 
-/// Strictly decode one SCALE-encoded [`CoreStorageKey`] and return stable
+/// Strictly decode one SCALE-encoded [`SettingsKey`] or [`SecretKey`] and return stable
 /// metadata suitable for choosing host-private storage policy.
 pub fn describe_core_storage_key(
 	encoded: &[u8],
 ) -> Result<CoreStorageKeyDescription, CoreStorageKeyDescriptionError> {
 	let mut input = encoded;
-	let key = CoreStorageKey::decode(&mut input)
-		.map_err(|_| CoreStorageKeyDescriptionError::InvalidEncoding)?;
+	let (kind, owner) = if let Ok(key) = SettingsKey::decode(&mut input) {
+		match key {
+			SettingsKey::PermissionAuthorization { scope, .. } => {
+				let owner = match scope.parse() {
+					Ok(product_id) => CoreStorageKeyOwner::Product(product_id),
+					Err(_) if is_dns_label(&scope) => CoreStorageKeyOwner::ProductLabel(scope),
+					Err(_) => return Err(CoreStorageKeyDescriptionError::InvalidEncoding),
+				};
+				("PermissionAuthorization", Some(owner))
+			},
+			SettingsKey::LastProcessedPairingStatement => ("LastProcessedPairingStatement", None),
+			SettingsKey::ProductSubtree { product_id, .. } => {
+				("ProductSubtree", Some(CoreStorageKeyOwner::Product(product_id)))
+			},
+			SettingsKey::RingVrfRegistry { .. } => ("RingVrfRegistry", None),
+			SettingsKey::StatementRenewalTargets => ("StatementRenewalTargets", None),
+			SettingsKey::SsoResponderRequestLedger { .. } => ("SsoResponderRequestLedger", None),
+			SettingsKey::ProductManifest { product_label } => {
+				("ProductManifest", Some(CoreStorageKeyOwner::ProductLabel(product_label)))
+			},
+			SettingsKey::WorkerManifest { product_label } => {
+				("WorkerManifest", Some(CoreStorageKeyOwner::ProductLabel(product_label)))
+			},
+			SettingsKey::FundingSupport => ("FundingSupport", None),
+			SettingsKey::AppManifest { product_label } => {
+				("AppManifest", Some(CoreStorageKeyOwner::ProductLabel(product_label)))
+			},
+			SettingsKey::StackRecord { .. } => ("StackRecord", None),
+			SettingsKey::SessionTimes => ("SessionTimes", None),
+			SettingsKey::UndeliveredGrants => ("UndeliveredGrants", None),
+			SettingsKey::UnscopedProductStorageOwner => ("UnscopedProductStorageOwner", None),
+			SettingsKey::RemoteConfigOverrides => ("RemoteConfigOverrides", None),
+		}
+	} else {
+		input = encoded;
+		let key = SecretKey::decode(&mut input)
+			.map_err(|_| CoreStorageKeyDescriptionError::InvalidEncoding)?;
+		match key {
+			SecretKey::AuthSession => ("AuthSession", None),
+			SecretKey::PairingDeviceIdentity => ("PairingDeviceIdentity", None),
+			SecretKey::AllowanceKeys { .. } => ("AllowanceKeys", None),
+			SecretKey::AutoSigningKey { product_id } => {
+				("AutoSigningKey", Some(CoreStorageKeyOwner::Product(product_id)))
+			},
+			SecretKey::AutoSigningKeys => ("AutoSigningKeys", None),
+			SecretKey::PendingSessionRotation => ("PendingSessionRotation", None),
+			SecretKey::DeviceEncryptionKey => ("DeviceEncryptionKey", None),
+			SecretKey::NftReceiveKey { .. } => ("NftReceiveKey", None),
+			SecretKey::NftItemSecret { .. } => ("NftItemSecret", None),
+		}
+	};
 	if !input.is_empty() {
 		return Err(CoreStorageKeyDescriptionError::TrailingBytes);
 	}
-	let (kind, owner) = match key {
-		CoreStorageKey::AuthSession => ("AuthSession", None),
-		CoreStorageKey::PairingDeviceIdentity => ("PairingDeviceIdentity", None),
-		CoreStorageKey::PermissionAuthorization { scope, .. } => {
-			let owner = match scope.parse() {
-				Ok(product_id) => CoreStorageKeyOwner::Product(product_id),
-				Err(_) if is_dns_label(&scope) => CoreStorageKeyOwner::ProductLabel(scope),
-				Err(_) => return Err(CoreStorageKeyDescriptionError::InvalidEncoding),
-			};
-			("PermissionAuthorization", Some(owner))
-		},
-		CoreStorageKey::AllowanceKeys { .. } => ("AllowanceKeys", None),
-		CoreStorageKey::LastProcessedPairingStatement => ("LastProcessedPairingStatement", None),
-		CoreStorageKey::AutoSigningKey { product_id } => {
-			("AutoSigningKey", Some(CoreStorageKeyOwner::Product(product_id)))
-		},
-		CoreStorageKey::ProductSubtree { product_id, .. } => {
-			("ProductSubtree", Some(CoreStorageKeyOwner::Product(product_id)))
-		},
-		CoreStorageKey::AutoSigningKeys => ("AutoSigningKeys", None),
-		CoreStorageKey::RingVrfRegistry { .. } => ("RingVrfRegistry", None),
-		CoreStorageKey::StatementRenewalTargets => ("StatementRenewalTargets", None),
-		CoreStorageKey::DeviceEncryptionKey => ("DeviceEncryptionKey", None),
-		CoreStorageKey::SsoResponderRequestLedger { .. } => ("SsoResponderRequestLedger", None),
-		CoreStorageKey::ProductManifest { product_label } => {
-			("ProductManifest", Some(CoreStorageKeyOwner::ProductLabel(product_label)))
-		},
-		CoreStorageKey::WorkerManifest { product_label } => {
-			("WorkerManifest", Some(CoreStorageKeyOwner::ProductLabel(product_label)))
-		},
-		CoreStorageKey::FundingSupport => ("FundingSupport", None),
-		CoreStorageKey::AppManifest { product_label } => {
-			("AppManifest", Some(CoreStorageKeyOwner::ProductLabel(product_label)))
-		},
-		CoreStorageKey::StackRecord { .. } => ("StackRecord", None),
-		CoreStorageKey::SessionTimes => ("SessionTimes", None),
-		CoreStorageKey::PendingSessionRotation => ("PendingSessionRotation", None),
-		CoreStorageKey::UndeliveredGrants => ("UndeliveredGrants", None),
-		CoreStorageKey::UnscopedProductStorageOwner => ("UnscopedProductStorageOwner", None),
-		CoreStorageKey::RemoteConfigOverrides => ("RemoteConfigOverrides", None),
-	};
 	Ok(CoreStorageKeyDescription { kind, owner })
 }
 
-impl CoreStorageKey {
+impl SettingsKey {
 	/// Cache key for `product_id`'s root manifest.
 	///
 	/// Keyed by [`ProductId::bare_label`], which is what the lookup resolves on
@@ -2184,9 +2229,23 @@ fn canonical_remote_request(request: &RemotePermissionRequest) -> RemotePermissi
 #[cfg(test)]
 mod tests;
 
-/// Host-private persistence for core-owned state.
+/// Secrets scoped to the current stack. Production hosts must
+/// encrypt values at rest and exclude them from backups.
+#[async_trait::async_trait]
+pub trait SecretStorage: Send + Sync {
+	/// Return `None` only for an absent secret. Locked or corrupt entries are errors.
+	async fn read_secret(&self, key: SecretKey) -> Result<Option<Vec<u8>>, GenericError>;
+
+	/// Persist a secret, replacing any earlier value only on success.
+	async fn write_secret(&self, key: SecretKey, value: Vec<u8>) -> Result<(), GenericError>;
+
+	/// Delete a secret. Clearing an absent slot succeeds.
+	async fn clear_secret(&self, key: SecretKey) -> Result<(), GenericError>;
+}
+
+/// Host-private settings. Secrets belong in [`SecretStorage`].
 ///
-/// Apart from [`CoreStorageKey::StackRecord`], the keys do not name the
+/// Apart from [`SettingsKey::StackRecord`], the keys do not name the
 /// stack, so a host that can run more than one stack keeps a separate store
 /// for each, chosen by the stack's pointer before it starts the core. The same
 /// holds for [`ProductStorage`], the encrypted store and a native host's core
@@ -2201,28 +2260,22 @@ mod tests;
 /// [`describe_core_storage_key`] names the product owning a slot:
 /// [`CoreStorageKeyDescription::owner`] names a full product for the
 /// product-indexed variants, which are `PermissionAuthorization`,
-/// `AutoSigningKey`, and `ProductSubtree`. Keying host storage by that value
+/// `ProductSubtree`, and the secret `AutoSigningKey`. Keying host storage by that value
 /// makes the sweep a prefix delete rather than a scan.
-// TODO: introduce SecretStorage to make protection a separate contract.
 #[async_trait::async_trait]
-pub trait CoreStorage: Send + Sync {
+pub trait SettingsStorage: Send + Sync {
 	/// Read a core-owned value by typed slot.
-	async fn read_core_storage(&self, key: CoreStorageKey)
-	-> Result<Option<Vec<u8>>, GenericError>;
+	async fn read_setting(&self, key: SettingsKey) -> Result<Option<Vec<u8>>, GenericError>;
 
 	/// Write a core-owned value by typed slot.
-	async fn write_core_storage(
-		&self,
-		key: CoreStorageKey,
-		value: Vec<u8>,
-	) -> Result<(), GenericError>;
+	async fn write_setting(&self, key: SettingsKey, value: Vec<u8>) -> Result<(), GenericError>;
 
 	/// Clear a core-owned value by typed slot.
-	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), GenericError>;
+	async fn clear_setting(&self, key: SettingsKey) -> Result<(), GenericError>;
 }
 
 /// Decoded session fields a host shell needs to render account UI without
-/// parsing the opaque session blob the core persists through [`CoreStorage`].
+/// parsing the opaque session blob the core persists through [`SecretStorage`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct SessionUiInfo {
@@ -3633,7 +3686,8 @@ pub trait Platform:
 	+ Permissions
 	+ Features
 	+ ProductStorage
-	+ CoreStorage
+	+ SettingsStorage
+	+ SecretStorage
 	+ ChainProvider
 	+ AuthPresenter
 	+ UserConfirmation
@@ -3649,7 +3703,8 @@ impl<T> Platform for T where
 		+ Permissions
 		+ Features
 		+ ProductStorage
-		+ CoreStorage
+		+ SettingsStorage
+		+ SecretStorage
 		+ ChainProvider
 		+ AuthPresenter
 		+ UserConfirmation

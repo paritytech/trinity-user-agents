@@ -4,6 +4,7 @@
 //! and signing hosts. Pairing state, signing state, active sessions, and role
 //! controls live on the concrete role objects.
 
+use crate::storage::Storage;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::{
 	collections::{HashMap, VecDeque},
@@ -23,9 +24,9 @@ use crate::{
 	chain_runtime::{ChainRuntime, HostChainProvider},
 	host_logic::statement_store::statement_expiry_elapsed,
 	platform::{
-		BalancePlatform, ChatPlatform, ContactsPlatform, CoreStorageKey, GamePlatform, HostInfo,
-		PaymentPlatform, PermissionStatusHost, Platform, PocketPlatform, ProductId,
-		ProductStorageScope, ScannerPlatform, Stack, TopUpPlatform,
+		BalancePlatform, ChatPlatform, ContactsPlatform, GamePlatform, HostInfo, PaymentPlatform,
+		PermissionStatusHost, Platform, PocketPlatform, ProductId, ProductStorageScope,
+		ScannerPlatform, SettingsKey, Stack, TopUpPlatform,
 	},
 	runtime::{
 		bulletin_rpc::BulletinRpc,
@@ -40,7 +41,6 @@ use crate::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{
-	encrypted_storage::EncryptedStorage,
 	installation::InstallationProvider,
 	materials::Materials,
 	nft::{HoldingTracker, NftLedger},
@@ -164,10 +164,6 @@ pub struct RuntimeServices {
 	/// Provider of the installation id NFT purse item keys are derived under.
 	#[cfg(not(target_arch = "wasm32"))]
 	installation_provider: OnceLock<Arc<dyn InstallationProvider>>,
-	/// Host storage encrypted at rest, for secrets the core database must not
-	/// hold.
-	#[cfg(not(target_arch = "wasm32"))]
-	encrypted_storage: OnceLock<Arc<dyn EncryptedStorage>>,
 	/// Host observer told whether durable work is pending. Unset leaves
 	/// recovery to whoever calls it.
 	#[cfg(not(target_arch = "wasm32"))]
@@ -291,8 +287,6 @@ impl RuntimeServices {
 			holding_tracker: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
 			installation_provider: OnceLock::new(),
-			#[cfg(not(target_arch = "wasm32"))]
-			encrypted_storage: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
 			durable_work_observer: OnceLock::new(),
 			stack,
@@ -683,26 +677,13 @@ impl RuntimeServices {
 		self.installation_provider.get().cloned()
 	}
 
-	/// Install the host storage encrypted at rest. Set-once; returns whether
-	/// this call installed it.
-	#[cfg(not(target_arch = "wasm32"))]
-	pub fn install_encrypted_storage(&self, storage: Arc<dyn EncryptedStorage>) -> bool {
-		self.encrypted_storage.set(storage).is_ok()
-	}
-
-	/// The host storage encrypted at rest, once installed.
-	#[cfg(not(target_arch = "wasm32"))]
-	pub fn encrypted_storage(&self) -> Option<Arc<dyn EncryptedStorage>> {
-		self.encrypted_storage.get().cloned()
-	}
-
-	/// NFT purses, once their ledger, the encrypted storage and the static
+	/// NFT purses, once their ledger and the static
 	/// receive secret are installed.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn nft_purses(&self) -> Option<NftPurses> {
 		let ledger = self.nft_ledger.get().cloned()?;
 		let db = self.core_db.get().cloned()?;
-		let encrypted = self.encrypted_storage.get().cloned()?;
+		let encrypted = self.platform.clone();
 		let static_secret = self.static_receive_secret.get().cloned()?;
 		let statements = Arc::new(self.statement_store.clone());
 		Some(NftPurses::new(NftPursesDeps { ledger, db, encrypted, static_secret, statements }))
@@ -748,7 +729,7 @@ impl RuntimeServices {
 	/// owner this core cannot read, such as one a later release recorded, so
 	/// those values stay where they are.
 	///
-	/// Read from [`CoreStorageKey::UnscopedProductStorageOwner`] on each call
+	/// Read from [`SettingsKey::UnscopedProductStorageOwner`] on each call
 	/// rather than kept in memory, so a host that keeps core storage apart
 	/// per user answers from the store it has selected.
 	pub async fn unscoped_storage_owner(
@@ -760,10 +741,10 @@ impl RuntimeServices {
 		let core_storage_failed =
 			|reason: String| latest::HostLocalStorageWriteError::Unknown { reason };
 		let _deciding = self.unscoped_storage_owner.lock().await;
-		let key = CoreStorageKey::UnscopedProductStorageOwner;
+		let key = SettingsKey::UnscopedProductStorageOwner;
 		let stored = self
 			.platform
-			.read_core_storage(key.clone())
+			.read_slot(key.clone())
 			.await
 			.map_err(|error| core_storage_failed(error.reason))?;
 		if let Some(stored) = stored {
@@ -774,7 +755,7 @@ impl RuntimeServices {
 			return Ok(owner.ok());
 		}
 		self.platform
-			.write_core_storage(key, current.encode())
+			.write_slot(key, current.encode())
 			.await
 			.map_err(|error| core_storage_failed(error.reason))?;
 		Ok(Some(current))

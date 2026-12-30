@@ -10,12 +10,13 @@ use super::{
 };
 use crate::{
 	host_logic::session::{SessionInfo, SessionState},
-	platform::{CoreStorage, CoreStorageKey, ProductId, StackRun},
+	platform::{Platform, ProductId, SecretKey, SettingsKey, StackRun},
 	session_usernames::SessionUsernames,
+	storage::Storage,
 };
 use futures::lock::OwnedMutexGuard;
 use parity_scale_codec::{Decode, Encode};
-use schnorrkel::SecretKey;
+use schnorrkel::SecretKey as SigningKey;
 use std::{
 	collections::HashMap,
 	sync::{Arc, Mutex, MutexGuard},
@@ -72,7 +73,7 @@ fn validate_auto_signing_key(
 	expected_product_subtree_public_key: [u8; 32],
 ) -> Result<(), AuthorityError> {
 	let secret_key =
-		SecretKey::from_bytes(key.as_secret_bytes()).map_err(|_| AuthorityError::Unavailable {
+		SigningKey::from_bytes(key.as_secret_bytes()).map_err(|_| AuthorityError::Unavailable {
 			reason: "AutoSigning capability contains an invalid subtree secret".to_string(),
 		})?;
 	let matches_subtree =
@@ -83,14 +84,20 @@ fn validate_auto_signing_key(
 	})
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum GrantSlot {
+	Secret(SecretKey),
+	Subtree(SettingsKey),
+}
+
 #[derive(Default)]
 struct GrantState {
 	revision: u64,
-	pending_deletions: Vec<CoreStorageKey>,
+	pending_deletions: Vec<GrantSlot>,
 }
 
 impl GrantState {
-	fn queue_deletion(&mut self, key: CoreStorageKey) {
+	fn queue_deletion(&mut self, key: GrantSlot) {
 		if !self.pending_deletions.contains(&key) {
 			self.pending_deletions.push(key);
 		}
@@ -101,12 +108,12 @@ impl GrantState {
 ///
 /// Holds Statement Store and Bulletin allowance keys, AutoSigning keys and
 /// product subtrees in memory. Under [`GrantKeeping::Paired`] it also stores
-/// them in [`CoreStorage`] and queues the deletions a revoked session still
+/// their secrets and public subtrees separately and queues the deletions a revoked session still
 /// owes. Grant work reads the revision when it starts and is rejected with
 /// [`AuthorityError::Disconnected`] once a reset, lock or session change has
 /// advanced it.
 pub struct HostGrantStore {
-	storage: Arc<dyn CoreStorage>,
+	storage: Arc<dyn Platform>,
 	run: StackRun,
 	keeping: GrantKeeping,
 	state: Mutex<GrantState>,
@@ -193,7 +200,7 @@ impl HostGrantStore {
 	/// keys are stored with `run`, the run of the stack's chains, and read back
 	/// only in it.
 	pub fn new(
-		storage: Arc<dyn CoreStorage>,
+		storage: Arc<dyn Platform>,
 		run: StackRun,
 		keeping: GrantKeeping,
 		session_state: Arc<SessionState>,
@@ -552,11 +559,11 @@ impl HostGrantStore {
 		}
 		persistence.clear_legacy_auto_signing_key(product_id).await?;
 		let mut keys =
-			match self.storage.read_core_storage(CoreStorageKey::AutoSigningKeys).await.map_err(
-				|err| AuthorityError::Unknown {
+			match self.storage.read_slot(SecretKey::AutoSigningKeys).await.map_err(|err| {
+				AuthorityError::Unknown {
 					reason: format!("failed to read AutoSigning capabilities: {}", err.reason),
-				},
-			)? {
+				}
+			})? {
 				Some(mut blob) => {
 					let decoded = decode_auto_signing_keys(&blob).unwrap_or_default();
 					blob.zeroize();
@@ -576,7 +583,7 @@ impl HostGrantStore {
 			return Err(AuthorityError::Disconnected);
 		}
 		self.storage
-			.write_core_storage(CoreStorageKey::AutoSigningKeys, keys.encode())
+			.write_slot(SecretKey::AutoSigningKeys, keys.encode())
 			.await
 			.map_err(|err| AuthorityError::Unknown {
 				reason: format!("failed to persist AutoSigning capability: {}", err.reason),
@@ -616,11 +623,11 @@ impl HostGrantStore {
 		}
 		let legacy_present = persistence.clear_legacy_auto_signing_key(product_id).await?;
 		let Some(mut blob) =
-			self.storage.read_core_storage(CoreStorageKey::AutoSigningKeys).await.map_err(
-				|err| AuthorityError::Unknown {
+			self.storage.read_slot(SecretKey::AutoSigningKeys).await.map_err(|err| {
+				AuthorityError::Unknown {
 					reason: format!("failed to read AutoSigning capabilities: {}", err.reason),
-				},
-			)?
+				}
+			})?
 		else {
 			return if legacy_present {
 				Err(AuthorityError::Unavailable {
@@ -760,22 +767,23 @@ impl HostGrantGuard<'_> {
 	///
 	/// Product subtrees are queued from the in-memory set, so a product never
 	/// opened since launch keeps its slot. Those address session ids that
-	/// cannot recur, and clearing them belongs to the host, as [`CoreStorage`]
+	/// cannot recur, and clearing them belongs to the host, as [`crate::platform::SettingsStorage`]
 	/// states.
 	fn revoke_session(&mut self, previous: Option<&SessionInfo>) {
 		self.advance();
-		self.state.queue_deletion(CoreStorageKey::AutoSigningKeys);
+		self.state.queue_deletion(GrantSlot::Secret(SecretKey::AutoSigningKeys));
 		if let Some(sso) = previous.and_then(|session| session.sso.as_ref()) {
 			let session_id = allowances::session_storage_id(sso);
-			self.state
-				.queue_deletion(CoreStorageKey::AllowanceKeys { session_id: session_id.clone() });
+			self.state.queue_deletion(GrantSlot::Secret(SecretKey::AllowanceKeys {
+				session_id: session_id.clone(),
+			}));
 			let session_key = GrantScope::from_session(previous.expect("paired session exists"));
 			for (key, product_id) in self.store.caches().product_subtrees.keys() {
 				if *key == session_key {
-					self.state.queue_deletion(CoreStorageKey::ProductSubtree {
+					self.state.queue_deletion(GrantSlot::Subtree(SettingsKey::ProductSubtree {
 						session_id: session_id.clone(),
 						product_id: product_id.clone(),
-					});
+					}));
 				}
 			}
 		}
@@ -798,7 +806,7 @@ impl HostGrantPersistence<'_> {
 
 	/// Attempt all queued deletions, retaining failures for a later drain.
 	pub async fn drain_cleanup(&self) -> Result<(), String> {
-		let mut attempted: Vec<CoreStorageKey> = Vec::new();
+		let mut attempted: Vec<GrantSlot> = Vec::new();
 		let mut first_error = None;
 		loop {
 			let next = {
@@ -814,7 +822,11 @@ impl HostGrantPersistence<'_> {
 				break;
 			};
 			attempted.push(key.clone());
-			match self.store.storage.clear_core_storage(key.clone()).await {
+			let result = match key.clone() {
+				GrantSlot::Secret(slot) => self.store.storage.clear_slot(slot).await,
+				GrantSlot::Subtree(slot) => self.store.storage.clear_slot(slot).await,
+			};
+			match result {
 				Ok(()) => {
 					self.store.lifecycle().state.pending_deletions.retain(|pending| *pending != key)
 				},
@@ -883,52 +895,49 @@ impl HostGrantPersistence<'_> {
 		self.store.caches().auto_signing_keys.clear();
 		self.store
 			.storage
-			.clear_core_storage(CoreStorageKey::AutoSigningKeys)
+			.clear_slot(SecretKey::AutoSigningKeys)
 			.await
 			.map_err(|err| err.reason)
 	}
 
 	/// Erase signing authority for one product.
 	async fn clear_auto_signing_product(&self, product_id: &ProductId) -> Result<(), String> {
-		let aggregate_result =
-			match self.store.storage.read_core_storage(CoreStorageKey::AutoSigningKeys).await {
-				Err(error) => Err(error.reason),
-				Ok(None) => Ok(()),
-				Ok(Some(mut blob)) => {
-					let decoded = decode_auto_signing_keys(&blob);
-					blob.zeroize();
-					match decoded {
-						Err(_) => self
-							.store
-							.storage
-							.clear_core_storage(CoreStorageKey::AutoSigningKeys)
-							.await
-							.map_err(|error| error.reason),
-						Ok(mut keys) => {
-							let before = keys.len();
-							keys.retain(|key| &key.product_id != product_id);
-							if keys.len() == before {
-								Ok(())
-							} else if keys.is_empty() {
-								self.store
-									.storage
-									.clear_core_storage(CoreStorageKey::AutoSigningKeys)
-									.await
-									.map_err(|error| error.reason)
-							} else {
-								self.store
-									.storage
-									.write_core_storage(
-										CoreStorageKey::AutoSigningKeys,
-										keys.encode(),
-									)
-									.await
-									.map_err(|error| error.reason)
-							}
-						},
-					}
-				},
-			};
+		let aggregate_result = match self.store.storage.read_slot(SecretKey::AutoSigningKeys).await
+		{
+			Err(error) => Err(error.reason),
+			Ok(None) => Ok(()),
+			Ok(Some(mut blob)) => {
+				let decoded = decode_auto_signing_keys(&blob);
+				blob.zeroize();
+				match decoded {
+					Err(_) => self
+						.store
+						.storage
+						.clear_slot(SecretKey::AutoSigningKeys)
+						.await
+						.map_err(|error| error.reason),
+					Ok(mut keys) => {
+						let before = keys.len();
+						keys.retain(|key| &key.product_id != product_id);
+						if keys.len() == before {
+							Ok(())
+						} else if keys.is_empty() {
+							self.store
+								.storage
+								.clear_slot(SecretKey::AutoSigningKeys)
+								.await
+								.map_err(|error| error.reason)
+						} else {
+							self.store
+								.storage
+								.write_slot(SecretKey::AutoSigningKeys, keys.encode())
+								.await
+								.map_err(|error| error.reason)
+						}
+					},
+				}
+			},
+		};
 		let legacy_result = self
 			.clear_legacy_auto_signing_key(product_id)
 			.await
@@ -945,7 +954,7 @@ impl HostGrantPersistence<'_> {
 		let Some(mut blob) = self
 			.store
 			.storage
-			.read_core_storage(CoreStorageKey::AutoSigningKeys)
+			.read_slot(SecretKey::AutoSigningKeys)
 			.await
 			.map_err(|err| err.reason)?
 		else {
@@ -963,7 +972,7 @@ impl HostGrantPersistence<'_> {
 		self.store.caches().auto_signing_keys.clear();
 		self.store
 			.storage
-			.clear_core_storage(CoreStorageKey::AutoSigningKeys)
+			.clear_slot(SecretKey::AutoSigningKeys)
 			.await
 			.map_err(|err| err.reason)
 	}
@@ -972,13 +981,12 @@ impl HostGrantPersistence<'_> {
 		&self,
 		product_id: &ProductId,
 	) -> Result<bool, AuthorityError> {
-		let storage_key = CoreStorageKey::AutoSigningKey { product_id: product_id.clone() };
-		let legacy =
-			self.store.storage.read_core_storage(storage_key.clone()).await.map_err(|err| {
-				AuthorityError::Unknown {
-					reason: format!("failed to inspect legacy AutoSigning key: {}", err.reason),
-				}
-			})?;
+		let storage_key = SecretKey::AutoSigningKey { product_id: product_id.clone() };
+		let legacy = self.store.storage.read_slot(storage_key.clone()).await.map_err(|err| {
+			AuthorityError::Unknown {
+				reason: format!("failed to inspect legacy AutoSigning key: {}", err.reason),
+			}
+		})?;
 		let present = if let Some(mut secret) = legacy {
 			secret.zeroize();
 			true
@@ -986,7 +994,7 @@ impl HostGrantPersistence<'_> {
 			false
 		};
 		if present {
-			self.store.storage.clear_core_storage(storage_key).await.map_err(|err| {
+			self.store.storage.clear_slot(storage_key).await.map_err(|err| {
 				AuthorityError::Unknown {
 					reason: format!("failed to clear legacy AutoSigning key: {}", err.reason),
 				}

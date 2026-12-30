@@ -243,7 +243,7 @@ fn a_failed_shared_lookup_is_logged_once() {
 /// a cached read still answers from the entry, and then from the new one.
 #[test]
 fn a_live_read_replaces_a_fresh_cached_entry() {
-	use crate::platform::CoreStorage;
+	use crate::platform::SettingsStorage;
 	let platform = crate::test_support::StubPlatform::default();
 	let key = worker_manifest_cache_key(&ProductId::for_test("fundtest.dot"));
 	let run = crate::test_support::paseo_test_stack().run();
@@ -255,7 +255,7 @@ fn a_live_read_replaces_a_fresh_cached_entry() {
 
 	let (before, live, after) = futures::executor::block_on(async {
 		platform
-			.write_core_storage(
+			.write_setting(
 				key.clone(),
 				encode_cached_root_manifest(&run, Some("published"), current_unix_secs()),
 			)
@@ -285,7 +285,7 @@ fn a_live_read_replaces_a_fresh_cached_entry() {
 /// another run cached is read again from dotNS and replaced.
 #[test]
 fn a_manifest_another_run_cached_is_read_again() {
-	use crate::platform::CoreStorage;
+	use crate::platform::SettingsStorage;
 	let before_the_wipe = crate::test_support::test_run([0x77; 32]);
 	let run = crate::test_support::paseo_test_stack().run();
 	let key = worker_manifest_cache_key(&ProductId::for_test("fundtest.dot"));
@@ -294,14 +294,14 @@ fn a_manifest_another_run_cached_is_read_again() {
 	let (read, cached) = futures::executor::block_on(async {
 		let entry =
 			encode_cached_root_manifest(&before_the_wipe, Some("cached"), current_unix_secs());
-		platform.write_core_storage(key.clone(), entry).await.expect("seeded");
+		platform.write_setting(key.clone(), entry).await.expect("seeded");
 		let read =
 			cached_dotns_json(&platform, &run, key.clone(), CachePolicy::UseCache, || async {
 				Ok::<_, String>(Some("read".to_string()))
 			})
 			.await
 			.expect("read");
-		let stored = platform.read_core_storage(key.clone()).await.unwrap().unwrap();
+		let stored = platform.read_setting(key.clone()).await.unwrap().unwrap();
 		let cached = run
 			.read_stamped(&stored)
 			.and_then(|entry| CachedManifest::decode(&mut &*entry).ok())

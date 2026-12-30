@@ -18,6 +18,6 @@ final class TestCoreStorage {
 
     func open() -> CoreRemoteConfigStore {
         let storage = TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults)
-        return CoreRemoteConfigStore.open(storage: CoreStorageBackend(storage: storage))
+        return CoreRemoteConfigStore.open(storage: SettingsStorageBackend(storage: storage))
     }
 }

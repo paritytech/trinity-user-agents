@@ -124,7 +124,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.Execu
 import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.RealExecuteTopUpUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.RealTopUpService
 import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.TopUpService
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.EncryptedHostCoreStorage
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.EncryptedHostSettingsStorage
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIFundingCore
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostFunding
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIOurDeviceKeypairProvider
@@ -411,7 +411,7 @@ internal interface ProductsModule {
         @Singleton
         fun provideCoreRemoteConfigStore(preferences: Lazy<EncryptedPreferences>): CoreRemoteConfigStore =
             CoreRemoteConfigStore.open(
-                storage = if (FeatureOption.DEBUG_MENU.isEnabled) EncryptedHostCoreStorage.forRemoteConfig(preferences) else null,
+                storage = if (FeatureOption.DEBUG_MENU.isEnabled) EncryptedHostSettingsStorage.forRemoteConfig(preferences) else null,
             )
 
         @Provides

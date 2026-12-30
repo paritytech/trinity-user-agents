@@ -19,7 +19,7 @@ class InertHostBridge(
     override val storage = PrefsHostStorage(
         context.getSharedPreferences("truapi_inert_bridge_product", Context.MODE_PRIVATE),
     )
-    override val coreStorage = PrefsHostCoreStorage(
+    override val settingsStorage = PrefsHostSettingsStorage(
         context.getSharedPreferences("truapi_inert_bridge_core", Context.MODE_PRIVATE),
     )
 

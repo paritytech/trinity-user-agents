@@ -10,8 +10,10 @@ use std::{
 	sync::Mutex,
 };
 
-use truapi::{encrypted_storage::EncryptedStorage, latest::GenericError};
-use zeroize::Zeroizing;
+use truapi::{
+	latest::GenericError,
+	platform::{SecretKey, SecretStorage},
+};
 
 use crate::file_access::{self, FileAccess};
 
@@ -29,28 +31,28 @@ impl CliCleartextStorage {
 }
 
 #[async_trait::async_trait]
-impl EncryptedStorage for CliCleartextStorage {
-	async fn read_encrypted(&self, key: &[u8]) -> Result<Option<Zeroizing<Vec<u8>>>, GenericError> {
+impl SecretStorage for CliCleartextStorage {
+	async fn read_secret(&self, key: SecretKey) -> Result<Option<Vec<u8>>, GenericError> {
 		let values = read_values(&self.path)?;
-		let Some(value) = values.get(&hex::encode(key)) else {
+		let Some(value) = values.get(&hex::encode(key.storage_key())) else {
 			return Ok(None);
 		};
 		let bytes =
 			hex::decode(value).map_err(|error| file_error("decoding", &self.path, error))?;
-		Ok(Some(Zeroizing::new(bytes)))
+		Ok(Some(bytes))
 	}
 
-	async fn write_encrypted(&self, key: &[u8], value: &[u8]) -> Result<(), GenericError> {
+	async fn write_secret(&self, key: SecretKey, value: Vec<u8>) -> Result<(), GenericError> {
 		let _writing = self.writing.lock().expect("cleartext storage mutex poisoned");
 		let mut values = read_values(&self.path)?;
-		values.insert(hex::encode(key), hex::encode(value));
+		values.insert(hex::encode(key.storage_key()), hex::encode(value));
 		write_values(&self.path, &values)
 	}
 
-	async fn delete_encrypted(&self, key: &[u8]) -> Result<(), GenericError> {
+	async fn clear_secret(&self, key: SecretKey) -> Result<(), GenericError> {
 		let _writing = self.writing.lock().expect("cleartext storage mutex poisoned");
 		let mut values = read_values(&self.path)?;
-		if values.remove(&hex::encode(key)).is_none() {
+		if values.remove(&hex::encode(key.storage_key())).is_none() {
 			return Ok(());
 		}
 		write_values(&self.path, &values)

@@ -1120,25 +1120,12 @@ impl HostRuntime<SigningHost> {
 		self.services.install_installation_provider(provider)
 	}
 
-	/// Install the host storage encrypted at rest, which keeps the secrets the
-	/// core database must not hold. Set-once; returns whether this call
-	/// installed it.
-	#[cfg(not(target_arch = "wasm32"))]
-	pub fn set_encrypted_storage(
-		&self,
-		storage: Arc<dyn crate::encrypted_storage::EncryptedStorage>,
-	) -> bool {
-		self.services.install_encrypted_storage(storage)
-	}
-
 	/// Starts what runs over the core database: the fetch of the materials
 	/// saved Pocket faces draw, the durable transaction engine, then NFT
 	/// purses with the tracker of their holdings. Call it
 	/// once the setters it reads have run: [`Self::set_core_db`],
-	/// [`Self::set_installation_provider`], [`Self::set_encrypted_storage`]
-	/// and [`Self::set_durable_work_observer`]. NFT transfers and purses need
-	/// the encrypted storage. A part whose inputs are missing
-	/// is skipped and logged. A second call does nothing.
+	/// [`Self::set_installation_provider`] and [`Self::set_durable_work_observer`].
+	/// A part whose inputs are missing is skipped and logged. A second call does nothing.
 	///
 	/// If this phone is not the active installation, this saves that NFT
 	/// recovery needs a new scan before it returns. Await it before you report
@@ -1210,7 +1197,7 @@ impl HostRuntime<SigningHost> {
 	/// Installs the NFT ledger over `db` and `durable`, whose new purses wait
 	/// for backup recovery, and the static receive secret NFT purses open
 	/// cheques with, then starts tracking its holdings. Does nothing without
-	/// an installation provider or encrypted storage.
+	/// an installation provider.
 	#[cfg(not(target_arch = "wasm32"))]
 	async fn start_nft_purses(
 		&self,
@@ -1268,7 +1255,7 @@ impl HostRuntime<SigningHost> {
 
 	/// The NFT ledger over `db` and `durable`, deriving item keys from the
 	/// signing host and creating purses once `recovery` has finished, or
-	/// `None`, logged, without an installation provider or encrypted storage.
+	/// `None`, logged, without an installation provider.
 	#[cfg(not(target_arch = "wasm32"))]
 	fn nft_ledger(
 		&self,
@@ -1280,14 +1267,10 @@ impl HostRuntime<SigningHost> {
 			tracing::warn!("no installation provider set, NFT purses are off");
 			return None;
 		};
-		let Some(encrypted) = self.services.encrypted_storage() else {
-			tracing::warn!("no encrypted storage set, NFT purses are off");
-			return None;
-		};
 		let signing_host = Arc::downgrade(&self.role);
 		let keys = Arc::new(signing_host.clone());
 		let secrets = Arc::new(signing_host);
-		let imported = crate::nft::ImportedSecretStore::new(encrypted);
+		let imported = crate::nft::ImportedSecretStore::new(self.services.platform.clone());
 		let budget = scarcity_move_budget(&self.services);
 		let claims = crate::pgas_claims::PgasClaims::new(durable.clone());
 		let deps = crate::nft::NftLedgerDeps {
@@ -1728,17 +1711,13 @@ fn with_nft_transfers(
 ) -> crate::durable::DurableRegistry {
 	use crate::nft::{ImportedSecretStore, ScarcityTransfersDeps, with_scarcity_transfers};
 
-	let Some(encrypted) = services.encrypted_storage() else {
-		tracing::warn!("no encrypted storage set, NFT transfers are off");
-		return registry;
-	};
 	let chain = Arc::new(services.chain.clone());
 	let deps = ScarcityTransfersDeps {
 		storage: chain.clone(),
 		heads: chain,
 		genesis: services.asset_hub_chain_genesis_hash().into(),
 		signer: items,
-		imported: ImportedSecretStore::new(encrypted),
+		imported: ImportedSecretStore::new(services.platform.clone()),
 		extrinsics: services.extrinsics.clone(),
 		budget: scarcity_move_budget(services),
 	};

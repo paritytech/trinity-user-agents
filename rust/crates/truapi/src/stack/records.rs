@@ -1,12 +1,13 @@
 //! Where the core keeps the last descriptor it verified for a stack, so the
 //! next start does not go back to the bundled copy.
 
+use crate::storage::Storage;
 use std::sync::Arc;
 
 use truapi::latest::GenericError;
 
 use super::held::CopyRules;
-use crate::platform::{CoreStorage, CoreStorageKey};
+use crate::platform::{SettingsKey, SettingsStorage};
 
 /// The store of each stack's descriptor record. A record is opaque to the
 /// store.
@@ -94,14 +95,14 @@ fn passing_sequence(rules: &CopyRules, record: &[u8]) -> Option<u32> {
 	rules.stored_copy(record).ok().flatten().map(|copy| copy.descriptor.sequence)
 }
 
-/// The stack's record kept in a host's [`CoreStorage`], under
-/// [`CoreStorageKey::StackRecord`]. A browser core keeps it there with the
+/// The stack's record kept in a host's [`SettingsStorage`], under
+/// [`SettingsKey::StackRecord`]. A browser core keeps it there with the
 /// rest of its data; a native core uses its own database instead.
-pub struct CoreStorageRecords(Arc<dyn CoreStorage>);
+pub struct CoreStorageRecords(Arc<dyn SettingsStorage>);
 
 impl CoreStorageRecords {
 	/// The record store in `storage`.
-	pub fn new(storage: Arc<dyn CoreStorage>) -> Self {
+	pub fn new(storage: Arc<dyn SettingsStorage>) -> Self {
 		Self(storage)
 	}
 }
@@ -110,7 +111,7 @@ impl CoreStorageRecords {
 impl StackRecords for CoreStorageRecords {
 	async fn read_stack_record(&self, stack_id: &str) -> Result<Option<Vec<u8>>, GenericError> {
 		self.0
-			.read_core_storage(CoreStorageKey::StackRecord { stack_id: stack_id.to_string() })
+			.read_slot(SettingsKey::StackRecord { stack_id: stack_id.to_string() })
 			.await
 	}
 
@@ -123,12 +124,12 @@ impl StackRecords for CoreStorageRecords {
 		record: Vec<u8>,
 		check: ReplaceCheck,
 	) -> Result<(), GenericError> {
-		let key = CoreStorageKey::StackRecord { stack_id: stack_id.to_string() };
-		let stored = self.0.read_core_storage(key.clone()).await?;
+		let key = SettingsKey::StackRecord { stack_id: stack_id.to_string() };
+		let stored = self.0.read_slot(key.clone()).await?;
 		if stored.is_some_and(|stored| !check.replaces(&stored)) {
 			return Ok(());
 		}
-		self.0.write_core_storage(key, record).await
+		self.0.write_slot(key, record).await
 	}
 }
 

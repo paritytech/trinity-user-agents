@@ -41,9 +41,6 @@ pub struct JsBridge {
     pub update_chat_feed: Function,
     pub pick_contact: Function,
     pub contact_usernames: Function,
-    pub read_core_storage: Function,
-    pub write_core_storage: Function,
-    pub clear_core_storage: Function,
     pub feature_supported: Function,
     pub schedule_game_reminder: Function,
     pub cancel_game_reminder: Function,
@@ -64,6 +61,12 @@ pub struct JsBridge {
     pub clear_product: Function,
     pub subscribe_storage: Function,
     pub scan_code: Function,
+    pub read_secret: Function,
+    pub write_secret: Function,
+    pub clear_secret: Function,
+    pub read_setting: Function,
+    pub write_setting: Function,
+    pub clear_setting: Function,
     pub subscribe_theme: Function,
     pub confirm_permission: Function,
     pub confirm_user_action: Function,
@@ -104,9 +107,6 @@ impl JsBridge {
                 .unwrap_or_else(|| missing_callback("pickContact")),
             contact_usernames: get_optional_function(callbacks, "contactUsernames")?
                 .unwrap_or_else(|| missing_callback("contactUsernames")),
-            read_core_storage: get_function(callbacks, "readCoreStorage")?,
-            write_core_storage: get_function(callbacks, "writeCoreStorage")?,
-            clear_core_storage: get_function(callbacks, "clearCoreStorage")?,
             feature_supported: get_function(callbacks, "featureSupported")?,
             schedule_game_reminder: get_optional_function(callbacks, "scheduleGameReminder")?
                 .unwrap_or_else(|| missing_callback("scheduleGameReminder")),
@@ -133,6 +133,12 @@ impl JsBridge {
             subscribe_storage: get_function(callbacks, "subscribeStorage")?,
             scan_code: get_optional_function(callbacks, "scanCode")?
                 .unwrap_or_else(|| missing_callback("scanCode")),
+            read_secret: get_function(callbacks, "readSecret")?,
+            write_secret: get_function(callbacks, "writeSecret")?,
+            clear_secret: get_function(callbacks, "clearSecret")?,
+            read_setting: get_function(callbacks, "readSetting")?,
+            write_setting: get_function(callbacks, "writeSetting")?,
+            clear_setting: get_function(callbacks, "clearSetting")?,
             subscribe_theme: get_function(callbacks, "subscribeTheme")?,
             confirm_permission: get_function(callbacks, "confirmPermission")?,
             confirm_user_action: get_function(callbacks, "confirmUserAction")?,
@@ -416,49 +422,6 @@ impl crate::platform::ContactsPlatform for WasmPlatform {
             bytes,
             "contactUsernames response did not decode",
         )?)
-    }
-}
-
-#[async_trait::async_trait]
-impl crate::platform::CoreStorage for WasmPlatform {
-    async fn read_core_storage(
-        &self,
-        key: crate::platform::CoreStorageKey,
-    ) -> Result<Option<Vec<u8>>, latest::GenericError> {
-        Ok(invoke_optional_bytes_return(
-            &self.bridge.read_core_storage,
-            vec![Uint8Array::from(key.encode().as_slice()).into()],
-            "readCoreStorage must resolve to Uint8Array, null or undefined",
-        )
-        .await?)
-    }
-
-    async fn write_core_storage(
-        &self,
-        key: crate::platform::CoreStorageKey,
-        value: Vec<u8>,
-    ) -> Result<(), latest::GenericError> {
-        invoke_unit(
-            &self.bridge.write_core_storage,
-            vec![
-                Uint8Array::from(key.encode().as_slice()).into(),
-                Uint8Array::from(value.as_slice()).into(),
-            ],
-        )
-        .await?;
-        Ok(())
-    }
-
-    async fn clear_core_storage(
-        &self,
-        key: crate::platform::CoreStorageKey,
-    ) -> Result<(), latest::GenericError> {
-        invoke_unit(
-            &self.bridge.clear_core_storage,
-            vec![Uint8Array::from(key.encode().as_slice()).into()],
-        )
-        .await?;
-        Ok(())
     }
 }
 
@@ -748,6 +711,92 @@ impl crate::platform::ScannerPlatform for WasmPlatform {
             bytes,
             "scanCode response did not decode",
         )?)
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::platform::SecretStorage for WasmPlatform {
+    async fn read_secret(
+        &self,
+        key: crate::platform::SecretKey,
+    ) -> Result<Option<Vec<u8>>, latest::GenericError> {
+        Ok(invoke_optional_bytes_return(
+            &self.bridge.read_secret,
+            vec![Uint8Array::from(key.encode().as_slice()).into()],
+            "readSecret must resolve to Uint8Array, null or undefined",
+        )
+        .await?)
+    }
+
+    async fn write_secret(
+        &self,
+        key: crate::platform::SecretKey,
+        value: Vec<u8>,
+    ) -> Result<(), latest::GenericError> {
+        invoke_unit(
+            &self.bridge.write_secret,
+            vec![
+                Uint8Array::from(key.encode().as_slice()).into(),
+                Uint8Array::from(value.as_slice()).into(),
+            ],
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn clear_secret(
+        &self,
+        key: crate::platform::SecretKey,
+    ) -> Result<(), latest::GenericError> {
+        invoke_unit(
+            &self.bridge.clear_secret,
+            vec![Uint8Array::from(key.encode().as_slice()).into()],
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::platform::SettingsStorage for WasmPlatform {
+    async fn read_setting(
+        &self,
+        key: crate::platform::SettingsKey,
+    ) -> Result<Option<Vec<u8>>, latest::GenericError> {
+        Ok(invoke_optional_bytes_return(
+            &self.bridge.read_setting,
+            vec![Uint8Array::from(key.encode().as_slice()).into()],
+            "readSetting must resolve to Uint8Array, null or undefined",
+        )
+        .await?)
+    }
+
+    async fn write_setting(
+        &self,
+        key: crate::platform::SettingsKey,
+        value: Vec<u8>,
+    ) -> Result<(), latest::GenericError> {
+        invoke_unit(
+            &self.bridge.write_setting,
+            vec![
+                Uint8Array::from(key.encode().as_slice()).into(),
+                Uint8Array::from(value.as_slice()).into(),
+            ],
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn clear_setting(
+        &self,
+        key: crate::platform::SettingsKey,
+    ) -> Result<(), latest::GenericError> {
+        invoke_unit(
+            &self.bridge.clear_setting,
+            vec![Uint8Array::from(key.encode().as_slice()).into()],
+        )
+        .await?;
+        Ok(())
     }
 }
 

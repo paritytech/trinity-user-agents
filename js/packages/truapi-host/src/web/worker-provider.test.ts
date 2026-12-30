@@ -18,7 +18,8 @@ import type {
 import { createWasmRawCallbacks } from "../generated/host-callbacks-adapter.js";
 import {
   AuthState,
-  CoreStorageKey,
+  SecretKey,
+  SettingsKey,
   ProductContext,
 } from "../generated/host-callbacks.js";
 import type {
@@ -720,12 +721,12 @@ describe("createWebWorkerPairingHostRuntime", () => {
   it("dispatches callback requests to host hooks", async () => {
     const worker = new FakeWorker();
     let clears = 0;
-    const authSessionKey = CoreStorageKey.enc({ tag: "AuthSession" });
+    const authSessionKey = SecretKey.enc({ tag: "AuthSession" });
     const providerPromise = createProviderFromRuntime(
       asWorker(worker),
       makeHostCallbacks({
-        coreStorage: {
-          clearCoreStorage: async (key) => {
+        secretStorage: {
+          clearSecret: async (key) => {
             expect(key).toEqual({ tag: "AuthSession", value: undefined });
             clears += 1;
           },
@@ -740,7 +741,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     worker.emit({
       kind: "callbackRequest",
       requestId: 7,
-      name: "clearCoreStorage",
+      name: "clearSecret",
       args: [authSessionKey],
     });
     await settle();
@@ -757,11 +758,11 @@ describe("createWebWorkerPairingHostRuntime", () => {
   });
 
   it("answers the worker's host calls before it is ready", async () => {
-    // Building the core reads its stack record from core storage through the
+    // Building the core reads its stack record from settings through the
     // host while the worker is still in init. Left unanswered until `ready`,
     // every start would wait out the read's timeout and lose the record.
     const worker = new FakeWorker();
-    const stackRecordKey = CoreStorageKey.enc({
+    const stackRecordKey = SettingsKey.enc({
       tag: "StackRecord",
       value: { stackId: "0xabc" },
     });
@@ -769,8 +770,8 @@ describe("createWebWorkerPairingHostRuntime", () => {
     const runtimePromise = createWebWorkerPairingHostRuntime(
       asWorker(worker),
       makeHostCallbacks({
-        coreStorage: {
-          readCoreStorage: async (key) => {
+        settingsStorage: {
+          readSetting: async (key) => {
             reads.push(key);
             return undefined;
           },
@@ -783,7 +784,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     worker.emit({
       kind: "callbackRequest",
       requestId: 3,
-      name: "readCoreStorage",
+      name: "readSetting",
       args: [stackRecordKey],
     });
     await settle();

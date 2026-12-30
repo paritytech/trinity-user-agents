@@ -22,7 +22,7 @@ use truapi::{
 		x25519_seal::AEAD_NONCE_LEN,
 	},
 	latest::HostDevicePermissionRequest,
-	platform::{CoreStorageKey, HostInfo, PairingHostConfig, PlatformInfo},
+	platform::{HostInfo, PairingHostConfig, PlatformInfo, SecretKey, SettingsKey},
 };
 use wasm_bindgen_test::wasm_bindgen_test;
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519SecretKey};
@@ -183,7 +183,7 @@ fn session_crypto_and_statement_proof_vectors_work_on_wasm() {
 
 #[wasm_bindgen_test]
 fn wasm_core_storage_descriptors_are_strict_and_stable() {
-	let encoded = CoreStorageKey::device_permission_authorization(
+	let encoded = SettingsKey::device_permission_authorization(
 		&ProductId::for_test("product.dot"),
 		&HostDevicePermissionRequest::Camera,
 	)
@@ -205,7 +205,7 @@ fn wasm_core_storage_descriptors_are_strict_and_stable() {
 	);
 
 	assert!(truapi::wasm::describe_core_storage_key_for_wasm(Vec::new()).is_err());
-	let mut trailing = CoreStorageKey::AuthSession.encode();
+	let mut trailing = SecretKey::AuthSession.encode();
 	trailing.push(0);
 	assert!(truapi::wasm::describe_core_storage_key_for_wasm(trailing).is_err());
 }

@@ -1,10 +1,11 @@
 //! The pairing host's change to new session keys once its keys are due.
 //!
-//! The change is kept in [`CoreStorageKey::PendingSessionRotation`] until the
+//! The change is kept in [`SecretKey::PendingSessionRotation`] until the
 //! signing host answers it, and then the new keys, their times and the session
 //! move to storage together. A signing host that refuses the change leaves the
 //! session on its keys, which a later check asks to change again.
 
+use crate::{platform::SecretKey, storage::Storage};
 use core::{pin::pin, time::Duration};
 
 use futures::future::{Either, select};
@@ -23,7 +24,7 @@ use crate::{
 	},
 	logging::CoreEvent,
 	markers,
-	platform::CoreStorageKey,
+	platform::SettingsKey,
 	runtime::{
 		allowances::session_storage_id,
 		sso_remote::{SsoRemoteResponseError, SsoSessionKey, sso_message_id},
@@ -138,7 +139,7 @@ impl SsoRequestService {
 			.inspect_err(|reason| warn!(%reason, "session key change could not start"))
 			.ok()?;
 		self.platform
-			.write_core_storage(CoreStorageKey::PendingSessionRotation, started.to_stored())
+			.write_slot(SecretKey::PendingSessionRotation, started.to_stored())
 			.await
 			.inspect_err(|error| warn!(reason = %error.reason, "session key change write failed"))
 			.ok()?;
@@ -204,11 +205,11 @@ impl SsoRequestService {
 			return;
 		};
 		warn!(%reason, "session key change unanswered; sending it again later");
-		let stored = self.platform.read_core_storage(CoreStorageKey::PendingSessionRotation).await;
+		let stored = self.platform.read_slot(SecretKey::PendingSessionRotation).await;
 		let result = match stored {
 			Ok(Some(stored)) if pending.is_held_in(&stored) => {
 				self.platform
-					.write_core_storage(CoreStorageKey::PendingSessionRotation, counted.to_stored())
+					.write_slot(SecretKey::PendingSessionRotation, counted.to_stored())
 					.await
 			},
 			Ok(_) => return,
@@ -327,10 +328,8 @@ impl SsoRequestService {
 			return false;
 		}
 		if let Some(times) = times &&
-			let Err(error) = self
-				.platform
-				.write_core_storage(CoreStorageKey::SessionTimes, times.to_stored())
-				.await
+			let Err(error) =
+				self.platform.write_slot(SettingsKey::SessionTimes, times.to_stored()).await
 		{
 			warn!(reason = %error.reason, "rotated session times write failed");
 			return false;
@@ -340,7 +339,7 @@ impl SsoRequestService {
 			return false;
 		}
 		self.platform
-			.write_core_storage(CoreStorageKey::AuthSession, encode_persisted_session(rotated))
+			.write_slot(SecretKey::AuthSession, encode_persisted_session(rotated))
 			.await
 			.inspect_err(|error| warn!(reason = %error.reason, "rotated session write failed"))
 			.is_ok()
@@ -355,13 +354,11 @@ impl SsoRequestService {
 		rotated_sso: &SsoSessionInfo,
 		times: Option<&SessionTimes>,
 	) {
-		let copied = CoreStorageKey::AllowanceKeys { session_id: session_storage_id(rotated_sso) };
-		let grants = self.platform.clear_core_storage(copied).await;
+		let copied = SecretKey::AllowanceKeys { session_id: session_storage_id(rotated_sso) };
+		let grants = self.platform.clear_slot(copied).await;
 		let times = match (self.stored_session_keys(sso, rotated_sso).await, times) {
 			(StoredSessionKeys::Replaced, Some(times)) => {
-				self.platform
-					.write_core_storage(CoreStorageKey::SessionTimes, times.to_stored())
-					.await
+				self.platform.write_slot(SettingsKey::SessionTimes, times.to_stored()).await
 			},
 			(StoredSessionKeys::Replaced, None) | (StoredSessionKeys::Rotated, _) => Ok(()),
 			(StoredSessionKeys::Other, _) => self.clear_times_of(rotated_sso).await,
@@ -373,10 +370,10 @@ impl SsoRequestService {
 
 	/// Delete the times slot when it holds `sso`'s times.
 	async fn clear_times_of(&self, sso: &SsoSessionInfo) -> Result<(), GenericError> {
-		let stored = self.platform.read_core_storage(CoreStorageKey::SessionTimes).await?;
+		let stored = self.platform.read_slot(SettingsKey::SessionTimes).await?;
 		match SessionTimes::from_stored(stored.as_deref(), sso) {
 			StoredSessionTimes::Current(_) => {
-				self.platform.clear_core_storage(CoreStorageKey::SessionTimes).await
+				self.platform.clear_slot(SettingsKey::SessionTimes).await
 			},
 			StoredSessionTimes::Replaceable | StoredSessionTimes::Unreadable => Ok(()),
 		}
@@ -386,17 +383,15 @@ impl SsoRequestService {
 	async fn carry_allowance_keys(&self, from: &SsoSessionInfo, to: &SsoSessionInfo) -> bool {
 		let stored = self
 			.platform
-			.read_core_storage(CoreStorageKey::AllowanceKeys {
-				session_id: session_storage_id(from),
-			})
+			.read_slot(SecretKey::AllowanceKeys { session_id: session_storage_id(from) })
 			.await;
 		let result = match stored {
 			Ok(None) => return true,
 			Ok(Some(keys)) => {
 				self.platform
-					.write_core_storage(
-						CoreStorageKey::AllowanceKeys { session_id: session_storage_id(to) },
-						keys,
+					.write_slot(
+						SecretKey::AllowanceKeys { session_id: session_storage_id(to) },
+						keys.to_vec(),
 					)
 					.await
 			},
@@ -414,7 +409,7 @@ impl SsoRequestService {
 	async fn current_times(&self, sso: &SsoSessionInfo) -> Option<SessionTimes> {
 		let stored = self
 			.platform
-			.read_core_storage(CoreStorageKey::SessionTimes)
+			.read_slot(SettingsKey::SessionTimes)
 			.await
 			.inspect_err(|error| warn!(reason = %error.reason, "session times read failed"))
 			.ok()?;
@@ -442,7 +437,7 @@ impl SsoRequestService {
 	async fn stored_session_key(&self) -> Option<[u8; 32]> {
 		let blob = self
 			.platform
-			.read_core_storage(CoreStorageKey::AuthSession)
+			.read_slot(SecretKey::AuthSession)
 			.await
 			.inspect_err(|error| warn!(reason = %error.reason, "stored session read failed"))
 			.ok()??;
@@ -456,19 +451,19 @@ impl SsoRequestService {
 	async fn stored_rotation(&self, sso: &SsoSessionInfo) -> Option<StoredPendingSessionRotation> {
 		let stored = self
 			.platform
-			.read_core_storage(CoreStorageKey::PendingSessionRotation)
+			.read_slot(SecretKey::PendingSessionRotation)
 			.await
 			.inspect_err(|error| warn!(reason = %error.reason, "session key change read failed"))
 			.ok()?;
-		Some(PendingSessionRotation::from_stored(stored.as_deref(), sso))
+		Some(PendingSessionRotation::from_stored(stored.as_deref().map(Vec::as_slice), sso))
 	}
 
 	/// Delete `pending` from its slot unless the slot now holds another change.
 	async fn clear_pending_rotation(&self, pending: &PendingSessionRotation) {
-		let stored = self.platform.read_core_storage(CoreStorageKey::PendingSessionRotation).await;
+		let stored = self.platform.read_slot(SecretKey::PendingSessionRotation).await;
 		let result = match stored {
 			Ok(Some(stored)) if pending.is_held_in(&stored) => {
-				self.platform.clear_core_storage(CoreStorageKey::PendingSessionRotation).await
+				self.platform.clear_slot(SecretKey::PendingSessionRotation).await
 			},
 			Ok(_) => return,
 			Err(error) => Err(error),

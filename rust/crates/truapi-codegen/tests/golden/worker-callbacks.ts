@@ -23,9 +23,6 @@ export const CALLBACK_NAMES = [
   "updateChatFeed",
   "pickContact",
   "contactUsernames",
-  "readCoreStorage",
-  "writeCoreStorage",
-  "clearCoreStorage",
   "featureSupported",
   "scheduleGameReminder",
   "cancelGameReminder",
@@ -42,6 +39,12 @@ export const CALLBACK_NAMES = [
   "keys",
   "clearProduct",
   "scanCode",
+  "readSecret",
+  "writeSecret",
+  "clearSecret",
+  "readSetting",
+  "writeSetting",
+  "clearSetting",
   "confirmPermission",
   "confirmUserAction",
 ] as const;
@@ -77,9 +80,6 @@ function rawCallbacks(
   Pick<
     RawCallbacks,
     | "authStateChanged"
-    | "readCoreStorage"
-    | "writeCoreStorage"
-    | "clearCoreStorage"
     | "featureSupported"
     | "navigateTo"
     | "pushNotification"
@@ -91,6 +91,12 @@ function rawCallbacks(
     | "clear"
     | "keys"
     | "clearProduct"
+    | "readSecret"
+    | "writeSecret"
+    | "clearSecret"
+    | "readSetting"
+    | "writeSetting"
+    | "clearSetting"
     | "confirmPermission"
     | "confirmUserAction"
   >
@@ -98,18 +104,6 @@ function rawCallbacks(
   return {
     authStateChanged: (state) =>
       void bridge.callbackRequest("authStateChanged", [state]).catch(() => {}),
-    readCoreStorage: (key) =>
-      bridge.callbackRequest("readCoreStorage", [key]) as ReturnType<
-        Required<RawCallbacks>["readCoreStorage"]
-      >,
-    writeCoreStorage: (key, value) =>
-      bridge.callbackRequest("writeCoreStorage", [key, value]) as ReturnType<
-        Required<RawCallbacks>["writeCoreStorage"]
-      >,
-    clearCoreStorage: (key) =>
-      bridge.callbackRequest("clearCoreStorage", [key]) as ReturnType<
-        Required<RawCallbacks>["clearCoreStorage"]
-      >,
     featureSupported: (request) =>
       bridge.callbackRequest("featureSupported", [request]) as ReturnType<
         Required<RawCallbacks>["featureSupported"]
@@ -155,6 +149,30 @@ function rawCallbacks(
     clearProduct: (productId) =>
       bridge.callbackRequest("clearProduct", [productId]) as ReturnType<
         Required<RawCallbacks>["clearProduct"]
+      >,
+    readSecret: (key) =>
+      bridge.callbackRequest("readSecret", [key]) as ReturnType<
+        Required<RawCallbacks>["readSecret"]
+      >,
+    writeSecret: (key, value) =>
+      bridge.callbackRequest("writeSecret", [key, value]) as ReturnType<
+        Required<RawCallbacks>["writeSecret"]
+      >,
+    clearSecret: (key) =>
+      bridge.callbackRequest("clearSecret", [key]) as ReturnType<
+        Required<RawCallbacks>["clearSecret"]
+      >,
+    readSetting: (key) =>
+      bridge.callbackRequest("readSetting", [key]) as ReturnType<
+        Required<RawCallbacks>["readSetting"]
+      >,
+    writeSetting: (key, value) =>
+      bridge.callbackRequest("writeSetting", [key, value]) as ReturnType<
+        Required<RawCallbacks>["writeSetting"]
+      >,
+    clearSetting: (key) =>
+      bridge.callbackRequest("clearSetting", [key]) as ReturnType<
+        Required<RawCallbacks>["clearSetting"]
       >,
     confirmPermission: (review) =>
       bridge.callbackRequest("confirmPermission", [review]) as ReturnType<

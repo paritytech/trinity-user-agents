@@ -9,10 +9,11 @@
 //!
 //! [manifest]: ../../../../docs/rfcs/product-manifest.md
 
+use crate::storage::Storage;
 use core::{future::Future, time::Duration};
 
 use crate::platform::{
-	CoreStorageKey, PermissionAuthorizationStatus, Platform, ProductBrand, ProductId, StackRun,
+	PermissionAuthorizationStatus, Platform, ProductBrand, ProductId, SettingsKey, StackRun,
 };
 use parity_scale_codec::{Decode, Encode};
 use tracing::{info, instrument, warn};
@@ -203,7 +204,7 @@ pub struct CachedManifest {
 /// Encode a root manifest the way the core caches it, for a host that seeds a
 /// grant instead of resolving one.
 ///
-/// Write the bytes under [`CoreStorageKey::product_manifest`] for the product
+/// Write the bytes under [`SettingsKey::product_manifest`] for the product
 /// the manifest belongs to. `run` is the
 /// [`Stack::run`](crate::platform::Stack::run) of the stack the host runs; the
 /// core ignores an entry stamped with any other run, or with none. The core
@@ -661,7 +662,7 @@ async fn root_manifest(
 	if services.stack().require_served(target).is_err() {
 		return (None, ManifestSource::Unserved);
 	}
-	let key = CoreStorageKey::product_manifest(target);
+	let key = SettingsKey::product_manifest(target);
 	let run = services.stack().run();
 	let read = cached_dotns_json(platform, &run, key, CachePolicy::UseCache, || {
 		shared_dotns_read(
@@ -748,15 +749,15 @@ pub async fn read_worker_manifest(
 }
 
 /// Cache key for a product's Worker manifest, keyed by bare label as
-/// [`CoreStorageKey::product_manifest`] is.
-pub fn worker_manifest_cache_key(product_id: &ProductId) -> CoreStorageKey {
-	CoreStorageKey::WorkerManifest { product_label: product_id.bare_label().to_string() }
+/// [`SettingsKey::product_manifest`] is.
+pub fn worker_manifest_cache_key(product_id: &ProductId) -> SettingsKey {
+	SettingsKey::WorkerManifest { product_label: product_id.bare_label().to_string() }
 }
 
 /// Cache key for a product's App manifest, keyed as
 /// [`worker_manifest_cache_key`] is.
-pub fn app_manifest_cache_key(product_id: &ProductId) -> CoreStorageKey {
-	CoreStorageKey::AppManifest { product_label: product_id.bare_label().to_string() }
+pub fn app_manifest_cache_key(product_id: &ProductId) -> SettingsKey {
+	SettingsKey::AppManifest { product_label: product_id.bare_label().to_string() }
 }
 
 /// The name and icon `product_id`'s root manifest gives it, read through the
@@ -841,7 +842,7 @@ pub enum CachePolicy {
 async fn cached_dotns_json<F, E>(
 	platform: &dyn Platform,
 	run: &StackRun,
-	key: CoreStorageKey,
+	key: SettingsKey,
 	policy: CachePolicy,
 	fetch: impl FnOnce() -> F,
 ) -> Result<(Option<String>, DotnsRead), E>
@@ -856,7 +857,7 @@ where
 	// an entry is one a publisher could never withdraw. Treating it as stale
 	// costs one lookup and cannot be worse than that.
 	if policy == CachePolicy::UseCache &&
-		let Ok(Some(bytes)) = platform.read_core_storage(key.clone()).await &&
+		let Ok(Some(bytes)) = platform.read_slot(key.clone()).await &&
 		let Some(entry) = run.read_stamped(&bytes) &&
 		let Ok(cached) = CachedManifest::decode(&mut &*entry) &&
 		cached.fetched_at_secs <= now &&
@@ -867,7 +868,7 @@ where
 
 	let json = fetch().await?;
 	let _ = platform
-		.write_core_storage(key, encode_cached_root_manifest(run, json.as_deref(), now))
+		.write_slot(key, encode_cached_root_manifest(run, json.as_deref(), now))
 		.await;
 	Ok((json, DotnsRead::Fetched))
 }

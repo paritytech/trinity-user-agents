@@ -30,7 +30,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use truapi::{
 	encode_cached_root_manifest,
-	platform::{CoreStorage, CoreStorageKey, ProductId, StackRun},
+	platform::{ProductId, SettingsKey, SettingsStorage, StackRun},
 };
 
 /// The developer-authored config for one product.
@@ -120,7 +120,7 @@ impl AppliedGrants {
 /// their own config file. Callers seed at startup and, for a long-lived host,
 /// again on the same period.
 pub async fn apply(
-	platform: &dyn CoreStorage,
+	platform: &dyn SettingsStorage,
 	run: &StackRun,
 	configs: &[LocalProductConfig],
 	now_secs: u64,
@@ -128,8 +128,8 @@ pub async fn apply(
 	let mut lines = Vec::with_capacity(configs.len());
 	for config in configs {
 		platform
-			.write_core_storage(
-				CoreStorageKey::product_manifest(&config.product_name),
+			.write_setting(
+				SettingsKey::product_manifest(&config.product_name),
 				encode_cached_root_manifest(run, Some(&config.root_manifest_json()), now_secs),
 			)
 			.await

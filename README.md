@@ -536,7 +536,7 @@ another. A failed transfer frees its item again. Transferring items out of Root'
 purse asks the user through the `NftPurseDrain` confirmation review.
 
 `createReceiveKey` makes a random X25519 key for a receiver. Its secret goes to
-the host's encrypted storage (`encryptedStorageRead` and `encryptedStorageWrite`
+the host's encrypted storage (`readSecret` and `writeSecret`
 on the runtime bridge: the Keychain on iOS, encrypted preferences on Android),
 and the core database records only the public key, its purse and its creator.
 `createCheque` hands items to a receive key or a static X25519 key: it seals
@@ -678,6 +678,18 @@ avatar metadata with `/profile [username]`. `/profile upload <image>` publishes 
 avatar as the identity's Humanity product, calling the core's TrUAPI resource
 allocation and preimage methods directly.
 
+### Host storage
+
+Rust uses the key type to select the host callback. `SettingsStorage` holds preferences, permissions, public
+subtrees, and caches. `SecretStorage` holds the device identity, paired sessions and their keys, signing grants,
+pending rotations, and NFT secrets. Product data has its own `ProductStorage` interface.
+
+Production hosts encrypt secrets at rest and exclude them from backups. A locked store or an unreadable secret must
+return an error. The core generates a device identity only when the key is absent. Signing out keeps that identity.
+The iOS app uses Keychain for secrets and UserDefaults for settings. On startup it verifies the device key in Keychain
+before clearing any copy in UserDefaults. Android uses encrypted preferences for both stores. The development CLI
+keeps its existing owner-only files in cleartext.
+
 ### Remote Config values
 
 Rust declares the 25 keys in `CoreRemoteConfig`. Each holds a boolean,
@@ -700,9 +712,9 @@ about the stack's chains. A factory
 reset waits for pending chain writes and rebuilds the list after the
 next valid fetch, even if the chain data is unchanged.
 
-Remote Config and the runtime use the same `HostCoreStorage` interface
+Remote Config and the runtime use the same `HostSettingsStorage` interface
 over UserDefaults on iOS and EncryptedPreferences on Android. Rust adapts
-it to the runtime's async `CoreStorage` trait. Remote Config reads the
+it to the runtime's async `SettingsStorage` trait. Remote Config reads the
 override map synchronously before the runtime starts. Builds without a
 debug menu skip that slot and reject edits.
 Both debug menus refresh when a known key's Firebase value or override

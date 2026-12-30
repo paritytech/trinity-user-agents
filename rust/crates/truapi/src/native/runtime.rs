@@ -171,7 +171,7 @@ impl NativeTrUApiHostRuntime {
 		let installation_status = Arc::new(ReportedValue::new(runtime_config.installation_status));
 		let platform = Arc::new(CallbackPlatform {
 			callbacks: callbacks.clone(),
-			core_storage: callbacks.core_storage(),
+			settings_storage: callbacks.settings_storage(),
 			events: events.clone(),
 			storage_events: events.clone(),
 			installation_status: installation_status.clone(),
@@ -202,10 +202,6 @@ impl NativeTrUApiHostRuntime {
 		assert!(
 			runtime.set_installation_provider(platform.clone()),
 			"a freshly built runtime installs its installation provider once"
-		);
-		assert!(
-			runtime.set_encrypted_storage(platform.clone()),
-			"a freshly built runtime installs its encrypted storage once"
 		);
 		futures::executor::block_on(runtime.start_core_services());
 		if let Some(secret) = runtime_config.device_encryption_key {
@@ -258,7 +254,7 @@ impl NativeTrUApiHostRuntime {
 		let events = Arc::new(NativeEventBus::default());
 		let callback_platform = Arc::new(CallbackPlatform {
 			callbacks: callbacks.clone(),
-			core_storage: callbacks.core_storage(),
+			settings_storage: callbacks.settings_storage(),
 			events: events.clone(),
 			storage_events: self.events.clone(),
 			installation_status: self.installation_status.clone(),

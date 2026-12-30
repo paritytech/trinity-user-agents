@@ -13,6 +13,7 @@ import {
 } from "@parity/truapi-host/node";
 import { wasmIsBuilt } from "../../dist/testing/require-wasm.js";
 import { bundledStack } from "./support/stack.mjs";
+import { memoryStorage } from "./support/storage.mjs";
 import { openPorts, portsBackTo } from "./support/threads.mjs";
 
 const hostConfig = {
@@ -43,24 +44,6 @@ const silentChain = {
   },
 };
 
-function memoryStorage() {
-  const entries = new Map();
-  return {
-    tagsWritten: () => [...entries.keys()].map((key) => JSON.parse(key).tag),
-    coreStorage: {
-      async readCoreStorage(key) {
-        return entries.get(JSON.stringify(key));
-      },
-      async writeCoreStorage(key, value) {
-        entries.set(JSON.stringify(key), value);
-      },
-      async clearCoreStorage(key) {
-        entries.delete(JSON.stringify(key));
-      },
-    },
-  };
-}
-
 const productStorage = {
   async read() {
     return undefined;
@@ -87,7 +70,8 @@ test(
     const deeplink = new Promise((resolve) => (showDeeplink = resolve));
     const runtime = await createNodePairingHostRuntime(
       createHeadlessHostCallbacks({
-        coreStorage: storage.coreStorage,
+        settingsStorage: storage.settingsStorage,
+        secretStorage: storage.secretStorage,
         chain: silentChain,
         auth: {
           authStateChanged(state) {
@@ -124,7 +108,10 @@ test(
       );
       const stackId = new URL(stackLink).searchParams.get("key");
       assert.ok(link.includes(Buffer.from(stackId).toString("hex")));
-      assert.deepEqual(storage.tagsWritten(), ["PairingDeviceIdentity"]);
+      assert.deepEqual(storage.tagsWritten(), {
+        settings: [],
+        secrets: ["PairingDeviceIdentity"],
+      });
       // Cancelling must end the product's login, not leave it waiting forever.
       runtime.cancelPairing();
       assert.equal((await login)._unsafeUnwrap(), "Rejected");

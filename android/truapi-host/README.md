@@ -120,9 +120,10 @@ uses an app-owned `Parceler<ProductId>` that restores values through `parse`.
 
 Host callbacks and lifecycle APIs live in [`src/main/kotlin/io/parity/truapi/TrUAPIHost.kt`](src/main/kotlin/io/parity/truapi/TrUAPIHost.kt):
 
-- `HostBridge` - callback bundle the embedding app implements. Splits device permissions, remote permissions, navigation, push, feature support, action and permission confirmations, and both storage backends.
+- `HostBridge` - callback bundle the embedding app implements. Splits device permissions, remote permissions, navigation, push, feature support, action and permission confirmations, and storage for products, settings and secrets.
 - `HostStorage` - product-scoped read/write/clear/keys interface the host backs with its own persistence. Its methods suspend, so a backend can await disk or keystore work.
-- `HostCoreStorage` - core-owned read/write/clear interface for auth session, pairing identity, and persisted permission decisions (`key` is a SCALE-encoded `CoreStorageKey`). Implement its three methods synchronously. Rust adapts them for the async runtime.
+- `HostSettingsStorage` - host-wide settings, including permission decisions and debug overrides. Implement `read`, `write` and `clear` synchronously for SCALE-encoded `SettingsKey` bytes. Rust adapts them for the async runtime.
+- `HostBridge.readSecret`, `writeSecret` and `clearSecret` - suspending callbacks for the device encryption key and NFT secrets. Implement these on the runtime bridge.
 - `LocalhostBridgeBootstrap` - supplies the private WebSocket endpoint to the container.
 - `ContainerScriptBundle` - loads the bundled browser container for installation at document start.
 - `TrUAPIHostRuntime` - process-owned runtime whose product executions share one authentication session. Open a connection per executable with `openAppExecution` or `openWidgetExecution`, which return a `TrUAPIProductExecution` holding its own token on the runtime's shared WS bridge, permission authorization and theme/preimage/chain notifications.
@@ -137,8 +138,8 @@ Host callbacks and lifecycle APIs live in [`src/main/kotlin/io/parity/truapi/TrU
 ## Remote Config
 
 Open one `CoreRemoteConfigStore` before starting the runtime. In builds with a debug menu, call
-`CoreRemoteConfigStore.open(storage)` off the main thread. Supply a `HostCoreStorage`
-backed by the same host-wide preferences as `HostBridge.coreStorage`. Rust reads one map of device overrides
+`CoreRemoteConfigStore.open(storage)` off the main thread. Supply a `HostSettingsStorage`
+backed by the same host-wide preferences as `HostBridge.settingsStorage`. Rust reads one map of device overrides
 from the `RemoteConfigOverrides` slot. An unreadable slot leaves Firebase values and defaults
 available. Build variants without a debug menu pass `storage = null` to skip storage and reject
 edits with `NativeRemoteConfigOverrideException.NotAccepted`.
@@ -272,7 +273,7 @@ The runtime answers other devices pairing with it. [Inter-host SSO](../../rust/c
 
 `currentInstallation` on the runtime bridge returns the 32-byte id of the current app installation, the one the host registers for recovery. NFT purse item keys are derived under it. Defaults to a rejection, which fails `createItems`.
 
-`encryptedStorageRead`, `encryptedStorageWrite` and `encryptedStorageDelete` on the runtime bridge keep values encrypted at rest and out of backups, such as in encrypted preferences. The core stores secrets there that its database must not hold. A missing key reads as null; throw when the store cannot be read or a value no longer decrypts. Deleting a missing key succeeds. Defaults to a rejection, which turns off the features that need it.
+`readSecret`, `writeSecret` and `clearSecret` on the runtime bridge keep secrets encrypted at rest and out of backups. Return `null` only for an absent key. Throw when the store is unavailable or a value cannot be decrypted. A write must reach disk before it returns. Clearing an absent key succeeds. The default callbacks reject requests, so a host that activates a local session must implement secret storage.
 
 `durableWorkChanged` on the runtime bridge reports whether the core has durable transactions still awaiting a verdict, starting with the state it finds at launch. While it is `true`, enqueue unique background work requiring a network connection that awaits `runDurableRecovery()`, which returns once nothing is live and throws `RecoveryException` when recovery stopped early, so the work is retried. Defaults to a no-op for a host that runs no durable work.
 
@@ -323,7 +324,7 @@ Android intercepts HTTP requests natively, including scripts and images, and cal
 
 The main frame retains `window.__HOST_WEBVIEW_MARK__` for deployed products that use it to select native navigation or storage. New products should use the SDK's container detection.
 
-The Rust core handles the wire protocol directly. Outbound responses and host-side capability callbacks (`navigateTo`, `pushNotification`, `cancelNotification`, `devicePermission`, `setExpandedCardCovered`, `turnExpandedCard`, `remotePermission`, `authStateChanged`, core storage, chain JSON-RPC, `confirmUserAction`, `confirmPermission`, preimage lookup, theme, `featureSupported`, `storage`) reach the embedder through `HostBridge`. Bulletin preimage build/sign/submit now happens inside the core, so the host only serves `lookupPreimage`.
+The Rust core handles the wire protocol directly. Outbound responses and host-side capability callbacks (`navigateTo`, `pushNotification`, `cancelNotification`, `devicePermission`, `setExpandedCardCovered`, `turnExpandedCard`, `remotePermission`, `authStateChanged`, settings and secrets, chain JSON-RPC, `confirmUserAction`, `confirmPermission`, preimage lookup, theme, `featureSupported`, `storage`) reach the embedder through `HostBridge`. Bulletin preimage build/sign/submit now happens inside the core, so the host only serves `lookupPreimage`.
 
 ## Permissions split
 
@@ -348,7 +349,7 @@ Title each prompt with the product `confirmationAskingProduct(review)` returns, 
 
 ## Device encryption key
 
-The core keeps this device's X25519 encryption key. Chat and device sync encrypt with `deviceEncryptionKey()`, and `SessionUiInfo.deviceEncPublicKey` carries its public key on every `AuthState.Connected`. The core generates the key on first read.
+The core keeps this device's X25519 encryption key. Chat and device sync encrypt with `deviceEncryptionKey()`, and `SessionUiInfo.deviceEncPublicKey` carries its public key on every `AuthState.Connected`. The core generates the key only if the secret is absent. Use `uniffi.truapi.deviceEncryptionStorageKey()` to identify this key in the secret callbacks. Keep the existing encrypted record accessible across upgrades and logout, scoped to the installation and stack.
 
 A host that announced a key of its own before the core kept one passes it as `HostRuntimeConfig.deviceEncryptionKey`. The core adopts it before the local session activates, so contacts addressing that key stay reachable, and the host can delete its own copy once the runtime is built.
 
@@ -416,16 +417,18 @@ An account id must be exactly 32 bytes. Anything else is rejected where the bind
 
 ## Example
 
-> **Threading.** The runtime and each product execution read `HostBridge.coreStorage`
+> **Threading.** The runtime and each product execution read `HostBridge.settingsStorage`
 > once on the thread that creates them, which may be the UI thread. Return
 > an existing backend without I/O or exceptions. Rust adapts its synchronous
-> methods to the runtime's async storage interface. Product storage methods
-> remain suspending.
+> methods to the runtime's async storage interface. Product and secret storage
+> methods suspend.
 >
 > Bridge callbacks can run on background threads. Use `Dispatchers.Main`
 > or a main-thread `Handler` for navigation, prompts and `WebView` access.
 > A suspending callback can wait for a user's decision. Synchronous callbacks
 > such as `authStateChanged` must return promptly.
+
+In this example, `encryptedSecrets` is the app's encrypted store. The product and settings maps are in-memory examples.
 
 ```kt
 import android.os.Handler
@@ -439,7 +442,7 @@ import io.parity.truapi.HostStorage
 import io.parity.truapi.LocalhostBridgeBootstrap
 import uniffi.truapi.BundledStack
 import uniffi.truapi.CoreRemoteConfigStore
-import uniffi.truapi.HostCoreStorage
+import uniffi.truapi.HostSettingsStorage
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.ExecutableKind
@@ -466,10 +469,7 @@ class MyStorage : HostStorage {
     override suspend fun keys(prefix: String) = map.keys.filter { it.startsWith(prefix) }
 }
 
-// Core-owned storage: keyed by SCALE-encoded CoreStorageKey bytes. Back it with
-// real persistence (e.g. EncryptedSharedPreferences); an in-memory map is shown
-// for brevity.
-class MyCoreStorage : HostCoreStorage {
+class MySettingsStorage : HostSettingsStorage {
     private val map = HashMap<String, ByteArray>()
     private fun k(key: ByteArray) = key.joinToString("") { "%02x".format(it) }
     override fun read(key: ByteArray) = map[k(key)]
@@ -481,7 +481,11 @@ class MyBridge(private val webView: WebView) : HostBridge {
     private val main = Handler(Looper.getMainLooper())
 
     override val storage = MyStorage()
-    override val coreStorage = MyCoreStorage()
+    override val settingsStorage = MySettingsStorage()
+
+    override suspend fun readSecret(key: ByteArray): ByteArray? = encryptedSecrets.read(key)
+    override suspend fun writeSecret(key: ByteArray, value: ByteArray) = encryptedSecrets.write(key, value)
+    override suspend fun clearSecret(key: ByteArray) = encryptedSecrets.clear(key)
 
     override suspend fun navigateTo(url: String) {
         withContext(Dispatchers.Main) { /* startActivity(Intent(ACTION_VIEW, Uri.parse(url))) */ }

@@ -28,13 +28,13 @@ use crate::{
 
 use crate::platform::{
 	AccountAccessReview, AuthPresenter, AuthState, ChainProvider, ContentReview,
-	CoreStorage as PlatformCoreStorage, CoreStorageKey, CreateTransactionReview,
-	Features as PlatformFeatures, HostInfo, JsonRpcConnection, LocaleHost,
+	CreateTransactionReview, Features as PlatformFeatures, HostInfo, JsonRpcConnection, LocaleHost,
 	Navigation as PlatformNavigation, NftPurseDrainReview, Notifications as PlatformNotifications,
 	PairingHostConfig, Permissions as PlatformPermissions, PlatformInfo, PreimageHost,
 	ProductContext, ProductId, ProductStorage as PlatformProductStorage, ProductStorageKey,
-	ProductSubtreeReview, ProviderError, ResourceAllocationReview, SignPayloadReview,
-	SignRawReview, SignVrfReview, StatementStoreProductSignReview, ThemeHost, UserConfirmation,
+	ProductSubtreeReview, ProviderError, ResourceAllocationReview, SecretKey, SecretStorage,
+	SettingsKey, SettingsStorage as PlatformSettingsStorage, SignPayloadReview, SignRawReview,
+	SignVrfReview, StatementStoreProductSignReview, ThemeHost, UserConfirmation,
 	UserConfirmationReview,
 };
 use futures::{
@@ -186,6 +186,8 @@ pub type StorageWriteHook = Arc<dyn Fn() + Send + Sync>;
 /// can exercise its delegation paths without pulling in a real backend.
 #[derive(Default)]
 pub struct StubPlatform {
+	/// Device and NFT secrets shared across test runtime restarts.
+	pub secrets: std::sync::OnceLock<Arc<dyn SecretStorage>>,
 	pub device_permission_decisions:
 		Mutex<std::collections::VecDeque<crate::platform::PermissionDecision>>,
 	pub device_permission_requests: Mutex<Vec<v01::HostDevicePermissionRequest>>,
@@ -342,7 +344,8 @@ pub struct StubPlatform {
 	/// callback that is never answered.
 	pub core_storage_pending: bool,
 	/// Substitute storage for wallet lifecycle tests.
-	pub core_storage_override: Option<Arc<dyn PlatformCoreStorage>>,
+	pub secret_storage_override: Option<Arc<dyn SecretStorage>>,
+	pub core_storage_override: Option<Arc<dyn PlatformSettingsStorage>>,
 	pub chain_connect_pending: bool,
 	/// Set when a `chain_connect_pending` connect future is dropped.
 	pub pending_connect_dropped: Arc<AtomicBool>,
@@ -1676,30 +1679,42 @@ impl PlatformProductStorage for StubPlatform {
 	}
 }
 
+impl StubPlatform {
+	fn secret_store(&self, key: &SecretKey) -> Option<&dyn SecretStorage> {
+		if let Some(storage) = self.secret_storage_override.as_deref() {
+			return Some(storage);
+		}
+		match key {
+			SecretKey::DeviceEncryptionKey |
+			SecretKey::NftReceiveKey { .. } |
+			SecretKey::NftItemSecret { .. } => Some(
+				self.secrets
+					.get_or_init(|| {
+						Arc::new(crate::memory_secret_storage::MemorySecretStorage::default())
+					})
+					.as_ref(),
+			),
+			_ => None,
+		}
+	}
+}
+
 #[async_trait::async_trait]
-impl PlatformCoreStorage for StubPlatform {
-	async fn read_core_storage(
-		&self,
-		key: CoreStorageKey,
-	) -> Result<Option<Vec<u8>>, v01::GenericError> {
-		if let Some(storage) = &self.core_storage_override {
-			return storage.read_core_storage(key).await;
+impl SecretStorage for StubPlatform {
+	async fn read_secret(&self, key: SecretKey) -> Result<Option<Vec<u8>>, v01::GenericError> {
+		if let Some(storage) = self.secret_store(&key) {
+			return storage.read_secret(key).await;
 		}
 		if self.core_storage_pending {
 			core::future::pending::<()>().await;
 		}
-		if let CoreStorageKey::AuthSession = key {
+		if let SecretKey::AuthSession = key {
 			if let Some(reason) = self.session_error {
 				return Err(v01::GenericError { reason: reason.to_string() });
 			}
 			return Ok(self.session_blob.clone());
 		}
 		if let Some(reason) = self.local_storage_error {
-			return Err(v01::GenericError { reason: reason.to_string() });
-		}
-		if let (CoreStorageKey::PermissionAuthorization { .. }, Some(reason)) =
-			(&key, self.permission_storage_error)
-		{
 			return Err(v01::GenericError { reason: reason.to_string() });
 		}
 		Ok(self
@@ -1710,15 +1725,11 @@ impl PlatformCoreStorage for StubPlatform {
 			.cloned())
 	}
 
-	async fn write_core_storage(
-		&self,
-		key: CoreStorageKey,
-		value: Vec<u8>,
-	) -> Result<(), v01::GenericError> {
-		if let Some(storage) = &self.core_storage_override {
-			return storage.write_core_storage(key, value).await;
+	async fn write_secret(&self, key: SecretKey, value: Vec<u8>) -> Result<(), v01::GenericError> {
+		if let Some(storage) = self.secret_store(&key) {
+			return storage.write_secret(key, value).await;
 		}
-		if let CoreStorageKey::AuthSession = key {
+		if let SecretKey::AuthSession = key {
 			self.session_writes
 				.lock()
 				.expect("session write list mutex poisoned")
@@ -1743,11 +1754,11 @@ impl PlatformCoreStorage for StubPlatform {
 		Ok(())
 	}
 
-	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), v01::GenericError> {
-		if let Some(storage) = &self.core_storage_override {
-			return storage.clear_core_storage(key).await;
+	async fn clear_secret(&self, key: SecretKey) -> Result<(), v01::GenericError> {
+		if let Some(storage) = self.secret_store(&key) {
+			return storage.clear_secret(key).await;
 		}
-		if let CoreStorageKey::AuthSession = key {
+		if let SecretKey::AuthSession = key {
 			*self.session_clears.lock().expect("session clear counter mutex poisoned") += 1;
 			return Ok(());
 		}
@@ -1762,8 +1773,66 @@ impl PlatformCoreStorage for StubPlatform {
 	}
 }
 
+#[async_trait::async_trait]
+impl PlatformSettingsStorage for StubPlatform {
+	async fn read_setting(&self, key: SettingsKey) -> Result<Option<Vec<u8>>, v01::GenericError> {
+		if let Some(storage) = &self.core_storage_override {
+			return storage.read_setting(key).await;
+		}
+		if self.core_storage_pending {
+			core::future::pending::<()>().await;
+		}
+		if let Some(reason) = self.local_storage_error {
+			return Err(v01::GenericError { reason: reason.to_string() });
+		}
+		if let (SettingsKey::PermissionAuthorization { .. }, Some(reason)) =
+			(&key, self.permission_storage_error)
+		{
+			return Err(v01::GenericError { reason: reason.to_string() });
+		}
+		Ok(self
+			.local_storage
+			.lock()
+			.expect("local storage mutex poisoned")
+			.get(&core_storage_test_key(key))
+			.cloned())
+	}
+
+	async fn write_setting(
+		&self,
+		key: SettingsKey,
+		value: Vec<u8>,
+	) -> Result<(), v01::GenericError> {
+		if let Some(storage) = &self.core_storage_override {
+			return storage.write_setting(key, value).await;
+		}
+		if let Some(reason) = self.local_storage_error {
+			return Err(v01::GenericError { reason: reason.to_string() });
+		}
+		self.local_storage
+			.lock()
+			.expect("local storage mutex poisoned")
+			.insert(core_storage_test_key(key), value);
+		Ok(())
+	}
+
+	async fn clear_setting(&self, key: SettingsKey) -> Result<(), v01::GenericError> {
+		if let Some(storage) = &self.core_storage_override {
+			return storage.clear_setting(key).await;
+		}
+		if let Some(reason) = self.local_storage_error {
+			return Err(v01::GenericError { reason: reason.to_string() });
+		}
+		self.local_storage
+			.lock()
+			.expect("local storage mutex poisoned")
+			.remove(&core_storage_test_key(key));
+		Ok(())
+	}
+}
+
 /// Stable string key used by the stub core-storage map.
-pub fn core_storage_test_key(key: CoreStorageKey) -> String {
+pub fn core_storage_test_key(key: impl Encode) -> String {
 	format!("core:{}", hex::encode(key.encode()))
 }
 

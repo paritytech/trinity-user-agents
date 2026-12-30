@@ -8,7 +8,7 @@
 use super::*;
 
 use crate::{
-	platform::{CoreStorage, CoreStorageKey},
+	platform::{SettingsKey, SettingsStorage},
 	runtime::product_manifest::encode_cached_root_manifest,
 	test_support::{UNSERVED_GENESIS, account_id, test_run},
 	unix_time::current_unix_secs,
@@ -30,10 +30,7 @@ pub fn cache_grant(platform: &StubPlatform, owner: &str, trusted: &str) {
 		current_unix_secs(),
 	);
 	futures::executor::block_on(
-		platform.write_core_storage(
-			CoreStorageKey::product_manifest(&ProductId::for_test(owner)),
-			entry,
-		),
+		platform.write_setting(SettingsKey::product_manifest(&ProductId::for_test(owner)), entry),
 	)
 	.expect("stub core storage accepts the entry");
 }

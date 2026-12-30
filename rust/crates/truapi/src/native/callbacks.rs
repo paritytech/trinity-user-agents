@@ -10,7 +10,7 @@ use crate::PairedSsoPeer;
 
 #[cfg(doc)]
 use super::NativeTrUApiHostRuntime;
-use super::{HostCoreStorage, config::ProductExecutionConfig, errors::HostRejection};
+use super::{HostSettingsStorage, config::ProductExecutionConfig, errors::HostRejection};
 
 /// Callback surface that iOS and Android implement.
 ///
@@ -128,7 +128,7 @@ pub trait HostCallbacks: Send + Sync {
 	///
 	/// Called once when creating a runtime or product execution. Return the
 	/// backend without doing I/O.
-	fn core_storage(&self) -> Arc<dyn HostCoreStorage>;
+	fn settings_storage(&self) -> Arc<dyn HostSettingsStorage>;
 
 	/// Open a JSON-RPC connection for a chain. Return a host-assigned
 	/// connection id, or `None` when unsupported.
@@ -216,24 +216,20 @@ pub trait HostCallbacks: Send + Sync {
 	///
 	/// Runtime-wide, so invoked only on the callbacks the runtime was built
 	/// with.
-	async fn encrypted_storage_read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection>;
+	async fn read_secret(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection>;
 
 	/// Store `value` under `key`, encrypted at rest and excluded from backups,
 	/// replacing any earlier value.
 	///
 	/// Runtime-wide, so invoked only on the callbacks the runtime was built
 	/// with.
-	async fn encrypted_storage_write(
-		&self,
-		key: Vec<u8>,
-		value: Vec<u8>,
-	) -> Result<(), HostRejection>;
+	async fn write_secret(&self, key: Vec<u8>, value: Vec<u8>) -> Result<(), HostRejection>;
 
 	/// Delete the value stored under `key`. Deleting nothing succeeds.
 	///
 	/// Runtime-wide, so invoked only on the callbacks the runtime was built
 	/// with.
-	async fn encrypted_storage_delete(&self, key: Vec<u8>) -> Result<(), HostRejection>;
+	async fn clear_secret(&self, key: Vec<u8>) -> Result<(), HostRejection>;
 
 	// The host answers storage calls with v01's error: `latest` names v02's,
 	// which UniFFI does not export.

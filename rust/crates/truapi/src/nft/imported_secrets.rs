@@ -2,28 +2,26 @@
 //! deposited cheque, kept in encrypted storage so their moves can be signed
 //! again after a restart.
 
+use crate::storage::Storage;
 use std::sync::Arc;
 
 use truapi::latest::GenericError;
 use zeroize::Zeroizing;
 
 use super::keys::{ImportedItemKey, ItemKey, ItemSecret};
-use crate::encrypted_storage::EncryptedStorage;
-
-/// Prefix of the encrypted storage key that holds an imported item secret.
-const SECRET_KEY_PREFIX: &[u8] = b"nft/item-secret/";
+use crate::platform::{SecretKey, SecretStorage};
 
 /// The secrets of imported item keys, kept in encrypted storage so each move
 /// that spends one can be signed again after a restart. Entries are never
 /// removed.
 #[derive(Clone)]
 pub struct ImportedSecretStore {
-	encrypted: Arc<dyn EncryptedStorage>,
+	encrypted: Arc<dyn SecretStorage>,
 }
 
 impl ImportedSecretStore {
 	/// A store over `encrypted`.
-	pub fn new(encrypted: Arc<dyn EncryptedStorage>) -> Self {
+	pub fn new(encrypted: Arc<dyn SecretStorage>) -> Self {
 		Self { encrypted }
 	}
 
@@ -35,7 +33,7 @@ impl ImportedSecretStore {
 		for imported in keys {
 			let storage_key = imported_secret_storage_key(&imported.key());
 			self.encrypted
-				.write_encrypted(&storage_key, imported.secret().as_bytes())
+				.write_slot(storage_key, imported.secret().as_bytes().to_vec())
 				.await?;
 		}
 		Ok(())
@@ -45,14 +43,14 @@ impl ImportedSecretStore {
 	/// is not a 64-byte secret is an error.
 	pub async fn secret_of(&self, key: &ItemKey) -> Result<Option<ItemSecret>, GenericError> {
 		let storage_key = imported_secret_storage_key(key);
-		let stored = self.encrypted.read_encrypted(&storage_key).await?;
+		let stored = self.encrypted.read_slot(storage_key).await?;
 		stored.map(|bytes| secret_from_stored(key, &bytes)).transpose()
 	}
 }
 
 /// The encrypted storage key under which the secret of `key` is kept.
-fn imported_secret_storage_key(key: &ItemKey) -> Vec<u8> {
-	[SECRET_KEY_PREFIX, &key.0].concat()
+fn imported_secret_storage_key(key: &ItemKey) -> SecretKey {
+	SecretKey::NftItemSecret { public_key: key.0 }
 }
 
 /// `bytes`, read back for `key`, as an item secret.

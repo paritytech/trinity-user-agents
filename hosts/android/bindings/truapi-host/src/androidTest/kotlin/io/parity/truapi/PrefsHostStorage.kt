@@ -1,9 +1,9 @@
 package io.parity.truapi
 
 import android.content.SharedPreferences
-import uniffi.truapi.HostCoreStorage
 import uniffi.truapi.HostRejection
 import uniffi.truapi.HostLocalStorageReadException
+import uniffi.truapi.HostSettingsStorage
 
 /**
  * Test double for the diagnostics harness. Production hosts implement
@@ -29,21 +29,21 @@ class PrefsHostStorage(private val prefs: SharedPreferences) : HostStorage {
 }
 
 /**
- * Holds the core's auth and pairing session state plus persisted permission
- * decisions. Uses `commit()` because a write the core believes succeeded must
+ * Holds host settings such as permission decisions.
+ * Uses `commit()` because a write the core believes succeeded must
  * not be lost on process death; failures surface as the declared [HostRejection].
  */
-class PrefsHostCoreStorage(private val prefs: SharedPreferences) : HostCoreStorage {
+class PrefsHostSettingsStorage(private val prefs: SharedPreferences) : HostSettingsStorage {
     override fun read(key: ByteArray): ByteArray? =
         decodeOrNull(prefs.getString(bytesToHex(key), null))
     override fun write(key: ByteArray, value: ByteArray) {
         if (!prefs.edit().putString(bytesToHex(key), bytesToHex(value)).commit()) {
-            throw HostRejection.Rejected("failed to persist core storage key")
+            throw HostRejection.Rejected("failed to persist setting")
         }
     }
     override fun clear(key: ByteArray) {
         if (!prefs.edit().remove(bytesToHex(key)).commit()) {
-            throw HostRejection.Rejected("failed to clear core storage key")
+            throw HostRejection.Rejected("failed to clear setting")
         }
     }
 }

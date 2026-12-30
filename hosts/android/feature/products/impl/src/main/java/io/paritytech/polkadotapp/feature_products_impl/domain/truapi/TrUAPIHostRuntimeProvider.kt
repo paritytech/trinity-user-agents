@@ -39,12 +39,12 @@ import timber.log.Timber
 import uniffi.truapi.AuthState
 import uniffi.truapi.CoreAttribute
 import uniffi.truapi.CoreRemoteConfigStore
-import uniffi.truapi.HostCoreStorage
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostLocalStorageReadException
 import uniffi.truapi.HostNavigateToException
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.HostSettingsStorage
 import uniffi.truapi.InstallationStatus
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.ProductExecutionConfig
@@ -132,8 +132,10 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         cachedChains.set(chainDirectory.resolve())
         // The core reads Remote Config from the store from its first call on.
         remoteConfigService.awaitActivatedValues()
-        TrUAPIHostRuntime(HostRuntimeBridge(), config, remoteConfigStore.get(), webViewWorkerHost.get()).also {
-            if (handedOverKey != null) deviceKeyHandOver.forgetHandedOverKey()
+        TrUAPIHostRuntime(HostRuntimeBridge(), config, remoteConfigStore.get(), webViewWorkerHost.get()).also { runtime ->
+            if (handedOverKey != null && handedOverKey.contentEquals(runtime.deviceEncryptionKey())) {
+                deviceKeyHandOver.forgetHandedOverKey()
+            }
         }
     }
 
@@ -217,16 +219,16 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     }
 
     /**
-     * Serves the signing runtime only: core storage, auth state, signing-side
-     * chain access and the confirmations SSO raises. Product-scoped calls have
+     * Serves the signing runtime's settings, secrets, auth state, chain access
+     * and the confirmations SSO raises. Product-scoped calls have
      * no product here and fail closed, as they do on iOS.
      */
     private inner class HostRuntimeBridge : HostBridge {
         override val storage: HostStorage = HostLevelStorage
 
-        override val coreStorage: HostCoreStorage = EncryptedHostCoreStorage.forRuntime(encryptedPreferences)
+        override val settingsStorage: HostSettingsStorage = EncryptedHostSettingsStorage.forRuntime(encryptedPreferences)
 
-        private val encryptedStorage = EncryptedHostValues(encryptedPreferences)
+        private val secrets = EncryptedHostValues(encryptedPreferences)
 
         override fun onCoreLog(marker: String, detail: String) {
             logCoreLine(marker, detail)
@@ -250,12 +252,12 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         override suspend fun currentInstallation(): ByteArray =
             installations.awaitBackedUp().getOrThrow().value.value
 
-        override suspend fun encryptedStorageRead(key: ByteArray): ByteArray? = encryptedStorage.read(key)
+        override suspend fun readSecret(key: ByteArray): ByteArray? = secrets.read(key)
 
-        override suspend fun encryptedStorageWrite(key: ByteArray, value: ByteArray) =
-            encryptedStorage.write(key, value)
+        override suspend fun writeSecret(key: ByteArray, value: ByteArray) =
+            secrets.write(key, value)
 
-        override suspend fun encryptedStorageDelete(key: ByteArray) = encryptedStorage.delete(key)
+        override suspend fun clearSecret(key: ByteArray) = secrets.delete(key)
 
         override suspend fun navigateTo(url: String) {
             throw HostNavigateToException.Unknown("navigation unavailable at host level")

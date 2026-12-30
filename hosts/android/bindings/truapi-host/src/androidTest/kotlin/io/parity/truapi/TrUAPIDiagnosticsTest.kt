@@ -21,6 +21,7 @@ import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.InstallationStatus
 import uniffi.truapi.ProductId
 import uniffi.truapi.ProductExecutionConfig
+import uniffi.truapi.deviceEncryptionStorageKey
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.io.path.createTempDirectory
@@ -79,7 +80,7 @@ class TrUAPIDiagnosticsTest {
             override val storage = PrefsHostStorage(
                 context.getSharedPreferences("truapi_product_storage", android.content.Context.MODE_PRIVATE),
             )
-            override val coreStorage = PrefsHostCoreStorage(
+            override val settingsStorage = PrefsHostSettingsStorage(
                 context.getSharedPreferences("truapi_core_storage", android.content.Context.MODE_PRIVATE),
             )
             override fun onCoreLog(marker: String, detail: String) {
@@ -88,6 +89,8 @@ class TrUAPIDiagnosticsTest {
             override fun authStateChanged(state: AuthState) {
                 synchronized(authStates) { authStates.add(state) }
             }
+            override suspend fun readSecret(key: ByteArray): ByteArray? =
+                if (key.contentEquals(deviceEncryptionStorageKey())) ByteArray(32) { 1 } else null
             override suspend fun navigateTo(url: String) = onCoreLog("truapi.host.navigate_to", url)
             override suspend fun devicePermission(
                 product: ProductExecutionConfig,

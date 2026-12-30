@@ -20,6 +20,7 @@ import {
   createHeadlessHostCallbacks,
 } from "@parity/truapi-host/node";
 import { bundledStack } from "./support/stack.mjs";
+import { memoryStorage } from "./support/storage.mjs";
 
 const { TRUAPI_HOST_CLI, TRUAPI_HOST_BASE, TRUAPI_HOST_SESSION } = process.env;
 
@@ -77,21 +78,6 @@ function webSocketChain() {
   };
 }
 
-function memoryStorage() {
-  const entries = new Map();
-  return {
-    async readCoreStorage(key) {
-      return entries.get(JSON.stringify(key));
-    },
-    async writeCoreStorage(key, value) {
-      entries.set(JSON.stringify(key), value);
-    },
-    async clearCoreStorage(key) {
-      entries.delete(JSON.stringify(key));
-    },
-  };
-}
-
 const productStorage = {
   async read() {
     return undefined;
@@ -135,7 +121,7 @@ test(
     const session = new Promise((resolve) => (connected = resolve));
     const runtime = await createNodePairingHostRuntime(
       createHeadlessHostCallbacks({
-        coreStorage: memoryStorage(),
+        ...memoryStorage(),
         chain: webSocketChain(),
         auth: {
           authStateChanged(state) {

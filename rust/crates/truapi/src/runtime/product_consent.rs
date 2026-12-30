@@ -1,5 +1,6 @@
 //! Account-access decisions and operation-review rules shared by local and paired callers.
 
+use crate::storage::Storage;
 use std::{
 	collections::HashSet,
 	sync::{Arc, Mutex},
@@ -19,11 +20,10 @@ use crate::{
 		authorization_status, cross_product_signature_key, set_authorization_status,
 	},
 	platform::{
-		AccountAccessReview, ConfirmationOrigin, CoreStorageKey, CreateTransactionReview,
-		LegacySigningAccount,
-		CrossProductSignatureKind,
-		PermissionAuthorizationStatus, PermissionDecision, Platform, ProductId, SignPayloadReview,
-		SignRawReview, UserConfirmationReview,
+		AccountAccessReview, ConfirmationOrigin, CreateTransactionReview,
+		CrossProductSignatureKind, LegacySigningAccount, PermissionAuthorizationStatus,
+		PermissionDecision, Platform, ProductId, SettingsKey, SignPayloadReview, SignRawReview,
+		UserConfirmationReview,
 	},
 	stack::Stack,
 };
@@ -89,7 +89,7 @@ impl ProductConsent {
 		};
 		set_authorization_status(
 			self.platform.as_ref(),
-			CoreStorageKey::product_account_access_authorization(requester, target),
+			SettingsKey::product_account_access_authorization(requester, target),
 			status,
 		)
 		.await
@@ -97,7 +97,7 @@ impl ProductConsent {
 		// A refusal stored for this executable alone would otherwise outlive the
 		// answer and keep overriding the publisher's manifest grant.
 		self.platform
-			.clear_core_storage(CoreStorageKey::account_access_authorization(requester, target))
+			.clear_slot(SettingsKey::account_access_authorization(requester, target))
 			.await
 			.map_err(AccountAccessError::PermissionStorage)?;
 		Ok(status)
@@ -177,7 +177,7 @@ impl ProductConsent {
 	) -> Result<Option<PermissionAuthorizationStatus>, AccountAccessError> {
 		let stored = authorization_status(
 			self.platform.as_ref(),
-			CoreStorageKey::product_account_access_authorization(requester, target),
+			SettingsKey::product_account_access_authorization(requester, target),
 		)
 		.await
 		.map_err(AccountAccessError::PermissionStorage)?;

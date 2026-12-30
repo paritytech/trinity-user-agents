@@ -3,10 +3,11 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 import dagger.Lazy
 import io.parity.truapi.HostStorage
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
-import uniffi.truapi.HostCoreStorage
 import uniffi.truapi.HostLocalStorageReadException
 import uniffi.truapi.HostRejection
+import uniffi.truapi.HostSettingsStorage
 import uniffi.truapi.ProductId
+import uniffi.truapi.deviceEncryptionStorageKey
 import uniffi.truapi.productStorageKeyOwner
 
 /**
@@ -41,19 +42,11 @@ class EncryptedHostStorage(
     private fun ownerOf(key: String): ProductId = productStorageKeyOwner(key) ?: productId
 }
 
-/**
- * Core-owned storage for auth sessions, pairing identity, permission
- * decisions and Remote Config overrides.
- *
- * Deliberately *not* product-scoped. The pairing identity belongs to the user,
- * not to a product, and scoping it per product would make every product demand
- * its own pairing. The core disambiguates internally through the SCALE-encoded
- * `CoreStorageKey` it passes here.
- */
-class EncryptedHostCoreStorage private constructor(
+/** Host-wide settings, including permission decisions and Remote Config overrides. */
+class EncryptedHostSettingsStorage private constructor(
     private val preferences: Lazy<EncryptedPreferences>,
     private val access: Access,
-) : HostCoreStorage {
+) : HostSettingsStorage {
     private enum class Access { RUNTIME, REMOTE_CONFIG }
 
     override fun read(key: ByteArray): ByteArray? {
@@ -64,7 +57,7 @@ class EncryptedHostCoreStorage private constructor(
         return runCatching {
             val storage = preferences.get()
             if (storage.hasKey(field)) checkNotNull(readValue(storage, field)) else null
-        }.getOrElse { throw HostRejection.Rejected("failed to read core storage key") }
+        }.getOrElse { throw HostRejection.Rejected("failed to read setting") }
     }
 
     override fun write(key: ByteArray, value: ByteArray) = persist(qualify(key), value)
@@ -76,36 +69,38 @@ class EncryptedHostCoreStorage private constructor(
 
         if (value == null) {
             runCatching { preferences.get().removeKey(field) }
-                .getOrElse { throw HostRejection.Rejected("failed to clear core storage key: ${it.message}") }
+                .getOrElse { throw HostRejection.Rejected("failed to clear setting: ${it.message}") }
         } else {
             writeValue(preferences.get(), field, value)
-                ?.let { throw HostRejection.Rejected("core storage: $it") }
+                ?.let { throw HostRejection.Rejected("settings storage: $it") }
         }
     }
 
     private fun commit(field: String, tagged: String?) {
         val saved = runCatching { preferences.get().putEncryptedStringNow(field, tagged) }.getOrDefault(false)
-        if (!saved) throw HostRejection.Rejected("failed to persist core storage key")
+        if (!saved) throw HostRejection.Rejected("failed to persist setting")
     }
 
-    private fun qualify(key: ByteArray) = "truapi/core/${key.toHex()}"
+    private fun qualify(key: ByteArray): String {
+        if (key.contentEquals(deviceStorageKey)) throw HostRejection.Rejected("the device key is not a setting")
+        return "truapi/core/${key.toHex()}"
+    }
 
     companion object {
-        fun forRemoteConfig(preferences: Lazy<EncryptedPreferences>): HostCoreStorage =
-            EncryptedHostCoreStorage(preferences, Access.REMOTE_CONFIG)
+        fun forRemoteConfig(preferences: Lazy<EncryptedPreferences>): HostSettingsStorage =
+            EncryptedHostSettingsStorage(preferences, Access.REMOTE_CONFIG)
 
-        fun forRuntime(preferences: EncryptedPreferences): HostCoreStorage =
-            EncryptedHostCoreStorage({ preferences }, Access.RUNTIME)
+        fun forRuntime(preferences: EncryptedPreferences): HostSettingsStorage =
+            EncryptedHostSettingsStorage({ preferences }, Access.RUNTIME)
     }
 }
 
 /**
- * Secrets the core keeps encrypted at rest, apart from its core storage slots.
+ * The installation's device key and NFT secrets, encrypted at rest.
  * Shared preferences are excluded from backups, and the AndroidKeyStore key
  * wrapping them never leaves the device.
  *
- * Unlike core storage, a stored value that no longer decrypts is an error, not
- * a miss: the core must not mistake an unreadable secret for an unknown key.
+ * A failed decryption must never trigger generation of a new device key.
  */
 class EncryptedHostValues(
     private val preferences: EncryptedPreferences,
@@ -133,12 +128,12 @@ class EncryptedHostValues(
             .getOrElse { throw HostRejection.Rejected("encrypted storage: failed to delete: ${it.message}") }
     }
 
-    private fun qualify(key: ByteArray) = "$ENCRYPTED_NAMESPACE/${key.toHex()}"
-
-    private companion object {
-        const val ENCRYPTED_NAMESPACE = "truapi/encrypted"
-    }
+    private fun qualify(key: ByteArray): String =
+        if (key.contentEquals(deviceStorageKey)) deviceKeyPreference else "truapi/encrypted/${key.toHex()}"
 }
+
+private val deviceStorageKey by lazy { deviceEncryptionStorageKey() }
+internal val deviceKeyPreference by lazy { "truapi/core/${deviceStorageKey.toHex()}" }
 
 /** Namespace for one product's core-facing local storage. */
 fun productStorageNamespace(productId: ProductId): String = "truapi/product/$productId"

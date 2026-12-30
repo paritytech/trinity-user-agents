@@ -13,13 +13,14 @@ use truapi::{
 use self::operations::{Purses, purses_with_installation};
 use super::*;
 use crate::{
-	encrypted_storage::{EncryptedStorage, MemoryEncryptedStorage},
 	installation::InstallationStatus,
+	memory_secret_storage::MemorySecretStorage,
 	nft::{
 		NftLedger, NftLedgerDeps, PurseId, TEST_INSTALLATION, TestInstallation, test_ledger,
 		test_ledger_deps,
 	},
 	nft_purse::{FixedStaticSecret, TEST_STATIC_SECRET},
+	platform::SecretStorage,
 	store::open_temporary_core_db,
 };
 
@@ -34,22 +35,10 @@ fn nft_host(
 	platform: Arc<StubPlatform>,
 	with_session: bool,
 ) -> (tempfile::TempDir, ProductRuntimeHost<RemoteAccountHolder>) {
-	let encrypted = Arc::new(MemoryEncryptedStorage::default());
-	nft_host_with_storage(platform, with_session, encrypted)
-}
-
-/// A product host over a fresh core database and `encrypted`, with the
-/// directory that keeps the database alive.
-pub fn nft_host_with_storage(
-	platform: Arc<StubPlatform>,
-	with_session: bool,
-	encrypted: Arc<dyn EncryptedStorage>,
-) -> (tempfile::TempDir, ProductRuntimeHost<RemoteAccountHolder>) {
 	let services = payment_services_over(platform);
 	let (dir, db) = open_temporary_core_db();
 	assert!(services.install_core_db(db.clone()).is_some());
 	assert!(services.install_nft_ledger(test_ledger(db)));
-	assert!(services.install_encrypted_storage(encrypted));
 	assert!(services.install_static_receive_secret(test_static_secret()));
 	(dir, payment_host(&services, PRODUCT, with_session))
 }
@@ -454,13 +443,13 @@ mod operations {
 
 	/// [`Purses`] over in-memory encrypted storage.
 	pub fn product_purses(platform: Arc<StubPlatform>) -> Purses {
-		product_purses_over(platform, Arc::new(MemoryEncryptedStorage::default()))
+		product_purses_over(platform, Arc::new(MemorySecretStorage::default()))
 	}
 
 	/// [`product_purses`] with receive key secrets kept in `encrypted`.
 	pub fn product_purses_over(
 		platform: Arc<StubPlatform>,
-		encrypted: Arc<dyn EncryptedStorage>,
+		encrypted: Arc<dyn SecretStorage>,
 	) -> Purses {
 		let installation = Arc::new(TestInstallation::active(TEST_INSTALLATION));
 		let purses = purses_over(platform, encrypted, installation);
@@ -472,16 +461,17 @@ mod operations {
 	/// A product host and ledger over a fresh core database without purses, on
 	/// `installation`, whose status the test reports.
 	pub fn purses_with_installation(installation: Arc<TestInstallation>) -> Purses {
-		let encrypted = Arc::new(MemoryEncryptedStorage::default());
+		let encrypted = Arc::new(MemorySecretStorage::default());
 		purses_over(Arc::new(StubPlatform::default()), encrypted, installation)
 	}
 
 	/// A product host and ledger over a fresh core database without purses.
 	fn purses_over(
 		platform: Arc<StubPlatform>,
-		encrypted: Arc<dyn EncryptedStorage>,
+		encrypted: Arc<dyn SecretStorage>,
 		installation: Arc<TestInstallation>,
 	) -> Purses {
+		assert!(platform.secrets.set(encrypted).is_ok());
 		let services = payment_services_over(platform);
 		let (dir, db) = open_temporary_core_db();
 		let host = payment_host(&services, PRODUCT, true);
@@ -492,7 +482,6 @@ mod operations {
 		});
 		assert!(services.install_core_db(db).is_some());
 		assert!(services.install_nft_ledger(ledger.clone()));
-		assert!(services.install_encrypted_storage(encrypted));
 		assert!(services.install_static_receive_secret(test_static_secret()));
 		Purses { dir, services, ledger, host }
 	}

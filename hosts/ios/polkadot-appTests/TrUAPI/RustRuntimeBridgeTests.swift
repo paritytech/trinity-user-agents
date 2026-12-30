@@ -101,7 +101,7 @@ private func makeBridge(
         chainRegistry: chainRegistry,
         chainConnections: pool,
         productStorage: productStorage,
-        coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeTestDefaults()),
+        settingsStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeTestDefaults()),
         confirmationPresenter: confirmationPresenter,
         preimageCache: preimageCache,
         hostProvider: hostProvider,
@@ -709,7 +709,7 @@ struct RustRuntimeBridgeTests {
                 productId: try! ProductId("test.dot"),
                 defaults: makeTestDefaults()
             ),
-            coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeTestDefaults()),
+            settingsStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeTestDefaults()),
             confirmationPresenter: MockConfirmationPresenter(),
             preimageCache: TrUAPIPreimageCache { _ in nil },
             hostProvider: StubHostProvider(),
@@ -782,13 +782,13 @@ struct RustRuntimeBridgeTests {
 
     /// Core storage keys (`Data`) are hex-encoded for the underlying store;
     /// a write then read round-trips through the hex key.
-    @Test func coreStorageBackendHexEncodesKeys() throws {
+    @Test func settingsStorageBackendHexEncodesKeys() throws {
         let bridge = makeBridge()
         let key = Data([0xDE, 0xAD])
         let value = Data([0x01, 0x02, 0x03])
 
-        try bridge.coreStorage.write(key: key, value: value)
-        let read = try bridge.coreStorage.read(key: key)
+        try bridge.settingsStorage.write(key: key, value: value)
+        let read = try bridge.settingsStorage.read(key: key)
 
         #expect(read == value)
     }

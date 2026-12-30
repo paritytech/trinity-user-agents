@@ -53,7 +53,7 @@ class RendererLossRecoveryTest : BaseIntegrationTest() {
         val context = instrumentation.targetContext
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         val reports = Reports()
-        val bridge = mockk<HostBridge>(relaxed = true) { coEvery { coreStorage.read(any()) } returns null }
+        val bridge = mockk<HostBridge>(relaxed = true) { coEvery { settingsStorage.read(any()) } returns null }
         val remoteConfig = CoreRemoteConfigStore.open(storage = null)
         TrUAPIHostRuntime(bridge, CONFIG, remoteConfig, NoWorkers).use { runtime ->
             runtime.openAppExecution(bridge, PRODUCT).use { execution ->

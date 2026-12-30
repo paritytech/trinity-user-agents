@@ -8,7 +8,10 @@
 //! slot it already stores and derive product account addresses from it without
 //! decoding anything this module owns.
 
-use crate::platform::{CoreStorage, CoreStorageKey, ProductId};
+use crate::{
+	platform::{ProductId, SettingsKey, SettingsStorage},
+	storage::Storage,
+};
 use truapi::latest::GenericError;
 
 use super::{allowances::session_storage_id, authority::AuthorityError};
@@ -19,12 +22,12 @@ use crate::host_logic::session::SessionInfo;
 /// A slot that is not exactly 32 bytes reads as a miss, so a truncated or
 /// over-written entry re-asks the wallet rather than deriving a wrong account.
 pub async fn read_product_subtree(
-	storage: &(impl CoreStorage + ?Sized),
+	storage: &(impl SettingsStorage + ?Sized),
 	session: &SessionInfo,
 	product_id: &ProductId,
 ) -> Result<Option<[u8; 32]>, AuthorityError> {
 	let stored = storage
-		.read_core_storage(product_subtree_key(session, product_id)?)
+		.read_slot(product_subtree_key(session, product_id)?)
 		.await
 		.map_err(storage_error)?;
 	Ok(stored.and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok()))
@@ -32,25 +35,25 @@ pub async fn read_product_subtree(
 
 /// Persist `product_id`'s subtree public key.
 pub async fn write_product_subtree(
-	storage: &(impl CoreStorage + ?Sized),
+	storage: &(impl SettingsStorage + ?Sized),
 	session: &SessionInfo,
 	product_id: &ProductId,
 	public_key: [u8; 32],
 ) -> Result<(), AuthorityError> {
 	storage
-		.write_core_storage(product_subtree_key(session, product_id)?, public_key.to_vec())
+		.write_slot(product_subtree_key(session, product_id)?, public_key.to_vec())
 		.await
 		.map_err(storage_error)
 }
 
 /// Drop `product_id`'s persisted subtree key.
 pub async fn remove_product_subtree(
-	storage: &(impl CoreStorage + ?Sized),
+	storage: &(impl SettingsStorage + ?Sized),
 	session: &SessionInfo,
 	product_id: &ProductId,
 ) -> Result<(), AuthorityError> {
 	storage
-		.clear_core_storage(product_subtree_key(session, product_id)?)
+		.clear_slot(product_subtree_key(session, product_id)?)
 		.await
 		.map_err(storage_error)
 }
@@ -58,8 +61,8 @@ pub async fn remove_product_subtree(
 fn product_subtree_key(
 	session: &SessionInfo,
 	product_id: &ProductId,
-) -> Result<CoreStorageKey, AuthorityError> {
-	Ok(CoreStorageKey::ProductSubtree {
+) -> Result<SettingsKey, AuthorityError> {
+	Ok(SettingsKey::ProductSubtree {
 		session_id: session_storage_id(session.sso.as_ref().ok_or(AuthorityError::Disconnected)?),
 		product_id: product_id.clone(),
 	})

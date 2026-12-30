@@ -48,9 +48,9 @@ use crate::{
 	},
 	chain_runtime::ChainRuntime,
 	durable::{DurableRegistry, live_engine},
-	encrypted_storage::MemoryEncryptedStorage,
 	host_internal::extrinsic::Sr25519Signer,
 	host_logic::root_entropy::RootEntropy,
+	memory_secret_storage::MemorySecretStorage,
 	nft::HoldingTracker,
 	nft_purse::{
 		FixedStaticSecret, ItemCount, NftPurses, NftPursesDeps, PageSize, ScriptedStatements,
@@ -161,7 +161,7 @@ fn live_purses_with_budget(
 ) -> LivePurses {
 	let (dir, db) = open_temporary_core_db();
 	let keys = Arc::new(FixedEntropy::new(rand::random::<[u8; 16]>()));
-	let imported = ImportedSecretStore::new(Arc::new(MemoryEncryptedStorage::default()));
+	let imported = ImportedSecretStore::new(Arc::new(MemorySecretStorage::default()));
 	let storage: Arc<dyn WatchedStorage> = Arc::new(chain.clone());
 	let heads = Arc::new(chain.clone());
 	let transfers = ScarcityTransfersDeps {
@@ -294,7 +294,7 @@ where
 /// a static receive secret fresh for this run and no statement store.
 fn live_product_purses(purses: &LivePurses) -> NftPurses {
 	let ledger = purses.ledger.clone();
-	let encrypted = Arc::new(MemoryEncryptedStorage::default());
+	let encrypted = Arc::new(MemorySecretStorage::default());
 	let static_secret = Arc::new(FixedStaticSecret(rand::random()));
 	let statements = Arc::new(ScriptedStatements::default());
 	let db = purses.db.clone();

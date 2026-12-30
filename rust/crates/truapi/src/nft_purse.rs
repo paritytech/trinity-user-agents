@@ -32,13 +32,12 @@ pub use payment::{PaymentListen, PaymentListenError};
 pub use receive_key::{CreateReceiveKeyError, StaticReceiveSecret};
 
 use crate::{
-	encrypted_storage::EncryptedStorage,
 	host_logic::statement_store::StatementStoreApi,
 	nft::{
 		AllocateItemsError, CreatePurseError, ItemKey, LedgerReadError, NftLedger, PageRequest,
 		PurseId, PurseRecord, PurseTag,
 	},
-	platform::ProductId,
+	platform::{ProductId, SecretStorage},
 	store::Db,
 };
 
@@ -123,7 +122,7 @@ pub struct NftPursesDeps {
 	/// The core database, for the tables Layer 2 owns.
 	pub db: Db,
 	/// Keeps the secrets of receive keys.
-	pub encrypted: Arc<dyn EncryptedStorage>,
+	pub encrypted: Arc<dyn SecretStorage>,
 	/// Opens `Static` cheques.
 	pub static_secret: Arc<dyn StaticReceiveSecret>,
 	/// The statement store cheques arrive through.
@@ -135,7 +134,7 @@ pub struct NftPursesDeps {
 pub struct NftPurses {
 	ledger: NftLedger,
 	db: Db,
-	encrypted: Arc<dyn EncryptedStorage>,
+	encrypted: Arc<dyn SecretStorage>,
 	static_secret: Arc<dyn StaticReceiveSecret>,
 	statements: Arc<dyn StatementStoreApi>,
 }
@@ -225,7 +224,7 @@ pub fn test_purses_watching(db: Db, statements: Arc<ScriptedStatements>) -> NftP
 #[cfg(test)]
 pub fn test_purses_over(db: Db, statements: Arc<dyn StatementStoreApi>) -> NftPurses {
 	let ledger = crate::nft::test_ledger(db.clone());
-	let encrypted = Arc::new(crate::encrypted_storage::MemoryEncryptedStorage::default());
+	let encrypted = Arc::new(crate::memory_secret_storage::MemorySecretStorage::default());
 	let static_secret = Arc::new(FixedStaticSecret(TEST_STATIC_SECRET));
 	NftPurses::new(NftPursesDeps { ledger, db, encrypted, static_secret, statements })
 }

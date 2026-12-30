@@ -9,17 +9,20 @@ import type { GenericError, Result } from "@parity/truapi";
 import type {
   AuthPresenter,
   ChainProvider,
-  CoreStorage,
   Permissions,
   ProductStorage,
   RequiredHostCallbacks,
+  SecretStorage,
+  SettingsStorage,
   UserConfirmation,
 } from "../generated/host-callbacks.js";
 
 /** What a headless pairing host must provide itself. */
 export interface HeadlessHostOptions {
-  /** Persists the core's own state: the paired session, keys, allowances. */
-  coreStorage: CoreStorage;
+  /** Persists the stack record, permissions and session times. */
+  settingsStorage: SettingsStorage;
+  /** Protects the paired session, pending keys and signing grants. */
+  secretStorage: SecretStorage;
   /** Opens a JSON-RPC connection to the chain with a given genesis hash. */
   chain: ChainProvider;
   /** Receives auth state changes, including the pairing deeplink to show. */
@@ -82,7 +85,8 @@ export function createHeadlessHostCallbacks(
   );
 
   return {
-    coreStorage: host.coreStorage,
+    settingsStorage: host.settingsStorage,
+    secretStorage: host.secretStorage,
     chain: host.chain,
     auth: host.auth,
     productStorage: host.productStorage,

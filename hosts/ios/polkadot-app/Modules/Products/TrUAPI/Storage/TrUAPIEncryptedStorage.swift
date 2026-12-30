@@ -1,17 +1,44 @@
 import Foundation
 import Keystore_iOS
 import SubstrateSdk
+import TrUAPIHost
 
 /// Keychain-backed secrets the Rust core keeps encrypted at rest. `Keychain()`
-/// items are `ThisDeviceOnly`, so they never reach another device. One item per
-/// core key, hex-encoded after a prefix.
+/// items are `ThisDeviceOnly`, so they never reach another device.
 final class TrUAPIEncryptedStorage: @unchecked Sendable {
     private static let keyPrefix = "truapi.encrypted."
+    private static let deviceKey = deviceEncryptionStorageKey()
 
     private let keychain: KeystoreProtocol
+    private let deviceKeys: DeviceEncryptionStoring
 
-    init(keychain: KeystoreProtocol) {
+    init(keychain: KeystoreProtocol, deviceKeys: DeviceEncryptionStoring = DeviceEncryptionStorage()) {
         self.keychain = keychain
+        self.deviceKeys = deviceKeys
+    }
+
+    func migrateDeviceKey(from storage: TrUAPILocalStoring) throws {
+        guard let stored = try storage.read(key: Self.deviceKey.toHex()) else { return }
+        guard stored.count == 32 else { throw DeviceKeyError.invalidLength }
+        if try read(key: Self.deviceKey) == nil {
+            try keychain.addKey(stored, with: deviceKeys.keyTag)
+        }
+        try clearDeviceKeyFromSettings(storage, afterVerifying: stored)
+    }
+
+    func importDeviceKey(_ key: Data, settings: TrUAPILocalStoring) throws {
+        try write(key: Self.deviceKey, value: key)
+        try clearDeviceKeyFromSettings(settings, afterVerifying: key)
+    }
+
+    private func clearDeviceKeyFromSettings(_ storage: TrUAPILocalStoring, afterVerifying key: Data) throws {
+        guard try read(key: Self.deviceKey) == key else { throw DeviceKeyError.verificationFailed }
+        try storage.clear(key: Self.deviceKey.toHex())
+    }
+
+    private enum DeviceKeyError: Error {
+        case invalidLength
+        case verificationFailed
     }
 
     /// Only a missing item reads as `nil`; a Keychain that cannot be read
@@ -38,6 +65,6 @@ final class TrUAPIEncryptedStorage: @unchecked Sendable {
     }
 
     private func identifier(for key: Data) -> String {
-        Self.keyPrefix + key.toHex()
+        key == Self.deviceKey ? deviceKeys.keyTag : Self.keyPrefix + key.toHex()
     }
 }

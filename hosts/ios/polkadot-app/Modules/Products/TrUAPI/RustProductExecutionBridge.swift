@@ -28,7 +28,7 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
         let chainRegistry: ChainRegistryProtocol
         let chainConnections: TrUAPIChainConnecting
         let productStorage: TrUAPILocalStoring
-        let coreStorage: TrUAPILocalStoring
+        let settingsStorage: TrUAPILocalStoring
         let confirmationPresenter: TrUAPIConfirmationPresenting
         let preimageCache: TrUAPIPreimageLookuping
         let hostProvider: ProductHostProviding
@@ -37,7 +37,7 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
     }
 
     let storage: HostStorageBackend
-    let coreStorage: HostCoreStorage
+    let settingsStorage: HostSettingsStorage
 
     private let dependencies: Dependencies
     private weak var execution: TrUAPIProductExecutionProtocol?
@@ -52,7 +52,7 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
         self.dependencies = dependencies
         self.card = card
         storage = ProductStorageBackend(storage: dependencies.productStorage)
-        coreStorage = CoreStorageBackend(storage: dependencies.coreStorage)
+        settingsStorage = SettingsStorageBackend(storage: dependencies.settingsStorage)
     }
 
     /// Attach the opened execution so callbacks can notify it in place.
