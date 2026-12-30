@@ -21,31 +21,30 @@ class Migration83To84Test {
     // the core kept them. Their rows must go with them, and the slots of everything else must stay.
     @Test
     fun theSlotsOfTheHostsPairedBeforeAreGivenBackAndNoOthers() {
-        helper.createDatabase(TEST_DB, 83).apply {
-            execSQL(
+        helper.createDatabase(TEST_DB, 83).use {
+            it.execSQL(
                 "INSERT INTO sso_sessions (sharedSecretPublicKey, statementStorePublicKey) VALUES (X'0A', X'01')"
             )
-            execSQL(slotOf("X'01'", seq = 1))
-            execSQL(slotOf("X'02'", seq = 2))
-            close()
+            it.execSQL(
+                """
+                INSERT INTO statement_store_slot_allocations
+                    (chainId, collection, accountId, seq, latestRenewedPeriod, sinceMillis, priorityLevel, tag, signerDerivationPath)
+                VALUES ('people', 'devices', X'01', 1, 7, 0, 1, NULL, NULL),
+                       ('people', 'devices', X'02', 2, 7, 0, 1, NULL, NULL),
+                       ('people', 'devices', X'01', 3, 7, 0, 1, 'chat-signer', NULL),
+                       ('people', 'devices', X'01', 4, 7, 0, 1, NULL, '//chat')
+                """.trimIndent()
+            )
         }
 
-        val migrated = helper.runMigrationsAndValidate(TEST_DB, 84, true, Migration83To84())
-        try {
-            migrated.query("SELECT seq FROM statement_store_slot_allocations").use { slots ->
+        helper.runMigrationsAndValidate(TEST_DB, 84, true, Migration83To84()).use { migrated ->
+            migrated.query("SELECT seq FROM statement_store_slot_allocations ORDER BY seq").use { slots ->
                 val kept = buildList { while (slots.moveToNext()) add(slots.getInt(0)) }
 
-                assertEquals(listOf(2), kept)
+                assertEquals(listOf(2, 3, 4), kept)
             }
-        } finally {
-            migrated.close()
         }
     }
-
-    private fun slotOf(accountId: String, seq: Int) =
-        "INSERT INTO statement_store_slot_allocations " +
-            "(chainId, collection, accountId, seq, latestRenewedPeriod, sinceMillis, priorityLevel) " +
-            "VALUES ('people', 'devices', $accountId, $seq, 7, 0, 1)"
 
     private companion object {
         const val TEST_DB = "paired-hosts-migration-test"

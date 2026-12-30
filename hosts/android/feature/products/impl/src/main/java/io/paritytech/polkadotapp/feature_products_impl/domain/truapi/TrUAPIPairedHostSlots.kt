@@ -3,9 +3,9 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 import io.paritytech.polkadotapp.chains.multiNetwork.KnownChains
 import io.paritytech.polkadotapp.chains.multiNetwork.connection.ChainConnectionRefCounter
 import io.paritytech.polkadotapp.chains.multiNetwork.connection.withConnectionEnabled
-import io.paritytech.polkadotapp.common.domain.model.intoAccountId
 import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.common.utils.logFailure
+import io.paritytech.polkadotapp.feature_sso_api.domain.accountId
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.OnExistingAllocationStrategy
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.SlotPriority
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlotAllocationError
@@ -27,7 +27,7 @@ class TrUAPIPairedHostSlots @Inject constructor(
     private val knownChains: KnownChains,
 ) {
     suspend fun allocate(peer: PairedSsoPeer) {
-        val holder = StatementStoreSlotHolder.Remote(peer.statementAccountId.intoAccountId())
+        val holder = StatementStoreSlotHolder.Remote(peer.accountId)
 
         slotAllocator.allocatedTargets(PAIRED_HOST_SLOT_TAG)
             .flatMap { hostsOnRecord ->
@@ -54,9 +54,9 @@ class TrUAPIPairedHostSlots @Inject constructor(
     }
 
     suspend fun release(peer: PairedSsoPeer) {
-        val accountId = peer.statementAccountId.intoAccountId()
+        val accountId = peer.accountId
 
-        slotAllocator.deallocateAllSlots(accountId)
+        slotAllocator.deallocateAllSlots(accountId, PAIRED_HOST_SLOT_TAG)
             .logFailure("statement slot of paired host $accountId was not released")
     }
 

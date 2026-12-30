@@ -40,11 +40,11 @@ interface StatementStoreSlotAllocator {
     ): Result<Unit>
 
     /**
-     * Drops every local slot-accounting row owned by [target], so renewal stops treating
+     * Drops local slot-accounting rows for [target] with [tag], so renewal stops treating
      * its slots as ours and they become ordinary eviction candidates once the current
      * period ends. Purely local — nothing is released on-chain.
      */
-    suspend fun deallocateAllSlots(target: AccountId): Result<Unit>
+    suspend fun deallocateAllSlots(target: AccountId, tag: StatementStoreSlotTag): Result<Unit>
 
     /**
      * Local-only check: whether [target] has a slot-accounting row allocated or renewed in the
@@ -60,11 +60,8 @@ interface StatementStoreSlotAllocator {
      */
     suspend fun allocatedTargets(tag: StatementStoreSlotTag): Result<Set<AccountId>>
 
-    /**
-     * Snapshot of all slots taken in the current period across the available collections,
-     * resolved in the same context that [allocate] would use for [target].
-     */
-    suspend fun allocationsFor(target: AccountId): Result<StatementStoreSlots>
+    /** All free and taken slots for the current period across the wallet's available collections. */
+    suspend fun allocations(): Result<StatementStoreSlots>
 
     /**
      * Enqueues the periodic renewer that re-allocates slots into each new period.

@@ -117,11 +117,11 @@ class TrUAPIPairedHostSlotsTest {
     /** A slot left on record is renewed every period and keeps counting against the wallet's device limit. */
     @Test
     fun `a removed host gives its slots back`() = runTest {
-        whenever(allocator.deallocateAllSlots(account)).thenReturn(Result.success(Unit))
+        whenever(allocator.deallocateAllSlots(account, PAIRED_HOST_SLOT_TAG)).thenReturn(Result.success(Unit))
 
         slots.release(peer)
 
-        verify(allocator).deallocateAllSlots(account)
+        verify(allocator).deallocateAllSlots(account, PAIRED_HOST_SLOT_TAG)
     }
 
     private suspend fun withSlotOnRecordFor(hosts: Set<AccountId>) {
