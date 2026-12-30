@@ -47,7 +47,7 @@ final class ServiceCoordinator {
     let fundingService: FundingServiceProtocol
     let fundingActivityCenter: FundingActivityCenterProtocol
     let pairedHosts: PairedHostsProviding
-    let pairedHostsCoordinator: AsyncApplicationServicing
+    let pairedHostsCoordinator: ApplicationServiceProtocol
     let chatExtensionsRegistry: ChatExtensionsRegistering
     let callCoordinator: CallCoordinating
     let chatRequestCoordinator: ChatRequestCoordinatorServicing
@@ -94,7 +94,7 @@ final class ServiceCoordinator {
         fundingService: FundingServiceProtocol,
         fundingActivityCenter: FundingActivityCenterProtocol,
         pairedHosts: PairedHostsProviding,
-        pairedHostsCoordinator: AsyncApplicationServicing,
+        pairedHostsCoordinator: ApplicationServiceProtocol,
         chatExtensionsRegistry: ChatExtensionsRegistering,
         callCoordinator: CallCoordinating,
         chatRequestCoordinator: ChatRequestCoordinatorServicing,
@@ -234,6 +234,11 @@ extension ServiceCoordinator {
         // presentation view is attached with the main tab bar; until then,
         // host-level prompts deny.
         let pendingPairing = PendingHostPairing()
+        let pairedHostSlots = PairedHostSlots(
+            allowanceManager: allowanceManagerFacade.sssManager,
+            pendingPairing: pendingPairing,
+            logger: logger
+        )
         let truapiRuntimeProvider = TrUAPIHostRuntimeProvider(
             chainRegistry: ChainRegistryFacade.sharedRegistry,
             entropyManager: RootEntropyManager.shared,
@@ -241,7 +246,7 @@ extension ServiceCoordinator {
             coreStorage: TrUAPILocalStorage.createCoreLocalStorage(),
             confirmationRouterFacade: confirmationRouter,
             pendingPairing: pendingPairing,
-            pairedHostSlots: PairedHostSlots(allowanceManager: allowanceManagerFacade.sssManager),
+            pairedHostSlots: pairedHostSlots,
             workerEngine: WebViewWorkerHost(builder: workerBuilder),
             fundingHandler: fundingService,
             coreRemoteConfig: FirebaseApplicationService.shared.coreRemoteConfig,
@@ -400,7 +405,7 @@ extension ServiceCoordinator {
             pairedHostsCoordinator: PairedHostsCoordinator(
                 runtimeProvider: truapiRuntimeProvider,
                 deviceMessageBroadcaster: MultideviceComponentFactory.makeDeviceMessageBroadcaster(),
-                allowanceManager: allowanceManagerFacade.sssManager
+                slots: pairedHostSlots
             ),
             chatExtensionsRegistry: chatExtensionsRegistry,
             callCoordinator: callCoordinator,

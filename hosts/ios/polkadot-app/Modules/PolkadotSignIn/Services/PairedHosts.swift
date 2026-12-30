@@ -1,4 +1,5 @@
 import Foundation
+import StructuredConcurrency
 import TrUAPIHost
 
 /// Answers the core when it asks whether to pair with the host a pairing code names.
@@ -23,19 +24,19 @@ protocol PairedHostsProviding: Sendable {
     func unpair(peer: PairedSsoPeer) async throws
 }
 
-final class CorePairedHosts: @unchecked Sendable {
+final class CorePairedHosts {
     private let runtimeProvider: any TrUAPIHostRuntimeProviding
     private let pendingPairing: PendingHostPairing
-    private let logger: LoggerProtocol
+    private let retry: PairedHostsRetry
 
     init(
         runtimeProvider: any TrUAPIHostRuntimeProviding,
         pendingPairing: PendingHostPairing,
-        logger: LoggerProtocol = Logger.shared
+        retry: PairedHostsRetry = .init()
     ) {
         self.runtimeProvider = runtimeProvider
         self.pendingPairing = pendingPairing
-        self.logger = logger
+        self.retry = retry
     }
 }
 
@@ -44,30 +45,19 @@ extension CorePairedHosts: PairedHostsProviding {
         try await runtimeProvider.sharedRuntime().pairedHosts()
     }
 
-    /// The runtime is built on first use and can fail to build, so this waits
-    /// and asks again rather than ending, which would leave the list empty for
-    /// the rest of the session.
     func observeHosts() -> AsyncStream<[PairedHost]> {
         AsyncStream { continuation in
-            let task = Task { [runtimeProvider, logger] in
-                var attempt = 0
-                while !Task.isCancelled {
-                    do {
-                        let runtime = try runtimeProvider.sharedRuntime()
-                        let changes = runtime.pairedHostChanges()
+            let task = Task { [runtimeProvider, retry] in
+                defer { continuation.finish() }
+                try? await withRetry(strategy: retry) {
+                    let runtime = try runtimeProvider.sharedRuntime()
+                    try Task.checkCancellation()
+                    let changes = runtime.pairedHostChanges()
+                    try await continuation.yield(runtime.pairedHosts())
+                    for try await _ in changes {
                         try await continuation.yield(runtime.pairedHosts())
-                        attempt = 0
-                        for try await _ in changes {
-                            try await continuation.yield(runtime.pairedHosts())
-                        }
-                    } catch {
-                        logger.warning("[paired hosts] the list could not be followed, asking again: \(error)")
                     }
-
-                    try? await Task.sleep(for: reopenDelay(after: attempt))
-                    attempt += 1
                 }
-                continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
         }
@@ -81,5 +71,22 @@ extension CorePairedHosts: PairedHostsProviding {
 
     func unpair(peer: PairedSsoPeer) async throws {
         try await runtimeProvider.sharedRuntime().unpairHost(peer: peer)
+    }
+}
+
+struct PairedHostsRetry: RetryStrategy {
+    private let logger: LoggerProtocol
+    private let clock: any Clock<Duration>
+    private var attempt = 0
+
+    init(logger: LoggerProtocol = Logger.shared, clock: any Clock<Duration> = ContinuousClock()) {
+        self.logger = logger
+        self.clock = clock
+    }
+
+    mutating func decideOnFailure(_ error: Error) async throws {
+        logger.warning("[paired hosts] reopening stream: \(error)")
+        try await clock.sleep(for: reopenDelay(after: attempt))
+        attempt += 1
     }
 }

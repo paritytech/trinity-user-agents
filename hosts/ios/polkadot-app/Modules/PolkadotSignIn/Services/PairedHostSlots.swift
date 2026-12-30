@@ -1,5 +1,4 @@
 import Foundation
-import FoundationExt
 import Individuality
 import SubstrateSdk
 import TrUAPIHost
@@ -13,28 +12,37 @@ protocol PairedHostSlotAllocating: Sendable {
 }
 
 final class PairedHostSlots: @unchecked Sendable {
-    private let allowanceManager: any AllowanceManaging<StatementStoreAllowanceHolder> & StatementAccountFunding
-    private let dateProvider: DateProviding
+    private let allowanceManager: any AllowanceManaging<StatementStoreAllowanceHolder>
+    private let pendingPairing: PendingHostPairing
+    private let logger: LoggerProtocol
 
     init(
-        allowanceManager: any AllowanceManaging<StatementStoreAllowanceHolder> & StatementAccountFunding,
-        dateProvider: DateProviding = NowDateProvider()
+        allowanceManager: any AllowanceManaging<StatementStoreAllowanceHolder>,
+        pendingPairing: PendingHostPairing,
+        logger: LoggerProtocol
     ) {
         self.allowanceManager = allowanceManager
-        self.dateProvider = dateProvider
+        self.pendingPairing = pendingPairing
+        self.logger = logger
+    }
+
+    func releaseUnused(in runtime: TrUAPIHostRuntime) async {
+        await pendingPairing.releaseSlotsIfIdle {
+            do {
+                let filter = PairedHostAllowanceFilter.unpaired(runtime.pairedHosts)
+                try await self.allowanceManager.release(with: .filter(filter))
+            } catch {
+                self.logger.warning("[paired hosts] slots of unpaired hosts were not released: \(error)")
+            }
+        }
     }
 }
 
 extension PairedHostSlots: PairedHostSlotAllocating {
     func allocate(for peer: PairedSsoPeer) async throws {
         do {
-            // The `.ignore` policy goes by the chain's slot table, which still lists a slot whose
-            // record was released, and a slot without a record is not renewed.
-            guard try await !isAllocated(peer.statementAccountId) else { return }
-
-            try await allowanceManager.allocate(
+            try await allowanceManager.ensureCanSubmit(
                 holder: .remote(accountId: peer.statementAccountId),
-                policy: .increase,
                 priority: .high,
                 domain: .device
             )
@@ -48,14 +56,24 @@ extension PairedHostSlots: PairedHostSlotAllocating {
     }
 
     func release(for peer: PairedSsoPeer) async throws {
-        try await allowanceManager.release(with: .accountIds([peer.statementAccountId]))
+        try await allowanceManager.release(with: .filter(PairedHostAllowanceFilter.account(peer.statementAccountId)))
     }
 }
 
-private extension PairedHostSlots {
-    func isAllocated(_ accountId: AccountId) async throws -> Bool {
-        let period = await UInt32(dateProvider.read().timeIntervalSince1970 / .secondsInDay)
+enum PairedHostAllowanceFilter: AllowanceReleaseFiltering {
+    case account(AccountId)
+    case unpaired(() async throws -> [PairedHost])
 
-        return try await allowanceManager.hasAllocation(accountId: accountId, coveringPeriod: period)
+    func recordsToRelease(from records: [AllowanceRecord]) async throws -> [AllowanceRecord] {
+        let devices = records.filter { $0.domain == .device }
+        guard !devices.isEmpty else { return [] }
+
+        switch self {
+        case let .account(accountId):
+            return devices.filter { $0.accountId == accountId }
+        case let .unpaired(pairedHosts):
+            let paired = try await Set(pairedHosts().map(\.peer.statementAccountId))
+            return devices.filter { !paired.contains($0.accountId) }
+        }
     }
 }
