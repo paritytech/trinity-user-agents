@@ -3,10 +3,11 @@ import Foundation
 import SubstrateSdk
 
 public protocol BalanceQueryServicing {
+    /// The balance of the asset that has `assetId` in the Assets pallet of the chain with `chainId`.
     func queryBalance(
         for accountId: AccountId,
-        chainAssetId: ChainAssetId,
-        assetId: String
+        chainId: ChainId,
+        assetId: UInt32
     ) async throws -> AssetBalance
 }
 
@@ -26,15 +27,15 @@ public final class BalanceQueryService {
 extension BalanceQueryService: BalanceQueryServicing {
     public func queryBalance(
         for accountId: AccountId,
-        chainAssetId: ChainAssetId,
-        assetId: String
+        chainId: ChainId,
+        assetId: UInt32
     ) async throws -> AssetBalance {
         try await AssetsBalanceHandler(
             chainResource: chainResource,
             operationQueue: operationQueue
         ).queryBalance(
             for: accountId,
-            chainAssetId: chainAssetId,
+            chainId: chainId,
             assetId: assetId
         )
     }

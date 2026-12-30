@@ -6,20 +6,16 @@ import SubstrateSdk
 @testable import polkadot_app
 
 final class MockBalanceQueryService: BalanceQueryServicing, @unchecked Sendable {
-    struct Query: Equatable {
-        let chainAssetId: ChainAssetId
-        let assetId: String
-    }
-
     var freeInPlank: Balance = 0
-    private(set) var queries: [Query] = []
+    private(set) var queries: [ChainAssetId] = []
 
     func queryBalance(
         for accountId: AccountId,
-        chainAssetId: ChainAssetId,
-        assetId: String
+        chainId: ChainId,
+        assetId: UInt32
     ) async throws -> AssetBalance {
-        queries.append(Query(chainAssetId: chainAssetId, assetId: assetId))
+        let chainAssetId = ChainAssetId(chainId: chainId, assetId: AssetId(assetId))
+        queries.append(chainAssetId)
         return AssetBalance(
             chainAssetId: chainAssetId,
             accountId: accountId,
