@@ -178,10 +178,7 @@ fn find_strongest_ring(
 	chain: &MembersChain,
 ) -> Result<Option<PersonhoodRing>, PersonhoodProofError> {
 	let prover = fixed_prover_on_chain(chain, both_candidates());
-	let members = chain.storage();
-	let search =
-		RingSearch { members: &members, at: chain.block_hash(BEST_BLOCK), ring_page_size: 255 };
-	block_on(prover.find_strongest_ring(search))
+	block_on(prover.find_strongest_ring(chain.block_hash(BEST_BLOCK)))
 }
 
 /// A member of People has more free unload tokens than one of LitePeople.

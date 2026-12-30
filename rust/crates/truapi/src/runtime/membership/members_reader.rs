@@ -1,11 +1,11 @@
-//! [`MembersReader`]: the members pallet as the owner of ring keys reads it.
+//! [`MembersReader`]: the reads of the members pallet that a proof of membership needs.
 
 use subxt::utils::H256;
 
-use super::{
-	MemberInclusion, MembersReadError, MembersStorage, RingCollectionId, RingSnapshot,
-	RingVrfPublicKey,
-};
+#[cfg(not(target_arch = "wasm32"))]
+use super::MemberInclusion;
+use super::{MembersReadError, MembersStorage, RingCollectionId, RingSnapshot, RingVrfPublicKey};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::chain::StorageWatchError;
 
 /// Reads where keys are in the rings of a collection, and whole rings to prove in.
@@ -14,7 +14,23 @@ use crate::chain::StorageWatchError;
 /// exist only in the test.
 #[async_trait::async_trait]
 pub trait MembersReader: Send + Sync {
+	/// See [`MembersStorage::members_pallet_index`].
+	async fn members_pallet_index(&self, chain: H256) -> Result<u8, MembersReadError>;
+
+	/// See [`MembersStorage::page_size`].
+	async fn page_size(&self, chain: H256) -> Result<u32, MembersReadError>;
+
+	/// See [`MembersStorage::member_ring_index`].
+	async fn member_ring_index(
+		&self,
+		chain: H256,
+		at: H256,
+		collection: RingCollectionId,
+		member: RingVrfPublicKey,
+	) -> Result<Option<u32>, MembersReadError>;
+
 	/// See [`MembersStorage::member_inclusions`].
+	#[cfg(not(target_arch = "wasm32"))]
 	async fn member_inclusions(
 		&self,
 		chain: H256,
@@ -35,6 +51,25 @@ pub trait MembersReader: Send + Sync {
 
 #[async_trait::async_trait]
 impl MembersReader for MembersStorage {
+	async fn members_pallet_index(&self, chain: H256) -> Result<u8, MembersReadError> {
+		MembersStorage::members_pallet_index(self, chain).await
+	}
+
+	async fn page_size(&self, chain: H256) -> Result<u32, MembersReadError> {
+		MembersStorage::page_size(self, chain).await
+	}
+
+	async fn member_ring_index(
+		&self,
+		chain: H256,
+		at: H256,
+		collection: RingCollectionId,
+		member: RingVrfPublicKey,
+	) -> Result<Option<u32>, MembersReadError> {
+		MembersStorage::member_ring_index(self, chain, at, collection, member).await
+	}
+
+	#[cfg(not(target_arch = "wasm32"))]
 	async fn member_inclusions(
 		&self,
 		chain: H256,

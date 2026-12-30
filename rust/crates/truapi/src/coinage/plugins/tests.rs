@@ -68,8 +68,8 @@ impl Bench {
 	fn over(wallet: TestWallet) -> Self {
 		let layer_state = SharedLayerState::new();
 		layer_state.open(started_layer());
-		let (chain, person) = (Arc::<FakeChain>::default(), Arc::<LonePerson>::default());
-		person.join(&chain);
+		let chain = Arc::<FakeChain>::default();
+		let person = Arc::new(LonePerson::join(&chain));
 		let clock = Arc::new(AtomicU64::new(NOW));
 		Self { wallet, chain, clock, layer_state, person }
 	}
@@ -81,7 +81,7 @@ impl Bench {
 	/// The same, when `personhood` pays for the unloads.
 	fn deps_with_person(&self, personhood: Arc<dyn PersonhoodSource>) -> CoinageDeps {
 		let clock = self.clock.clone();
-		let quota_source = self.quota_source(personhood.clone());
+		let quota_source = ChainQuotaSource::new(chain_reader(&self.chain), personhood.clone());
 		CoinageDeps {
 			store: self.wallet.db.clone(),
 			seed: Arc::new(FixedSeed),
@@ -95,11 +95,6 @@ impl Bench {
 			registry_contract: Some(CONTRACT),
 			spawner: Spawner::for_test(),
 		}
-	}
-
-	fn quota_source(&self, personhood: Arc<dyn PersonhoodSource>) -> ChainQuotaSource {
-		let page_size = chain_params().config().ring_page_size;
-		ChainQuotaSource::new(chain_reader(&self.chain), personhood, page_size)
 	}
 
 	/// Moves the clock of the device, and the chain with it.

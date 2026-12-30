@@ -5,7 +5,7 @@
 mod strongest_ring;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use strongest_ring::{PersonhoodRing, RingSearch};
+pub use strongest_ring::PersonhoodRing;
 
 use subxt::utils::H256;
 use tracing::{debug, warn};

@@ -12,17 +12,13 @@ use crate::{
 		chain::{CoinageChainReader, FreeTokenLimits},
 		ledger::ReadFailed,
 	},
-	runtime::personhood::{
-		PersonhoodCollection, PersonhoodProofError, PersonhoodProver, RingSearch,
-	},
+	runtime::personhood::{PersonhoodCollection, PersonhoodProofError, PersonhoodProver},
 };
 
 /// Reads the quota of the person whose tokens pay for unloads.
 pub struct ChainQuotaSource {
 	chain: CoinageChainReader,
 	personhood: Arc<dyn PersonhoodSource>,
-	/// How many keys one page of a personhood ring lists.
-	ring_page_size: u32,
 }
 
 /// Why the quota is not known.
@@ -42,14 +38,9 @@ enum QuotaReadError {
 }
 
 impl ChainQuotaSource {
-	/// A source for the person of `personhood`, on a chain whose rings have
-	/// `ring_page_size` keys on a page.
-	pub fn new(
-		chain: CoinageChainReader,
-		personhood: Arc<dyn PersonhoodSource>,
-		ring_page_size: u32,
-	) -> Self {
-		Self { chain, personhood, ring_page_size }
+	/// A source for the person of `personhood`, who has their tokens on `chain`.
+	pub fn new(chain: CoinageChainReader, personhood: Arc<dyn PersonhoodSource>) -> Self {
+		Self { chain, personhood }
 	}
 
 	/// The quota of `period` at `block`. Requests that do not need each other's answers run
@@ -60,12 +51,7 @@ impl ChainQuotaSource {
 		period: u32,
 	) -> Result<UnloadQuota, QuotaReadError> {
 		let prover = self.personhood.prover().await.ok_or(QuotaReadError::KeysUnavailable)?;
-		let search = RingSearch {
-			members: &*self.chain.members,
-			at: block.hash,
-			ring_page_size: self.ring_page_size,
-		};
-		let find_ring = prover.find_strongest_ring(search).err_into();
+		let find_ring = prover.find_strongest_ring(block.hash).err_into();
 		let (ring, limits) = try_join(find_ring, self.read_limits(block)).await?;
 		let Some(ring) = ring else { return Ok(UnloadQuota::without_membership(period)) };
 		let allowance = match ring.collection {

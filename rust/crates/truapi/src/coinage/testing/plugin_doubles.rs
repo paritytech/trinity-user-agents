@@ -22,14 +22,14 @@ use crate::{
 			AliasState, ChainCoin, CoinageChain, CoinageChainReader, FreeTokenLimits, LoadedEntry,
 			recycler_collection,
 		},
-		testing::NOW,
+		testing::{NOW, chain_params},
 		tokens::{PersonhoodSource, TokenId},
 	},
 	runtime::{
 		membership::{
 			GENESIS, MemberInclusion, MembersChain, MembersReadError, MembersReader,
-			RingCollectionId, RingExponent, RingSnapshot, RingState, RingVrfPublicKey,
-			RingVrfSigner, signer_with_entropy,
+			MembershipProver, RingCollectionId, RingExponent, RingSnapshot, RingState,
+			RingVrfPublicKey, RingVrfSigner, signer_with_entropy,
 		},
 		personhood::{
 			CollectionCandidate, FixedPersonhoodKeys, PersonhoodCollection, PersonhoodProver,
@@ -60,9 +60,11 @@ impl PersonhoodSource for NoPerson {
 	}
 }
 
-/// A person who is alone in ring 3 of People, once they [join](Self::join) a [`FakeChain`].
-#[derive(Default)]
-pub struct LonePerson;
+/// A person who is alone in ring 3 of People.
+pub struct LonePerson {
+	/// The chain that has the ring.
+	chain: Arc<FakeChain>,
+}
 
 /// The entropy of the key of [`LonePerson`].
 const PERSON_ENTROPY: [u8; 32] = [6; 32];
@@ -72,9 +74,10 @@ pub const PERSON_RING: PersonhoodRing =
 	PersonhoodRing { collection: PersonhoodCollection::People, index: 3 };
 
 impl LonePerson {
-	/// Puts the person into their ring on `chain`, whose root includes them.
-	pub fn join(&self, chain: &FakeChain) {
+	/// The person, whom this puts into their ring on `chain`. The root of the ring includes them.
+	pub fn join(chain: &Arc<FakeChain>) -> Self {
 		chain.set_person(MemberInclusion::Included { page: 0, position: 0, ring: person_ring(1) });
+		Self { chain: chain.clone() }
 	}
 
 	/// The alias that the chain lists once the person used `token`.
@@ -102,9 +105,10 @@ impl PersonhoodSource for LonePerson {
 			entropy: PERSON_ENTROPY,
 		};
 		let keys = FixedPersonhoodKeys::load(vec![candidate]).await.expect("the keys load");
-		// Every search reads a [`FakeChain`], so the chain of the prover holds nothing.
-		let unused_rings = MembersChain::empty().prover();
-		Some(PersonhoodProver::new(unused_rings, GENESIS, Box::new(keys)))
+		// The layer names the block of every read, so nobody asks for the heads.
+		let unused_heads = Arc::new(MembersChain::empty().runtime());
+		let rings = MembershipProver::new(self.chain.clone(), unused_heads);
+		Some(PersonhoodProver::new(rings, GENESIS, Box::new(keys)))
 	}
 }
 
@@ -391,6 +395,24 @@ impl CoinageChain for FakeChain {
 
 #[async_trait::async_trait]
 impl MembersReader for FakeChain {
+	async fn members_pallet_index(&self, _: H256) -> Result<u8, MembersReadError> {
+		unimplemented!("the layer names no ring location")
+	}
+
+	async fn page_size(&self, _: H256) -> Result<u32, MembersReadError> {
+		Ok(chain_params().config().ring_page_size)
+	}
+
+	async fn member_ring_index(
+		&self,
+		_: H256,
+		_: H256,
+		_: RingCollectionId,
+		_: RingVrfPublicKey,
+	) -> Result<Option<u32>, MembersReadError> {
+		unimplemented!("the layer asks for the ring together with its state")
+	}
+
 	async fn member_inclusions(
 		&self,
 		_: H256,

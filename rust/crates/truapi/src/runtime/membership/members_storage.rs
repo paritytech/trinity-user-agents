@@ -180,7 +180,7 @@ impl MembersStorage {
 	}
 
 	/// How many keys one `RingKeys` page holds on `chain`.
-	async fn page_size(&self, chain: H256) -> Result<u32, MembersReadError> {
+	pub async fn page_size(&self, chain: H256) -> Result<u32, MembersReadError> {
 		let client = self.client_at_finalized_head(chain).await?;
 		let exponent = client
 			.constants()
