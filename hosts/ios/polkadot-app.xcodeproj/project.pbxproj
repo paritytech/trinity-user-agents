@@ -98,6 +98,11 @@
 		0C6EC9652EC629FB00C9B292 /* Exceptions for "NotificationServiceExtension" folder in "NotificationServiceExtension" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
+				"Configs/notification-ext.debug.xcconfig",
+				"Configs/notification-ext.devci.xcconfig",
+				"Configs/notification-ext.nightly.xcconfig",
+				"Configs/notification-ext.release.xcconfig",
+				"Configs/notification-ext.safetynet.xcconfig",
 				Info.plist,
 			);
 			target = 0C6EC9582EC629FB00C9B292 /* NotificationServiceExtension */;
@@ -232,6 +237,7 @@
 				"Configs/polkadot-app.devci.xcconfig",
 				"Configs/polkadot-app.nightly.xcconfig",
 				"Configs/polkadot-app.release.xcconfig",
+				"Configs/polkadot-app.safetynet.xcconfig",
 				"env-vars.template.sh",
 				Info.plist,
 				"polkadot-app.xctestplan",
@@ -254,6 +260,17 @@
 				Helpers/UserDataStorageTestFacade.swift,
 			);
 			target = 65E2C5D52E971DC0004FBA34 /* polkadot-appIntegrationTests */;
+		};
+		A5B6874A30D9D44E0082308A /* Exceptions for "polkadot-appTests" folder in "polkadot-appTests" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				"Configs/polkadot-appTests.debug.xcconfig",
+				"Configs/polkadot-appTests.devci.xcconfig",
+				"Configs/polkadot-appTests.nightly.xcconfig",
+				"Configs/polkadot-appTests.release.xcconfig",
+				"Configs/polkadot-appTests.safetynet.xcconfig",
+			);
+			target = A5EDAAE22E93ECB0005DDA62 /* polkadot-appTests */;
 		};
 		E98A05222EE1B88E004DABE9 /* Exceptions for "NotificationServiceExtension" folder in "polkadot-app" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
@@ -297,6 +314,7 @@
 		A5EDAAE62E93ECB0005DDA62 /* polkadot-appTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
+				A5B6874A30D9D44E0082308A /* Exceptions for "polkadot-appTests" folder in "polkadot-appTests" target */,
 				65E2C5E52E971DE2004FBA34 /* Exceptions for "polkadot-appTests" folder in "polkadot-appIntegrationTests" target */,
 			);
 			path = "polkadot-appTests";
@@ -560,7 +578,7 @@
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
 				LastSwiftUpdateCheck = 2600;
-				LastUpgradeCheck = 1640;
+				LastUpgradeCheck = 2730;
 				TargetAttributes = {
 					0C6EC9582EC629FB00C9B292 = {
 						CreatedOnToolsVersion = 26.0;
@@ -1031,6 +1049,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = P2PX3JU8FT;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -1070,6 +1089,7 @@
 				CODE_SIGN_ENTITLEMENTS = "$(PROJECT_DIR)/$(TARGET_NAME)/polkadotAppDev.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = P2PX3JU8FT;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -1115,6 +1135,7 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = P2PX3JU8FT;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -1167,6 +1188,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = P2PX3JU8FT;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -1230,6 +1252,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = P2PX3JU8FT;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -1261,6 +1284,7 @@
 				CODE_SIGN_ENTITLEMENTS = "$(PROJECT_DIR)/$(TARGET_NAME)/polkadotAppDev.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = P2PX3JU8FT;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -1308,6 +1332,7 @@
 				CODE_SIGN_ENTITLEMENTS = "$(PROJECT_DIR)/$(TARGET_NAME)/polkadotAppRelease.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = P2PX3JU8FT;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -1353,6 +1378,7 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = P2PX3JU8FT;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -1379,6 +1405,7 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = P2PX3JU8FT;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -1431,6 +1458,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = P2PX3JU8FT;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -1462,6 +1490,7 @@
 				CODE_SIGN_ENTITLEMENTS = "$(PROJECT_DIR)/$(TARGET_NAME)/polkadotAppNightly.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = P2PX3JU8FT;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -1507,6 +1536,7 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = P2PX3JU8FT;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -1617,6 +1647,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = P2PX3JU8FT;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -1648,6 +1679,7 @@
 				CODE_SIGN_ENTITLEMENTS = "$(PROJECT_DIR)/$(TARGET_NAME)/polkadotAppNightly.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = P2PX3JU8FT;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -1693,6 +1725,7 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = P2PX3JU8FT;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;

@@ -1,6 +1,6 @@
 import Foundation
 
-protocol SSORequestHandling<Message> {
+protocol SSORequestHandling<Message>: SendableMetatype {
     associatedtype Message
     func canHandle(_ message: Message) -> Bool
 

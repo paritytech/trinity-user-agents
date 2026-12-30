@@ -3,7 +3,7 @@ import MessageExchangeKit
 import StructuredConcurrency
 import SubstrateSdk
 
-protocol HostMessageIdentifiable {
+protocol HostMessageIdentifiable: SendableMetatype {
     var messageId: String { get }
 }
 

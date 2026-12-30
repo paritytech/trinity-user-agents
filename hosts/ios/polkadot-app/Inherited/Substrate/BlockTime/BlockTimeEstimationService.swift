@@ -329,9 +329,9 @@ extension BlockTimeEstimationService: BlockTimeEstimationServiceProtocol {
             let semaphore = DispatchSemaphore(value: 0)
 
             self.syncQueue.async {
-                self.fetchInfoFactory(runCompletionIn: nil) { [weak semaphore] info in
+                self.fetchInfoFactory(runCompletionIn: nil) { info in
                     fetchedInfo = info
-                    semaphore?.signal()
+                    semaphore.signal()
                 }
             }
 

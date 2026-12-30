@@ -42,7 +42,7 @@ final class TabBarTipController: NSObject {
 
         let sequence = sequence
 
-        observation = Task { @MainActor in
+        observation = Task { @MainActor [weak self] in
             await sequence.observeChanges { [weak self] in
                 self?.presentCurrent()
             }
