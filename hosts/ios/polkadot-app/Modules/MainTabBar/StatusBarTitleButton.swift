@@ -135,8 +135,8 @@ private extension StatusBarTitleButton {
         }
 
         stackNameLabel.isHidden = stackName == nil
-        // A product picks its title and the stack's publisher picks the name, so neither may push the other out:
-        // a long name takes the room the title leaves, and a long title leaves it `stackNameMinWidth`.
+        // A product picks its title and the stack's publisher picks the name, so neither may push the other out.
+        // A short name takes its own width and a long one the room the title leaves, at least `stackNameMinWidth`.
         stackNameLabel.setContentHuggingPriority(.required, for: .horizontal)
         stackNameLabel.setContentCompressionResistancePriority(.defaultHigh - 1, for: .horizontal)
         stackNameLabel.snp.makeConstraints { make in
