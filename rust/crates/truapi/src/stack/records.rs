@@ -13,7 +13,6 @@ use crate::platform::{CoreStorage, CoreStorageKey};
 #[async_trait::async_trait]
 pub trait StackRecords: Send + Sync {
 	/// The record stored for `stack_id`, or `None` when there is none.
-	/// Read once, while the runtime is built.
 	async fn read_stack_record(&self, stack_id: &str) -> Result<Option<Vec<u8>>, GenericError>;
 
 	/// Stores `record` for `stack_id`, unless `check` keeps the record already
@@ -34,6 +33,14 @@ pub trait StackRecords: Send + Sync {
 		record: Vec<u8>,
 		check: ReplaceCheck,
 	) -> Result<(), GenericError>;
+}
+
+/// A record to store, and the check for storing it.
+pub struct RecordWrite {
+	/// The record.
+	pub record: Vec<u8>,
+	/// Whether `record` may replace the one already stored.
+	pub check: ReplaceCheck,
 }
 
 /// Whether a record may replace the one stored for its stack: not when the

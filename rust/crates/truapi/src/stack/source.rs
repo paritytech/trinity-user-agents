@@ -15,8 +15,9 @@ use trinity_stack::{
 #[cfg(not(target_arch = "wasm32"))]
 use super::StackServices;
 use super::{
-	AppIds, ReplaceCheck, ReservedValuesPolicy, Stack, StackError,
+	AppIds, RenewalFailure, ReplaceCheck, ReservedValuesPolicy, Stack, StackError,
 	held::{CopyRules, HeldCopy},
+	records::RecordWrite,
 };
 use crate::chain_runtime::{GenesisHashes, encode_hex};
 
@@ -42,7 +43,7 @@ const MISMATCH_REFRESH_MAX_AGE_SECS: u64 = 5 * 60;
 pub struct StackFetchRequest {
 	/// The descriptor's URL.
 	pub url: String,
-	/// The `ETag` to send as `If-None-Match`, when the core holds one.
+	/// The `ETag` to send as `If-None-Match`, or `None` to fetch without one.
 	pub if_none_match: Option<String>,
 	/// The largest body the core takes. Stop reading once a body passes it:
 	/// the core refuses a longer body, so the rest only costs memory.
@@ -262,8 +263,8 @@ pub struct StackStatus {
 	/// it, so a suffix that is not listed may not have been read yet. While a
 	/// chain is listed, a refresh that was started fetches the descriptor
 	/// every five minutes instead of every hour, until a newer copy that
-	/// names another genesis hash for it waits for the next start or the
-	/// published copy changes a pinned field, which only a new build takes.
+	/// names another genesis hash for it waits for the next start or the core
+	/// refuses the published copy because it changes a pinned field.
 	pub mismatches: Vec<StackMismatch>,
 }
 
@@ -297,12 +298,16 @@ pub struct StackSource {
 	/// Whether the record the last [`Self::fetched`] returned only drops the
 	/// `ETag` of the copy the core held, after a refused or failed fetch.
 	record_drops_etag: bool,
-	/// Whether the last copy the server gave changes a pinned field. Only a
-	/// new build takes such a copy, so fetching it sooner brings nothing.
-	needs_a_new_build: bool,
+	/// Whether the last copy the server gave changes a pinned field. The core
+	/// refuses such a copy each time, so fetching it sooner brings nothing.
+	served_changes_a_pin: bool,
 	/// What the host's own features launched with, once the host says.
 	#[cfg(not(target_arch = "wasm32"))]
 	host_launched_with: Option<StackServices>,
+	/// Whether a fetched copy has to name every service the host's own features
+	/// need, once [`Self::requiring_host_services`] says so.
+	#[cfg(not(target_arch = "wasm32"))]
+	requires_host_services: bool,
 	/// Whether the running copy no longer serves what the host launched with,
 	/// as `StackServices::still_serves` says, which only a host restart fixes.
 	host_must_restart: bool,
@@ -364,6 +369,7 @@ impl StackSource {
 		pointer: &Pointer,
 		stored: Option<&[u8]>,
 		reserved_values: &ReservedValuesPolicy,
+		app_ids: &AppIds,
 		now_unix_seconds: i64,
 	) -> Result<Option<Self>, StackError> {
 		let mut reader = StackReader::new(Refresh::MaxAge(REFRESH_MAX_AGE_SECS));
@@ -374,14 +380,20 @@ impl StackSource {
 		let Some(current) = read.current else {
 			return Ok(None);
 		};
-		match Self::imported(pointer.clone(), reserved_values.clone(), reader, current, read.fetch)
-		{
+		match Self::imported(
+			pointer.clone(),
+			reserved_values.clone(),
+			app_ids.clone(),
+			reader,
+			current,
+			read.fetch,
+		) {
 			Ok(source) => Ok(Some(source)),
 			Err(error @ (StackError::ReservedTld { .. } | StackError::ReservedGenesis { .. })) => {
 				Err(error)
 			},
 			Err(error) => {
-				tracing::warn!("fetching the stack descriptor again: {error}");
+				tracing::warn!("the stored stack descriptor cannot run: {error}");
 				Ok(None)
 			},
 		}
@@ -396,6 +408,7 @@ impl StackSource {
 	pub fn first_fetched(
 		pointer: Pointer,
 		reserved_values: ReservedValuesPolicy,
+		app_ids: AppIds,
 		answer: Result<Served, String>,
 		now_unix_seconds: i64,
 	) -> Result<(Self, Vec<u8>), StackError> {
@@ -407,23 +420,27 @@ impl StackSource {
 		let record = refreshed.stored.expect("a reader stores the first copy it accepts");
 		let Accepted { stack, stale, expired, .. } = refreshed.accepted;
 		let current = CurrentStack { stack, stale, expired };
-		let mut source = Self::imported(pointer, reserved_values, reader, current, None)?;
+		let mut source = Self::imported(pointer, reserved_values, app_ids, reader, current, None)?;
 		source.last_refresh = Some(StackRefreshOutcome::Current);
 		Ok((source, record))
 	}
 
 	/// A stack its build ships no copy of, running `current`, the first copy
-	/// the core holds, which pins the fields later copies must keep.
-	/// `first_fetch` is the fetch `reader` handed out, if any.
+	/// the core holds, which pins the fields later copies must keep. Each copy
+	/// held keeps its chains and payment asset under
+	/// [`AppIds::for_imports`] of `app_ids`, the build's. `first_fetch` is the
+	/// fetch `reader` handed out, if any.
 	fn imported(
 		pointer: Pointer,
 		reserved_values: ReservedValuesPolicy,
+		app_ids: AppIds,
 		reader: StackReader,
 		current: CurrentStack,
 		first_fetch: Option<FetchRequest>,
 	) -> Result<Self, StackError> {
 		let CurrentStack { stack, stale, expired } = current;
-		let rules = CopyRules::pinned_to(pointer, &stack.descriptor, reserved_values);
+		let app_ids = app_ids.for_imports();
+		let rules = CopyRules::pinned_to(pointer, &stack.descriptor, reserved_values, app_ids);
 		let running = rules.hold(stack)?;
 		Ok(Self::running(rules, reader, running, first_fetch, stale, expired))
 	}
@@ -450,12 +467,25 @@ impl StackSource {
 			people_suffix: None,
 			before_store: None,
 			record_drops_etag: false,
-			needs_a_new_build: false,
+			served_changes_a_pin: false,
 			#[cfg(not(target_arch = "wasm32"))]
 			host_launched_with: None,
+			#[cfg(not(target_arch = "wasm32"))]
+			requires_host_services: false,
 			host_must_restart: false,
 			warned_of_pinned_change: None,
 		}
+	}
+
+	/// This source, refusing each fetched copy that lacks a service the host
+	/// needs.
+	///
+	/// An imported stack has no bundled copy to take that service from, so the
+	/// host's own features could not launch on such a copy.
+	#[cfg(not(target_arch = "wasm32"))]
+	#[must_use]
+	pub fn requiring_host_services(self) -> Self {
+		Self { requires_host_services: true, ..self }
 	}
 
 	/// The descriptor of the copy the core runs.
@@ -643,7 +673,7 @@ impl StackSource {
 		let chain_is_wrong = self.wrong_chains().next().is_some();
 		let waiting_copy_fixes =
 			self.next_start.as_ref().is_some_and(|next| !self.names_a_wrong_chain(next));
-		let sooner_helps = !waiting_copy_fixes && !self.needs_a_new_build;
+		let sooner_helps = !waiting_copy_fixes && !self.served_changes_a_pin;
 		let max_age = if chain_is_wrong && sooner_helps {
 			MISMATCH_REFRESH_MAX_AGE_SECS
 		} else {
@@ -662,15 +692,15 @@ impl StackSource {
 			.or_else(|| self.reader.refresh(self.rules.pointer(), now_unix_seconds))
 	}
 
-	/// Takes the answer to a fetch, or why the fetch failed, and returns the
-	/// record to store when it changed. Store it, then call
-	/// [`Self::record_stored`], or [`Self::record_not_stored`] when the store
-	/// failed. Until then [`Self::status`] shows the status from before this
-	/// fetch. The record goes back to [`Self::load`] as `stored`.
+	/// Takes a fetch's answer and returns the record to store, if it changed.
 	///
-	/// A copy the core cannot run, or that changes a pinned field, is refused
-	/// and not stored. After a refused or failed fetch the record holds the
-	/// copy the core already had, without its `ETag`.
+	/// Call [`Self::record_stored`] or [`Self::record_not_stored`] once the
+	/// store is done. Until then [`Self::status`] is from before this fetch.
+	///
+	/// Refuses a copy the core cannot run, that changes a pinned field or that
+	/// lacks a service `Self::requiring_host_services` asks for. After a
+	/// refused or failed fetch the record is the copy the core already had,
+	/// without its `ETag`.
 	#[must_use = "the record is the copy the next start reads"]
 	pub fn fetched(
 		&mut self,
@@ -682,7 +712,7 @@ impl StackSource {
 		let (served, unusable) = match answer {
 			Ok(served) => {
 				let refusal = self.refusal(served);
-				self.needs_a_new_build =
+				self.served_changes_a_pin =
 					matches!(refusal, Some((StackError::PinnedFieldChanged { .. }, _)));
 				if let Some((error @ StackError::PinnedFieldChanged { .. }, sequence)) = &refusal &&
 					self.warned_of_pinned_change != Some(*sequence)
@@ -777,15 +807,48 @@ impl StackSource {
 		}
 	}
 
-	/// The check for storing `record`, which [`Self::fetched`] returned.
+	/// How to store `record`, which [`Self::fetched`] returned.
 	///
 	/// A record that only drops the `ETag` of the copy the core held replaces
 	/// no record the core ignores, since that record may be another build's.
-	pub fn replace_check(&self, record: &[u8]) -> ReplaceCheck {
-		if self.record_drops_etag {
-			ReplaceCheck::without_etag(self.rules.clone(), record)
+	pub fn record_write(&self, record: Vec<u8>) -> RecordWrite {
+		let check = if self.record_drops_etag {
+			ReplaceCheck::without_etag(self.rules.clone(), &record)
 		} else {
-			ReplaceCheck::new(self.rules.clone(), record)
+			ReplaceCheck::new(self.rules.clone(), &record)
+		};
+		RecordWrite { record, check }
+	}
+
+	/// Whether the record the last [`Self::fetched`] returned holds the copy
+	/// the server gave, and not the one the core held, without its `ETag`.
+	pub fn took_served_copy(&self) -> bool {
+		!self.record_drops_etag
+	}
+
+	/// Whether the newest copy was past `expiresAt` when the core last looked.
+	pub fn expired(&self) -> bool {
+		self.expired
+	}
+
+	/// Why an expired copy of an imported stack has no renewed one, as the last
+	/// fetch left it.
+	///
+	/// [`RenewalFailure::NoUsableCopy`] also when that fetch brought the
+	/// expired copy itself, and before any fetch.
+	pub fn renewal_failure(&self) -> RenewalFailure {
+		match &self.last_refresh {
+			Some(StackRefreshOutcome::Unreachable { .. }) => RenewalFailure::Unreachable,
+			// An imported stack pins no other field than its TLD.
+			Some(StackRefreshOutcome::Refused { .. }) if self.served_changes_a_pin => {
+				RenewalFailure::TldChanged
+			},
+			Some(
+				StackRefreshOutcome::Refused { .. } |
+				StackRefreshOutcome::Current |
+				StackRefreshOutcome::NotStored { .. },
+			) |
+			None => RenewalFailure::NoUsableCopy,
 		}
 	}
 
@@ -796,7 +859,15 @@ impl StackSource {
 		let Served::Document { bytes, .. } = served else { return None };
 		let verified = open(bytes, self.rules.pointer()).ok()?;
 		let sequence = verified.descriptor.sequence;
-		self.rules.hold(verified).err().map(|error| (error, sequence))
+		let taken = self.rules.hold(verified);
+		#[cfg(not(target_arch = "wasm32"))]
+		let taken = taken.and_then(|copy| {
+			if self.requires_host_services {
+				StackServices::try_from(&copy)?;
+			}
+			Ok(copy)
+		});
+		taken.err().map(|error| (error, sequence))
 	}
 }
 

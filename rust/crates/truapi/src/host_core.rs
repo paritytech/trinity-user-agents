@@ -60,9 +60,9 @@ use crate::{
 	},
 	installation::InstallationStatus,
 	nft::ReadDeviceTransferError,
-	platform::PairedSsoPeer,
+	platform::{PairedHostSlots, PairedSsoPeer},
 	runtime::{
-		PairHostError, PairHostOutcome, PairedHost, PairedHostChange, PairedHostSlots,
+		PairHostError, PairHostOutcome, PairedHost, PairedHostChange, PairingCode,
 		ServePairedHostsError, UnpairHostError, Unpaired,
 	},
 };
@@ -1510,23 +1510,35 @@ impl HostRuntime<SigningHost> {
 			.map_err(|err| v01::GenericError { reason: err.to_string() })
 	}
 
-	/// Pair with the host behind `deeplink` and start serving it.
+	/// Pair with the host behind `deeplink`. Serve it through [`Self::serve_paired_hosts`].
 	///
-	/// The user approves it through
+	/// A code that names a different stack fails with [`PairHostError::StackRefused`]
+	/// before anything reaches the peer. The user approves the pairing through
 	/// [`UserConfirmationReview::PairHost`](crate::platform::UserConfirmationReview::PairHost),
 	/// and the host gives it a statement slot through its
 	/// [`PairedHostSlots`].
 	#[cfg(not(target_arch = "wasm32"))]
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.pair_host"))]
 	pub async fn pair_host(&self, deeplink: &str) -> Result<PairHostOutcome, PairHostError> {
-		self.role.paired_hosts().pair(self.role.sso_responder(), deeplink).await
+		self.pair_host_code(PairingCode::from_deeplink(deeplink)?).await
+	}
+
+	/// Pair a host whose code the caller read before preparing its wallet.
+	///
+	/// Checks the code against this runtime's stack before prompting the user.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub async fn pair_host_code(
+		&self,
+		code: PairingCode,
+	) -> Result<PairHostOutcome, PairHostError> {
+		self.role.paired_hosts().pair(code).await
 	}
 
 	/// End a pairing: tell the paired host, stop serving it and forget it.
 	#[cfg(not(target_arch = "wasm32"))]
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.unpair_host"))]
 	pub async fn unpair_host(&self, peer: PairedSsoPeer) -> Result<Unpaired, UnpairHostError> {
-		self.role.paired_hosts().unpair(self.role.sso_responder(), peer).await
+		self.role.paired_hosts().unpair(peer).await
 	}
 
 	/// The hosts paired with the active wallet, oldest first.
@@ -1546,7 +1558,7 @@ impl HostRuntime<SigningHost> {
 	/// Returns only when they cannot be served. Dropping the future stops it.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub async fn serve_paired_hosts(&self) -> Result<Infallible, ServePairedHostsError> {
-		self.role.paired_hosts().serve(self.role.sso_responder()).await
+		self.role.paired_hosts().serve().await
 	}
 
 	/// Bind an external SSO transport to the wallet matching both of its keys.

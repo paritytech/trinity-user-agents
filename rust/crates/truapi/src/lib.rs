@@ -423,6 +423,7 @@ cfg_select! {
 		mod chain_runtime;
 		mod core_remote_config;
 		mod dispatcher;
+		mod display_text;
 		mod dotns_views;
 		mod dynamic_vrf;
 		mod evm_contract;
@@ -460,6 +461,8 @@ cfg_select! {
 
 		#[cfg(not(target_arch = "wasm32"))]
 		pub mod native;
+		#[cfg(not(target_arch = "wasm32"))]
+		mod subscribers;
 
 		#[cfg(target_arch = "wasm32")]
 		pub mod wasm;
@@ -532,9 +535,12 @@ cfg_select! {
 			bulletin::{BitswapError, bitswap_get, preimage_key},
 			extrinsic::Sr25519Signer,
 		};
-		pub use host_logic::session::{
-			ExternalPairedSession, SsoSessionInfo, decode_persisted_session,
-			encode_external_paired_session,
+		pub use host_logic::{
+			session::{
+				ExternalPairedSession, SsoSessionInfo, decode_persisted_session,
+				encode_external_paired_session,
+			},
+			sso::pairing::PairingStackRefusal,
 		};
 		pub use host_rpc_client::HostRpcClient;
 		pub use image_loader::{ImageError, LoadedImage, check_image};
@@ -558,6 +564,8 @@ cfg_select! {
 			PermissionAuthorizationRequest, PermissionAuthorizationStatus, Platform,
 			ProductContext, SigningHostConfig, describe_core_storage_key,
 		};
+		#[cfg(not(target_arch = "wasm32"))]
+		pub use platform::{PairedHostSlotError, PairedHostSlots};
 		pub use public_profile::{
 			PROFILE_RECORD_KEY, ProfileAvatar, ProfileRecord, ProfileRecordLocation, PublicProfile,
 			PublicProfileError, PublicProfileResolutionOptions,
@@ -577,7 +585,7 @@ cfg_select! {
 		#[cfg(not(target_arch = "wasm32"))]
 		pub use runtime::{
 			PairHostError, PairHostOutcome, PairedHost, PairedHostChange, PairedHostRemoval,
-			PairedHostSlotError, PairedHostSlots, ServePairedHostsError, UnpairHostError, Unpaired,
+			ServePairedHostsError, UnpairHostError, Unpaired,
 		};
 		pub use unix_time::current_unix_millis;
 

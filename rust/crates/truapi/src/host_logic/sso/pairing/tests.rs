@@ -1,8 +1,16 @@
+use trinity_stack::{DEFAULT_LINK_BASE, Pointer};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::*;
-use crate::host_logic::{
-	root_entropy::RootEntropy, statement_store::statement_public_key_from_secret,
+use crate::{
+	PairingCode,
+	host_logic::{
+		root_entropy::RootEntropy, statement_store::statement_public_key_from_secret,
+		x25519_seal::SealedBox,
+	},
+	stack::MAX_DISPLAY_NAME_CHARS,
+	test_support::{self, pairing_deeplink_on},
+	versioned::IntoLatest,
 };
 
 const SS_PUBLIC: [u8; 32] = [
@@ -31,8 +39,8 @@ fn runtime_config() -> PairingHostConfig {
 	.expect("test runtime config is valid")
 }
 
-fn response(public_key: [u8; 32]) -> v2::EncryptedResponse {
-	v2::EncryptedResponse::Success(Box::new(v2::Success {
+fn success(public_key: [u8; 32]) -> v2::HandshakeAnswer {
+	v2::HandshakeAnswer::Success(Box::new(v2::Success {
 		identity_account_id: [8; 32],
 		root_account_id: [7; 32],
 		identity_chat_private_key: [6; 32],
@@ -97,18 +105,222 @@ fn deeplink_decoder_accepts_bare_hex_and_rejects_trailing_bytes() {
 	);
 }
 
+fn proposal_naming(stacks: &[String]) -> PairingCode {
+	PairingCode::from_deeplink(&test_support::deeplink_naming(stacks)).unwrap()
+}
+
+/// The deeplink keeps the shape every deployed reader parses, hex after
+/// `?handshake=` and nothing after it, and names the stack inside the
+/// handshake.
+#[test]
+fn deeplink_names_the_pairing_host_stack_in_its_handshake() {
+	let pointer = test_support::test_stack_pointer(Some(&test_support::TEST_STACK_SECRET));
+	let deeplink = pairing_deeplink_on(test_support::signed_test_stack());
+	let config = test_support::pairing_config_on(test_support::dot_test_stack());
+	let metadata =
+		[handshake_metadata(&config), test_support::stack_entries(&[pointer.stack_id()])].concat();
+	let proposal = test_support::pairing_proposal(test_support::paired_peer(), metadata);
+
+	assert_eq!(
+		deeplink,
+		format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()))
+	);
+	assert_eq!(decode_pairing_deeplink(&deeplink).unwrap(), proposal);
+}
+
+#[test]
+fn the_stack_entry_only_adds_the_stack_id_to_the_prompt() {
+	let running = test_support::signed_test_stack();
+	let linked = PairingCode::from_deeplink(&pairing_deeplink_on(running.clone())).unwrap();
+	let local =
+		PairingCode::from_deeplink(&pairing_deeplink_on(test_support::dot_test_stack())).unwrap();
+	let mut expected = local.metadata();
+	expected.stack = Some(running.id().to_owned());
+
+	assert_eq!(linked.metadata(), expected);
+}
+
+#[test]
+fn deeplink_of_a_stack_without_a_link_names_no_stack() {
+	let VersionedHandshakeProposal::V2(proposal) =
+		decode_pairing_deeplink(&pairing_deeplink_on(test_support::dot_test_stack())).unwrap()
+	else {
+		panic!("a locally generated code must be readable by a V2 host")
+	};
+	let is_custom = |entry: &v2::MetadataEntry| matches!(entry.0, v2::MetadataKey::Custom(_));
+
+	assert!(
+		!proposal.metadata.iter().any(is_custom),
+		"another host has no link to compare this stack with: {:?}",
+		proposal.metadata
+	);
+}
+
+fn refusal_from(running: &Stack) -> Result<(), PairingStackRefusal> {
+	Err(test_support::test_stack_refusal(running.pointer().unwrap()))
+}
+
+#[test]
+fn a_signed_stack_matches_by_key_under_any_url() {
+	let moved = test_support::test_stack_pointer_at(
+		"https://mirror.test.invalid/s",
+		Some(&test_support::TEST_STACK_SECRET),
+	);
+
+	assert_eq!(
+		proposal_naming(&[moved.stack_id()]).require_stack(&test_support::signed_test_stack()),
+		Ok(())
+	);
+}
+
+#[test]
+fn signed_stacks_with_different_keys_do_not_match() {
+	let running = test_support::signed_test_stack();
+	let other = test_support::test_stack_pointer(Some(&test_support::IMPORTED_STACK_SECRET));
+
+	assert_eq!(
+		proposal_naming(&[other.stack_id()]).require_stack(&running),
+		refusal_from(&running)
+	);
+}
+
+/// A signed stack opened by its bare URL is named by that URL, so it does not
+/// match the key its own link carries. The refusal must not claim the pairing
+/// host runs another stack, and opening this host's link there fixes it.
+#[test]
+fn a_signed_stack_named_by_its_bare_url_is_refused_with_the_link_to_open() {
+	let running = test_support::signed_test_stack();
+	let refusal = proposal_naming(&[test_support::test_stack_pointer(None).stack_id()])
+		.require_stack(&running)
+		.unwrap_err();
+
+	assert_eq!(
+		refusal.to_string(),
+		format!(
+			"the pairing host names another stack, or this host's by another link; open {} on it \
+			 and scan its new code",
+			running.pointer().unwrap().to_link(DEFAULT_LINK_BASE)
+		)
+	);
+}
+
+/// Native hosts show the refusal's name beside their own words, and whoever
+/// publishes the descriptor chose it, so it must not break the line, reorder
+/// the text around it, reach a terminal as an escape or fill the screen.
+#[test]
+fn the_refusal_names_this_hosts_stack_by_what_is_safe_to_show() {
+	let refused_name = |name: String| {
+		let mut descriptor =
+			test_support::test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+		descriptor["name"] = name.into();
+		let running = test_support::test_stack_reading(
+			&descriptor,
+			&test_support::test_stack_pointer(Some(&test_support::TEST_STACK_SECRET)),
+		);
+		let named = test_support::test_stack_pointer(None).stack_id();
+		match proposal_naming(&[named]).require_stack(&running) {
+			Err(PairingStackRefusal::OtherStack { name, .. }) => name,
+			other => panic!("another stack was not refused: {other:?}"),
+		}
+	};
+
+	assert_eq!(
+		refused_name(format!("My\nStack\u{202e}\u{1b}[31m{}", "n".repeat(200))),
+		format!("MyStack[31m{}", "n".repeat(MAX_DISPLAY_NAME_CHARS - "MyStack[31m".len()))
+	);
+	assert_eq!(refused_name("\n\u{202e}\u{1b}".to_owned()), "");
+}
+
+/// The stack id is compared raw: an unsigned stack's URL can be longer than
+/// the metadata a prompt renders, and would never match once cut. Two URLs
+/// whose paths differ only in case are two stacks, since a server may serve
+/// different files at them.
+#[test]
+fn an_unsigned_stack_matches_by_its_normalised_url() {
+	let url = format!("https://stack.test.invalid/{}.json", "s".repeat(600));
+	let running =
+		test_support::test_stack_read_through(&test_support::test_stack_pointer_at(&url, None));
+	let same =
+		test_support::test_stack_pointer_at(&url.replace("https://stack", "HTTPS://STACK"), None);
+	let elsewhere =
+		test_support::test_stack_pointer_at("https://other.test.invalid/stack.json", None);
+	let other_path = test_support::test_stack_pointer_at(&url.replace("/sss", "/SSS"), None);
+	let signed = test_support::test_stack_pointer_at(&url, Some(&test_support::TEST_STACK_SECRET));
+	let check = |pointer: &Pointer| proposal_naming(&[pointer.stack_id()]).require_stack(&running);
+
+	assert_eq!(check(&same), Ok(()));
+	assert_eq!(check(&elsewhere), refusal_from(&running));
+	assert_eq!(check(&other_path), refusal_from(&running));
+	assert_eq!(check(&signed), refusal_from(&running));
+}
+
+#[test]
+fn a_handshake_naming_no_stack_pairs_on_any_stack() {
+	assert_eq!(proposal_naming(&[]).require_stack(&test_support::dot_test_stack()), Ok(()));
+	assert_eq!(proposal_naming(&[]).require_stack(&test_support::signed_test_stack()), Ok(()));
+}
+
+/// Other custom metadata is not a stack, so it cannot refuse a pairing.
+#[test]
+fn another_custom_entry_is_not_read_as_a_stack() {
+	let metadata =
+		vec![v2::MetadataEntry(v2::MetadataKey::Custom("seat".to_owned()), "3".to_owned())];
+	let proposal = test_support::pairing_proposal(test_support::paired_peer(), metadata);
+
+	assert_eq!(
+		test_support::pairing_code(proposal).require_stack(&test_support::signed_test_stack()),
+		Ok(())
+	);
+}
+
+/// A host whose stack has no link cannot show it runs the stack the handshake
+/// names, so it refuses rather than pair two hosts on different chains.
+#[test]
+fn a_host_without_a_stack_link_refuses_a_handshake_that_names_one() {
+	let named = test_support::test_stack_pointer(None).stack_id();
+
+	assert_eq!(
+		proposal_naming(&[named]).require_stack(&test_support::dot_test_stack()),
+		Err(PairingStackRefusal::NoLink)
+	);
+}
+
+/// A handshake that names another stack beside this host's own is refused,
+/// whichever comes first.
+#[test]
+fn every_stack_a_handshake_names_has_to_match() {
+	let running = test_support::signed_test_stack();
+	let own = running.id().to_owned();
+	let other = test_support::test_stack_pointer(None).stack_id();
+	let padded = format!(" {own}");
+	for (ids, expected) in [
+		([&own, &own], Ok(())),
+		([&own, &other], refusal_from(&running)),
+		([&other, &own], refusal_from(&running)),
+		([&padded, &own], refusal_from(&running)),
+	] {
+		let v2 = proposal_naming(&ids.map(Clone::clone));
+		let entries = ids
+			.map(|value| v3::MetadataEntry { key: v3::MetadataKey::Stack, value: value.clone() });
+		let proposal =
+			v3::HandshakeProposal { device: v2.peer(), metadata: v3::Metadata(entries.into()) };
+		let v3 = test_support::pairing_code(VersionedHandshakeProposal::V3(proposal));
+		assert_eq!([v2, v3].map(|code| code.require_stack(&running)), [expected.clone(), expected]);
+	}
+}
+
 #[test]
 fn app_handshake_codec_uses_32_byte_ephemeral_key() {
 	let (_, public) = x25519_keypair(2);
-	let answer = VersionedHandshakeResponse::V2(v2::Response {
+	let answer = VersionedHandshakeResponse::V2(v2::HandshakeResponse {
 		encrypted_message: vec![0xde, 0xad],
 		public_key: public,
 	});
 	assert_eq!(decode_app_handshake_data(&answer.encode()).unwrap(), answer);
 }
 
-fn device() -> v2::Device {
-	v2::Device { statement_account_id: SS_PUBLIC, encryption_public_key: [0xee; 32] }
+fn device() -> PairedSsoPeer {
+	PairedSsoPeer { statement_account_id: SS_PUBLIC, encryption_public_key: [0xee; 32] }
 }
 
 /// The bytes of [`device`] on the wire: the two keys, one after the other.
@@ -116,11 +328,9 @@ fn device_bytes() -> Vec<u8> {
 	[SS_PUBLIC, [0xee; 32]].concat()
 }
 
-/// Installed hosts and wallets read and write V2, so declaring the envelopes
-/// with the versioning macro must not move a byte of it.
 #[test]
-fn v2_proposal_and_answer_keep_their_bytes() {
-	let proposal = VersionedHandshakeProposal::V2(v2::Proposal {
+fn v2_proposal_keeps_its_bytes() {
+	let proposal = VersionedHandshakeProposal::V2(v2::HandshakeProposal {
 		device: device(),
 		metadata: vec![
 			v2::MetadataEntry(v2::MetadataKey::HostName, "Web".to_string()),
@@ -138,18 +348,12 @@ fn v2_proposal_and_answer_keep_their_bytes() {
 	]
 	.concat();
 
-	let answer = VersionedHandshakeResponse::V2(v2::Response {
-		encrypted_message: vec![0xde, 0xad],
-		public_key: [0x0a; 32],
-	});
-	let answer_bytes = [&[0x01, 0x08, 0xde, 0xad][..], &[0x0a; 32]].concat();
-
-	assert_eq!((proposal.encode(), answer.encode()), (proposal_bytes, answer_bytes));
+	assert_eq!(proposal.encode(), proposal_bytes);
 }
 
 #[test]
 fn v3_proposal_is_one_key_byte_and_one_string_per_entry() {
-	let proposal = VersionedHandshakeProposal::V3(v3::Proposal {
+	let proposal = VersionedHandshakeProposal::V3(v3::HandshakeProposal {
 		device: device(),
 		metadata: v3::Metadata(vec![
 			v3::MetadataEntry { key: v3::MetadataKey::HostName, value: "Web".to_string() },
@@ -184,7 +388,7 @@ fn v3_reader_drops_an_entry_whose_key_it_does_not_know() {
 
 	assert_eq!(
 		decode_pairing_deeplink(&hex::encode(bytes)).unwrap(),
-		VersionedHandshakeProposal::V3(v3::Proposal {
+		VersionedHandshakeProposal::V3(v3::HandshakeProposal {
 			device: device(),
 			metadata: v3::Metadata(vec![
 				v3::MetadataEntry { key: v3::MetadataKey::HostName, value: "Web".to_string() },
@@ -218,7 +422,7 @@ fn a_version_this_host_does_not_read_is_named_in_the_error() {
 #[test]
 fn v2_proposal_upgrades_to_v3_without_its_icon_and_custom_keys() {
 	let entry = |key, value: &str| v2::MetadataEntry(key, value.to_string());
-	let proposal = VersionedHandshakeProposal::V2(v2::Proposal {
+	let proposal = VersionedHandshakeProposal::V2(v2::HandshakeProposal {
 		device: device(),
 		metadata: vec![
 			entry(v2::MetadataKey::HostName, "Web"),
@@ -233,7 +437,7 @@ fn v2_proposal_upgrades_to_v3_without_its_icon_and_custom_keys() {
 
 	assert_eq!(
 		proposal.into_latest(),
-		v3::Proposal {
+		v3::HandshakeProposal {
 			device: device(),
 			metadata: v3::Metadata(vec![
 				entry(v3::MetadataKey::HostName, "Web"),
@@ -245,47 +449,65 @@ fn v2_proposal_upgrades_to_v3_without_its_icon_and_custom_keys() {
 	);
 }
 
-/// A pairing host that wrote a V2 code reads only a V2 answer, so the answer
-/// follows the version of the code and not the newest one.
 #[test]
-fn an_answer_is_written_in_the_version_of_its_proposal() {
-	use truapi::versioned::Versioned;
+fn both_reply_versions_carry_the_same_ciphertext_layout() {
+	let body =
+		v2::HandshakeResponse { encrypted_message: vec![0xde, 0xad], public_key: [0x0a; 32] };
+	let replies =
+		[VersionedHandshakeResponse::V2(body.clone()), VersionedHandshakeResponse::V3(body)];
 
-	let sealed = v2::Response { encrypted_message: vec![0xde, 0xad], public_key: [0x0a; 32] };
-	let answers = [2, 3].map(|version| {
-		let answer = VersionedHandshakeResponse::from_latest(sealed.clone(), version);
-		(answer.version(), answer.encode()[0], answer.into_latest())
-	});
-
-	assert_eq!(answers, [(2, 0x01, sealed.clone()), (3, 0x02, sealed)]);
+	assert_eq!(
+		replies.map(|reply| reply.encode()),
+		[0x01, 0x02].map(|tag| [&[tag, 0x08, 0xde, 0xad][..], &[0x0a; 32]].concat())
+	);
 }
 
 #[test]
 fn handshake_x25519_chacha_round_trip_and_authentication() {
 	let (host_secret, host_public) = x25519_keypair(1);
-	let sensitive = response(x25519_keypair(2).1);
-	let v2::Response { mut encrypted_message, public_key } =
-		encrypt_v2_handshake_response(host_public, &sensitive).unwrap();
+	let answer = success(x25519_keypair(2).1);
+	let mut sealed = answer.encrypt(host_public).unwrap();
+	let response = VersionedHandshakeResponse::V2(sealed.clone());
 
-	assert_eq!(
-		decrypt_v2_handshake_response(host_secret, public_key, &encrypted_message).unwrap(),
-		sensitive
-	);
-	let last = encrypted_message.len() - 1;
-	encrypted_message[last] ^= 1;
-	assert!(decrypt_v2_handshake_response(host_secret, public_key, &encrypted_message).is_err());
+	assert_eq!(response.decrypt(host_secret).unwrap(), answer);
+	let last = sealed.encrypted_message.len() - 1;
+	sealed.encrypted_message[last] ^= 1;
+	assert!(VersionedHandshakeResponse::V2(sealed).decrypt(host_secret).is_err());
+}
+
+#[test]
+fn pairing_hosts_read_one_plaintext_answer_without_an_inner_version_tag() {
+	let (secret, public) = x25519_keypair(1);
+	let answer = v2::HandshakeAnswer::Pending(v2::Status::AllowanceAllocation);
+	let response = answer.encrypt(public).unwrap();
+	let sealed = SealedBox {
+		ephemeral_public: X25519PublicKey(response.public_key),
+		encrypted: response.encrypted_message,
+	};
+	assert_eq!(sealed.open(&X25519PrivateKey::from(secret)).unwrap(), [0x00, 0x00]);
+
+	let trailing = SealedBox::seal(X25519PublicKey(public), &[0x00, 0x00, 0xff]).unwrap();
+	let response = VersionedHandshakeResponse::V3(v2::HandshakeResponse {
+		public_key: trailing.ephemeral_public.0,
+		encrypted_message: trailing.encrypted,
+	});
+	std::assert_matches!(response.decrypt(secret), Err(HandshakeDecryptionError::Decode(_)));
 }
 
 #[test]
 fn rejects_short_handshake_ciphertext_and_small_order_key() {
-	assert!(
-		decrypt_v2_handshake_response([1; 32], x25519_keypair(2).1, &[0; AEAD_NONCE_LEN + 15],)
-			.unwrap_err()
-			.contains("too short")
-	);
-	assert_eq!(
-		shared_secret([1; 32], [0; 32]).err().unwrap(),
-		format!("invalid X25519 public key {}: a low-order point", hex::encode([0; 32]))
+	let reply = VersionedHandshakeResponse::V2(v2::HandshakeResponse {
+		encrypted_message: vec![0; AEAD_NONCE_LEN + 15],
+		public_key: x25519_keypair(2).1,
+	});
+	std::assert_matches!(reply.decrypt([1; 32]), Err(HandshakeDecryptionError::TooShort));
+	let invalid_key = VersionedHandshakeResponse::V3(v2::HandshakeResponse {
+		encrypted_message: vec![0; AEAD_NONCE_LEN + 16],
+		public_key: [0; 32],
+	});
+	std::assert_matches!(
+		invalid_key.decrypt([1; 32]),
+		Err(HandshakeDecryptionError::Decrypt(SealError::LowOrderKey(_)))
 	);
 }
 

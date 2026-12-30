@@ -80,6 +80,8 @@ pub struct WalletAccountHolder {
 	consent: Arc<ProductConsent>,
 	lifecycle: Mutex<WalletState>,
 	session_state: Arc<SessionState>,
+	#[cfg(not(target_arch = "wasm32"))]
+	activation_changes: crate::wake::WakeSignal,
 	/// This install's encryption secret once read or adopted. The lock also
 	/// serializes the first read-or-create: concurrent first-time readers would
 	/// otherwise each generate a secret and persist it, leaving peers
@@ -160,6 +162,8 @@ impl WalletAccountHolder {
 			consent,
 			lifecycle: Mutex::new(WalletState::default()),
 			session_state: SessionState::new(),
+			#[cfg(not(target_arch = "wasm32"))]
+			activation_changes: crate::wake::WakeSignal::default(),
 			device_encryption_secret: futures::lock::Mutex::new(None),
 			#[cfg(not(target_arch = "wasm32"))]
 			honour_submissions: futures::lock::Mutex::new(()),
@@ -274,12 +278,20 @@ impl WalletAccountHolder {
 		})
 	}
 
+	/// Wake when the wallet locks or activates, even if it reuses the same keys.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn activation_changes(&self) -> futures::channel::mpsc::Receiver<()> {
+		self.activation_changes.subscribe()
+	}
+
 	/// Install under the host's grant lock so session and grant changes are atomic.
 	pub fn install(&self, activation: PreparedWalletActivation) -> SessionInfo {
 		let mut state = self.lifecycle.lock().expect("wallet lifecycle mutex poisoned");
 		state.advance();
 		state.keys = Some(activation.keys);
 		self.session_state.set_session(activation.session.clone());
+		#[cfg(not(target_arch = "wasm32"))]
+		self.activation_changes.wake();
 		activation.session
 	}
 
@@ -289,6 +301,8 @@ impl WalletAccountHolder {
 		state.advance();
 		state.keys.take();
 		self.session_state.clear_session();
+		#[cfg(not(target_arch = "wasm32"))]
+		self.activation_changes.wake();
 	}
 
 	/// Check that `account` is this wallet's identity account.
