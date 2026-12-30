@@ -15,3 +15,5 @@ pub mod abi;
 mod exports;
 #[cfg(target_arch = "wasm32")]
 mod imports;
+#[cfg(target_arch = "wasm32")]
+mod local_time;

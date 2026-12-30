@@ -97,6 +97,22 @@ void w2c_host_start_error(struct w2c_host* host, uint32_t message, uint32_t len)
   truapi_worker_sandbox_start_error(host->context, range(host, message, len), len);
 }
 
+uint32_t w2c_host_utc_offset_seconds(struct w2c_host* host, uint64_t time) {
+  (void)host;
+  int64_t asked = (int64_t)time;
+  // The guest counts time in 64 bits. Where this C library counts in 32, a time past
+  // what it can hold takes the offset of the nearest one it can.
+  if (sizeof(time_t) == 4) {
+    asked = asked < INT32_MIN ? INT32_MIN : asked > INT32_MAX ? INT32_MAX : asked;
+  }
+  time_t seconds = (time_t)asked;
+  struct tm local;
+  if (localtime_r(&seconds, &local) == NULL) {
+    return 0;
+  }
+  return (uint32_t)(int32_t)local.tm_gmtoff;
+}
+
 // What the guest's C library asks of WASI. It has a clock and random bytes, and
 // no files, arguments or environment.
 

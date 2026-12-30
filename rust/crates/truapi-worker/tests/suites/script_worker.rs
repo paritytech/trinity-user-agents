@@ -5,6 +5,7 @@
 use std::{
 	fs, io,
 	path::Path,
+	process::Command,
 	sync::mpsc,
 	time::{Duration, Instant},
 };
@@ -501,4 +502,58 @@ fn dropping_the_handle_stops_the_worker() {
 	drop(worker);
 
 	assert_eq!(stops.recv_timeout(WAIT).expect("the worker ends"), WorkerStop::Stopped);
+}
+
+/// Set, to any value, for the second run of this test binary. The time zone of that run
+/// is in `TZ`.
+const SECOND_RUN: &str = "TRUAPI_WORKER_TEST_SECOND_RUN";
+
+/// A script shows times to the user, so its `Date` must read the local time of the
+/// device, daylight saving included, on whichever engine runs it. A process keeps one
+/// time zone for its whole life, so the test runs this binary a second time in another.
+#[test]
+fn a_worker_reads_local_time_in_the_zone_of_its_process() {
+	if std::env::var_os(SECOND_RUN).is_some() {
+		let running = run(
+			&[
+				("report.js", REPORT),
+				(
+					"worker.js",
+					r#"
+					import { report } from "./report.js";
+					const winter = new Date(Date.UTC(2026, 0, 15, 12));
+					const summer = new Date(Date.UTC(2026, 6, 15, 12));
+					report([
+						winter.getTimezoneOffset(), winter.getHours(), summer.getTimezoneOffset(),
+						new Date(2026, 6, 15, 9).toISOString(), summer.toString(),
+					].join(" | "));
+					"#,
+				),
+			],
+			limits(),
+		);
+		println!("local time: {}", running.next_report());
+		return;
+	}
+
+	let this_binary = std::env::current_exe().expect("the path of this test binary");
+	let second_run = Command::new(this_binary)
+		.args(["a_worker_reads_local_time_in_the_zone_of_its_process", "--nocapture"])
+		.env("TZ", "PST8PDT,M3.2.0,M11.1.0")
+		.env(SECOND_RUN, "1")
+		.output()
+		.expect("run this test binary again");
+	let printed = String::from_utf8_lossy(&second_run.stdout);
+	let read = printed
+		.lines()
+		.find_map(|line| line.split_once("local time: "))
+		.map(|(_, read)| read);
+
+	assert_eq!(
+		read,
+		Some("480 | 4 | 420 | 2026-07-15T16:00:00.000Z | Wed Jul 15 2026 05:00:00 GMT-0700"),
+		"the second run ended with {} and wrote {}",
+		second_run.status,
+		String::from_utf8_lossy(&second_run.stderr)
+	);
 }

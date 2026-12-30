@@ -10,6 +10,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+libc = { workspace = true }
 truapi-worker-guest = { path = "../truapi-worker-guest" }
 
 [lints]

@@ -20,6 +20,7 @@ unsafe extern "C" {
 	fn entry_failed(message: *const u8, len: usize);
 	fn should_interrupt() -> u32;
 	fn start_error(message: *const u8, len: usize);
+	fn utc_offset_seconds(time: i64) -> i32;
 }
 
 /// The host on the other side of the module's imports.
@@ -30,6 +31,13 @@ impl Imports {
 	pub fn start_error(message: &str) {
 		// SAFETY: the pointer and length describe `message`, which outlives the call.
 		unsafe { start_error(message.as_ptr(), message.len()) }
+	}
+
+	/// How far the local time of the host's process is ahead of UTC at `time`, which
+	/// counts seconds since 1970.
+	pub fn utc_offset_seconds(time: i64) -> i32 {
+		// SAFETY: the import takes a plain number.
+		unsafe { utc_offset_seconds(time) }
 	}
 }
 
