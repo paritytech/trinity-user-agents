@@ -188,9 +188,9 @@ impl IssuedPaymentAsset {
 		let PaymentAsset { pallet, id, .. } = &self.asset;
 		let genesis = H256(self.issuer.genesis_hash);
 		let at = chain.finalized_block(genesis).await.map_err(StorageWatchError::from)?;
-		let client = chain.client_at(genesis, at).await.map_err(StorageWatchError::from)?;
-		let pallet_index = client
-			.metadata()
+		let runtime = chain.runtime_at(genesis, at).await.map_err(StorageWatchError::from)?;
+		let pallet_index = runtime
+			.metadata
 			.pallet_by_name(pallet)
 			.ok_or_else(|| PaymentAssetReadError::NoPallet { pallet: pallet.clone() })?
 			.call_index();

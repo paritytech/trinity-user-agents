@@ -3,17 +3,17 @@
 use std::sync::Arc;
 
 use futures::future::try_join3;
-use subxt::{client::OnlineClientAtBlock, config::SubstrateConfig, storage::Address, utils::H256};
+use subxt::{Metadata, ext::scale_decode::DecodeAsType, storage::Address, utils::H256};
 
 use super::{
 	RingCollectionId, RingExponent, RingSnapshot, RingVrfPublicKey,
 	members_entries::{
 		MEMBERS_PALLET, MemberPosition, PAGE_EXPONENT_CONSTANT, collection_entry,
-		member_position_entry, page_exponent_constant, ring_keys_page_entry, ring_root_entry,
+		member_position_entry, ring_keys_page_entry, ring_root_entry,
 		ring_status_entry,
 	},
 };
-use crate::chain::{StorageEntryName, StorageWatchError, WatchedStorage};
+use crate::chain::{RuntimeAtBlock, StorageEntryName, StorageWatchError, WatchedStorage};
 
 /// Reads of the members pallet. It reads storage and cuts a ring to the keys
 /// its root commits to; it does not judge membership.
@@ -95,9 +95,9 @@ impl MembersStorage {
 	/// Fails with [`MembersReadError::PalletMissing`] when the runtime has no
 	/// such pallet.
 	pub async fn members_pallet_index(&self, chain: H256) -> Result<u8, MembersReadError> {
-		let client = self.client_at_finalized_head(chain).await?;
-		client
-			.metadata_ref()
+		let runtime = self.runtime_at_finalized_head(chain).await?;
+		runtime
+			.metadata
 			.pallet_by_name(MEMBERS_PALLET)
 			.map(|pallet| pallet.call_index())
 			.ok_or(MembersReadError::PalletMissing { chain })
@@ -178,20 +178,16 @@ impl MembersStorage {
 
 	/// How many keys one `RingKeys` page holds on `chain`.
 	async fn page_size(&self, chain: H256) -> Result<u32, MembersReadError> {
-		let client = self.client_at_finalized_head(chain).await?;
-		let exponent = client
-			.constants()
-			.entry(page_exponent_constant())
-			.map_err(|error| page_exponent_mismatch(error.to_string()))?;
-		Ok(exponent.ring_capacity())
+		let runtime = self.runtime_at_finalized_head(chain).await?;
+		Ok(declared_page_exponent(&runtime.metadata)?.ring_capacity())
 	}
 
-	async fn client_at_finalized_head(
+	async fn runtime_at_finalized_head(
 		&self,
 		chain: H256,
-	) -> Result<OnlineClientAtBlock<SubstrateConfig>, MembersReadError> {
-		let client = self.storage.client_at_finalized_head(chain).await;
-		client.map_err(|failure| StorageWatchError::from(failure).into())
+	) -> Result<RuntimeAtBlock, MembersReadError> {
+		let runtime = self.storage.runtime_at_finalized_head(chain).await;
+		runtime.map_err(|failure| StorageWatchError::from(failure).into())
 	}
 
 	/// The value of `key` under `address`, read at `at`.
@@ -225,6 +221,17 @@ fn cut_to_included(
 	}
 	keys.truncate(included_keys);
 	Ok(keys)
+}
+
+/// The exponent whose ring capacity is the size of a `RingKeys` page, as
+/// `metadata` declares it.
+fn declared_page_exponent(metadata: &Metadata) -> Result<RingExponent, MembersReadError> {
+	let constant = metadata
+		.pallet_by_name(MEMBERS_PALLET)
+		.and_then(|pallet| pallet.constant_by_name(PAGE_EXPONENT_CONSTANT))
+		.ok_or_else(|| page_exponent_mismatch("the metadata has no such constant".to_owned()))?;
+	RingExponent::decode_as_type(&mut constant.value(), constant.ty(), metadata.types())
+		.map_err(|error| page_exponent_mismatch(error.to_string()))
 }
 
 /// The error for a page-size constant the runtime does not declare as the

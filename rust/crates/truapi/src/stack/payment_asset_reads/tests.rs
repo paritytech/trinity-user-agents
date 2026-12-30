@@ -2,13 +2,12 @@ use std::sync::{Arc, Mutex};
 
 use futures::{executor, stream::BoxStream};
 use parity_scale_codec::Encode;
-use subxt::{client::OnlineClientAtBlock, config::SubstrateConfig};
 
 use super::*;
 use crate::{
 	chain::{
 		DecodableAtBlock, HashAndNumber, HeadEvent, Heads, Node, RawStorageChanges,
-		StorageSnapshot, WatchedHead, serve,
+		RuntimeAtBlock, StorageSnapshot, WatchedHead, serve,
 	},
 	chain_runtime::{ChainRuntime, RuntimeFailure},
 	stack::fixtures,
@@ -91,19 +90,19 @@ impl ChainHeads for AssetHub {
 
 #[async_trait::async_trait]
 impl WatchedStorage for AssetHub {
-	async fn client_at_finalized_head(
+	async fn runtime_at_finalized_head(
 		&self,
 		genesis: H256,
-	) -> Result<OnlineClientAtBlock<SubstrateConfig>, RuntimeFailure> {
-		self.chain.client_at_finalized_head(genesis).await
+	) -> Result<RuntimeAtBlock, RuntimeFailure> {
+		self.chain.runtime_at_finalized_head(genesis).await
 	}
 
-	async fn client_at(
+	async fn runtime_at(
 		&self,
 		genesis: H256,
 		at: HashAndNumber,
-	) -> Result<OnlineClientAtBlock<SubstrateConfig>, RuntimeFailure> {
-		self.chain.client_at(genesis, at).await
+	) -> Result<RuntimeAtBlock, RuntimeFailure> {
+		self.chain.runtime_at(genesis, at).await
 	}
 
 	async fn watch_raw_key_changes(

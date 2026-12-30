@@ -6,9 +6,10 @@
 
 use derive_more::Display;
 use subxt::{
-	Metadata,
-	client::{ClientAtBlock, OfflineClientAtBlockT},
-	config::Config,
+	ArcMetadata, Metadata,
+	client::{OfflineClient, OfflineClientAtBlock},
+	config::substrate::{SpecVersionForRange, SubstrateConfig, SubstrateConfigBuilder},
+	error::OfflineClientAtBlockError,
 	ext::{
 		frame_decode::storage::{StorageInfo, StorageTypeInfo, decode_storage_value_with_info},
 		scale_decode::IntoVisitor,
@@ -35,19 +36,33 @@ impl StorageEntryName {
 	}
 }
 
+/// A subxt client that encodes and decodes with `metadata` and reads no
+/// chain.
+pub fn offline_client(
+	metadata: ArcMetadata,
+) -> Result<OfflineClientAtBlock<SubstrateConfig>, OfflineClientAtBlockError> {
+	let everywhere =
+		SpecVersionForRange { block_range: 0..u64::MAX, spec_version: 0, transaction_version: 0 };
+	let config = SubstrateConfigBuilder::new()
+		.set_spec_version_for_block_ranges([everywhere])
+		.set_metadata_for_spec_versions([(0, metadata)])
+		.build();
+	OfflineClient::new_with_config(config).at_block(0u64)
+}
+
 /// The full storage key of each of `keys`, under `address`, encoded by
-/// subxt with the runtime of `client`.
-pub fn encode_storage_keys<A, T, Client>(
+/// subxt with `metadata`.
+pub fn encode_storage_keys<A>(
 	address: &A,
 	keys: &[A::KeyParts],
-	client: &ClientAtBlock<T, Client>,
+	metadata: &ArcMetadata,
 ) -> Result<Vec<Vec<u8>>, StorageWatchError>
 where
 	A: Address,
 	A::KeyParts: Clone,
-	T: Config,
-	Client: OfflineClientAtBlockT<T>,
 {
+	let client = offline_client(metadata.clone())
+		.map_err(|error| incompatible_entry(address, error.to_string()))?;
 	let storage = client.storage();
 	let entry = storage
 		.entry(address)

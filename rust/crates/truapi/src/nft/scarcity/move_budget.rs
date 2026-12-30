@@ -92,8 +92,8 @@ impl ScarcityMoveBudget {
 impl MoveBudgetSource for ScarcityMoveBudget {
 	async fn current_budget(&self) -> Result<MoveBudget, StorageWatchError> {
 		let heads = self.heads.heads(self.genesis).await?;
-		let client = self.storage.client_at(self.genesis, heads.best).await?;
-		let maximum_moves = declared_maximum_moves(&client.metadata())?;
+		let runtime = self.storage.runtime_at(self.genesis, heads.best).await?;
+		let maximum_moves = declared_maximum_moves(&runtime.metadata)?;
 		Ok(MoveBudget::new(maximum_moves))
 	}
 }

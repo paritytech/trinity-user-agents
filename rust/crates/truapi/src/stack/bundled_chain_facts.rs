@@ -190,10 +190,10 @@ impl BundledChain {
 		use crate::chain::WatchedStorage;
 
 		let properties = chain.spec_properties("chain_spec_properties", genesis_hash).await?;
-		let client = chain.client_at_finalized_head(H256(*genesis_hash)).await?;
+		let runtime = chain.runtime_at_finalized_head(H256(*genesis_hash)).await?;
 		Ok(Self {
 			native_token: NativeToken::from_properties(&properties).map(Token::from),
-			address_prefix: AddressPrefix::declared_by(&client.metadata()),
+			address_prefix: AddressPrefix::declared_by(&runtime.metadata),
 		})
 	}
 
