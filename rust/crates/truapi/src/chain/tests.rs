@@ -39,6 +39,9 @@ mod watched_storage;
 
 const GENESIS: H256 = H256([0xab; 32]);
 const STORAGE_SUBSCRIPTION: &str = "storage";
+/// The storage key of `System.Events` on every Substrate chain.
+const SYSTEM_EVENTS_KEY: &str =
+	"0x26aa394eea5630e07c48ae0c9558cef780d41e5e16056765bc8461851072c9d7";
 
 /// A linear chain the scripted node serves over both the legacy methods and
 /// chainHead, plus the scripted outcome of validation and submission.
@@ -364,7 +367,8 @@ impl Node {
 					.filter_map(|item| {
 						let key = hex::decode(item["key"].as_str()?.trim_start_matches("0x")).ok()?;
 						let stored = self.storage.get(&hash).and_then(|stored| stored.get(&key));
-						let value = stored.or_else(|| self.events.get(&hash))?;
+						let events = || self.events.get(&hash).filter(|_| item["key"] == SYSTEM_EVENTS_KEY);
+						let value = stored.or_else(events)?;
 						Some(json!({"key": item["key"], "value": format!("0x{}", hex::encode(value))}))
 					})
 					.collect();

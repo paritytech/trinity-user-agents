@@ -9,6 +9,7 @@ use crate::{
 };
 
 const HEADS: &str = "chain_heads";
+const FINALIZED_BLOCK: &str = "chain_finalized_block";
 const HEAD_EVENTS: &str = "chain_head_events";
 
 #[async_trait::async_trait]
@@ -20,7 +21,7 @@ impl ChainHeads for ChainRuntime {
 
 	async fn finalized_block(&self, genesis: H256) -> Result<HashAndNumber, RuntimeFailure> {
 		let hub = self.follow_hub(genesis).await?;
-		hub.finalized().await.map_err(|error| error.into_failure(HEADS))
+		hub.finalized().await.map_err(|error| error.into_failure(FINALIZED_BLOCK))
 	}
 
 	async fn head_events(

@@ -610,8 +610,8 @@ impl Lease {
 		let operation_id = match started {
 			Ok(OperationStartedResult::Started { operation_id }) => operation_id,
 			// An unknown follow, or slots the hub did not know were taken.
-			Ok(OperationStartedResult::LimitReached) => return Err(self.stale()),
-			Err(failure) => return Err(self.failed(&failure)),
+			Ok(OperationStartedResult::LimitReached) => return Err(self.stop_stale_follow()),
+			Err(failure) => return Err(self.stop_if_stale(&failure)),
 		};
 		let (reader, end) = oneshot::channel();
 		{
@@ -631,13 +631,14 @@ impl Lease {
 		end
 	}
 
-	/// What a failed request to start an operation means for this lease.
-	fn failed(&self, failure: &RuntimeFailure) -> HubError {
+	/// What a failed request to start an operation means for this lease. A
+	/// failure that shows the follow is stale stops it for every reader.
+	fn stop_if_stale(&self, failure: &RuntimeFailure) -> HubError {
 		// The node no longer holds the pinned block, or the connection is gone.
 		if failure.code() == Some(INVALID_BLOCK_HASH) ||
 			failure.kind() == RuntimeFailureKind::Unavailable
 		{
-			return self.stale();
+			return self.stop_stale_follow();
 		}
 		if self.hub.shared.state.lock().generation != self.generation {
 			return HubError::Stopped;
@@ -646,7 +647,7 @@ impl Lease {
 	}
 
 	/// Stops the follow this lease found stale.
-	fn stale(&self) -> HubError {
+	fn stop_stale_follow(&self) -> HubError {
 		self.hub.shared.state.lock().stop(self.generation);
 		self.tell(Command::Reopen(self.generation));
 		HubError::Stopped

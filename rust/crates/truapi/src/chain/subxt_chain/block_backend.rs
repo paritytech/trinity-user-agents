@@ -2,20 +2,21 @@
 
 use core::future::Future;
 
-use sp_crypto_hashing::{blake2_256, twox_128};
+use sp_crypto_hashing::blake2_256;
 use subxt::{
 	SubstrateConfig,
 	backend::Backend,
 	config::Header,
 	error::DispatchError,
 	events::{Events, Phase},
+	ext::frame_decode::storage::encode_storage_key_prefix,
 	metadata::ArcMetadata,
 	utils::H256,
 };
 
 use super::failure;
 use crate::{
-	chain::{BlockBackend, ChainHeads, DispatchOutcome, HashAndNumber},
+	chain::{BlockBackend, DispatchOutcome, HashAndNumber},
 	chain_runtime::{
 		At, ChainRuntime, HubError, Lease, LegacyConnection, RunError, RuntimeFailure, encode_hex,
 	},
@@ -27,8 +28,9 @@ const DISPATCH_OUTCOME: &str = "dispatch_outcome";
 impl BlockBackend for ChainRuntime {
 	async fn block_hash(&self, genesis: H256, number: u64) -> Result<Option<H256>, RuntimeFailure> {
 		const METHOD: &str = "block_hash";
-		let finalized = self.finalized_block(genesis).await?;
-		if let Some(hash) = self.follow_hub(genesis).await?.finalized_hash(number) {
+		let hub = self.follow_hub(genesis).await?;
+		let finalized = hub.finalized().await.map_err(|error| error.into_failure(METHOD))?;
+		if let Some(hash) = hub.finalized_hash(number) {
 			return Ok(Some(hash));
 		}
 		// The follow reports no block finalized before it opened and none by
@@ -55,8 +57,9 @@ impl BlockBackend for ChainRuntime {
 
 	async fn block_number(&self, genesis: H256, hash: H256) -> Result<Option<u64>, RuntimeFailure> {
 		const METHOD: &str = "block_number";
-		self.finalized_block(genesis).await?;
-		if let Some(number) = self.follow_hub(genesis).await?.block_number(hash) {
+		let hub = self.follow_hub(genesis).await?;
+		hub.finalized().await.map_err(|error| error.into_failure(METHOD))?;
+		if let Some(number) = hub.block_number(hash) {
 			return Ok(Some(number));
 		}
 		let header = self
@@ -93,13 +96,13 @@ impl BlockBackend for ChainRuntime {
 	) -> Result<Option<DispatchOutcome>, RuntimeFailure> {
 		let legacy = self.legacy(genesis).await?;
 		let pinned = |lease: Lease| async move {
-			let events = [twox_128(b"System"), twox_128(b"Events")].concat();
-			let events = lease.storage(vec![events]).await?.pop().flatten();
-			Ok((lease.body().await?, events.unwrap_or_default()))
+			let events_key = encode_storage_key_prefix("System", "Events").to_vec();
+			let encoded_events = lease.storage(vec![events_key]).await?.pop().flatten();
+			Ok((lease.body().await?, encoded_events.unwrap_or_default()))
 		};
 		let read = self.on_lease(genesis, at.hash, Some(at.number), DISPATCH_OUTCOME, pinned);
-		let (body, events) = match read.await? {
-			Some((body, events)) => (body, Some(events)),
+		let (body, encoded_events) = match read.await? {
+			Some((body, encoded_events)) => (body, Some(encoded_events)),
 			None => match body(&legacy, at.hash, DISPATCH_OUTCOME).await? {
 				Some(body) => (body, None),
 				None => return Ok(None),
@@ -119,8 +122,8 @@ impl BlockBackend for ChainRuntime {
 			.at_block_hash_and_number(at.hash, at.number)
 			.await
 			.map_err(|error| failure(DISPATCH_OUTCOME, error))?;
-		let events = match events {
-			Some(events) => block.events().from_bytes(events),
+		let events = match encoded_events {
+			Some(encoded_events) => block.events().from_bytes(encoded_events),
 			None => {
 				block.events().fetch().await.map_err(|error| failure(DISPATCH_OUTCOME, error))?
 			},
@@ -154,7 +157,7 @@ impl ChainRuntime {
 		Fut: Future<Output = Result<T, HubError>> + Send,
 	{
 		let hub = self.follow_hub(genesis).await?;
-		let finalized = self.finalized_block(genesis).await?;
+		let finalized = hub.finalized().await.map_err(|error| error.into_failure(method))?;
 		if hub.block_number(at).is_none() && number.is_none_or(|number| number <= finalized.number) {
 			return Ok(None);
 		}
