@@ -21,18 +21,7 @@ class PairedHostsCoordinatorTest {
     private val desktop = PairedSsoPeer(ByteArray(32) { 1 }, ByteArray(32) { 2 })
     private val laptop = PairedSsoPeer(ByteArray(32) { 3 }, ByteArray(32) { 4 })
     private val pairedHosts = mockk<PairedHosts>()
-    private val broadcasts = mockk<BroadcastDeviceLifecycleUseCase> {
-        coEvery { broadcastDeviceAdded(any(), any()) } returns Result.success(Unit)
-        coEvery { broadcastDeviceRemoved(any()) } returns Result.success(Unit)
-    }
-
-    /** Contacts encrypt to every device of the user, so they hear of each host the core adds. */
-    @Test
-    fun `contacts are told of a host the core pairs`() = runTest {
-        follow(added(desktop))
-
-        coVerifySequence { broadcasts.toldAdded(desktop) }
-    }
+    private val broadcasts = mockk<BroadcastDeviceLifecycleUseCase>()
 
     /**
      * A host the pairing host disconnected is removed by the core alone, so the change is the only notice the app
@@ -40,15 +29,21 @@ class PairedHostsCoordinatorTest {
      */
     @Test
     fun `contacts are told of a host the core removes`() = runTest {
+        coEvery { broadcasts.broadcastDeviceRemoved(any()) } returns Result.success(Unit)
+
         follow(PairedHostChange.Removed(desktop, PairedHostRemoval.PEER_DISCONNECTED))
 
         coVerifySequence { broadcasts.broadcastDeviceRemoved(desktop.statementAccountId.intoAccountId()) }
     }
 
-    /** The changes come in one stream for as long as the app runs, and one bad change must not end it. */
+    /**
+     * Contacts encrypt to every device of the user, so they hear of each host the core adds. The changes come in one
+     * stream for as long as the app runs, and one bad change must not end it.
+     */
     @Test
     fun `a change contacts could not be told of does not stop the changes that follow`() = runTest {
         coEvery { broadcasts.broadcastDeviceRemoved(any()) } throws IllegalStateException("closed")
+        coEvery { broadcasts.broadcastDeviceAdded(any(), any()) } returns Result.success(Unit)
 
         follow(PairedHostChange.Removed(desktop, PairedHostRemoval.UNPAIRED_HERE), added(laptop))
 

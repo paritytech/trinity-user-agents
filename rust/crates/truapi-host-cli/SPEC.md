@@ -67,7 +67,8 @@ signing-host
 The pairing host:
 
 - serves product connections;
-- starts SSO login and emits a `polkadotapp://pair?...` deeplink;
+- starts SSO login and emits a `polkadotapp://pair?...` deeplink whose
+  handshake names its stack when the stack has a link;
 - persists the paired session and product state;
 - receives a root entropy source from the signing host;
 - delegates signing and other authority operations over SSO; and
@@ -592,7 +593,7 @@ print the rule's code, such as `refused (bad-signature): ...`.
 | `publish <model> --generation <g> --out <dir>` | Renders the model as a `$v: 1` descriptor, checks it, signs it with `--signing-key-file` when given, and writes `<dir>/.well-known/trinity-stack.json`. With `--url` it checks the URL first and prints the stack's link. |
 | `verify <stack> [--key <k>]` | Reads a link, URL or local file and prints a JSON report: `signed`, `envelope`, `stale`, `expired` and the `descriptor`. Exits non-zero when a rule is broken or the stack is past `expiresAt`; a stale copy only reports. |
 | `verify --config <file>` | Checks a host build config together with the descriptor copy it names, `<name>.json` in the same directory, without the network. Refuses a config that is not version 1 of the format: a field the format does not define or a missing required one, a `name` outside `[a-z0-9][a-z0-9-]*`, a `link` that does not parse, a `chainIds` that gives two roles the same id, an extra genesis hash that is not 32 bytes of 0x-prefixed hex, or a `paymentAssetIds` that gives a chain `assetId` 0, which the apps keep its native token under. Then refuses what the core's `Stack::bundled` refuses for the config and copy together: a link without a key while the config allows reserved values, a copy that does not verify under the link's key when it carries one, a policy the core refuses, such as `allowed` with extra values, and a copy that names a value the policy reserves. Also refuses a config that allows reserved values for a stack naming none of Polkadot's genesis hashes or the `dot` TLD, which the core accepts but then pins to its bundled copy. Refuses a `chainIds` or `paymentAssetIds` role the copy has no chain for, and a `paymentAssetIds` under which the core would keep no payment asset, as when it leaves out the chain that runs Coinage. Refuses a copy that lacks a service a native app launches with (the DUB with a TURN service, an IPFS gateway, the dotNS content resolver or the Coinage instance), since a fresh install of that app stops at launch. Otherwise prints the same report as `verify <stack>` and fails the same way on a copy past `expiresAt`. It does not check the link's URL, which the copy does not hold. A config with the right key and a wrong URL passes, and a build that ships it fetches newer copies from that URL. |
-| `bundle <stack> --key <k> --out <file> [--skip-same-projection] [--light-specs <specs>]` | Fetches and verifies a stack and writes the copy a host build ships. Without `--key` or a key in the link the stack is unsigned, which only a build that does not allow reserved values may ship. The existing `<file>` counts as the stored copy, so a lower `sequence` of a signed stack is refused as a rollback, and an expired copy is refused. A fetched copy whose `tld` differs from `<file>`'s is refused, since every derived account changes, and so is one whose `id` differs, since the CLI names the network by it, also when `<file>` was signed with another key; a `<file>` whose `tld` cannot be read is refused too. Remove `<file>` to bundle such a copy on purpose. With `--skip-same-projection`, a fetched copy that a `<file>` that verifies matches in every field the CLI or the core reads (§14.1), its light specs, `expiresAt` and `validUntil`, and every field the core pins for a stack its build allows reserved values, leaves `<file>` untouched and reports it as current; a copy the CLI cannot run on is always written. `scripts/update-stacks.sh` passes it. With `--light-specs`, the light specs the copy names for the relay, People, Asset Hub and Bulletin are fetched, checked against it and written to `<specs>` as a JSON object from `sha256` to spec text; a spec that is not named, cannot be fetched or fails the check writes nothing. The script passes it for each stack with a `stacks/light-specs/<name>.json`, which the binary ships (§14.3). |
+| `bundle <stack> --key <k> --out <file> [--skip-same-projection] [--light-specs <specs>]` | Fetches and verifies a stack and writes the copy a host build ships. Without `--key` or a key in the link the stack is unsigned, which only a build that does not allow reserved values may ship. The existing `<file>` counts as the stored copy, so a lower `sequence` of a signed stack is refused as a rollback, and an expired copy is refused. A fetched copy whose `tld` differs from `<file>`'s is refused, since every derived account changes, and so is one whose `id` differs, since the CLI names the network by it, also when `<file>` was signed with another key; a `<file>` whose `tld` cannot be read is refused too. Remove `<file>` to bundle such a copy on purpose. With `--skip-same-projection`, a fetched copy that a `<file>` that verifies matches in every field the CLI or the core reads (§14.1), its light specs, `expiresAt` and `validUntil`, and every field the core pins for a stack its build allows reserved values, leaves `<file>` untouched and reports it as current, even when `sequence`, `name`, `network`, a chain's `paraId` or the `web-gateway` service differs; a copy the CLI cannot run on is always written. `scripts/update-stacks.sh` passes it. With `--light-specs`, the light specs the copy names for the relay, People, Asset Hub and Bulletin are fetched, checked against it and written to `<specs>` as a JSON object from `sha256` to spec text; a spec that is not named, cannot be fetched or fails the check writes nothing. The script passes it for each stack with a `stacks/light-specs/<name>.json`, which the binary ships (§14.3). |
 | `chain-facts --config <file> --out <facts>` | Reads the chains of the stack a host build config names, from the descriptor copy next to it, and writes to `<facts>` what they say of themselves: each chain's native token and address prefix, and the payment asset's symbol and decimals and the index of the pallet that issues it. A host build ships the file beside its copy. The app takes the address prefixes only from it, and the tokens until the core has read the chains. Reads each chain over one of its RPC nodes and checks its genesis hash. An attempt fails when a chain cannot be read within 60 seconds, and the next one uses every chain's next node. After three failed attempts the command fails and leaves `<facts>` as it was. `scripts/update-stacks.sh` runs it for each config in `stacks/` and writes `stacks/chain-facts/<name>.json`. |
 | `link <url> [--key <k>]` | Prints the `polkadotapp://stack` link that carries the pointer, and its QR code. |
 
@@ -694,7 +695,7 @@ Commands start with `/`. There are no `q`, `quit`, `exit`, or non-slash aliases.
 | `/devices --list` | no | yes | List paired devices saved for the active managed session. |
 | `/devices --remove <statement-account-id>` | no | yes | Disconnect and remove one paired device by its 32-byte statement account ID. Its pairing is removed even if it cannot be told. |
 | `/approval` | no | yes | Print the current manual or automatic approval mode. TUI only. |
-| `/approval manual` | no | yes | Prompt for every future confirmation. TUI only. |
+| `/approval manual` | no | yes | Prompt for product actions. Supplying a pairing code approves the pairing. TUI only. |
 | `/approval automatic` | no | yes | Approve every future confirmation automatically. TUI only. |
 | `/product` | yes | yes | Print the current product id. |
 | `/product <id>` | yes | yes | Switch product and reset product connections. |
@@ -773,6 +774,12 @@ valid pairing codes. Exactly one decoded value must begin with
 then passed directly to the same pairing responder used by `/pair <url>` and is
 never logged. QR decoding runs on the blocking-task pool rather than the
 asynchronous I/O executor.
+
+Before the responder sends anything, `/pair` refuses a deeplink that names a
+stack the signing host cannot pair with, by the rules in
+[Inter-host SSO](../truapi/RUNTIME.md#inter-host-sso). The error gives the
+signing host's stack link to open on the pairing host, or says to run the
+signing host with `--stack <link>` when its stack has no link.
 
 A clipboard access or conversion error leaves `/pair` waiting so the operator
 can copy another image and paste again. Ctrl-C cancels the waiting state and
@@ -911,7 +918,8 @@ clipboard failure is reported as a warning and does not cancel pairing.
 Product-driven `requestLogin()` does not automatically copy its link.
 
 Every pairing link received by the interactive UI is followed by a solid
-half-block QR code that encodes the exact deeplink. Each terminal cell carries
+half-block QR code that encodes the exact deeplink, at error correction level L
+so that it stays small. Each terminal cell carries
 one module column and two module rows. QR rows use an explicit white background,
 black modules, and a four-module quiet zone. If the terminal cannot fit the QR
 without wrapping or clipping, the UI keeps the raw link and reports the
@@ -1176,28 +1184,29 @@ cancels that login attempt.
 
 ### 11.2 Signing-host response
 
-The Rust core pairs with the host behind a link. The CLI ensures a signer,
-gives the core the link, and allocates the Statement Store allowances when the
-core asks for the candidate's slot. Together they:
+The CLI treats the operator's pairing code as approval and records the
+decision as `pair host` in the approvals log when enabled.
 
-1. ensure a signer;
-2. decode the V2 or V3 handshake;
-3. derive the RFC-0028 `peopl.<tld>` identity account;
-4. read the pairing device Statement Store account from the proposal;
-5. find the signer's rings through the pairing-attestation bootstrap `peopl.<tld>`
-   keys, index 0 for `People` and index 1 for `LitePeople`, scanning back from
-   the current ring in each (RFC-0024 operational key selection uses the
-   registry instead);
-6. grant or reuse Statement Store allowance for the identity account;
-7. grant or reuse allowance for every saved pairing device and the
-   candidate;
-8. store the candidate in the core database (§13.4);
-9. submit the encrypted handshake response, in the version of the link, and
-   forget a newly stored candidate again if the submission fails; and
-10. start the resumable SSO responder.
+1. The CLI asks the core to decode the V2 or V3 handshake and check every
+   stack it names before the CLI provisions a signer or clears any pairing
+   from a previous mnemonic session.
+2. The CLI prepares a signer and requests a Statement Store allowance for
+   its RFC-0028 `peopl.<tld>` identity account. It finds the signer's rings
+   through the pairing-attestation bootstrap `peopl.<tld>` keys, index 0 for
+   `People` and index 1 for `LitePeople`, scanning back from the current ring
+   in each. RFC-0024 operational key selection uses the registry.
+3. The core asks for confirmation, sends a pending notice and requests a
+   statement slot for the candidate.
+4. The CLI grants or reuses allowances for the identity account, existing
+   devices and the candidate. A signer without a free slot may rotate (§12.5).
+5. The core saves the candidate (§13.4) and submits an encrypted answer in
+   the version of the code. A failed submission undoes the new pairing.
+6. The core serves the wallet's saved hosts while the CLI holds the service
+   open.
 
-The statement account ID is the key. Pairing the same host again updates its
-public key and display metadata, answers again and keeps its responder.
+A repeat code with the same two keys gets a fresh answer and keeps the
+original record and responder. A new encryption key for the same statement
+account replaces that record and responder, keeping the statement slot.
 Responders for other statement accounts keep running.
 
 Interactive mode and `--serve` serve every saved peer of the selected
@@ -1304,8 +1313,8 @@ Explicit mnemonic mode:
 
 It can answer a deeplink for the current process, but it keeps no pairing
 from one run to the next. The core saves the peer under the mnemonic's wallet in
-the bootstrap core database, so before the first pairing of a run the host
-unpairs the peers an earlier run left there. It does not restore paired hosts,
+the bootstrap core database. After validating the first code of a run, the
+host unpairs the peers an earlier run left there. It does not restore paired hosts,
 and `/devices` is unavailable.
 
 Explicit account mode looks up a named record in the default account store and
@@ -1664,8 +1673,8 @@ The Rust core keeps paired hosts in the session's core database
   stack metadata when the proposal supplied them; and
 - when the peer was first paired.
 
-`/pair` updates the matching record without replacing unrelated peers, and
-keeps the time it was first paired. Removal deletes exactly one matching
+`/pair` keeps the original pairing time for the same two keys. A new
+encryption key starts a fresh pairing. Removal deletes exactly one matching
 record. `/devices` lists the records of the active wallet in stable
 statement-account order.
 
@@ -1818,10 +1827,11 @@ The fields the CLI reads are these, `id` (the product namespace), `generation`,
 and the full `rpc` list of People, Asset Hub and Bulletin; the full list is
 compared because the Polkadot comparison below contacts the reference's nodes.
 The core of every host also reads `contracts`, which the host builds bundle from
-the same copies, so it counts as read too. A published copy that changes none of
-these makes no notice print (below), whatever its light specs: a relay's spec
-rotates with every fresh checkpoint, and the light client fetches the one the
-descriptor names itself.
+the same copies, so it counts as read too. `name` does not count, since it is a
+label for people and changes nothing the core runs on. A published copy that
+changes none of these makes no notice print (below), whatever its light specs: a
+relay's spec rotates with every fresh checkpoint, and the light client fetches
+the one the descriptor names itself.
 
 A descriptor that lacks one of the three roles, gives two of them the same
 genesis hash (the host routes each role by its genesis), has a `tld` that is not a

@@ -274,6 +274,8 @@ impl CliPlatform {
 	fn policy_for(&self, review: &UserConfirmationReview) -> ApprovalPolicy {
 		match review {
 			UserConfirmationReview::Honour(_) => ApprovalPolicy::Prompt,
+			// Only the operator can supply a pairing code.
+			UserConfirmationReview::PairHost(_) => ApprovalPolicy::AutoAccept,
 			_ => self.approval_policy(),
 		}
 	}
@@ -936,11 +938,6 @@ impl UserConfirmation for CliPlatform {
 		&self,
 		review: UserConfirmationReview,
 	) -> Result<bool, api::GenericError> {
-		// A pairing code reaches this host only from its operator, on the
-		// command line or through `/pair`, so the pairing is already approved.
-		if matches!(review, UserConfirmationReview::PairHost(_)) {
-			return Ok(true);
-		}
 		let (action, detail) = approval_summary(&review);
 		let decision = self
 			.decide_with(self.policy_for(&review), action, detail, ApprovalKind::Action)

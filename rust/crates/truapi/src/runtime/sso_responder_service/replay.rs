@@ -1,11 +1,9 @@
-use std::{
-	collections::HashMap,
-	future::Future,
-	sync::{Arc, Mutex, Weak},
-};
+use core::future::Future;
 
-use crate::platform::{CoreStorage, CoreStorageKey};
-use futures::lock::Mutex as AsyncMutex;
+use crate::{
+	platform::{CoreStorage, CoreStorageKey},
+	runtime::keyed_locks::KeyedLocks,
+};
 use parity_scale_codec::{Decode, Encode};
 
 use crate::runtime::sso_remote::DEFAULT_SSO_STATEMENT_EXPIRY_SECS;
@@ -43,24 +41,6 @@ pub struct ReplayRequest<'a> {
 pub enum ReplayExecution<T> {
 	Duplicate,
 	Executed(T),
-}
-
-#[derive(Default)]
-pub struct SsoReplayLocks {
-	scopes: Mutex<HashMap<SsoReplayScope, Weak<AsyncMutex<()>>>>,
-}
-
-impl SsoReplayLocks {
-	fn lock_for(&self, scope: SsoReplayScope) -> Arc<AsyncMutex<()>> {
-		let mut scopes = self.scopes.lock().expect("SSO replay lock map poisoned");
-		scopes.retain(|_, lock| lock.strong_count() > 0);
-		if let Some(lock) = scopes.get(&scope).and_then(Weak::upgrade) {
-			return lock;
-		}
-		let lock = Arc::new(AsyncMutex::new(()));
-		scopes.insert(scope, Arc::downgrade(&lock));
-		lock
-	}
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
@@ -144,7 +124,7 @@ enum VersionedRequestLedger {
 /// acknowledged but not run.
 pub async fn execute_once<T, F, Fut>(
 	storage: &(impl CoreStorage + ?Sized),
-	locks: &SsoReplayLocks,
+	locks: &KeyedLocks<SsoReplayScope>,
 	scope: SsoReplayScope,
 	request: ReplayRequest<'_>,
 	now_unix_secs: u64,
@@ -155,8 +135,7 @@ where
 	F: FnOnce() -> Fut,
 	Fut: Future<Output = Result<T, String>>,
 {
-	let request_lock = locks.lock_for(scope);
-	let _guard = request_lock.lock().await;
+	let _guard = locks.lock(scope).await;
 	let mut ledger = read_ledger(storage, scope).await?;
 	let previous_len = ledger.entries.len();
 	if ledger.contains(request.id, now_unix_secs) {

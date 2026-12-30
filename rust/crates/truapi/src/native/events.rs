@@ -5,7 +5,7 @@ use futures::{
 use std::{collections::HashMap, sync::Mutex};
 use truapi::latest;
 
-use super::subscribers::Subscribers;
+use crate::subscribers::Subscribers;
 
 /// Fans host notifications out to the product subscriptions and chain
 /// connections that wait on them.

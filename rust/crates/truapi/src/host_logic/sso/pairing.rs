@@ -12,23 +12,19 @@
 //! handshake codec:
 //! <https://github.com/paritytech/triangle-js-sdks/blob/afb26e2c78bf1134886c1248c1bf2b6b4dc1fce9/packages/host-papp/src/sso/auth/scale/handshakeV2.ts>
 
-use crate::platform::PairingHostConfig;
 #[cfg(test)]
-use crate::platform::{HostInfo, PlatformInfo};
+use crate::platform::{HostInfo, PlatformInfo, Stack};
+use crate::platform::{PairedSsoPeer, PairingHostConfig};
 use parity_scale_codec::{Decode, Encode};
 use schnorrkel::{ExpansionMode, MiniSecretKey, SignatureError};
 use thiserror::Error;
-use truapi::{
-	latest::X25519PublicKey,
-	versioned::{FromLatest, IntoLatest},
-};
+use truapi::latest::X25519PublicKey;
 
 use crate::host_logic::{
 	keyed_hash,
 	session::SsoSessionInfo,
 	x25519_seal::{
-		AEAD_NONCE_LEN, AeadKey, SealError, SealedBox, X25519Keypair, X25519PrivateKey,
-		X25519SharedSecret,
+		AEAD_NONCE_LEN, AeadKey, SealError, X25519Keypair, X25519PrivateKey, X25519SharedSecret,
 	},
 };
 
@@ -104,65 +100,21 @@ pub enum PairingDeeplinkDecodeError {
 	},
 }
 
-truapi_macros::versioned_type! {
-	/// Versioned SCALE payload embedded in the pairing deeplink.
-	///
-	/// Host-spec B.1.1 defines the deeplink as lowercase hex of this SCALE payload:
-	/// <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/spec/B-inter-host.md?plain=1#L12-L22>
-	pub enum VersionedHandshakeProposal {
-		/// v2 proposal carrying the host device keys and display metadata.
-		V2 => v2::Proposal,
-		/// v3 proposal, whose metadata a reader takes with keys it does not know.
-		V3 => v3::Proposal,
-	}
-	/// Versioned encrypted response posted by the wallet to the pairing topic,
-	/// in the version of the proposal it answers.
-	pub enum VersionedHandshakeResponse {
-		/// Answer to a v2 proposal, encrypted to the host's advertised X25519 key.
-		V2 => v2::Response,
-		/// Answer to a v3 proposal. Its payload is the v2 one.
-		V3 => v2::Response,
-	}
-}
+mod versioned;
 
-impl IntoLatest for VersionedHandshakeProposal {
-	fn into_latest(self) -> Self::Latest {
-		let (device, entries) = match self {
-			Self::V2(v2::Proposal { device, metadata }) => (device, metadata),
-			Self::V3(latest) => return latest,
-		};
-		let entries: Vec<v3::MetadataEntry> = entries
-			.into_iter()
-			.filter_map(|v2::MetadataEntry(key, value)| {
-				let key = match key {
-					v2::MetadataKey::HostName => v3::MetadataKey::HostName,
-					v2::MetadataKey::HostVersion => v3::MetadataKey::HostVersion,
-					v2::MetadataKey::PlatformType => v3::MetadataKey::PlatformType,
-					v2::MetadataKey::PlatformVersion => v3::MetadataKey::PlatformVersion,
-					v2::MetadataKey::Custom(_) | v2::MetadataKey::HostIcon => return None,
-				};
-				Some(v3::MetadataEntry { key, value })
-			})
-			.collect();
-		v3::Proposal { device, metadata: v3::Metadata(entries) }
-	}
-}
+pub use versioned::{
+	HandshakeDecryptionError, HandshakeProposal as VersionedHandshakeProposal,
+	HandshakeResponse as VersionedHandshakeResponse,
+};
 
-impl IntoLatest for VersionedHandshakeResponse {
-	fn into_latest(self) -> Self::Latest {
-		match self {
-			Self::V2(response) | Self::V3(response) => response,
-		}
-	}
-}
+pub mod latest {
+	//! Canonical payloads for pairing with any supported host.
 
-impl FromLatest for VersionedHandshakeResponse {
-	fn from_latest(latest: Self::Latest, target: u8) -> Self {
-		if target >= 3 {
-			return Self::V3(latest);
-		}
-		Self::V2(latest)
-	}
+	pub use super::{
+		v2::{HandshakeAnswer, Status, Success},
+		v3::{Metadata, MetadataEntry, MetadataKey},
+		versioned::latest::{HandshakeProposal, HandshakeResponse},
+	};
 }
 
 /// Host-papp v2 handshake wire types.
@@ -221,17 +173,42 @@ pub fn decode_pairing_deeplink(
 	Ok(proposal)
 }
 
-/// Encrypt a v2 handshake response for the host that advertised
-/// `host_encryption_public_key`. Inverse of [`decrypt_v2_handshake_response`]:
-/// a fresh ephemeral X25519 key is used per response so each Pending/Success
-/// statement carries an independent ciphertext.
-pub fn encrypt_v2_handshake_response(
-	host_encryption_public_key: [u8; 32],
-	response: &v2::EncryptedResponse,
-) -> Result<v2::Response, String> {
-	let sealed = SealedBox::seal(X25519PublicKey(host_encryption_public_key), &response.encode())
-		.map_err(|err| format!("failed to encrypt SSO handshake response: {err}"))?;
-	Ok(v2::Response { encrypted_message: sealed.encrypted, public_key: sealed.ephemeral_public.0 })
+/// The custom V2 handshake metadata key that names the pairing host's stack.
+///
+/// Its value is the stack's id, [`trinity_stack::Pointer::stack_id`], which
+/// [`crate::PairingCode::require_stack`] checks. This is a truapi
+/// extension that host-spec does not describe yet.
+pub const STACK_METADATA_KEY: &str = "stack";
+
+/// Why a signing host refuses a handshake over the stack it names.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum PairingStackRefusal {
+	/// The pairing host names another stack, or this host's by another link.
+	///
+	/// A signed stack's id is its key in a link that carries the key, and its
+	/// URL in one that does not. The person opens `link` on the pairing host
+	/// and scans its new code. "Inter-host SSO" in `RUNTIME.md` says when that
+	/// does not help.
+	#[error(
+		"the pairing host names another stack, or this host's by another link; open {link} on it \
+		 and scan its new code"
+	)]
+	OtherStack {
+		/// The name of this host's stack, from [`crate::platform::Stack::name`].
+		///
+		/// The error message leaves it out, since it can be empty.
+		name: String,
+		/// The link of this host's stack.
+		link: String,
+	},
+	/// The handshake names a stack, and this host runs one with no link to
+	/// compare it with, such as one read from a local descriptor file.
+	#[error(
+		"this host runs a stack with no link, so it cannot pair with a host that names its stack"
+	)]
+	NoLink,
 }
 
 /// Decode wallet-posted pairing handshake data from SCALE bytes.
@@ -241,27 +218,6 @@ pub fn decode_app_handshake_data(blob: &[u8]) -> Result<VersionedHandshakeRespon
 		Decode::decode(&mut input).map_err(|err| format!("invalid app handshake data: {err}"))?;
 	if !input.is_empty() {
 		return Err("invalid app handshake data: trailing bytes".to_string());
-	}
-	Ok(value)
-}
-
-/// Decrypt a v2 handshake response.
-pub fn decrypt_v2_handshake_response(
-	core_encryption_secret_key: [u8; 32],
-	wallet_ephemeral_public_key: [u8; 32],
-	encrypted_message: &[u8],
-) -> Result<v2::EncryptedResponse, String> {
-	let shared_secret = shared_secret(core_encryption_secret_key, wallet_ephemeral_public_key)?;
-	let plaintext = decrypt_chacha20_poly1305(
-		&shared_secret.aead_key(),
-		encrypted_message,
-		"handshake answer",
-	)?;
-	let mut input = plaintext.as_slice();
-	let value = v2::EncryptedResponse::decode(&mut input)
-		.map_err(|err| format!("invalid SSO V2 handshake response: {err}"))?;
-	if !input.is_empty() {
-		return Err("invalid SSO V2 handshake response: trailing bytes".to_string());
 	}
 	Ok(value)
 }
@@ -533,14 +489,17 @@ pub fn create_pairing_bootstrap_from_identity(
 }
 
 /// Build the wallet deeplink that carries the v2 handshake proposal.
+///
+/// The proposal names the host's stack under [`STACK_METADATA_KEY`] when
+/// [`crate::platform::Stack::pointer`] has one.
 pub fn build_pairing_deeplink(
 	scheme: &str,
 	statement_store_public_key: [u8; 32],
 	encryption_public_key: [u8; 32],
 	config: &PairingHostConfig,
 ) -> String {
-	let handshake = VersionedHandshakeProposal::V2(v2::Proposal {
-		device: v2::Device {
+	let handshake = VersionedHandshakeProposal::V2(v2::HandshakeProposal {
+		device: PairedSsoPeer {
 			statement_account_id: statement_store_public_key,
 			encryption_public_key,
 		},
@@ -563,6 +522,12 @@ fn handshake_metadata(config: &PairingHostConfig) -> Vec<v2::MetadataEntry> {
 	}
 	if let Some(value) = &config.host.platform_info.version {
 		entries.push(v2::MetadataEntry(v2::MetadataKey::PlatformVersion, value.clone()));
+	}
+	if let Some(pointer) = config.stack.pointer() {
+		entries.push(v2::MetadataEntry(
+			v2::MetadataKey::Custom(STACK_METADATA_KEY.to_owned()),
+			pointer.stack_id(),
+		));
 	}
 	entries
 }

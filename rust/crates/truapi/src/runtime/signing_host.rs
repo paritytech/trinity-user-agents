@@ -120,11 +120,17 @@ impl SigningHost {
 			#[cfg(feature = "test-host")]
 			wallet.resource_controls().clone(),
 		));
+		let sso_responder =
+			Arc::new(SsoResponderService::new(services.clone(), wallet.clone(), consent));
 		Arc::new(Self {
 			#[cfg(not(target_arch = "wasm32"))]
-			paired_hosts: Arc::new(PairedHosts::new(services.clone(), wallet.clone())),
-			services: services.clone(),
-			sso_responder: Arc::new(SsoResponderService::new(services, wallet.clone(), consent)),
+			paired_hosts: Arc::new(PairedHosts::new(
+				services.clone(),
+				wallet.clone(),
+				sso_responder.clone(),
+			)),
+			services,
+			sso_responder,
 			auth_state: AuthStateMachine::new(platform),
 			accounts,
 			wallet,

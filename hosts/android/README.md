@@ -151,6 +151,11 @@ through Rust and held as Kotlin values. Navigation applies the active dotNS
 network and executable-owner rules separately. Room and protocol serializers
 keep the identifier string representation on disk and on the wire.
 
+The [TrUAPI core](../../android/truapi-host/README.md#public-surface) stores
+linked devices for each wallet and handles their requests. Android asks you
+to approve each pairing, manages the device's statement slot and keeps
+desktop sync checkpoints in Room.
+
 Polkadot Android is a self-custodial superapp: your keys are created on your phone, stay on your phone, and everything else — identity, chat, payments, apps — is built on top of them using Polkadot's public chains instead of company servers.
 
 ### What it does

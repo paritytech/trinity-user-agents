@@ -152,9 +152,8 @@ class TrUAPIHostRuntimeProviderTest {
         assertEquals(signer, asked.captured.requesterProductId)
     }
 
-    /** The sheet that started a pairing is on screen already, so the core's question must not open a second one. */
     @Test
-    fun `a pairing is confirmed on the screen that started it`() = runTest {
+    fun `only the active sheet can approve its own pairing`() = runTest {
         val pendingPairing = PendingHostPairing()
         provider(confirmationLauncher = mockk(), pendingPairing = pendingPairing).runtime().getOrThrow()
         val review = PairHostReview(
@@ -162,11 +161,14 @@ class TrUAPIHostRuntimeProviderTest {
             metadata = PairingProposalMetadata(null, null, null, null, null),
         )
 
-        val approved = pendingPairing.during(PendingHostPairing.Pairing({ true }, StalenessReportCollector.NoOp)) {
-            callbacks.captured.confirmUserAction(UserConfirmationReview.PairHost(review))
-        }
+        val asked = mutableListOf<PairHostReview>()
+        val sheet = PendingHostPairing.Pairing({ asked += it; true }, StalenessReportCollector.NoOp)
 
-        assertEquals(true, approved)
+        val prompt = UserConfirmationReview.PairHost(review)
+        val approved = pendingPairing.during(sheet) { callbacks.captured.confirmUserAction(prompt) }
+        val afterClosing = callbacks.captured.confirmUserAction(prompt)
+
+        assertEquals(listOf(true, false) to listOf(review), listOf(approved, afterClosing) to asked)
     }
 
     private fun BundledStack.tld(): String {

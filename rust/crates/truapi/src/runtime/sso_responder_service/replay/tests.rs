@@ -95,7 +95,7 @@ fn legacy_unbounded_entries_do_not_block_new_requests() {
 
 		let result = execute_once(
 			&platform,
-			&SsoReplayLocks::default(),
+			&KeyedLocks::default(),
 			request_scope,
 			ReplayRequest { id: "fresh", expires_at_unix_secs: Some(200) },
 			100,
@@ -150,7 +150,7 @@ fn full_ledger_rejects_before_acknowledging_or_executing_the_request() {
 
 		let error = execute_once(
 			&platform,
-			&SsoReplayLocks::default(),
+			&KeyedLocks::default(),
 			request_scope,
 			ReplayRequest { id: "overflow", expires_at_unix_secs: None },
 			0,
@@ -181,7 +181,7 @@ fn full_ledger_rejects_before_acknowledging_or_executing_the_request() {
 fn completed_request_survives_store_reconstruction() {
 	futures::executor::block_on(async {
 		let platform = StubPlatform::default();
-		let locks = SsoReplayLocks::default();
+		let locks = KeyedLocks::default();
 		let request_scope = scope(1, 2, 3);
 		let first = execute_once(
 			&platform,
@@ -206,7 +206,7 @@ fn completed_request_survives_store_reconstruction() {
 			}
 		);
 
-		let reconstructed_locks = SsoReplayLocks::default();
+		let reconstructed_locks = KeyedLocks::default();
 		let replay = execute_once(
 			&platform,
 			&reconstructed_locks,
@@ -230,7 +230,7 @@ fn started_request_is_not_executed_after_store_reconstruction() {
 		let request_scope = scope(1, 2, 3);
 		let failure = execute_once(
 			&platform,
-			&SsoReplayLocks::default(),
+			&KeyedLocks::default(),
 			request_scope,
 			REQUEST,
 			100,
@@ -255,7 +255,7 @@ fn started_request_is_not_executed_after_store_reconstruction() {
 		let replay_executions = executions.clone();
 		let replay = execute_once(
 			&platform,
-			&SsoReplayLocks::default(),
+			&KeyedLocks::default(),
 			request_scope,
 			REQUEST,
 			101,
@@ -277,7 +277,7 @@ fn started_request_is_not_executed_after_store_reconstruction() {
 fn request_ids_are_isolated_by_root_and_peer() {
 	futures::executor::block_on(async {
 		let platform = StubPlatform::default();
-		let locks = SsoReplayLocks::default();
+		let locks = KeyedLocks::default();
 		let executions = Arc::new(AtomicUsize::new(0));
 
 		for request_scope in [scope(1, 2, 3), scope(2, 2, 3), scope(1, 4, 3), scope(1, 2, 4)] {
@@ -308,7 +308,7 @@ fn request_ids_are_isolated_by_root_and_peer() {
 fn duplicate_request_is_acknowledged_again_but_not_executed_twice() {
 	futures::executor::block_on(async {
 		let platform = StubPlatform::default();
-		let locks = SsoReplayLocks::default();
+		let locks = KeyedLocks::default();
 		let acknowledgements = AtomicUsize::new(0);
 		let executions = Arc::new(AtomicUsize::new(0));
 

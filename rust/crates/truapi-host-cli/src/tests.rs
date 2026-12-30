@@ -259,12 +259,17 @@ async fn session_selection_preserves_the_active_profile_when_promotion_cannot_co
 	Ok(())
 }
 
+async fn active_session(base_path: &Path) -> Result<SigningHostSession> {
+	let mut session = unfinished_session(base_path, "pending").await?;
+	finish_session_account(&session)?;
+	switch_session(&mut session, "pending".to_string()).await?;
+	Ok(session)
+}
+
 #[tokio::test]
 async fn session_selection_failure_keeps_the_working_identity_and_responders() -> Result<()> {
 	let temporary = tempfile::tempdir()?;
-	let mut session = unfinished_session(temporary.path(), "pending").await?;
-	finish_session_account(&session)?;
-	switch_session(&mut session, "pending".to_string()).await?;
+	let mut session = active_session(temporary.path()).await?;
 	let runtime = session.runtime.clone();
 	let owner = runtime.statement_renewal_owner_key().unwrap();
 	let resets = session.runtime_factory.connection_reset().unwrap();
@@ -328,14 +333,64 @@ fn session_profile_at(path: &Path) -> SessionProfile {
 	}
 }
 
+#[tokio::test]
+async fn pairing_rejects_an_invalid_code_before_provisioning_a_signer() -> Result<()> {
+	let temporary = tempfile::tempdir()?;
+	let mut session = unfinished_session(temporary.path(), "pending").await?;
+	session.network = session.network.with_dub("http://127.0.0.1:1/");
+	let invalid = "polkadotapp://pair?handshake=ff";
+
+	for result in [
+		respond_to_deeplink(&mut session, invalid.to_string()).await,
+		start_deeplink_responder(&mut session, invalid.to_string()).await,
+	] {
+		let error = result.expect_err("the code uses an unknown version");
+		std::assert_matches!(
+			error.downcast_ref::<SessionOperationError>(),
+			Some(SessionOperationError::Pairing(PairHostError::UnsupportedVersion {
+				version: 256
+			})),
+			"an invalid code must fail before contacting the identity service: {error:#}"
+		);
+	}
+	Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_a_slot_request_does_not_leave_an_unpaired_device_in_the_ledger() -> Result<()> {
+	use truapi::PairedHostSlots;
+
+	let temporary = tempfile::tempdir()?;
+	let session = active_session(temporary.path()).await?;
+	let peer = PairedSsoPeer { statement_account_id: [7; 32], encryption_public_key: [8; 32] };
+	let mut allocations = session.slots.await_pairing(peer);
+	let interrupted = async {
+		let request = allocations.recv().await.unwrap();
+		session
+			.runtime
+			.track_statement_renewal_targets(vec![pairing_device_renewal_target(
+				peer.statement_account_id,
+			)])
+			.await
+			.unwrap();
+		drop(request);
+	};
+
+	let (result, ()) = tokio::join!(session.slots.allocate(peer), interrupted);
+
+	std::assert_matches!(result, Err(PairedHostSlotError::Failed { .. }));
+	assert_eq!(session.runtime.statement_renewal_targets().await.unwrap(), Vec::new());
+	Ok(())
+}
+
 /// A paired host's statement slot is renewed every period until it is
 /// released, so a host the core forgets has to leave the renewal ledger.
 #[tokio::test]
 async fn a_released_slot_is_no_longer_renewed() -> Result<()> {
+	use truapi::PairedHostSlots;
+
 	let temporary = tempfile::tempdir()?;
-	let mut session = unfinished_session(temporary.path(), "pending").await?;
-	finish_session_account(&session)?;
-	switch_session(&mut session, "pending".to_string()).await?;
+	let session = active_session(temporary.path()).await?;
 	let peer = PairedSsoPeer { statement_account_id: [7; 32], encryption_public_key: [8; 32] };
 	let kept = pairing_device_renewal_target([9; 32]);
 	session
@@ -347,14 +402,11 @@ async fn a_released_slot_is_no_longer_renewed() -> Result<()> {
 		.await
 		.expect("the targets are tracked");
 
-	truapi::PairedHostSlots::release(
-		&CliPairedHostSlots::new(Arc::downgrade(&session.runtime), PairingSlotRequests::default()),
-		peer,
-	)
-	.await;
+	session.slots.release(peer).await;
 
 	let renewed = session.runtime.statement_renewal_targets().await.expect("the ledger is read");
-	assert_eq!(renewed.into_iter().map(|tracked| tracked.target).collect::<Vec<_>>(), vec![kept]);
+	let targets: Vec<_> = renewed.into_iter().map(|tracked| tracked.target).collect();
+	assert_eq!(targets, vec![kept]);
 	Ok(())
 }
 
@@ -424,6 +476,72 @@ async fn a_core_database_this_build_cannot_open_asks_for_cleanup() {
 	build().expect("the session starts cleanly after cleanup");
 }
 
+/// The pairing deeplink of a CLI pairing host on the default network, whose
+/// stack has a link.
+///
+/// How tightly a QR code packs a key depends on the digits in its hex, and
+/// about one random pair of keys in a thousand packs worse than this one.
+pub fn linked_pairing_deeplink() -> String {
+	let config = pairing_host_config(Network::default().app_stack())
+		.expect("the pairing host config is valid");
+	let key = |hex_key: &str| -> [u8; 32] { hex::decode(hex_key).unwrap().try_into().unwrap() };
+	truapi::host_logic::sso::pairing::build_pairing_deeplink(
+		DEEPLINK_SCHEME,
+		key("529d31d13b272565aa92ba37985d0380d3a558539cc432bcf4893c31f5300c50"),
+		key("21deaafee70148d0ae5ed7268beca0471b59fecb9e8dbcdf5326798f5d2642d8"),
+		&config,
+	)
+}
+
+const NO_LINK_REFUSAL: &str = "this host runs a stack with no link, so it cannot pair with a \
+                               host that names its stack; run it with --stack <link>";
+
+/// A signing host on a local descriptor file has no link, so it cannot show it
+/// runs the stack a pairing host names. The refusal says to run it with
+/// `--stack <link>`. That would not help a signing host on another stack, whose
+/// refusal gives the link to open on the pairing host.
+#[test]
+fn a_signing_host_without_a_stack_link_says_how_to_pair_with_a_named_stack() {
+	let deeplink = linked_pairing_deeplink();
+	let other = Network::PcfDevnet.app_stack();
+	let local = Network::default().bundled_stack(ChainBackend::Rpc).core_stack();
+
+	pairing_code_for_stack(&Network::default().app_stack(), &deeplink)
+		.expect("both hosts run the default network's stack");
+	assert_eq!(pairing_code_for_stack(&local, &deeplink).unwrap_err().to_string(), NO_LINK_REFUSAL);
+	assert_eq!(
+		pairing_code_for_stack(&other, &deeplink).unwrap_err().to_string(),
+		format!(
+			"the pairing host names another stack, or this host's by another link; open {} on it \
+			 and scan its new code",
+			Network::PcfDevnet.pointer().to_link(trinity_stack::DEFAULT_LINK_BASE)
+		)
+	);
+}
+
+/// Pairing refuses the stack before it announces or allocates anything. Both
+/// start by resolving the session's signer, so a session that still has none
+/// did neither.
+#[tokio::test]
+async fn pairing_refuses_the_stack_before_announcing_anything() -> Result<()> {
+	let base_path = tempfile::tempdir()?;
+	let mut session = unfinished_session(base_path.path(), "pending").await?;
+	finish_session_account(&session)?;
+	let deeplink = linked_pairing_deeplink();
+
+	for result in [
+		respond_to_deeplink(&mut session, deeplink.clone()).await,
+		start_deeplink_responder(&mut session, deeplink).await,
+	] {
+		let refused = result.expect_err("the local stack has no link");
+		assert_eq!(
+			(refused.to_string().as_str(), session.signer.is_none(), session.serving.is_none()),
+			(NO_LINK_REFUSAL, true, true)
+		);
+	}
+	Ok(())
+}
+
 /// The light client drops a PGAS claim, so a submit there would only wait
 /// out its timeout. It is refused before a key is derived or a chain dialed.
 #[tokio::test]
@@ -443,6 +561,8 @@ async fn pgas_check_refuses_to_submit_on_the_light_client() {
 
 #[test]
 fn paired_device_list_is_sorted_and_includes_available_display_metadata() {
+	use truapi::platform::PairingProposalMetadata;
+
 	let host = |byte: u8, metadata| PairedHost {
 		peer: PairedSsoPeer {
 			statement_account_id: [byte; 32],
@@ -453,7 +573,7 @@ fn paired_device_list_is_sorted_and_includes_available_display_metadata() {
 	};
 	let named = host(
 		2,
-		truapi::platform::PairingProposalMetadata {
+		PairingProposalMetadata {
 			host_name: Some("Desktop".to_string()),
 			host_version: Some("1.2.3".to_string()),
 			platform_type: Some("macOS".to_string()),
@@ -461,7 +581,7 @@ fn paired_device_list_is_sorted_and_includes_available_display_metadata() {
 			stack: None,
 		},
 	);
-	let unknown = host(1, truapi::platform::PairingProposalMetadata::default());
+	let unknown = host(1, PairingProposalMetadata::default());
 
 	assert_eq!(
 		format_paired_device_list("alice.01", vec![named, unknown]),
@@ -525,19 +645,6 @@ fn a_lost_pointer_reselects_the_provisioned_session_instead_of_the_bootstrap_pro
 	Ok(())
 }
 
-#[test]
-fn allowance_exhaustion_is_recognized_through_operation_context() {
-	for (reason, expected) in [
-		("no free StatementStore slot in period 42 (max 3)", true),
-		("People chain is unavailable", false),
-	] {
-		let error = anyhow::anyhow!(reason).context("pairing allowance renewal failed");
-		assert_eq!(is_statement_slot_exhaustion(&error), expected);
-	}
-}
-
-/// The core words what the pairing host hears from the kind of failure, so an
-/// exhausted period has to reach it as one whatever operation ran into it.
 #[test]
 fn slot_exhaustion_reaches_the_core_as_no_free_slot() {
 	let errors = [

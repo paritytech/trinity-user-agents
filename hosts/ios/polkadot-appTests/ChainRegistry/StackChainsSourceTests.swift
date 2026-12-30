@@ -352,6 +352,7 @@ private extension StackChainsSourceTests {
 
     static func chain(role: String, chainId: String) -> HostChain {
         HostChain(
+            stackId: "0x4d43",
             role: role,
             chainId: chainId,
             genesisHash: Data(repeating: 0xAB, count: 32),

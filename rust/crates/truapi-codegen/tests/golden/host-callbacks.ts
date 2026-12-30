@@ -963,11 +963,9 @@ export interface PairedSsoPeer {
 /**
  * Peer-supplied description of the host proposing a pairing.
  *
- * Sanitized for direct rendering: every value is trimmed, stripped of control
- * characters and bidirectional overrides, capped at
- * `MAX_PAIRING_METADATA_CHARS`(crate::runtime::MAX_PAIRING_METADATA_CHARS)
- * characters, and left ``undefined`` when nothing survives. A value the peer did not
- * send is ``undefined`` too.
+ * Values are trimmed, stripped of control characters and bidirectional
+ * overrides, and capped at `MAX_PAIRING_METADATA_CHARS` characters.
+ * Missing values and those with no visible characters become ``undefined``.
  *
  * Sanitized is not verified. Nothing signs this metadata, so a prompt built
  * from it states what the peer calls itself, never who it is.
@@ -1979,11 +1977,9 @@ export const PairedSsoPeer: S.Codec<PairedSsoPeer> = S.lazy(
 /**
  * Peer-supplied description of the host proposing a pairing.
  *
- * Sanitized for direct rendering: every value is trimmed, stripped of control
- * characters and bidirectional overrides, capped at
- * `MAX_PAIRING_METADATA_CHARS`(crate::runtime::MAX_PAIRING_METADATA_CHARS)
- * characters, and left ``undefined`` when nothing survives. A value the peer did not
- * send is ``undefined`` too.
+ * Values are trimmed, stripped of control characters and bidirectional
+ * overrides, and capped at `MAX_PAIRING_METADATA_CHARS` characters.
+ * Missing values and those with no visible characters become ``undefined``.
  *
  * Sanitized is not verified. Nothing signs this metadata, so a prompt built
  * from it states what the peer calls itself, never who it is.
@@ -2878,6 +2874,30 @@ export interface Notifications {
    * unknown id still returns `success`.
    */
   cancelNotification?(id: number): Promise<void>;
+}
+
+/**
+ * The statement slots a host gives its paired hosts.
+ *
+ * A paired host posts its requests under one. The slot belongs to its
+ * statement account: a host that pairs on that account under another
+ * encryption key keeps it, and no release is asked for the old key.
+ */
+export interface PairedHostSlots {
+  /**
+   * Give `peer` a statement slot.
+   *
+   * Called for every pairing the user approves, also of a host that is
+   * already paired, so allocating twice leaves `peer` one slot. The core
+   * waits for the answer without a limit, and the pairings that follow
+   * wait with it.
+   */
+  allocate(peer: PairedSsoPeer): Promise<void>;
+
+  /**
+   * Take back the slot of `peer`, which is no longer paired.
+   */
+  release(peer: PairedSsoPeer): Promise<void>;
 }
 
 /**

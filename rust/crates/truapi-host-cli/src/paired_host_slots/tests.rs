@@ -1,4 +1,8 @@
-use super::*;
+use std::sync::Weak;
+use tokio::sync::mpsc;
+use truapi::{PairedHostSlotError, PairedHostSlots, platform::PairedSsoPeer};
+
+use super::{CliPairedHostSlots, SlotAllocation};
 
 const PEER: PairedSsoPeer =
 	PairedSsoPeer { statement_account_id: [7; 32], encryption_public_key: [8; 32] };
@@ -6,9 +10,9 @@ const NEXT_PEER: PairedSsoPeer =
 	PairedSsoPeer { statement_account_id: [9; 32], encryption_public_key: [8; 32] };
 
 fn slots() -> (CliPairedHostSlots, mpsc::UnboundedReceiver<SlotAllocation>) {
-	let requests = PairingSlotRequests::default();
-	let allocations = requests.await_pairing(PEER);
-	(CliPairedHostSlots::new(Weak::new(), requests), allocations)
+	let slots = CliPairedHostSlots::new(Weak::new());
+	let allocations = slots.await_pairing(PEER);
+	(slots, allocations)
 }
 
 /// Allocating can move the session to another signer, so the core's request
@@ -39,7 +43,7 @@ async fn an_allocation_is_refused_once_the_session_stops_waiting_for_its_pairing
 	let dropping_the_request = async { drop(allocations.recv().await) };
 	let (stopped_waiting, allocations) = slots();
 	drop(allocations);
-	let never_waited = CliPairedHostSlots::new(Weak::new(), PairingSlotRequests::default());
+	let never_waited = CliPairedHostSlots::new(Weak::new());
 
 	let (dropped, ()) = tokio::join!(unanswered.allocate(PEER), dropping_the_request);
 
@@ -55,15 +59,13 @@ async fn an_allocation_is_refused_once_the_session_stops_waiting_for_its_pairing
 /// was refused would be reported as the failure of the other pairing.
 #[tokio::test]
 async fn an_allocation_is_refused_once_the_session_waits_on_another_pairing() {
-	let requests = PairingSlotRequests::default();
-	let _left = requests.await_pairing(PEER);
-	let mut next_pairing = requests.await_pairing(NEXT_PEER);
+	let (slots, _left) = slots();
+	let mut next_pairing = slots.await_pairing(NEXT_PEER);
 	tokio::spawn(async move {
 		while let Some(allocation) = next_pairing.recv().await {
 			let _ = allocation.answer.send(Ok(()));
 		}
 	});
-	let slots = CliPairedHostSlots::new(Weak::new(), requests);
 
 	assert_eq!(
 		(slots.allocate(PEER).await, slots.allocate(NEXT_PEER).await),

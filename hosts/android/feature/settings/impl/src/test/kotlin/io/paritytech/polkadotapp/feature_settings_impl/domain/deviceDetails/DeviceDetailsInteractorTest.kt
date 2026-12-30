@@ -26,6 +26,7 @@ class DeviceDetailsInteractorTest {
         assertEquals(Result.success(Unit), interactor.removeDevice(device))
     }
 
+    // A removal that failed leaves the device paired, so the user must not see it as removed.
     @Test
     fun `any other failure to unpair is reported`() = runTest {
         val failure = UnpairHostException.Storage("disk full")

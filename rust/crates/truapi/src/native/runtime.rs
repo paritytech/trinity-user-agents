@@ -1,6 +1,6 @@
 mod worker_execution;
 
-use core::{convert::Infallible, time::Duration};
+use core::{convert::Infallible, ops::ControlFlow, time::Duration};
 use std::sync::{
 	Arc, Mutex, OnceLock, Weak,
 	atomic::{AtomicBool, Ordering},
@@ -46,7 +46,7 @@ use crate::{
 		sso_remote::sso_message_id,
 		worker_manager::{self, WorkerExecutionOpener},
 	},
-	time::{Backoff, RealTimer, Timer},
+	time::{self, RealTimer, Timer},
 };
 
 use super::{
@@ -69,14 +69,6 @@ use super::{
 	},
 };
 
-/// The pauses before serving the paired hosts again after it failed.
-const SERVE_PAIRED_HOSTS_AGAIN_PAUSES: Backoff =
-	Backoff::new(Duration::from_secs(1), Duration::from_secs(30));
-
-/// Serving that ran this long before it failed is started again after the
-/// first pause.
-const RESET_PAUSES_AFTER: Duration = Duration::from_secs(30);
-
 /// The pause before asking again while another server has the paired hosts.
 const TAKE_OVER_PAUSE: Duration = Duration::from_millis(10);
 
@@ -93,22 +85,26 @@ async fn keep_serving_paired_hosts<Serving>(
 where
 	Serving: Future<Output = Result<Infallible, ServePairedHostsError>>,
 {
-	let mut pauses = SERVE_PAIRED_HOSTS_AGAIN_PAUSES;
-	loop {
-		let started = timer.now();
-		let Err(error) = serve().await;
-		let pause = match &error {
+	let mut pause_after = crate::runtime::serving_pauses();
+	time::retry_on(
+		timer,
+		|| {
+			let started = timer.now();
+			let serving = serve();
+			async move {
+				let Err(error) = serving.await;
+				ControlFlow::Continue((error, timer.now().saturating_sub(started)))
+			}
+		},
+		|(error, served_for)| match error {
 			ServePairedHostsError::AlreadyServing => TAKE_OVER_PAUSE,
-			ServePairedHostsError::Storage { .. } => {
+			ServePairedHostsError::Storage(_) => {
 				warn!(%error, "the paired hosts are not served");
-				if timer.now().saturating_sub(started) > RESET_PAUSES_AFTER {
-					pauses.reset();
-				}
-				pauses.next_pause()
+				pause_after(served_for)
 			},
-		};
-		timer.sleep(pause).await;
-	}
+		},
+	)
+	.await
 }
 
 /// Carries both kinds of core traffic to one host's callbacks.
@@ -818,7 +814,11 @@ impl NativeTrUApiHostRuntime {
 			.map_err(|error| HostRejection::Rejected { reason: error.reason })
 	}
 
-	/// Pair with the host behind `deeplink` and start serving it.
+	/// Pair with the host behind `deeplink`. Serve it through [`Self::start_serving_paired_hosts`].
+	///
+	/// If the code names a stack this runtime cannot pair with, the call
+	/// fails with [`PairHostError::StackRefused`] before prompting the user
+	/// or sending anything to the peer.
 	///
 	/// The core asks the user through
 	/// [`HostCallbacks::confirm_user_action`] with
@@ -828,8 +828,8 @@ impl NativeTrUApiHostRuntime {
 	/// account, which needs a statement slot of its own before this runs.
 	///
 	/// [`PairHostError::NoFreeSlot`] is what the host shows its device limit
-	/// for. The pairing host has been told of every failure that follows the
-	/// user's approval. Cancelling this call before the user approves pairs
+	/// for. After announcing allocation, the core tries to tell the peer
+	/// if pairing fails. Cancelling this call before the user approves pairs
 	/// nothing. After that the pairing still runs to its end, and
 	/// [`Self::observe_paired_hosts`] reports the host if it pairs.
 	pub async fn pair_host(&self, deeplink: String) -> Result<PairHostOutcome, PairHostError> {

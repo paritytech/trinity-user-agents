@@ -1,6 +1,10 @@
 package io.paritytech.polkadotapp.feature_sso_api.domain
 
 import io.novasama.substrate_sdk_android.extensions.toHexString
+import io.paritytech.polkadotapp.common.domain.model.AccountId
+import io.paritytech.polkadotapp.common.domain.model.X25519PublicKey
+import io.paritytech.polkadotapp.common.domain.model.intoAccountId
+import io.paritytech.polkadotapp.common.domain.model.requireX25519PublicKey
 import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessReportCollector
 import kotlinx.coroutines.flow.Flow
 import uniffi.truapi.PairHostOutcome
@@ -35,3 +39,9 @@ interface PairedHosts {
 /** Names a paired host in navigation arguments, list diffs and logs. A paired host is its two keys. */
 val PairedHost.deviceId: String
     get() = peer.statementAccountId.toHexString() + peer.encryptionPublicKey.toHexString()
+
+val PairedSsoPeer.accountId: AccountId
+    get() = statementAccountId.intoAccountId()
+
+val PairedSsoPeer.publicKey: X25519PublicKey
+    get() = encryptionPublicKey.requireX25519PublicKey()

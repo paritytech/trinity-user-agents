@@ -57,8 +57,8 @@ class RealStatementStoreSlotAllocationRepository @Inject constructor(
         dao.deleteSlot(chainId, collection.name, accountId.value, seq.toInt())
     }
 
-    override suspend fun deleteAllForAccount(chainId: ChainId, accountId: AccountId) {
-        dao.deleteAllForAccount(chainId, accountId.value)
+    override suspend fun deleteAllForAccount(chainId: ChainId, accountId: AccountId, tag: StatementStoreSlotTag) {
+        dao.deleteAllForAccount(chainId, accountId.value, tag.value)
     }
 
     override suspend fun staleRows(

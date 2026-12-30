@@ -16,21 +16,23 @@ use std::time::Duration;
 use web_time::Duration;
 
 use crate::{
+	PairingCode,
 	chain_runtime::{GenesisCheck, GenesisHashes},
 	host_internal::sso_messages::{RemoteMessage, RemoteMessageData, v1},
 	host_logic::{
 		session::{SessionInfo, SsoSessionInfo},
 		sso::pairing,
-		statement_store::SUBMIT_STATEMENT_METHOD,
+		statement_store::{self, SUBMIT_STATEMENT_METHOD, VerifiedStatementData},
 	},
 };
 
 use crate::platform::{
-	AccountAccessReview, AuthPresenter, AuthState, ChainProvider, ContentReview, PairHostReview,
+	AccountAccessReview, AuthPresenter, AuthState, ChainProvider, ContentReview,
 	CoreStorage as PlatformCoreStorage, CoreStorageKey, CreateTransactionReview,
 	Features as PlatformFeatures, HostInfo, JsonRpcConnection, LocaleHost,
 	Navigation as PlatformNavigation, NftPurseDrainReview, Notifications as PlatformNotifications,
-	PairingHostConfig, Permissions as PlatformPermissions, PlatformInfo, PreimageHost,
+	PairHostReview, PairedSsoPeer, PairingHostConfig, Permissions as PlatformPermissions,
+	PlatformInfo, PreimageHost,
 	ProductContext, ProductId, ProductStorage as PlatformProductStorage, ProductStorageKey,
 	ProductSubtreeReview, ProviderError, ResourceAllocationReview, SignPayloadReview,
 	SignRawReview, SignVrfReview, StatementStoreProductSignReview, ThemeHost, UserConfirmation,
@@ -45,7 +47,6 @@ use schnorrkel::{ExpansionMode, MiniSecretKey};
 use truapi::{
 	latest, v01,
 	versioned::{
-		IntoLatest,
 		account::{HostAccountCreateProofRequest, HostAccountGetAliasRequest},
 		resource_allocation::HostRequestResourceAllocationRequest,
 	},
@@ -58,6 +59,7 @@ mod assets_pallet;
 mod dotns_usernames;
 mod legacy_asset_hub;
 mod memory_core_storage;
+mod memory_stack_records;
 mod scripted_chain;
 mod tests;
 
@@ -72,6 +74,7 @@ pub use dotns_usernames::{
 };
 pub use legacy_asset_hub::{legacy_asset_hub_frames, view_output};
 pub use memory_core_storage::MemoryCoreStorage;
+pub use memory_stack_records::MemoryStackRecords;
 
 pub use scripted_chain::{
 	FollowRefusal, ScriptedChainHead, ScriptedProvider, extract_id, later_notification_sender,
@@ -384,7 +387,35 @@ pub type StorageChangeSender = futures::channel::mpsc::UnboundedSender<
 	Result<v01::HostLocalStorageChangeItem, v01::GenericError>,
 >;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[async_trait::async_trait]
+impl crate::PairedHostSlots for StubPlatform {
+	async fn allocate(&self, _peer: PairedSsoPeer) -> Result<(), crate::PairedHostSlotError> {
+		Ok(())
+	}
+
+	async fn release(&self, _peer: PairedSsoPeer) {}
+}
+
 impl StubPlatform {
+	/// Verified statements submitted by the host, oldest first.
+	pub fn submitted_statements(&self) -> Vec<VerifiedStatementData> {
+		self.sent_rpc
+			.lock()
+			.expect("rpc list mutex poisoned")
+			.iter()
+			.map(|request| serde_json::from_str::<serde_json::Value>(request).unwrap())
+			.filter(|request| request["method"] == SUBMIT_STATEMENT_METHOD)
+			.map(|request| {
+				statement_store::decode_verified_statement_data(
+					&submitted_statement(&request),
+					None,
+				)
+				.unwrap()
+			})
+			.collect()
+	}
+
 	/// Fail every open subscription on `key`, as a host whose store broke
 	/// mid-stream would.
 	pub fn fail_storage_subscriptions(&self, key: &str, reason: &str) {
@@ -517,7 +548,10 @@ pub fn paseo_test_stack() -> crate::platform::Stack {
 }
 
 /// The key [`sign_test_descriptor`] signs with.
-const TEST_STACK_SECRET: [u8; 32] = [0x5e; 32];
+pub const TEST_STACK_SECRET: [u8; 32] = [0x5e; 32];
+
+/// The secret of the stack a person imports, another than the bundled one.
+pub const IMPORTED_STACK_SECRET: [u8; 32] = [0x77; 32];
 
 /// A descriptor for a stack on `tld` over a relay and these chains, ready for
 /// [`sign_test_descriptor`]. Its `network` is always `paseo`; none of the TLD
@@ -609,9 +643,29 @@ pub fn published_test_descriptor_at(sequence: u32) -> serde_json::Value {
 	published_test_descriptor(sequence, "first", TEST_STACK_PEOPLE)
 }
 
+/// `descriptor` naming every service and contract a native host's own
+/// features need.
+pub fn with_host_services(mut descriptor: serde_json::Value) -> serde_json::Value {
+	descriptor["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.test.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.test.invalid/"] },
+		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/ipfs/"] },
+	]);
+	descriptor["dotns"] =
+		serde_json::json!({ "contentResolver": format!("0x{}", hex::encode([0xb2; 20])) });
+	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+	descriptor
+}
+
 /// `descriptor` moved to the `testnet` TLD.
 pub fn on_testnet(mut descriptor: serde_json::Value) -> serde_json::Value {
 	descriptor["tld"] = "testnet".into();
+	descriptor
+}
+
+/// `descriptor` past its `expiresAt`.
+pub fn expired(mut descriptor: serde_json::Value) -> serde_json::Value {
+	descriptor["expiresAt"] = 1.into();
 	descriptor
 }
 
@@ -631,7 +685,16 @@ const STORED_TEST_ETAG: &str = "\"stored\"";
 /// The record a store holds once a reader stored `descriptor`, fetched at
 /// the Unix time `fetched_at` and served with an `ETag`.
 pub fn stored_test_record(descriptor: &serde_json::Value, fetched_at: i64) -> Vec<u8> {
-	let (link, bytes) = sign_test_descriptor(descriptor);
+	stored_test_record_with(descriptor, fetched_at, &TEST_STACK_SECRET)
+}
+
+/// [`stored_test_record`] with `secret` as the key.
+pub fn stored_test_record_with(
+	descriptor: &serde_json::Value,
+	fetched_at: i64,
+	secret: &[u8; 32],
+) -> Vec<u8> {
+	let (link, bytes) = sign_test_descriptor_with(descriptor, secret);
 	let pointer = trinity_stack::Pointer::from_link(&link).expect("test link is a stack link");
 	let served = trinity_stack::Served::Document { bytes: &bytes, etag: Some(STORED_TEST_ETAG) };
 	trinity_stack::StackReader::new(trinity_stack::Refresh::Never)
@@ -734,9 +797,17 @@ pub fn redeployed_reserved_test_descriptor(sequence: u32) -> serde_json::Value {
 /// `descriptor` signed with [`TEST_STACK_SECRET`], and the pointer link that
 /// verifies it.
 pub fn sign_test_descriptor(descriptor: &serde_json::Value) -> (String, Vec<u8>) {
+	sign_test_descriptor_with(descriptor, &TEST_STACK_SECRET)
+}
+
+/// [`sign_test_descriptor`] with `secret` as the key.
+pub fn sign_test_descriptor_with(
+	descriptor: &serde_json::Value,
+	secret: &[u8; 32],
+) -> (String, Vec<u8>) {
 	let bytes = serde_json::to_vec(descriptor).expect("a JSON value serialises");
-	let signed = trinity_stack::sign(&bytes, &TEST_STACK_SECRET).expect("test descriptor is valid");
-	(test_stack_link(Some(&TEST_STACK_SECRET)), signed)
+	let signed = trinity_stack::sign(&bytes, secret).expect("test descriptor is valid");
+	(test_stack_link(Some(secret)), signed)
 }
 
 /// The build config a host build ships for the stack at `link`, with
@@ -766,9 +837,49 @@ pub fn test_stack_link(secret: Option<&[u8; 32]>) -> String {
 
 /// The pointer [`test_stack_link`] writes.
 pub fn test_stack_pointer(secret: Option<&[u8; 32]>) -> trinity_stack::Pointer {
+	test_stack_pointer_at("https://stack.test.invalid/stack.json", secret)
+}
+
+/// [`test_stack_pointer`] for a stack at `url`.
+pub fn test_stack_pointer_at(url: &str, secret: Option<&[u8; 32]>) -> trinity_stack::Pointer {
 	let key = secret.map(|secret| format!("0x{}", hex::encode(trinity_stack::public_key(secret))));
-	trinity_stack::Pointer::new("https://stack.test.invalid/stack.json", key.as_deref())
-		.expect("test pointer is valid")
+	trinity_stack::Pointer::new(url, key.as_deref()).expect("test pointer is valid")
+}
+
+/// A `paseo` stack read through `pointer`, from a copy signed with
+/// [`TEST_STACK_SECRET`], which a keyless pointer reads as unsigned.
+pub fn test_stack_read_through(pointer: &trinity_stack::Pointer) -> crate::platform::Stack {
+	let descriptor = test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+	test_stack_reading(&descriptor, pointer)
+}
+
+/// [`test_stack_read_through`] for the signed pointer.
+pub fn signed_test_stack() -> crate::platform::Stack {
+	test_stack_read_through(&test_stack_pointer(Some(&TEST_STACK_SECRET)))
+}
+
+/// How a host on the test stack read through `pointer` refuses a pairing host
+/// on another stack: with the name and link to open there.
+pub fn test_stack_refusal(pointer: &trinity_stack::Pointer) -> pairing::PairingStackRefusal {
+	pairing::PairingStackRefusal::OtherStack {
+		name: "Test".to_owned(),
+		link: pointer.to_link(trinity_stack::DEFAULT_LINK_BASE),
+	}
+}
+
+/// The stack `descriptor` names, signed and read as [`test_stack_read_through`]
+/// does.
+pub fn test_stack_reading(
+	descriptor: &serde_json::Value,
+	pointer: &trinity_stack::Pointer,
+) -> crate::platform::Stack {
+	let (_, signed) = sign_test_descriptor(descriptor);
+	crate::platform::Stack::bundled(
+		pointer,
+		&signed,
+		&crate::platform::ReservedValuesPolicy::default(),
+	)
+	.expect("the test descriptor opens under the test pointers")
 }
 
 /// Runtime configuration used by platform-backed runtime tests.
@@ -946,6 +1057,21 @@ pub fn recorded_rpc_method_count(sent_rpc: &Mutex<Vec<String>>, method: &str) ->
 		.count()
 }
 
+/// Statement store responses in the order the host submits its statements.
+pub fn statement_submissions(statuses: &[&str]) -> Vec<(&'static str, String)> {
+	statuses
+		.iter()
+		.map(|status| {
+			(SUBMIT_STATEMENT_METHOD, serde_json::json!({ "status": status }).to_string())
+		})
+		.collect()
+}
+
+fn submitted_statement(request: &serde_json::Value) -> Vec<u8> {
+	let statement_hex = request["params"][0].as_str().unwrap();
+	hex::decode(statement_hex.strip_prefix("0x").unwrap_or(statement_hex)).unwrap()
+}
+
 /// Last submitted SSO remote message decoded from the stub RPC log.
 pub fn submitted_remote_message(
 	platform: &Arc<StubPlatform>,
@@ -978,9 +1104,7 @@ pub fn submitted_sso_request_from_submit(
 	session: &SessionInfo,
 ) -> (String, RemoteMessage) {
 	let value: serde_json::Value = serde_json::from_str(submit).unwrap();
-	let statement_hex = value["params"][0].as_str().unwrap();
-	let statement = hex::decode(statement_hex.strip_prefix("0x").unwrap_or(statement_hex)).unwrap();
-	let encrypted = crate::host_logic::statement_store::decode_statement_data(&statement)
+	let encrypted = statement_store::decode_statement_data(&submitted_statement(&value))
 		.expect("statement data should decode");
 	let data = pairing::decrypt_session_statement_data(session.sso.as_ref().unwrap(), &encrypted)
 		.expect("statement data should decrypt");
@@ -1213,37 +1337,95 @@ pub fn sso_statement(
 	signed_test_statement(encrypted)
 }
 
-fn core_encryption_public_key_from_deeplink(deeplink: &str) -> [u8; 32] {
-	pairing_device_from_deeplink(deeplink).1
+/// The deeplink a pairing host with these keys presents.
+pub fn pairing_deeplink(peer: PairedSsoPeer) -> String {
+	pairing_deeplink_with(peer, dot_test_stack())
+}
+
+/// A pairing code as the signing host reads the encoded proposal.
+pub fn pairing_code(proposal: pairing::VersionedHandshakeProposal) -> PairingCode {
+	PairingCode::from_deeplink(&hex::encode(proposal.encode())).expect("the proposal decodes")
 }
 
 /// Pairing device statement and encryption keys encoded in a deeplink.
 pub fn pairing_device_from_deeplink(deeplink: &str) -> ([u8; 32], [u8; 32]) {
-	let encoded = deeplink
-		.split("handshake=")
-		.nth(1)
-		.expect("pairing deeplink should include handshake");
-	let handshake = hex::decode(encoded).expect("handshake should be hex");
-	let proposal = pairing::VersionedHandshakeProposal::decode(&mut handshake.as_slice())
-		.expect("handshake should decode")
-		.into_latest();
-	(proposal.device.statement_account_id, proposal.device.encryption_public_key)
+	let peer = PairingCode::from_deeplink(deeplink).unwrap().peer();
+	(peer.statement_account_id, peer.encryption_public_key)
+}
+
+/// The private key with which [`paired_peer`] opens a wallet's answers.
+pub const PEER_ENCRYPTION_SECRET: [u8; 32] = [0x42; 32];
+
+/// A pairing host as a signing host knows it.
+pub fn paired_peer() -> PairedSsoPeer {
+	let secret = X25519SecretKey::from(PEER_ENCRYPTION_SECRET);
+	PairedSsoPeer {
+		statement_account_id: [0x31; 32],
+		encryption_public_key: X25519PublicKey::from(&secret).to_bytes(),
+	}
+}
+
+/// The deeplink the pairing host [`paired_peer`] shows on `stack`.
+pub fn pairing_deeplink_on(stack: crate::platform::Stack) -> String {
+	pairing_deeplink_with(paired_peer(), stack)
+}
+
+/// The deeplink a host with these keys shows on `stack`.
+pub fn pairing_deeplink_with(peer: PairedSsoPeer, stack: crate::platform::Stack) -> String {
+	let config = pairing_config_on(stack);
+	pairing::build_pairing_deeplink(
+		&config.pairing_deeplink_scheme,
+		peer.statement_account_id,
+		peer.encryption_public_key,
+		&config,
+	)
+}
+
+/// The handshake proposal that offers `peer` with `metadata`.
+pub fn pairing_proposal(
+	peer: PairedSsoPeer,
+	metadata: Vec<pairing::v2::MetadataEntry>,
+) -> pairing::VersionedHandshakeProposal {
+	pairing::VersionedHandshakeProposal::V2(pairing::v2::HandshakeProposal {
+		device: peer,
+		metadata,
+	})
+}
+
+/// A deeplink carrying `peer` and `metadata`, the way a pairing host puts its
+/// QR together.
+pub fn proposal_deeplink(peer: PairedSsoPeer, metadata: Vec<pairing::v2::MetadataEntry>) -> String {
+	let proposal = pairing_proposal(peer, metadata);
+	format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()))
+}
+
+/// The metadata that names each of `stack_ids` as the pairing host's stack.
+pub fn stack_entries(stack_ids: &[String]) -> Vec<pairing::v2::MetadataEntry> {
+	let entry = |stack_id: &String| {
+		let key = pairing::v2::MetadataKey::Custom(pairing::STACK_METADATA_KEY.to_owned());
+		pairing::v2::MetadataEntry(key, stack_id.clone())
+	};
+	stack_ids.iter().map(entry).collect()
+}
+
+/// A deeplink for [`paired_peer`] whose handshake names each of `stack_ids` as
+/// its stack.
+pub fn deeplink_naming(stack_ids: &[String]) -> String {
+	proposal_deeplink(paired_peer(), stack_entries(stack_ids))
 }
 
 /// Signed wallet handshake statement answering `deeplink` with pairing success.
 pub fn wallet_handshake_statement(deeplink: &str) -> Vec<u8> {
 	wallet_handshake_statement_with_response(
 		deeplink,
-		pairing::v2::EncryptedResponse::Success(Box::new(wallet_handshake_success())),
-		0x44,
+		pairing::latest::HandshakeAnswer::Success(Box::new(wallet_handshake_success())),
 	)
 }
 
 fn pending_wallet_handshake_statement(deeplink: &str) -> Vec<u8> {
 	wallet_handshake_statement_with_response(
 		deeplink,
-		pairing::v2::EncryptedResponse::Pending(pairing::v2::Status::AllowanceAllocation),
-		0x43,
+		pairing::latest::HandshakeAnswer::Pending(pairing::latest::Status::AllowanceAllocation),
 	)
 }
 
@@ -1251,8 +1433,7 @@ fn pending_wallet_handshake_statement(deeplink: &str) -> Vec<u8> {
 pub fn failed_wallet_handshake_statement(deeplink: &str, reason: &str) -> Vec<u8> {
 	wallet_handshake_statement_with_response(
 		deeplink,
-		pairing::v2::EncryptedResponse::Failed(reason.to_string()),
-		0x45,
+		pairing::latest::HandshakeAnswer::Failed(reason.to_string()),
 	)
 }
 
@@ -1263,10 +1444,10 @@ pub fn wallet_device_encryption_public_key() -> [u8; 32] {
 	crate::host_logic::x25519_seal::X25519PrivateKey::from([9; 32]).public_key().0
 }
 
-fn wallet_handshake_success() -> pairing::v2::Success {
+fn wallet_handshake_success() -> pairing::latest::Success {
 	let wallet_persistent_secret = X25519SecretKey::from([2; 32]);
 	let wallet_persistent_public = X25519PublicKey::from(&wallet_persistent_secret).to_bytes();
-	pairing::v2::Success {
+	pairing::latest::Success {
 		identity_account_id: peer_statement_keypair().1,
 		root_account_id: session_info().public_key,
 		identity_chat_private_key: [0x77; 32],
@@ -1278,16 +1459,13 @@ fn wallet_handshake_success() -> pairing::v2::Success {
 
 fn wallet_handshake_statement_with_response(
 	deeplink: &str,
-	answer: pairing::v2::EncryptedResponse,
-	_nonce_seed: u8,
+	answer: pairing::latest::HandshakeAnswer,
 ) -> Vec<u8> {
-	let core_public_key = core_encryption_public_key_from_deeplink(deeplink);
-	let handshake = pairing::VersionedHandshakeResponse::V2(
-		pairing::encrypt_v2_handshake_response(core_public_key, &answer)
-			.expect("wallet handshake response should encrypt"),
-	);
-
-	signed_test_statement(handshake.encode())
+	let code = PairingCode::from_deeplink(deeplink).unwrap();
+	let mut transport = sso_session_info().sso.unwrap();
+	(transport.ss_secret, transport.ss_public_key) = peer_statement_keypair();
+	crate::runtime::prepare_handshake_answer(&transport, &code, answer)
+		.expect("wallet handshake answer should encrypt and sign")
 }
 
 /// SSO signing response message for the given request id.

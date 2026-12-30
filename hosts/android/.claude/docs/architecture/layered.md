@@ -59,11 +59,7 @@ feature/<name>/
 
 ✓ **Extension function form** for pure mappings:
 ```kotlin
-// feature/sso/impl/data/mappers/HostMetadataMapper.kt
-fun HostMetadataRemote.toDomain(): HostMetadata = HostMetadata(
-    name = name,
-    icon = icon,
-)
+fun ChatSeenDao.LastSeenMessageProjection.toDomain() = LastSeenMessage(id, sortOrder, timestamp)
 ```
 
 ✓ **Mapper class** when injection is needed:
@@ -96,22 +92,7 @@ data class HostMetadata(
 | Created… | **Always**, one per VM. Conventional layering. | When 2+ features need the same orchestration AND it's non-trivial. |
 | Don't create when | (rule says always create) | Wrapping a single repo call — inline it. |
 
-```kotlin
-// ✓ Interactor — per-screen orchestration
-class PairRequestInteractor @Inject constructor(
-    private val repository: SsoHandshakeRepository,
-    private val ssoHandshakeUseCase: SsoHandshakeUseCase,
-) {
-    suspend fun fetchHostMetadata(url: String): Result<HostMetadata> = ...
-    suspend fun approveHandshake(offer: HandshakeOffer, metadata: HostMetadata): Result<Unit> =
-        ssoHandshakeUseCase.respondToHandshake(offer).flatMap { saveSession(offer, metadata) }
-}
-
-// ✓ UseCase — non-trivial cross-feature logic
-interface SsoHandshakeUseCase {
-    suspend fun respondToHandshake(offer: HandshakeOffer): Result<Unit>
-}
-```
+The pairing sheet uses [`PairRequestInteractor`](../../../feature/sso/impl/src/main/kotlin/io/paritytech/polkadotapp/feature_sso_impl/domain/pairRequest/PairRequestInteractor.kt) to translate a full slot table into the device limit it displays. The [`BroadcastDeviceLifecycleUseCase`](../../../feature/chats/api/src/main/kotlin/io/paritytech/polkadotapp/feature_chats_api/domain/devices/BroadcastDeviceLifecycleUseCase.kt) in chat lets the SSO coordinator tell contacts when a device joins or leaves.
 
 ✗ Don't:
 ```kotlin
@@ -130,29 +111,7 @@ ViewModels are responsible for:
 
 **Flow composition is not VM-exclusive.** Interactors and use cases routinely `combine` / `map` / `flatMapLatest` over the streams their dependencies expose — that's how domain orchestration is built. The VM's job is the *outermost* composition that ends in `stateIn` for the screen. If the same composition recurs across two VMs, it belongs in an interactor (single-feature) or a use case (cross-feature), not duplicated.
 
-```kotlin
-// ✓ Interactor composing flows — produces the abstraction the VM needs
-class PairRequestInteractor @Inject constructor(
-    private val repository: SsoHandshakeRepository,
-    private val sessionStore: SessionStore,
-) {
-    fun observePairRequestState(payload: PairRequestPayload): Flow<Result<PairRequestState>> =
-        combine(
-            repository.fetchHostMetadata(payload.url),
-            sessionStore.observeForUrl(payload.url),
-        ) { metadata, existingSession ->
-            metadata.map { PairRequestState(it, existingSession) }
-        }
-}
-
-// VM does the outer composition + stateIn
-override val state = combine(
-    interactor.observePairRequestState(payload),
-    approving,
-) { stateResult, isApproving -> stateResult.map { it.toUi(isApproving) } }
-    .withLoading("PairRequest")
-    .stateIn(this, SharingStarted.Eagerly, LoadingState.Loading)
-```
+[`ProductSettingsInteractor`](../../../feature/products/impl/src/main/java/io/paritytech/polkadotapp/feature_products_impl/domain/productSettings/ProductSettingsInteractor.kt) combines the product and its permission history. [`ProductSettingsViewModel`](../../../feature/products/impl/src/main/java/io/paritytech/polkadotapp/feature_products_impl/presentation/productSettings/ProductSettingsViewModel.kt) maps that result to the screen model and applies `withLoading` and `stateIn`.
 
 ViewModels are **not** the place to:
 - Construct domain entities for direct chain submission (use an interactor).
@@ -163,5 +122,5 @@ ViewModels are **not** the place to:
 ## Canonical examples
 
 - **Interactor + VM done well**: `feature/sso/impl/.../pairRequest/PairRequestInteractor.kt` + `PairRequestViewModel.kt`.
-- **Mapper pattern**: `feature/sso/impl/data/mappers/`.
+- [`ChatSeenStateMappers`](../../../feature/chats/impl/src/main/java/io/paritytech/polkadotapp/feature_chats_impl/data/mappers/ChatSeenStateMappers.kt) maps Room rows and query projections to chat domain models.
 - **Sealed domain error → UI resource**: see `code/results-and-errors.md`.

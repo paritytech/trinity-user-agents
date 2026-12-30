@@ -283,7 +283,7 @@ Commands always start with `/`:
 | `/devices` or `/devices --list` | List every paired device saved for the active signing-host session. |
 | `/devices --remove <statement-account-id>` | Disconnect and remove one paired device by its 32-byte statement account ID. Its pairing is removed even if it cannot be told. |
 | `/approval` | Show whether signing-host confirmations are manual or automatic. |
-| `/approval manual` | Prompt for every future signing-host confirmation. |
+| `/approval manual` | Prompt for product actions. Supplying a pairing code already approves the pairing. |
 | `/approval automatic` | Approve every future signing-host confirmation automatically. |
 | `/script` | Edit and run the remembered script, creating a project when needed. |
 | `/script <path>` | Remember and run an existing JS/TS product script through the public frame endpoint. |
@@ -347,6 +347,13 @@ Images are limited to 8192 pixels per edge and 24 million pixels. Image files ar
 also limited to 64 MiB. The decoded value must be exactly one valid
 `polkadotapp://pair?handshake=...` proposal before it reaches the existing
 pairing responder.
+
+The signing host refuses a pairing link that names another stack, or its own
+signed stack when only one of the two hosts opened it by a link with the key.
+The error gives the stack link to open on the pairing host.
+[Inter-host SSO](../truapi/RUNTIME.md#inter-host-sso) has the rules. A signing
+host on a local descriptor file has no stack link and refuses every pairing link
+that names a stack; run it with `--stack <link>` instead.
 
 Typing `/` opens autocomplete. Up/Down selects a completion; with the menu
 closed it navigates process-local command history. Tab inserts a completion,
@@ -507,14 +514,14 @@ including when that name is already selected but setup is unfinished. Selecting
 an already-connected session keeps its signer and product connections.
 Inspecting with bare `/session` never starts network onboarding.
 
-The Rust core pairs, serves and unpairs hosts. It keeps the paired hosts of
-each wallet in the session's core database. `/pair` saves the host selected by
-its statement account ID once it has a statement slot, forgets a newly paired
-one again when the encrypted handshake response cannot be submitted, and
-leaves every other responder running. Interactive mode and `--serve` serve all
-saved hosts from startup. Transient responder failures and ended subscriptions
-are retried with backoff. A remote `Disconnected` message removes only that
-peer's saved pairing and responder.
+The Rust core keeps each wallet's paired hosts in the session's core database.
+Supplying a code through `/pair` or `--deeplink` approves the pairing. The CLI
+checks the code and its stack before provisioning a signer. Once the device has
+a statement slot, the core saves its keys and answers the handshake. If the
+answer fails, the core forgets the new pairing. Interactive mode and `--serve`
+serve all saved hosts from startup. The core retries transient failures and
+ended subscriptions with backoff. A remote `Disconnected` message removes
+only that peer's saved pairing and responder.
 
 Handled SSO request IDs are stored per signing identity and paired host. The
 signing host records a request before executing it, so restarting or retrying a
@@ -527,13 +534,11 @@ statement lifetime.
 order with available host and platform metadata. Interactive
 `/devices --remove <statement-account-id>` asks for confirmation. The same
 command through `exec` is an explicit one-shot removal and runs without another
-prompt. Removal first submits `Disconnected` to the selected remote host, then
-stops that responder, removes the saved pairing, and stops its allowance
-renewal. The other saved pairings and the signing identity are unchanged. If
-the submission fails or times out after 30 seconds, removal warns and completes
-all the same: the remote host may continue to show stale connected state, but
-it cannot reach a responder on this signing host. Submission does not wait for
-the remote host to acknowledge receipt.
+prompt. The CLI tries to notify the selected host with `Disconnected` and
+waits up to 30 seconds for the statement store to accept the notice. If that
+fails, the CLI warns that the remote host may still appear connected. Either
+way the core removes the pairing, stops serving it and ends its allowance
+renewal. Other pairings and the signing identity are unchanged.
 
 `/session --clear <name>` permanently deletes that session's local signer
 keys, session-local scripts, core/product storage, and permissions. Persistent
@@ -597,17 +602,15 @@ truapi-host signing-host --session alice.01 exec '/devices --remove 0x0123456789
 
 `exec` does not enable raw mode or emit terminal controls. Command results go
 to stdout, diagnostics go to stderr, and the process exits when the command
-finishes. `/pair` finishes when the paired host disconnects. Until then it
-restarts its responder after a failure instead of exiting, so stop it with
-Ctrl-C or SIGTERM. It exits with an error when the session cannot be served at
-all, for example without an active local session. Starting `signing-host` without `--script` or `exec` while
-either stdin or stdout is not a TTY is an invocation error unless `--serve` is
-used.
-The existing `--script` one-shot mode remains supported. Neither one-shot mode
-restores saved responders. Only a deeplink supplied for that run is answered,
-and a managed session still saves that pairing for a later interactive or
-`--serve` run. By contrast, an explicit startup mnemonic has no managed session,
-so its pairing runs only for the current process and `/devices` is unavailable.
+finishes. `exec '/pair …'` waits for the paired host to disconnect. Stop it
+with Ctrl-C or SIGTERM. Starting `signing-host` without `--script` or `exec`
+while either stdin or stdout is not a TTY requires `--serve`.
+
+When `exec` or `--script` pairs a host, it serves the wallet's other saved
+hosts too, until the command ends. A one-shot command without pairing starts
+no responders. With an explicit startup mnemonic, `/devices` is unavailable.
+The first valid pairing code of a run clears the previous run's pairings for
+that mnemonic before pairing.
 
 ## Writing a product script
 
@@ -1057,21 +1060,23 @@ stack, one whose `tld` or `id` differs from the copy at `--out`, also when that
 copy was signed with another key (every derived account, or the name the CLI
 knows the network by, would change; remove the copy to bundle it on purpose),
 and a built-in network's copy the CLI cannot run on over either chain backend.
-With `--skip-same-projection`, which `scripts/update-stacks.sh` passes, a fetched
-copy that differs from the one at `--out` only in fields neither truapi-host nor
-the core reads, and names the same light specs, leaves it in place and reports
-it as current. A change to a field the core pins for a build that allows
-reserved values is written too, whichever stack it is. `--light-specs <file>`
-also fetches the light specs of the relay, People, Asset Hub and Bulletin,
-checks them against the descriptor and writes them to `<file>` by `sha256`; the
-script passes it for each stack with a `stacks/light-specs/<name>.json`, which
-the binary ships.
+With `--skip-same-projection`, which `scripts/update-stacks.sh` passes, a
+fetched copy that differs from the one at `--out` only in `sequence`, the
+display `name`, `network`, a chain's `paraId`, the `web-gateway` service or
+fields neither truapi-host nor the core reads, and names the same light specs,
+leaves it in place and reports it as current. A change to a field the core pins
+for a build that allows reserved values is written too, whichever stack it is.
+`--light-specs <file>` also fetches the light specs of the relay, People, Asset
+Hub and Bulletin, checks them against the descriptor and writes them to `<file>`
+by `sha256`; the script passes it for each stack with a
+`stacks/light-specs/<name>.json`, which the binary ships.
 [SPEC.md](SPEC.md#67-top-level-stack) has every option.
 
-A host build config names the one stack a build runs, the build's policy on
-reserved values and the ids the build's apps keep the stack's chains and
-payment asset under, and sits next to that stack's descriptor copy. `stacks/` holds
-Parity's: `nightly.build.json`, `preview.build.json` and `release.build.json`.
+A host build config sits next to the descriptor copy of the stack a build ships.
+It names that stack, the build's policy on reserved values, whether the build
+accepts imported stacks, and the ids its apps keep the stack's chains and
+payment asset under. `stacks/` holds Parity's configs: `nightly.build.json`,
+`preview.build.json` and `release.build.json`.
 
 ```json
 {
@@ -1079,16 +1084,19 @@ Parity's: `nightly.build.json`, `preview.build.json` and `release.build.json`.
   "name": "paseo-next-v2",
   "link": "polkadotapp://stack?key=0x…&url=…",
   "reservedValues": { "allowed": false },
+  "imports": true,
   "chainIds": { "People": "nightly-people" }
 }
 ```
 
 `name` is the copy's file name without `.json`, and `reservedValues` takes the
 fields of the core's `ReservedValuesPolicy`: `allowed`, and optionally
-`extraGenesisHashes` and `extraTlds`. The optional `chainIds` maps a chain's
-role to the id the build's apps keep that chain under, and the optional
-`paymentAssetIds` maps it to the `assetId` they keep the payment asset under
-in that chain's entry, which may not be 0, the chain's native token. `truapi-host stack verify --config
+`extraGenesisHashes` and `extraTlds`. The optional `imports`, false when absent,
+says whether the build also runs a stack a person imports from a link. The
+optional `chainIds` maps a chain's role to the id the build's apps keep that
+chain under, and the optional `paymentAssetIds` maps it to the `assetId` they
+keep the payment asset under in that chain's entry, which may not be 0, the
+chain's native token. `truapi-host stack verify --config
 stacks/nightly.build.json` checks a config and its copy together without the
 network, and exits non-zero on, for instance, a copy the core would refuse
 under the config or one past `expiresAt`. It cannot check the link's URL.

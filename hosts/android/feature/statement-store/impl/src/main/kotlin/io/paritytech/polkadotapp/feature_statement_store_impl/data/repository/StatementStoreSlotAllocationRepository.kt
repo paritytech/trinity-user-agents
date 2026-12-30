@@ -61,10 +61,10 @@ interface StatementStoreSlotAllocationRepository {
     )
 
     /**
-     * Drops every row owned by [accountId] on [chainId], across all collections and periods.
+     * Drops rows for [accountId] with [tag] on [chainId], across all collections and periods.
      * Local accounting only — any slot the account still holds on-chain is left to expire.
      */
-    suspend fun deleteAllForAccount(chainId: ChainId, accountId: AccountId)
+    suspend fun deleteAllForAccount(chainId: ChainId, accountId: AccountId, tag: StatementStoreSlotTag)
 
     /**
      * All rows on [chainId] whose `latestRenewedPeriod` is strictly less than

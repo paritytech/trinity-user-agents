@@ -27,6 +27,7 @@ final class MockStackChainsSource: StackChainsSourceProtocol {
 extension StackChain {
     static func stub(_ model: RemoteChainModel, hasEntry: Bool = true) -> StackChain {
         let hostChain = HostChain(
+            stackId: "0x4d43",
             role: model.name,
             chainId: model.chainId,
             genesisHash: Data(count: 32),

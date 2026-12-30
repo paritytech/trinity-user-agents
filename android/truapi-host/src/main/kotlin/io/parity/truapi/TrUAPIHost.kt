@@ -1606,7 +1606,11 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     }
 
     /**
-     * Pair with the host behind [deeplink] and start serving it.
+     * Pair with the host behind [deeplink]. Serve it through [servePairedHosts].
+     *
+     * If the code names a stack this runtime cannot pair with, the call
+     * throws [PairHostException.StackRefused] before prompting the user or
+     * sending anything to the peer.
      *
      * The core asks the user through [HostBridge.confirmUserAction] with
      * [UserConfirmationReview.PairHost], then asks
@@ -1615,8 +1619,8 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      * needs a statement slot of its own before this runs.
      *
      * [PairHostException.NoFreeSlot] is what the host shows its device limit
-     * for. The pairing host has been told of every failure that follows the
-     * user's approval. Cancelling this call before the user approves pairs
+     * for. After announcing allocation, the core tries to tell the peer
+     * if pairing fails. Cancelling this call before the user approves pairs
      * nothing. After that the pairing still runs to its end, and
      * [pairedHostChanges] reports the host if it pairs.
      */

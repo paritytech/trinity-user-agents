@@ -1,6 +1,6 @@
 //! SSO pairing (login): presents the pairing deeplink, watches the bootstrap
 //! topic on the statement store (live subscription plus periodic snapshot
-//! queries), and decrypts the wallet's V2 handshake response into a session.
+//! queries), and decrypts the wallet's handshake response into a session.
 
 use core::pin::Pin;
 
@@ -27,9 +27,8 @@ use crate::{
 		session::SessionInfo,
 		sso::pairing::{
 			PairingBootstrap, PairingDeviceIdentity, create_pairing_bootstrap_from_identity,
-			decode_app_handshake_data,
-			decrypt_v2_handshake_response, establish_sso_session_info,
-			generate_pairing_device_identity, v2,
+			decode_app_handshake_data, establish_sso_session_info,
+			generate_pairing_device_identity, latest,
 		},
 		statement_store::{decode_verified_statement_data, parse_new_statements_result},
 	},
@@ -47,7 +46,7 @@ use subxt_rpcs::{RpcClient, client::RpcSubscription};
 use tracing::{debug, info, instrument};
 #[cfg(test)]
 use truapi::versioned::account::HostRequestLoginResponse;
-use truapi::{CallError, latest as api, latest::HostRequestLoginError, versioned::IntoLatest};
+use truapi::{CallError, latest as api, latest::HostRequestLoginError};
 
 #[cfg(not(test))]
 const PAIRING_QUERY_INTERVAL: Duration = Duration::from_secs(2);
@@ -224,7 +223,7 @@ impl<'a> SsoPairingFlow<'a> {
 				.map_err(|err| format!("pairing statement-store subscribe failed: {err}"))?,
 		};
 		debug!("subscribed to pairing topic, polling statement store");
-		let pairing_response = wait_for_v2_pairing_success(
+		let pairing_response = wait_for_pairing_success(
 			rpc_client,
 			live_subscription,
 			bootstrap.topic,
@@ -353,7 +352,7 @@ async fn write_last_processed_pairing_statement(
 struct PairingSuccess {
 	statement: Vec<u8>,
 	peer_statement_account_id: [u8; 32],
-	success: v2::Success,
+	success: latest::Success,
 }
 
 enum PairingProgress {
@@ -366,22 +365,20 @@ impl PairingProgress {
 	/// topic. Authenticated pending statuses remain non-terminal; wallet
 	/// failure statuses are surfaced as `Err`.
 	#[instrument(skip_all, fields(runtime.method = "sso.pairing.decode_statement"))]
-	fn from_v2_statement(
+	fn from_statement(
 		statement: &[u8],
 		core_encryption_secret_key: [u8; 32],
 	) -> Result<Self, String> {
 		let verified =
 			decode_verified_statement_data(statement, None).map_err(|err| err.to_string())?;
-		let v2::Response { encrypted_message, public_key } =
-			decode_app_handshake_data(&verified.data)?.into_latest();
-		match decrypt_v2_handshake_response(
-			core_encryption_secret_key,
-			public_key,
-			&encrypted_message,
-		)? {
-			v2::EncryptedResponse::Pending(_) => Ok(Self::Pending),
-			v2::EncryptedResponse::Failed(reason) => Err(reason),
-			v2::EncryptedResponse::Success(success) => {
+		let response = decode_app_handshake_data(&verified.data)?;
+		let answer = response
+			.decrypt(core_encryption_secret_key)
+			.map_err(|error| error.to_string())?;
+		match answer {
+			latest::HandshakeAnswer::Pending(_) => Ok(Self::Pending),
+			latest::HandshakeAnswer::Failed(reason) => Err(reason),
+			latest::HandshakeAnswer::Success(success) => {
 				Ok(Self::Success(Box::new(PairingSuccess {
 					statement: statement.to_vec(),
 					peer_statement_account_id: verified.signer,
@@ -408,7 +405,7 @@ impl PairingProgressObserver<'_> {
 }
 
 #[instrument(skip_all, fields(runtime.method = "sso.pairing.wait_success"))]
-async fn wait_for_v2_pairing_success(
+async fn wait_for_pairing_success(
 	rpc_client: RpcClient,
 	mut live_subscription: RpcSubscription<Value>,
 	topic: [u8; 32],
@@ -428,7 +425,7 @@ async fn wait_for_v2_pairing_success(
 					return Err("pairing statement-store live subscription ended".to_string());
 				};
 				let value = item.map_err(|err| format!("pairing statement-store live error: {err}"))?;
-				if let Some(progress) = handle_v2_pairing_result(
+				if let Some(progress) = handle_pairing_result(
 					&value,
 					core_encryption_secret_key,
 					last_processed_statement.as_deref(),
@@ -493,7 +490,7 @@ async fn run_pairing_snapshot_query(
 					return Ok(None);
 				};
 				let value = item.map_err(|err| format!("pairing statement-store query item failed: {err}"))?;
-				if let Some(progress) = handle_v2_pairing_result(
+				if let Some(progress) = handle_pairing_result(
 					&value,
 					core_encryption_secret_key,
 					last_processed_statement.as_deref(),
@@ -513,7 +510,7 @@ async fn run_pairing_snapshot_query(
 }
 
 #[instrument(skip_all, fields(runtime.method = "sso.pairing.handle_result"))]
-fn handle_v2_pairing_result(
+fn handle_pairing_result(
 	value: &Value,
 	core_encryption_secret_key: [u8; 32],
 	last_processed_statement: Option<&[u8]>,
@@ -525,7 +522,7 @@ fn handle_v2_pairing_result(
 		if last_processed_statement == Some(statement.as_slice()) {
 			continue;
 		}
-		match PairingProgress::from_v2_statement(&statement, core_encryption_secret_key)? {
+		match PairingProgress::from_statement(&statement, core_encryption_secret_key)? {
 			PairingProgress::Pending => pending = true,
 			success @ PairingProgress::Success(_) => return Ok(Some(success)),
 		}

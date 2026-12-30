@@ -1,9 +1,12 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
-import io.paritytech.polkadotapp.common.utils.logFailure
+import io.paritytech.polkadotapp.common.utils.flowOfAll
 import io.paritytech.polkadotapp.common.utils.mapCancellableCatching
+import io.paritytech.polkadotapp.common.utils.mapToUnit
 import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessReportCollector
+import io.paritytech.polkadotapp.common.utils.retryUntilSuccess
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.reopenAfterFailure
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.reopenBackoff
 import io.paritytech.polkadotapp.feature_sso_api.domain.PairedHosts
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
@@ -28,12 +31,10 @@ class TrUAPIPairedHosts @Inject constructor(
 ) : PairedHosts {
     private val serving = Mutex()
 
-    override fun observe(): Flow<List<PairedHost>> = flow {
-        val runtime = runtimeProvider.runtime().getOrThrow()
-        // The core lists the hosts of the wallet its session is for, so a wallet switch changes the list too.
-        val listChanged = merge(runtime.pairedHostChanges().map { }, runtimeProvider.walletSwitches.map { })
-
-        emitAll(listChanged.map { runtime.pairedHosts() })
+    override fun observe(): Flow<List<PairedHost>> = flowOfAll {
+        val runtime = awaitRuntime()
+        merge(runtime.pairedHostChanges().mapToUnit(), runtimeProvider.walletSwitches.mapToUnit())
+            .map { runtime.pairedHosts() }
     }.reopenAfterFailure("Paired hosts")
 
     context(diagnostics: StalenessReportCollector)
@@ -42,13 +43,17 @@ class TrUAPIPairedHosts @Inject constructor(
         confirm: suspend (PairHostReview) -> Boolean,
     ): Result<PairHostOutcome> = runtimeProvider.runtime().mapCancellableCatching { runtime ->
         pendingPairing.during(PendingHostPairing.Pairing(confirm, diagnostics)) { runtime.pairHost(deeplink) }
-    }.logFailure("Pairing failed")
+    }
 
     override suspend fun unpair(peer: PairedSsoPeer): Result<Unpaired> =
         runtimeProvider.runtime().mapCancellableCatching { it.unpairHost(peer) }
 
     override fun serve(): Flow<PairedHostChange> = flow {
         // The core serves once and stops when any caller does, so a caller waits for the one before it to stop.
-        serving.withLock { emitAll(runtimeProvider.runtime().getOrThrow().servePairedHosts()) }
+        serving.withLock { emitAll(awaitRuntime().servePairedHosts()) }
     }.reopenAfterFailure("Paired hosts are not served")
+
+    private suspend fun awaitRuntime() = retryUntilSuccess({ attempt -> reopenBackoff(attempt - 1L) }) {
+        runtimeProvider.runtime()
+    }
 }

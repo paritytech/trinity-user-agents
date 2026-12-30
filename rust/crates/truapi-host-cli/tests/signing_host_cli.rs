@@ -8,10 +8,19 @@ mod offline;
 #[path = "common/state.rs"]
 mod state;
 
+use futures::executor;
 use std::{
 	path::{Path, PathBuf},
 	process::{Command, Stdio},
 };
+
+use truapi::{
+	host_logic::root_entropy::RootEntropy,
+	store::{self, Db},
+};
+
+const MNEMONIC: &str =
+	"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
 fn command() -> Command {
 	offline::offline_host_command()
@@ -28,54 +37,57 @@ fn accounts_json(template: &str) -> String {
 	template.replace("@stack", state::offline_state_directory())
 }
 
+fn attested_account(lite_username: &str) -> String {
+	serde_json::json!({
+		"version": 1,
+		"accounts": [{
+			"name": "auto-1",
+			"network": state::offline_state_directory(),
+			"mnemonic": MNEMONIC,
+			"lite_username": lite_username,
+			"public_key_hex": "0x00",
+			"address": "5GrwvaEF5zXb26Fz9rcQpDWSKfwVwqNxyvE9uZunJMtBEw2s",
+			"created_at_unix": 1,
+			"attested": true
+		}]
+	})
+	.to_string()
+}
+
 /// Writes the account store an earlier release shared between stacks, directly under `v2`, with
 /// an attested account named `lite_username` for the stack [`command`] runs on, and returns what
 /// it wrote. Nothing reads or changes that file.
 fn seed_earlier_shared_store(base_path: &Path, lite_username: &str) -> String {
-	let store = accounts_json(&format!(
-		r#"{{"version":1,"accounts":[{{"name":"auto-1","network":"@stack","mnemonic":"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about","lite_username":"{lite_username}","public_key_hex":"0x00","address":"5GrwvaEF5zXb26Fz9rcQpDWSKfwVwqNxyvE9uZunJMtBEw2s","created_at_unix":1,"attested":true}}]}}"#
-	));
+	let store = attested_account(lite_username);
 	std::fs::create_dir_all(base_path.join("v2")).expect("create the versioned state root");
 	std::fs::write(base_path.join("v2/accounts.json"), &store).expect("seed the earlier store");
 	store
 }
 
-/// Seeds the session `alice.01` with a signer that starts without a chain and two hosts
-/// paired with its wallet, `First` and `Second`.
-fn seed_two_paired_hosts(base_path: &Path) {
-	let profile = base_path.join(state_directory()).join("alice.01_signing_host");
-	std::fs::create_dir_all(&profile).expect("create signing-host profile");
-	std::fs::write(
-		profile.join("accounts.json"),
-		accounts_json(
-			r#"{"version":1,"accounts":[{"name":"auto-1","network":"@stack","mnemonic":"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about","lite_username":"alice.01","public_key_hex":"0x00","address":"5GrwvaEF5zXb26Fz9rcQpDWSKfwVwqNxyvE9uZunJMtBEw2s","created_at_unix":1,"attested":true}]}"#,
-		),
-	)
-	.expect("seed the session's account");
-	drop(
-		futures::executor::block_on(truapi::store::Db::open(truapi::store::core_db_config(
-			&profile,
-		)))
-		.expect("create the core database"),
-	);
-	let wallet = truapi::host_logic::root_entropy::RootEntropy::new([0; 16])
+async fn seed_two_paired_hosts(profile: &Path) -> Db {
+	std::fs::create_dir_all(profile).expect("create signing-host profile");
+	let database = Db::open(store::core_db_config(profile)).await.expect("create the database");
+	let wallet = RootEntropy::new([0; 16])
 		.derive_root_keypair()
 		.expect("the mnemonic's root key")
 		.public
 		.to_bytes();
-	let database = rusqlite::Connection::open(profile.join(truapi::store::CORE_DB_FILE))
-		.expect("open the core database");
-	for (byte, host_name) in [(1_u8, "First"), (2, "Second")] {
-		database
-			.execute(
-				r"
-				INSERT INTO paired_host
-					(wallet, statement_account_id, encryption_public_key, host_name, paired_at)
-				VALUES (?1, ?2, ?3, ?4, ?5)",
-				rusqlite::params![wallet, [byte; 32], [byte + 10; 32], host_name, byte],
-			)
-			.expect("seed a paired host");
-	}
+	database
+		.write(move |transaction| {
+			for (byte, host_name) in [(1_u8, "First"), (2, "Second")] {
+				transaction.execute(
+					r#"
+					INSERT INTO paired_host
+						(wallet, statement_account_id, encryption_public_key, host_name, paired_at)
+					VALUES (?1, ?2, ?3, ?4, ?5)"#,
+					rusqlite::params![wallet, [byte; 32], [byte + 10; 32], host_name, byte],
+				)?;
+			}
+			Ok(())
+		})
+		.await
+		.expect("seed both paired hosts");
+	database
 }
 
 /// State from before `v2` is neither read nor moved, both under the descriptor's namespace,
@@ -373,59 +385,88 @@ fn exec_clear_all_removes_every_session_for_the_network() {
 	assert!(!output.stdout.contains(&0x1b));
 }
 
+#[test]
+fn an_invalid_code_fails_before_resolving_a_signer_or_removing_previous_pairings() {
+	let temporary = tempfile::tempdir().unwrap();
+	let profile = temporary.path().join(state_directory()).join("signing-host");
+	let database = executor::block_on(seed_two_paired_hosts(&profile));
+
+	let invalid = "polkadotapp://pair?handshake=zz";
+	let reject = |arguments: &[&str]| {
+		let result = command()
+			.args(["signing-host", "--frame-listen", "127.0.0.1:0"])
+			.arg("--base-path")
+			.arg(temporary.path())
+			.args(arguments)
+			.stdin(Stdio::null())
+			.output()
+			.expect("run with a malformed code");
+		assert_eq!(
+			(
+				result.status.success(),
+				String::from_utf8_lossy(&result.stderr).contains("unreadable pairing code")
+			),
+			(false, true),
+			"{result:?}"
+		);
+	};
+	reject(&["--account", "missing", "--serve", "--deeplink", invalid]);
+	reject(&["--mnemonic", MNEMONIC, "exec", &format!("/pair {invalid}")]);
+
+	let count: u32 = executor::block_on(database.read(|connection| {
+		Ok(connection.query_row(
+			r#"
+			SELECT COUNT(*)
+			FROM paired_host"#,
+			[],
+			|row| row.get(0),
+		)?)
+	}))
+	.unwrap();
+	assert_eq!(count, 2);
+}
+
 /// Paired hosts are kept for the session's wallet, so a signer that starts without a chain
 /// lists them. One that cannot be told is removed all the same, and the others stay.
 #[test]
 fn exec_device_removal_removes_exactly_one_pairing_when_notification_fails() {
 	let temporary = tempfile::tempdir().expect("create temporary session root");
-	seed_two_paired_hosts(temporary.path());
+	let profile = temporary.path().join(state_directory()).join("alice.01_signing_host");
+	executor::block_on(seed_two_paired_hosts(&profile));
+	std::fs::write(profile.join("accounts.json"), attested_account("alice.01")).unwrap();
 	let devices = |operation: &str| {
-		command()
+		let output = command()
 			.args(["signing-host", "--frame-listen", "127.0.0.1:0"])
 			.arg("--base-path")
 			.arg(temporary.path())
 			.args(["--session", "alice.01", "exec", operation])
 			.stdin(Stdio::null())
 			.output()
-			.expect("run a device operation")
+			.expect("run a device operation");
+		assert!(output.status.success(), "{operation} failed: {output:?}");
+		output
 	};
-	let first = format!("0x{}  First", hex::encode([1_u8; 32]));
-	let second = format!("0x{}  Second", hex::encode([2_u8; 32]));
+	let first = hex::encode([1_u8; 32]);
+	let second = hex::encode([2_u8; 32]);
 
 	let listed = devices("/devices");
-	let removed = devices(&format!("/devices --remove 0x{}", hex::encode([1_u8; 32])));
+	let removed = devices(&format!("/devices --remove 0x{first}"));
 	let remaining = devices("/devices");
 
-	let stdout = |output: &std::process::Output| {
-		String::from_utf8_lossy(&output.stdout)
-			.lines()
-			.rev()
-			.take(3)
-			.map(str::to_string)
-			.collect::<Vec<_>>()
-	};
+	let header = "Paired devices for session alice.01";
+	let before = format!("{header}\n0x{first}  First\n0x{second}  Second");
+	let after = format!("{header}\n0x{second}  Second");
+	let message = format!("Removed paired device 0x{first} from session alice.01");
+	assert!(String::from_utf8_lossy(&listed.stdout).trim_end().ends_with(&before), "{listed:?}");
+	assert!(String::from_utf8_lossy(&removed.stdout).trim_end().ends_with(&message), "{removed:?}");
 	assert!(
 		String::from_utf8_lossy(&removed.stderr)
 			.contains("Paired device removed without notification"),
-		"{}",
-		String::from_utf8_lossy(&removed.stderr)
+		"{removed:?}"
 	);
-	assert_eq!(
-		(
-			stdout(&listed),
-			removed.status.success(),
-			stdout(&removed)[..1].to_vec(),
-			stdout(&remaining)[..2].to_vec(),
-		),
-		(
-			vec![second.clone(), first, "Paired devices for session alice.01".to_string()],
-			true,
-			vec![format!(
-				"Removed paired device 0x{} from session alice.01",
-				hex::encode([1_u8; 32])
-			)],
-			vec![second, "Paired devices for session alice.01".to_string()],
-		)
+	assert!(
+		String::from_utf8_lossy(&remaining.stdout).trim_end().ends_with(&after),
+		"{remaining:?}"
 	);
 }
 
@@ -458,23 +499,8 @@ fn existing_local_signer_is_activated_and_cached_at_startup() {
 	let earlier_store = seed_earlier_shared_store(base_path, "earlieralice.01");
 	let state_path = base_path.join(state_directory()).join("signing-host");
 	std::fs::create_dir_all(&state_path).expect("create the default session's state");
-	std::fs::write(
-        state_path.join("accounts.json"),
-        accounts_json(r#"{
-  "version": 1,
-  "accounts": [{
-    "name": "auto-1",
-    "network": "@stack",
-    "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-    "lite_username": "cachedalice.01",
-    "public_key_hex": "0x00",
-    "address": "5GrwvaEF5zXb26Fz9rcQpDWSKfwVwqNxyvE9uZunJMtBEw2s",
-    "created_at_unix": 1,
-    "attested": true
-  }]
-}"#),
-    )
-    .expect("seed local account store");
+	std::fs::write(state_path.join("accounts.json"), attested_account("cachedalice.01"))
+		.expect("seed local account store");
 
 	let output = command()
 		.args(["signing-host", "--frame-listen", "127.0.0.1:0"])

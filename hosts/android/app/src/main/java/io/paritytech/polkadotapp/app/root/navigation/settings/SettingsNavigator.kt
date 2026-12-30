@@ -20,10 +20,11 @@ import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatFeedPa
 import io.paritytech.polkadotapp.feature_settings_impl.SettingsRouter
 import io.paritytech.polkadotapp.feature_settings_impl.presentation.deviceDetails.DeviceDetailsFragment
 import io.paritytech.polkadotapp.feature_settings_impl.presentation.deviceDetails.DeviceDetailsPayload
+import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 
 class SettingsNavigator @Inject constructor(
-    navigationHolder: NavigationHolder,
+    private val navigationHolder: NavigationHolder,
     @param:ApplicationContext private val context: Context,
     private val browserNavigator: BrowserNavigator,
     private val contextManager: ContextManager
@@ -64,6 +65,12 @@ class SettingsNavigator @Inject constructor(
             actionId = R.id.action_global_to_deviceDetailsFragment,
             args = DeviceDetailsFragment.createBundle(DeviceDetailsPayload(deviceId)),
         )
+    }
+
+    override suspend fun closeDeviceDetails() {
+        val controller = navigationHolder.navController ?: return
+        controller.currentBackStackEntryFlow.first { isCurrentDestination(R.id.deviceDetailsFragment) }
+        controller.popBackStack()
     }
 
     override fun openScanQr() {

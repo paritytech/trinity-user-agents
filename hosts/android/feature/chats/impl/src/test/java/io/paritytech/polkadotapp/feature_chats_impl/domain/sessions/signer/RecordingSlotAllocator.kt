@@ -39,7 +39,7 @@ class RecordingSlotAllocator(
         return allocationResult
     }
 
-    override suspend fun deallocateAllSlots(target: AccountId): Result<Unit> {
+    override suspend fun deallocateAllSlots(target: AccountId, tag: StatementStoreSlotTag): Result<Unit> {
         deallocatedTargets += target
         return Result.success(Unit)
     }
@@ -50,7 +50,7 @@ class RecordingSlotAllocator(
         return Result.success(if (tag == CHAT_SIGNER_SLOT_TAG) chatSignerTargets else emptySet())
     }
 
-    override suspend fun allocationsFor(target: AccountId): Result<StatementStoreSlots> = error("Not used by chat signer tests")
+    override suspend fun allocations(): Result<StatementStoreSlots> = error("Not used by chat signer tests")
 
     override suspend fun scheduleSlotRenewals(): Result<Unit> = error("Not used by chat signer tests")
 }

@@ -18,6 +18,7 @@ import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocato
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlot
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlotAllocationError
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlotHolder
+import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlotTag
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlots
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.repository.StatementStoreSlotAllocationRepository
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.repository.StatementStoreSlotRepository
@@ -333,11 +334,12 @@ class RealStatementStoreSlotAllocatorTest {
     }
 
     @Test
-    fun `deallocateAllSlots drops every local row of the target without touching the chain`() = runBlocking<Unit> {
-        val result = allocator.deallocateAllSlots(target)
+    fun `deallocateAllSlots drops only the tagged rows of the target without touching the chain`() = runBlocking<Unit> {
+        val tag = StatementStoreSlotTag("owner")
+        val result = allocator.deallocateAllSlots(target, tag)
 
         assertSuccess(result)
-        verify(allocationRepository, times(1)).deleteAllForAccount(eq(chainId), eq(target))
+        verify(allocationRepository, times(1)).deleteAllForAccount(chainId, target, tag)
         verifyNoExtrinsicSubmitted()
     }
 
