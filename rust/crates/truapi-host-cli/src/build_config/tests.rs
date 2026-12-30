@@ -7,7 +7,7 @@ use std::{
 use anyhow::bail;
 use serde_json::{Value, json};
 use trinity_stack::{DEFAULT_LINK_BASE, Pointer, known_stack};
-use truapi::platform::BundledChainFacts;
+use truapi::platform::StackChainFacts;
 
 use super::*;
 
@@ -154,7 +154,7 @@ fn test_stacks_chain_facts() {
 				path.display()
 			)
 		});
-		let bundled = BundledChainFacts::parse(&file);
+		let bundled = StackChainFacts::parse(&file);
 		let facts = bundled.expect("the facts file parses").facts_of(&services);
 
 		let undescribed: Vec<&String> = config

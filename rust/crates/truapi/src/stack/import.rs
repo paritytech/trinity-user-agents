@@ -16,7 +16,7 @@ use super::{
 	refresh, source::StackSource,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use super::{BundledChainFacts, ChainFactsReadError, PaymentAsset, StackServices};
+use super::{ChainFactsReadError, PaymentAsset, StackChainFacts, StackServices};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{Spawner, store::Db};
 use crate::{
@@ -123,15 +123,15 @@ pub enum StackImportError {
 	},
 	/// The core or the app cannot run the stack. Its descriptor breaks a rule,
 	/// does not verify under the link's key, names a reserved value or, on
-	/// native, lacks a service the host's own features need or names a payment
-	/// asset the core cannot read from its chain. If a stored copy lacks that
-	/// service, `reason` does not say why there is no newer copy. Trying again
-	/// later may work if the server could not be reached, but not while it
+	/// native, lacks a service the host's own features need, names no payment
+	/// asset the app can use, names one the core cannot read from its chain, or
+	/// names another genesis hash than a chain gives. If a stored copy lacks that
+	/// service or asset, `reason` does not say why there is no newer copy. Trying
+	/// again later may work if the server could not be reached, but not while it
 	/// serves a copy on another TLD.
 	#[display("{reason}")]
 	Refused {
-		/// The rule the stack breaks, or why the core cannot use its payment
-		/// asset.
+		/// The rule the stack breaks, or what its chains say that does not fit.
 		reason: String,
 	},
 	/// The descriptor is past its `expiresAt`, and the core got no renewed copy
@@ -241,6 +241,16 @@ pub enum StackImport {
 	},
 }
 
+/// What an import does with a stored copy a host can offer.
+#[derive(PartialEq)]
+enum StoredCopy {
+	/// Takes it without a fetch.
+	Keep,
+	/// Fetches a newer one first, because its chains do not fit it.
+	#[cfg(not(target_arch = "wasm32"))]
+	Renew,
+}
+
 /// The copy an import settled on, before it stores anything.
 struct FoundStack {
 	source: StackSource,
@@ -250,6 +260,25 @@ struct FoundStack {
 }
 
 impl FoundStack {
+	/// What the chains an app needs say of themselves, or `None` when `db`
+	/// already has it for this copy.
+	#[cfg(not(target_arch = "wasm32"))]
+	async fn read_missing_facts(
+		&self,
+		db: &Db,
+		spawner: Spawner,
+	) -> Result<Option<StackChainFacts>, StackImportError> {
+		let services = services_on_needed_chains(&self.source)?;
+		let stored = StackChainFacts::stored(db, &services)
+			.await
+			.map_err(|error| StackImportError::StorageUnavailable { reason: error.to_string() })?;
+		if self.fetched.is_none() && stored.is_some_and(|facts| facts.cover(&services)) {
+			return Ok(None);
+		}
+		let read = StackChainFacts::read_from_nodes(services, CHAIN_READ_TIMEOUT, spawner);
+		Ok(Some(read.await?))
+	}
+
 	/// Stores the copy in `records` if the import fetched it, and gives the
 	/// prompt for it.
 	async fn store(
@@ -275,9 +304,9 @@ impl BuildConfig {
 	///
 	/// `bundled` is the build's own descriptor copy. If `records` holds a usable
 	/// copy of the imported stack, the import uses it. If there is no copy the
-	/// core can run, or the copy is expired or, on native, lacks a service the
-	/// host's own features need, the import fetches the descriptor through
-	/// `fetcher` and stores it.
+	/// core can run, or the copy is expired or, on native, lacks a service or
+	/// payment asset the host's own features need, the import fetches the
+	/// descriptor through `fetcher` and stores it.
 	///
 	/// The first stored copy pins the stack for as long as the core can run it.
 	/// If that copy names a reserved value, or `records` cannot be read and may
@@ -317,22 +346,16 @@ impl BuildConfig {
 		fetcher: &dyn StackFetcher,
 		spawner: Spawner,
 	) -> Result<StackImportPrompt, StackImportError> {
-		use futures::TryFutureExt;
-		use truapi::latest::GenericError;
-
 		let timer = &RealTimer;
-		let found = self.find(bundled, pointer, db, fetcher, timer).await?;
-		let services = services_on_needed_chains(&found.source)?;
-		let stored = BundledChainFacts::stored(db, &services)
-			.await
-			.map_err(|error| StackImportError::StorageUnavailable { reason: error.to_string() })?;
-		if found.fetched.is_some() || !stored.is_some_and(|facts| facts.cover(&services)) {
-			let read = BundledChainFacts::read_from_nodes(services, CHAIN_READ_TIMEOUT, spawner);
-			let facts = read.await?;
-			let write = facts.store(db).map_err(|error| GenericError::from(error.to_string()));
-			refresh::within_store_timeout(write, timer)
-				.await
-				.map_err(|error| StackImportError::NotStored { reason: error.reason })?;
+		let find = |stored| self.find(bundled, pointer.clone(), db, fetcher, timer, stored);
+		let mut found = find(StoredCopy::Keep).await?;
+		let mut facts = found.read_missing_facts(db, spawner.clone()).await;
+		if found.fetched.is_none() && matches!(facts, Err(StackImportError::Refused { .. })) {
+			found = find(StoredCopy::Renew).await?;
+			facts = found.read_missing_facts(db, spawner).await;
+		}
+		if let Some(facts) = facts? {
+			store_facts(&facts, db, timer).await?;
 		}
 		found.store(db, timer).await
 	}
@@ -346,7 +369,7 @@ impl BuildConfig {
 		fetcher: &dyn StackFetcher,
 		timer: &dyn Timer,
 	) -> Result<StackImportPrompt, StackImportError> {
-		self.find(bundled, pointer, records, fetcher, timer)
+		self.find(bundled, pointer, records, fetcher, timer, StoredCopy::Keep)
 			.await?
 			.store(records, timer)
 			.await
@@ -360,6 +383,7 @@ impl BuildConfig {
 		records: &dyn StackRecords,
 		fetcher: &dyn StackFetcher,
 		timer: &dyn Timer,
+		usable_copy: StoredCopy,
 	) -> Result<FoundStack, StackImportError> {
 		let bundled = Stack::bundled(self.pointer(), bundled, self.reserved_values())
 			.map_err(|error| StackImportError::Invalid { reason: error.to_string() })?;
@@ -371,7 +395,11 @@ impl BuildConfig {
 			StackSource::import(&pointer, record, &policy, self.app_ids(), now)
 		};
 		let (source, fetched) = match open(stored.as_deref())? {
-			Some(source) if refuse_unoffered(&source).is_ok() => (source, None),
+			Some(source)
+				if usable_copy == StoredCopy::Keep && refuse_unoffered(&source).is_ok() =>
+			{
+				(source, None)
+			},
 			Some(mut source) => {
 				let newer =
 					refresh::fetch_newer_copy(&mut source, fetcher, timer, &SystemClock).await;
@@ -446,6 +474,23 @@ impl BuildConfig {
 	}
 }
 
+/// Stores `facts` in `db`, waiting on `timer` for at most as long as for the
+/// descriptor.
+#[cfg(not(target_arch = "wasm32"))]
+async fn store_facts(
+	facts: &StackChainFacts,
+	db: &Db,
+	timer: &dyn Timer,
+) -> Result<(), StackImportError> {
+	use futures::TryFutureExt;
+	use truapi::latest::GenericError;
+
+	let write = facts.store(db).map_err(|error| GenericError::from(error.to_string()));
+	refresh::within_store_timeout(write, timer)
+		.await
+		.map_err(|error| StackImportError::NotStored { reason: error.reason })
+}
+
 /// The services of `source`, with only the chains an app cannot run without:
 /// those the core requires, and those that issue and hold the payment asset.
 #[cfg(not(target_arch = "wasm32"))]
@@ -463,7 +508,8 @@ fn services_on_needed_chains(source: &StackSource) -> Result<StackServices, Stac
 }
 
 /// Refuses a stack a host does not offer: one past its `expiresAt`, and on
-/// native one that lacks a service the host's own features need.
+/// native one that lacks a service or payment asset the host's own features
+/// need.
 fn refuse_unoffered(source: &StackSource) -> Result<(), StackImportError> {
 	if source.expired() {
 		return Err(StackImportError::Expired { renewal: source.renewal_failure() });

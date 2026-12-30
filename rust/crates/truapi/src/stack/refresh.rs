@@ -236,7 +236,7 @@ impl StackRefresh {
 	///
 	/// An import stored that copy, and nothing is fetched before the stack
 	/// starts. On native the refresh refuses a newer copy that lacks a service
-	/// the host's own features need. `reserved_values` and `app_ids` are the
+	/// or payment asset the host's own features need. `reserved_values` and `app_ids` are the
 	/// build's, and the stack runs under [`ReservedValuesPolicy::for_imports`]
 	/// and [`AppIds::for_imports`] of them.
 	///
