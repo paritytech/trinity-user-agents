@@ -24,7 +24,6 @@ import io.paritytech.polkadotapp.database.dao.ChatSeenDao
 import io.paritytech.polkadotapp.database.dao.CoinDao
 import io.paritytech.polkadotapp.database.dao.ContactDao
 import io.paritytech.polkadotapp.database.dao.ContactDeviceDao
-import io.paritytech.polkadotapp.database.dao.DeviceSyncCheckpointDao
 import io.paritytech.polkadotapp.database.dao.ExternalPaymentDao
 import io.paritytech.polkadotapp.database.dao.FileDownloadDao
 import io.paritytech.polkadotapp.database.dao.FileUploadDao
@@ -116,11 +115,6 @@ class DbModule {
     @Provides
     @Singleton
     fun provideChatBotStateDao(appDatabase: AppDatabase) = appDatabase.chatBotStateDao()
-
-    @Provides
-    @Singleton
-    fun provideDeviceSyncCheckpointDao(appDatabase: AppDatabase): DeviceSyncCheckpointDao =
-        appDatabase.deviceSyncCheckpointDao()
 
     @Provides
     @Singleton

@@ -103,8 +103,9 @@ pub use signing_host::{LocalActivation, SigningHost};
 pub use sso_account_holder_service::SsoAccountHolderService;
 #[cfg(not(target_arch = "wasm32"))]
 pub use paired_hosts::{
-	PairHostError, PairHostOutcome, PairedHost, PairedHostChange, PairedHostRemoval,
-	ServePairedHostsError, UnpairHostError, Unpaired, serving_pauses,
+	DeviceSyncCheckpoint, DeviceSyncError, PairHostError, PairHostOutcome, PairedHost,
+	PairedHostChange, PairedHostRemoval, PairingId, ServePairedHostsError, UnpairHostError,
+	Unpaired, serving_pauses,
 };
 #[cfg(test)]
 pub use sso_responder_service::prepare_handshake_answer;

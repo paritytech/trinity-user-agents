@@ -882,6 +882,22 @@ stops waiting. The core tries to tell the peer when allocation starts and
 if pairing then fails. A host that pairs again keeps its record. A new
 encryption key on the same statement account replaces the original pairing
 only on success. A failed answer restores the original record and keeps its slot.
+The responder can serve the host while the answer is in flight. A call to
+`paired_hosts` waits for the result so an app never starts sync with a
+provisional pairing id.
+
+For device sync, keep the `PairedHost.pairing_id` the session started with.
+`device_sync_checkpoint` reads the last completed outgoing scan time and
+the last offer id. The app calls `advance_device_sync_checkpoint` with the
+end of an empty scan or a scan whose updates were all acknowledged, in
+milliseconds since the Unix epoch. An earlier time leaves progress unchanged.
+`save_device_sync_offer` records the offer independently.
+
+Both fields live on the pairing row. Updating them emits no pairing change.
+A failed replacement restores the original id and both fields. Removal or
+successful replacement retires the id, even if the same keys pair again.
+All three calls return `DeviceSyncError::NotPaired` for a retired id or
+one outside the active wallet.
 
 The core does not allocate statement slots. The embedder installs a
 [`PairedHostSlots`](src/platform/paired_host_slots.rs) once through

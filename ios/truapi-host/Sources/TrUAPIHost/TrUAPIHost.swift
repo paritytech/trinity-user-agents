@@ -1653,6 +1653,23 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         try await inner.pairedHosts()
     }
 
+    /// Read progress for the pairing that started this session. Throws
+    /// `DeviceSyncError.NotPaired` if it no longer belongs to the active wallet.
+    public func deviceSyncCheckpoint(id: PairingId) async throws -> DeviceSyncCheckpoint {
+        try await inner.deviceSyncCheckpoint(id: id)
+    }
+
+    /// Advance through a completed outgoing scan, in milliseconds since the Unix epoch.
+    /// A late acknowledgement cannot rewind progress or update a replacement pairing.
+    public func advanceDeviceSyncCheckpoint(id: PairingId, throughMs: UInt64) async throws {
+        try await inner.advanceDeviceSyncCheckpoint(id: id, throughMs: throughMs)
+    }
+
+    /// Record the pairing's last offer independently of outgoing progress.
+    public func saveDeviceSyncOffer(id: PairingId, offerId: String) async throws {
+        try await inner.saveDeviceSyncOffer(id: id, offerId: offerId)
+    }
+
     /// Every pairing added or removed from now on. The stream never fails.
     public func pairedHostChanges() -> AsyncThrowingStream<PairedHostChange, Error> {
         observedStream(PairedHostChangesStreamObserver.init(continuation:)) { observer in

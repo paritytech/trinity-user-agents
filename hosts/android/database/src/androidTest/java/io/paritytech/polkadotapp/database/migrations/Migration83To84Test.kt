@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.paritytech.polkadotapp.database.AppDatabase
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -42,6 +43,9 @@ class Migration83To84Test {
                 val kept = buildList { while (slots.moveToNext()) add(slots.getInt(0)) }
 
                 assertEquals(listOf(2, 3, 4), kept)
+            }
+            migrated.query("SELECT 1 FROM sqlite_master WHERE name = 'device_sync_checkpoints'").use {
+                assertFalse("Sync progress belongs to the pairing in the core", it.moveToFirst())
             }
         }
     }

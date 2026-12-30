@@ -16,8 +16,9 @@ use futures::{
 use tracing::{Instrument, debug, instrument::WithSubscriber, warn};
 
 use super::{
-	paired_host::{PairedHost, PairedHostChange, PairedHostRemoval},
-	store,
+	device_sync::{DeviceSyncCheckpoint, DeviceSyncError},
+	paired_host::{PairedHost, PairedHostChange, PairedHostRemoval, PairingId},
+	store::{self, StoredHost},
 };
 use crate::{
 	host_logic::sso::pairing::{PairingDeeplinkDecodeError, PairingStackRefusal},
@@ -234,7 +235,7 @@ enum ServingEnd {
 
 enum SavedPairing {
 	Existing(PairedHost),
-	Stored { host: PairedHost, previous: Option<PairedHost> },
+	Stored { host: PairedHost, previous: Option<Box<StoredHost>> },
 }
 
 /// Pairs, serves and unpairs the hosts of the active wallet, and keeps their
@@ -251,6 +252,9 @@ pub struct PairedHosts {
 	/// Held by the approved pairing that runs, so one that fails cannot take
 	/// back what another has just answered.
 	pairing: futures::lock::Mutex<()>,
+	/// The responder needs a stored host before answering. List callers
+	/// must never see a pairing the answer can still roll back.
+	answering: futures::lock::Mutex<()>,
 	/// Held by the caller that serves.
 	serving: futures::lock::Mutex<()>,
 }
@@ -270,6 +274,7 @@ impl PairedHosts {
 			slot_locks: KeyedLocks::default(),
 			subscribers: Mutex::default(),
 			pairing: futures::lock::Mutex::new(()),
+			answering: futures::lock::Mutex::new(()),
 			serving: futures::lock::Mutex::new(()),
 		}
 	}
@@ -369,9 +374,11 @@ impl PairedHosts {
 			.require_current_session(approved)
 			.map_err(|_| PairHostError::NoActiveWallet)?;
 		slots.allocate(peer).await?;
+		let answering = self.answering.lock().await;
 		let (session, saved) = match self.save(db, code).await {
 			Ok(saved) => saved,
 			Err(error) => {
+				drop(answering);
 				if !slot_held {
 					slots.release(peer).await;
 				}
@@ -392,16 +399,17 @@ impl PairedHosts {
 		if let Err(error) = answer {
 			let wallet = session.public_key;
 			if let Some(previous) = previous {
-				db.write(move |tx| Ok(store::save(tx, &wallet, &previous)?)).await?;
+				db.write(move |tx| Ok(previous.restore(tx, &wallet)?)).await?;
 			} else {
-				db.write(move |tx| Ok(store::remove(tx, &wallet, &peer)?)).await?;
+				db.write(move |tx| Ok(store::remove(tx, &wallet, host.pairing_id)?)).await?;
+				drop(answering);
 				slots.release(peer).await;
 			}
 			return Err(error);
 		}
 		if let Some(previous) = previous {
 			self.publish(PairedHostChange::Removed {
-				peer: previous.peer,
+				peer: previous.host.peer,
 				removal: PairedHostRemoval::UnpairedHere,
 			});
 		}
@@ -423,13 +431,12 @@ impl PairedHosts {
 		let saved = db
 			.write(move |tx| {
 				let previous = match store::get(tx, &wallet, &peer.statement_account_id)? {
-					Some(stored) if stored.peer == peer => {
-						return Ok(SavedPairing::Existing(stored));
+					Some(stored) if stored.host.peer == peer => {
+						return Ok(SavedPairing::Existing(stored.host));
 					},
-					previous => previous,
+					previous => previous.map(Box::new),
 				};
-				let host = PairedHost { peer, metadata, paired_at: current_unix_secs() };
-				store::save(tx, &wallet, &host)?;
+				let host = store::insert(tx, &wallet, peer, metadata, current_unix_secs())?;
 				Ok(SavedPairing::Stored { host, previous })
 			})
 			.await?;
@@ -444,10 +451,9 @@ impl PairedHosts {
 		let db = self.services.core_db()?;
 		let stored = db
 			.read(move |conn| Ok(store::get(conn, &wallet, &peer.statement_account_id)?))
-			.await?;
-		if stored.is_none_or(|stored| stored.peer != peer) {
-			return Err(UnpairHostError::NotPaired);
-		}
+			.await?
+			.filter(|stored| stored.host.peer == peer)
+			.ok_or(UnpairHostError::NotPaired)?;
 		let notice =
 			within(DISCONNECT_NOTICE_LIMIT, self.responder.disconnect_paired_host(&session, peer));
 		let notified = match notice.await {
@@ -459,13 +465,13 @@ impl PairedHosts {
 			None => false,
 		};
 		let removal = PairedHostRemoval::UnpairedHere;
-		if let Some(slots) = self.forget(&db, wallet, peer, removal).await? {
+		if let Some(slots) = self.forget(&db, wallet, &stored.host, removal).await? {
 			slots.release(peer).await;
 		}
 		Ok(if notified { Unpaired::Notified } else { Unpaired::Unnotified })
 	}
 
-	/// Remove the record of `peer` and tell subscribers.
+	/// Remove this pairing and tell subscribers.
 	///
 	/// Returns the slots for the caller to release its slot from: none when
 	/// it was not paired, or when no slots are installed.
@@ -473,27 +479,82 @@ impl PairedHosts {
 		&self,
 		db: &Db,
 		wallet: [u8; 32],
-		peer: PairedSsoPeer,
+		host: &PairedHost,
 		removal: PairedHostRemoval,
 	) -> Result<Option<Arc<dyn PairedHostSlots>>, DbError> {
-		let removed = db.write(move |tx| Ok(store::remove(tx, &wallet, &peer)?)).await?;
+		let id = host.pairing_id;
+		let removed = db.write(move |tx| Ok(store::remove(tx, &wallet, id)?)).await?;
 		if !removed {
 			return Ok(None);
 		}
-		self.publish(PairedHostChange::Removed { peer, removal });
+		self.publish(PairedHostChange::Removed { peer: host.peer, removal });
 		Ok(self.slots.get().cloned())
 	}
 
 	/// The hosts paired with the active wallet, oldest first.
 	///
+	/// Waits for an in-flight handshake to confirm or restore its record.
 	/// Returns an empty list while no wallet is active.
 	pub async fn list(&self) -> Result<Vec<PairedHost>, DbError> {
+		let _answered = self.answering.lock().await;
 		let db = self.services.core_db()?;
 		let Some(wallet_session) = self.wallet.current_session() else {
 			return Ok(Vec::new());
 		};
 		let wallet = wallet_session.public_key;
 		db.read(move |conn| Ok(store::list(conn, &wallet)?)).await
+	}
+
+	/// Where device sync can resume for the active wallet's pairing.
+	///
+	/// A session must keep the id it started with. Once the pairing ends,
+	/// reads and writes fail with [`DeviceSyncError::NotPaired`].
+	pub async fn device_sync_checkpoint(
+		&self,
+		id: PairingId,
+	) -> Result<DeviceSyncCheckpoint, DeviceSyncError> {
+		let (db, wallet) = self.sync_scope()?;
+		db.read(move |conn| Ok(store::device_sync_checkpoint(conn, &wallet, id)?))
+			.await?
+			.ok_or(DeviceSyncError::NotPaired)
+	}
+
+	/// Advance through a completed outgoing scan, in milliseconds since the Unix epoch.
+	///
+	/// An older acknowledgement cannot move the checkpoint back. Fails if
+	/// the pairing no longer belongs to the active wallet.
+	pub async fn advance_device_sync_checkpoint(
+		&self,
+		id: PairingId,
+		through_ms: u64,
+	) -> Result<(), DeviceSyncError> {
+		let (db, wallet) = self.sync_scope()?;
+		let paired = db
+			.write(move |tx| {
+				Ok(store::advance_device_sync_checkpoint(tx, &wallet, id, through_ms)?)
+			})
+			.await?;
+		paired.then_some(()).ok_or(DeviceSyncError::NotPaired)
+	}
+
+	/// Remember an offer independently of the outgoing scan.
+	///
+	/// Fails if the pairing no longer belongs to the active wallet.
+	pub async fn save_device_sync_offer(
+		&self,
+		id: PairingId,
+		offer_id: String,
+	) -> Result<(), DeviceSyncError> {
+		let (db, wallet) = self.sync_scope()?;
+		let paired = db
+			.write(move |tx| Ok(store::save_device_sync_offer(tx, &wallet, id, &offer_id)?))
+			.await?;
+		paired.then_some(()).ok_or(DeviceSyncError::NotPaired)
+	}
+
+	fn sync_scope(&self) -> Result<(Db, [u8; 32]), DeviceSyncError> {
+		let session = self.wallet.current_session().ok_or(DeviceSyncError::NotPaired)?;
+		Ok((self.services.core_db()?, session.public_key))
 	}
 
 	/// Every change to the paired hosts from now on.
@@ -545,53 +606,51 @@ impl PairedHosts {
 				continue;
 			};
 			let wallet = session.public_key;
-			let disconnected = |peer: PairedSsoPeer| {
+			let disconnected = |host: PairedHost| {
+				let peer = host.peer;
 				let serve = serve_host(session.clone(), peer);
 				async move {
 					match serve.await {
 						ServingEnd::CannotServe => None,
 						ServingEnd::PeerDisconnected => {
 							let slot = self.slot_locks.lock(peer.statement_account_id).await;
-							Some((peer, slot))
+							Some((host, slot))
 						},
 					}
 				}
 			};
 			let mut stored = store::observe_list(&db, wallet).fuse();
 			let mut serving = FuturesUnordered::new();
-			let mut stops = HashMap::<PairedSsoPeer, AbortHandle>::new();
+			let mut stops = HashMap::<PairingId, AbortHandle>::new();
 			loop {
 				select_biased! {
 					_ = wallet_changes.next() => break,
 					paired = stored.next() => {
 						let paired = paired.ok_or(DbError::Closed)??;
-						stops.retain(|peer, stop| {
-							let kept = paired.iter().any(|host| host.peer == *peer);
+						stops.retain(|id, stop| {
+							let kept = paired.iter().any(|host| host.pairing_id == *id);
 							if !kept {
 								stop.abort();
 							}
 							kept
 						});
 						for host in paired {
-							let peer = host.peer;
-							stops.entry(peer).or_insert_with(|| {
-								let (task, stop) = future::abortable(disconnected(peer));
+							stops.entry(host.pairing_id).or_insert_with(|| {
+								let (task, stop) = future::abortable(disconnected(host));
 								serving.push(task);
 								stop
 							});
 						}
 					},
 					ended = serving.select_next_some() => {
-						let Ok(Some((peer, slot))) = ended else { continue };
+						let Ok(Some((host, slot))) = ended else { continue };
 						let removal = PairedHostRemoval::PeerDisconnected;
-						let slots = self.forget(&db, wallet, peer, removal).await?;
-						stops.remove(&peer);
-						// A quick re-pair can hide the intervening removal from an observed query.
-						stored = store::observe_list(&db, wallet).fuse();
+						let slots = self.forget(&db, wallet, &host, removal).await?;
+						stops.remove(&host.pairing_id);
 						if let Some(slots) = slots {
 							self.services.spawner.spawn(async move {
 								let _slot = slot;
-								slots.release(peer).await;
+								slots.release(host.peer).await;
 							});
 						}
 					},

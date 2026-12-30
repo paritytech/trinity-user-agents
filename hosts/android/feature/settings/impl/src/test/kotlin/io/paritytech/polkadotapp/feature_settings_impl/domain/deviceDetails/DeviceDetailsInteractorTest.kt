@@ -13,6 +13,7 @@ import uniffi.truapi.Unpaired
 
 class DeviceDetailsInteractorTest {
     private val device = PairedHost(
+        pairingId = 1L,
         peer = PairedSsoPeer(ByteArray(32) { 1 }, ByteArray(32) { 2 }),
         metadata = PairingProposalMetadata(null, null, null, null, null),
         pairedAt = 0uL,

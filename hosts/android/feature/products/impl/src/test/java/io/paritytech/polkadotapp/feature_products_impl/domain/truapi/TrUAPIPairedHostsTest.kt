@@ -20,15 +20,19 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import uniffi.truapi.DeviceSyncCheckpoint
+import uniffi.truapi.DeviceSyncException
 import uniffi.truapi.PairedHost
 import uniffi.truapi.PairedHostChange
 import uniffi.truapi.PairedSsoPeer
 import uniffi.truapi.PairingProposalMetadata
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TrUAPIPairedHostsTest {
     private val desktop = PairedHost(
+        pairingId = 1L,
         peer = PairedSsoPeer(ByteArray(32) { 1 }, ByteArray(32) { 2 }),
         metadata = PairingProposalMetadata("Polkadot Desktop", null, null, null, null),
         pairedAt = 1_700_000_000uL,
@@ -99,6 +103,24 @@ class TrUAPIPairedHostsTest {
         walletSwitches.value = 1
 
         assertEquals(listOf(listOf(desktop), emptyList()), lists.await())
+    }
+
+    @Test
+    fun `a late ack and offer use the original pairing and report its removal`() = runTest {
+        val replacement = desktop.copy(pairingId = 2L)
+        val checkpoint = DeviceSyncCheckpoint(outgoingUpdateTime = null, lastSyncOfferId = null)
+        val removed = DeviceSyncException.NotPaired()
+        val through = Instant.fromEpochMilliseconds(1_700_000_000_123)
+        coEvery { runtimeProvider.runtime() } returns Result.success(runtime)
+        coEvery { runtime.advanceDeviceSyncCheckpoint(desktop.pairingId, 1_700_000_000_123uL) } throws removed
+        coEvery { runtime.saveDeviceSyncOffer(desktop.pairingId, "old-offer") } throws removed
+        coEvery { runtime.deviceSyncCheckpoint(replacement.pairingId) } returns checkpoint
+
+        val ack = pairedHosts.advanceDeviceSyncCheckpoint(desktop.pairingId, through)
+        val offer = pairedHosts.saveDeviceSyncOffer(desktop.pairingId, "old-offer")
+        val fresh = pairedHosts.deviceSyncCheckpoint(replacement.pairingId).getOrThrow()
+
+        assertEquals(Triple(removed, removed, checkpoint), Triple(ack.exceptionOrNull(), offer.exceptionOrNull(), fresh))
     }
 
     private fun withHostLists(initial: List<PairedHost>, updated: List<PairedHost>) {

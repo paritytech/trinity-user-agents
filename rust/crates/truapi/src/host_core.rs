@@ -62,8 +62,8 @@ use crate::{
 	nft::ReadDeviceTransferError,
 	platform::{PairedHostSlots, PairedSsoPeer},
 	runtime::{
-		PairHostError, PairHostOutcome, PairedHost, PairedHostChange, PairingCode,
-		ServePairedHostsError, UnpairHostError, Unpaired,
+		DeviceSyncCheckpoint, DeviceSyncError, PairHostError, PairHostOutcome, PairedHost,
+		PairedHostChange, PairingCode, PairingId, ServePairedHostsError, UnpairHostError, Unpaired,
 	},
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -1545,6 +1545,41 @@ impl HostRuntime<SigningHost> {
 	#[cfg(not(target_arch = "wasm32"))]
 	pub async fn paired_hosts(&self) -> Result<Vec<PairedHost>, crate::store::DbError> {
 		self.role.paired_hosts().list().await
+	}
+
+	/// Read device sync progress for the pairing that started this session.
+	///
+	/// Returns [`DeviceSyncError::NotPaired`] if the active wallet no longer has it.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub async fn device_sync_checkpoint(
+		&self,
+		id: PairingId,
+	) -> Result<DeviceSyncCheckpoint, DeviceSyncError> {
+		self.role.paired_hosts().device_sync_checkpoint(id).await
+	}
+
+	/// Advance through a completed outgoing scan, in milliseconds since the Unix epoch.
+	///
+	/// Earlier times leave progress unchanged. The pairing must still be active.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub async fn advance_device_sync_checkpoint(
+		&self,
+		id: PairingId,
+		through_ms: u64,
+	) -> Result<(), DeviceSyncError> {
+		self.role.paired_hosts().advance_device_sync_checkpoint(id, through_ms).await
+	}
+
+	/// Remember this pairing's last device sync offer.
+	///
+	/// The pairing must still be active. Outgoing progress is unchanged.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub async fn save_device_sync_offer(
+		&self,
+		id: PairingId,
+		offer_id: String,
+	) -> Result<(), DeviceSyncError> {
+		self.role.paired_hosts().save_device_sync_offer(id, offer_id).await
 	}
 
 	/// Every pairing added or removed from now on.

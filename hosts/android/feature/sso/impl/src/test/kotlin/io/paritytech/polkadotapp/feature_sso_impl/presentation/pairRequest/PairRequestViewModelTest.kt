@@ -46,7 +46,9 @@ class PairRequestViewModelTest {
         metadata = PairingProposalMetadata("Polkadot Desktop", "1.2.0", "macOS", null, null),
     )
     private val device = PairRequestDeviceUiModel("Polkadot Desktop", "1.2.0", "macOS")
-    private val paired = PairHostOutcome.Paired(PairedHost(review.peer, review.metadata, 1_700_000_000uL))
+    private val paired = PairHostOutcome.Paired(
+        PairedHost(pairingId = 1L, peer = review.peer, metadata = review.metadata, pairedAt = 1_700_000_000uL)
+    )
 
     @Before
     fun setUp() = Dispatchers.setMain(UnconfinedTestDispatcher())

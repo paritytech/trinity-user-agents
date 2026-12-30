@@ -27,10 +27,10 @@ use super::{
 	ws_bridge::{BridgeLogger, SharedWsBridge, WsBridgeEndpoint, WsBridgeStartError},
 };
 use crate::{
-	BackgroundTask, HostRuntime, ImageError, ImageReference, LoadedImage, PairHostError,
-	PairHostOutcome, PairedHost, PairedHostChange, PairedSsoPeer, PublicProfileResolutionOptions,
-	ServePairedHostsError, SigningHost, Spawner, UnpairHostError, Unpaired, WorkerAttempt,
-	WorkerEngine, WorkerManager,
+	BackgroundTask, DeviceSyncCheckpoint, DeviceSyncError, HostRuntime, ImageError, ImageReference,
+	LoadedImage, PairHostError, PairHostOutcome, PairedHost, PairedHostChange, PairedSsoPeer,
+	PairingId, PublicProfileResolutionOptions, ServePairedHostsError, SigningHost, Spawner,
+	UnpairHostError, Unpaired, WorkerAttempt, WorkerEngine, WorkerManager,
 	device_transfer::{CoreDeviceTransferBatch, CoreDeviceTransferEntityKey},
 	durable::RecoveryError,
 	host_internal::{
@@ -847,6 +847,38 @@ impl NativeTrUApiHostRuntime {
 	/// The hosts paired with the active wallet, oldest first.
 	pub async fn paired_hosts(&self) -> Result<Vec<PairedHost>, NativeCoreDatabaseError> {
 		Ok(self.runtime.paired_hosts().await?)
+	}
+
+	/// Read device sync progress for the pairing that started this session.
+	///
+	/// Returns [`DeviceSyncError::NotPaired`] if the active wallet no longer has it.
+	pub async fn device_sync_checkpoint(
+		&self,
+		id: PairingId,
+	) -> Result<DeviceSyncCheckpoint, DeviceSyncError> {
+		self.runtime.device_sync_checkpoint(id).await
+	}
+
+	/// Advance through a completed outgoing scan, in milliseconds since the Unix epoch.
+	///
+	/// Earlier times leave progress unchanged. The pairing must still be active.
+	pub async fn advance_device_sync_checkpoint(
+		&self,
+		id: PairingId,
+		through_ms: u64,
+	) -> Result<(), DeviceSyncError> {
+		self.runtime.advance_device_sync_checkpoint(id, through_ms).await
+	}
+
+	/// Remember this pairing's last device sync offer.
+	///
+	/// The pairing must still be active. Outgoing progress is unchanged.
+	pub async fn save_device_sync_offer(
+		&self,
+		id: PairingId,
+		offer_id: String,
+	) -> Result<(), DeviceSyncError> {
+		self.runtime.save_device_sync_offer(id, offer_id).await
 	}
 
 	/// Follow the paired hosts: `observer` gets every pairing added or

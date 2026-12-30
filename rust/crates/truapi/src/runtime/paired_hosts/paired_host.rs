@@ -2,9 +2,20 @@
 
 use crate::platform::{PairedSsoPeer, PairingProposalMetadata};
 
+/// One pairing in this core database.
+///
+/// The id survives a reconnect. Removing or replacing a pairing retires it,
+/// even if the same host pairs again with the same keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PairingId(pub i64);
+
+uniffi::custom_newtype!(PairingId, i64);
+
 /// A paired host, as the core stores it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PairedHost {
+	/// The pairing whose progress a device sync session can update.
+	pub pairing_id: PairingId,
 	/// The two keys its session is established and resumed on.
 	pub peer: PairedSsoPeer,
 	/// How the host described itself when it paired. Nothing verifies it.

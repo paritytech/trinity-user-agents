@@ -53,8 +53,14 @@ class PairedHostsCoordinatorTest {
         }
     }
 
-    private fun added(peer: PairedSsoPeer) =
-        PairedHostChange.Added(PairedHost(peer, PairingProposalMetadata(null, null, null, null, null), 0uL))
+    private fun added(peer: PairedSsoPeer) = PairedHostChange.Added(
+        PairedHost(
+            pairingId = 1L,
+            peer = peer,
+            metadata = PairingProposalMetadata(null, null, null, null, null),
+            pairedAt = 0uL,
+        )
+    )
 
     private suspend fun BroadcastDeviceLifecycleUseCase.toldAdded(peer: PairedSsoPeer) = broadcastDeviceAdded(
         peer.statementAccountId.intoAccountId(),
