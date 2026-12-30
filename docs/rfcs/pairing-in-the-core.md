@@ -167,3 +167,9 @@ pub mod v3 {
     }
 }
 ```
+
+## Trade-offs
+
+- **Paired devices pair again.** The core starts with no paired hosts, and the apps drop their old pairing records when they update. A desktop that was already paired is not told. Its requests get no answer until the user pairs it again.
+- **iOS stops reading V1 codes.** The core reads V2 and later, so a pairing host that still shows a V1 code has to update.
+- **V3 codes wait for the phone apps.** The apps released today reject a V3 code, so pairing hosts keep showing V2 until users have an app that reads V3.
