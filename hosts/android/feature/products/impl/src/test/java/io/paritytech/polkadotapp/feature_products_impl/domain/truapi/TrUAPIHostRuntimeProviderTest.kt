@@ -162,11 +162,14 @@ class TrUAPIHostRuntimeProviderTest {
             metadata = PairingProposalMetadata(null, null, null, null, null),
         )
 
-        val approved = pendingPairing.during(PendingHostPairing.Pairing({ true }, StalenessReportCollector.NoOp)) {
+        val asked = mutableListOf<PairHostReview>()
+        val sheet = PendingHostPairing.Pairing({ asked += it; true }, StalenessReportCollector.NoOp)
+
+        val approved = pendingPairing.during(sheet) {
             callbacks.captured.confirmUserAction(UserConfirmationReview.PairHost(review))
         }
 
-        assertEquals(true, approved)
+        assertEquals(true to listOf(review), approved to asked)
     }
 
     private fun BundledStack.tld(): String {

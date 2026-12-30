@@ -26,14 +26,6 @@ class PairedHostsCoordinatorTest {
         coEvery { broadcastDeviceRemoved(any()) } returns Result.success(Unit)
     }
 
-    /** Contacts encrypt to every device of the user, so they hear of each host the core adds. */
-    @Test
-    fun `contacts are told of a host the core pairs`() = runTest {
-        follow(added(desktop))
-
-        coVerifySequence { broadcasts.toldAdded(desktop) }
-    }
-
     /**
      * A host the pairing host disconnected is removed by the core alone, so the change is the only notice the app
      * gets, and contacts would otherwise keep sending to that device.
@@ -45,7 +37,10 @@ class PairedHostsCoordinatorTest {
         coVerifySequence { broadcasts.broadcastDeviceRemoved(desktop.statementAccountId.intoAccountId()) }
     }
 
-    /** The changes come in one stream for as long as the app runs, and one bad change must not end it. */
+    /**
+     * Contacts encrypt to every device of the user, so they hear of each host the core adds. The changes come in one
+     * stream for as long as the app runs, and one bad change must not end it.
+     */
     @Test
     fun `a change contacts could not be told of does not stop the changes that follow`() = runTest {
         coEvery { broadcasts.broadcastDeviceRemoved(any()) } throws IllegalStateException("closed")

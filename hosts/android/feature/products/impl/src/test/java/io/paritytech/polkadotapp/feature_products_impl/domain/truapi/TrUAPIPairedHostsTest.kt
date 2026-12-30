@@ -54,27 +54,16 @@ class TrUAPIPairedHostsTest {
     }
     private val pairedHosts = TrUAPIPairedHosts(runtimeProvider, PendingHostPairing())
 
-    /** The core answers a paired host for as long as it serves, so it must stop with the scope that asked for it. */
-    @Test
-    fun `the core serves the paired hosts until the caller is cancelled`() = runTest(UnconfinedTestDispatcher()) {
-        val changes = mutableListOf<PairedHostChange>()
-        val serving = launch { pairedHosts.serve().toList(changes) }
-        assertEquals(listOf("started") to listOf<PairedHostChange>(added), serves to changes)
-
-        serving.cancelAndJoin()
-
-        assertEquals(listOf("started", "stopped"), serves)
-    }
-
     /**
      * The core serves once and stops when any caller does. A screen that is replaced overlaps the one that replaces
      * it, and the old one stopping late must not leave the new one unserved.
      */
     @Test
     fun `a second caller is served once the first has stopped`() = runTest(UnconfinedTestDispatcher()) {
-        val first = launch { pairedHosts.serve().collect() }
+        val changes = mutableListOf<PairedHostChange>()
+        val first = launch { pairedHosts.serve().toList(changes) }
         val second = launch { pairedHosts.serve().collect() }
-        assertEquals(listOf("started"), serves)
+        assertEquals(listOf("started") to listOf<PairedHostChange>(added), serves to changes)
 
         first.cancelAndJoin()
 

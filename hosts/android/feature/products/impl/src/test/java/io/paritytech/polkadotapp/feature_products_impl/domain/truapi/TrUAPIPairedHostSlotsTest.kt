@@ -102,17 +102,19 @@ class TrUAPIPairedHostSlotsTest {
         assertEquals(PairedHostSlotException.NoFreeSlot::class, failure?.let { it::class })
     }
 
+    /** The device limit screen tells the user to remove a device, which frees nothing when the chain is unreachable. */
     @Test
-    fun `any other allocation failure keeps its reason`() = runTest {
+    fun `any other allocation failure is not reported as a full slot table`() = runTest {
         withSlotOnRecordFor(emptySet())
         val unreachable = StatementStoreSlotAllocationError.Unknown(IllegalStateException("chain unreachable"))
         withAllocationEnding(Result.failure(unreachable))
 
-        val failure = runCatching { slots.allocate(peer) }.exceptionOrNull() as PairedHostSlotException.Failed
+        val failure = runCatching { slots.allocate(peer) }.exceptionOrNull()
 
-        assertEquals("java.lang.IllegalStateException: chain unreachable", failure.reason)
+        assertEquals(PairedHostSlotException.Failed::class, failure?.let { it::class })
     }
 
+    /** A slot left on record is renewed every period and keeps counting against the wallet's device limit. */
     @Test
     fun `a removed host gives its slots back`() = runTest {
         whenever(allocator.deallocateAllSlots(account)).thenReturn(Result.success(Unit))

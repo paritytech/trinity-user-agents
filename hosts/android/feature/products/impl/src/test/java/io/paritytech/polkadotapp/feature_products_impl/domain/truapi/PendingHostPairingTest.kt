@@ -15,20 +15,6 @@ class PendingHostPairingTest {
     )
     private val pending = PendingHostPairing()
 
-    /** The core's question has to reach the user, and only the screen that started the pairing shows it. */
-    @Test
-    fun `the core's question is answered by the screen that started the pairing`() = runTest {
-        val asked = mutableListOf<PairHostReview>()
-        val pairing = PendingHostPairing.Pairing(
-            confirm = { asked += it; true },
-            diagnostics = StalenessReportCollector.NoOp,
-        )
-
-        val approved = pending.during(pairing) { pending.confirm(review) }
-
-        assertEquals(true to listOf(review), approved to asked)
-    }
-
     /** A question with nobody to show it to must not pair a host behind the user's back. */
     @Test
     fun `a question that no screen waits for is declined`() = runTest {

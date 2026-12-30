@@ -59,8 +59,14 @@ class PairRequestViewModelTest {
     /** The code names the host only once the core has read it, and the core pairs on nothing but the user's approval. */
     @Test
     fun `the host is shown once the core has read the code and pairs when the user approves`() = runTest {
-        val sheet = sheet(pairingThatAsks())
+        val sheet = sheet(
+            pairedHostsThatPair { confirm ->
+                confirm(review)
+                Result.success(paired)
+            }
+        )
         assertEquals(LoadingState.Loaded(PairRequestUiState.Confirmation(device)), sheet.state.value)
+        verify(exactly = 0) { router.back() }
 
         sheet.onApproveClicked()
 
@@ -92,16 +98,18 @@ class PairRequestViewModelTest {
     /** The user can free a slot by removing a device, which no other pairing failure lets them do. */
     @Test
     fun `a wallet with no slot left is told how many devices it can pair`() = runTest {
-        val sheet = sheet(pairingThatFails(NoFreeStmtStoreSlotsException(totalSlots = 3)))
+        val sheet = sheet(pairedHostsThatPair { Result.failure(NoFreeStmtStoreSlotsException(totalSlots = 3)) })
 
         assertEquals(LoadingState.Loaded(PairRequestUiState.LimitReached(totalSlots = 3)), sheet.state.value)
     }
 
+    /** A sheet that closed on a failed pairing would look like one that paired. */
     @Test
     fun `a code the core cannot pair from shows the failure`() = runTest {
         val unreadable = PairHostException.UnreadableCode("not a pairing code")
+        val sheet = sheet(pairedHostsThatPair { Result.failure(unreadable) })
 
-        assertEquals(LoadingState.Error(unreadable), sheet(pairingThatFails(unreadable)).state.value)
+        assertEquals(LoadingState.Error(unreadable), sheet.state.value)
         verify(exactly = 0) { router.back() }
     }
 
@@ -113,12 +121,6 @@ class PairRequestViewModelTest {
         verify { router.back() }
         verify(exactly = 0) { notifier.notify(any()) }
     }
-
-    private fun pairingThatAsks() = pairedHostsThatPair { confirm ->
-        Result.success(if (confirm(review)) paired else PairHostOutcome.Declined)
-    }
-
-    private fun pairingThatFails(failure: Throwable) = pairedHostsThatPair { Result.failure(failure) }
 
     private fun sheet(pairedHosts: PairedHosts) = PairRequestViewModel(
         savedStateHandle = SavedStateHandle(mapOf(PairRequestPayload::class.java.name to PairRequestPayload(DEEPLINK))),
