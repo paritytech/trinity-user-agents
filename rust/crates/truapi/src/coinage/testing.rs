@@ -41,7 +41,7 @@ use crate::{
 	durable::{
 		DeferredDurableTx, DeferredSubmission, DurableRegistry, DurableRequest, DurableTxEngine,
 		DurableTxEntry, DurableTxId, PolicyError, PolicyParams, Preparation, RegistrationError,
-		SubmissionPolicy, Unobservable, VerdictFailureKind, WaitCondition,
+		SubmissionPolicy, Unobservable, VerdictFailureKind,
 	},
 	installation::{InstallationId, load_or_create_installation},
 	installation_registry::testing::{
@@ -184,9 +184,7 @@ impl SubmissionPolicy for NeverBuilds {
 		&self,
 		batch: &[DeferredDurableTx],
 	) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
-		let ask_again =
-			|waiting: &DeferredDurableTx| (waiting.id, Preparation::Wait(WaitCondition::AskAgain));
-		Ok(batch.iter().map(ask_again).collect())
+		Ok(batch.iter().map(|waiting| (waiting.id, Preparation::ask_again())).collect())
 	}
 }
 

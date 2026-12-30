@@ -44,11 +44,6 @@ fn answer(policy: &ProductCallPolicy, call: DeferredDurableTx) -> Option<Prepara
 	answers.remove(&id)
 }
 
-/// The answer for a call that waits for its session or its signer.
-fn still_waiting() -> Preparation {
-	Preparation::Wait(WaitCondition::AskAgain)
-}
-
 fn entry() -> DurableTxEntry {
 	DurableTxEntry {
 		id: DurableTxId(1),
@@ -120,7 +115,7 @@ fn a_call_past_its_deadline_gives_up() {
 fn a_call_without_a_session_waits() {
 	let policy = policy_in(Session::SignedOut);
 
-	assert_eq!(answer(&policy, waiting_call(1, params(4, None))), Some(still_waiting()));
+	assert_eq!(answer(&policy, waiting_call(1, params(4, None))), Some(Preparation::ask_again()));
 }
 
 /// Another wallet's product account never signs a call the user confirmed
@@ -141,7 +136,7 @@ fn a_call_after_a_wallet_switch_gives_up() {
 fn a_call_without_its_signer_waits() {
 	let policy = policy_in(Session::Dropped);
 
-	assert_eq!(answer(&policy, waiting_call(1, params(4, None))), Some(still_waiting()));
+	assert_eq!(answer(&policy, waiting_call(1, params(4, None))), Some(Preparation::ask_again()));
 }
 
 /// A call that stopped decoding, such as after a runtime upgrade, can never

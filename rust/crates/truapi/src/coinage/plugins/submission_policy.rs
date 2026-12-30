@@ -26,7 +26,7 @@ use crate::{
 	coinage::record_params::RecordParams,
 	durable::{
 		DeferredDurableTx, DurableTxEntry, DurableTxId, PolicyError, PolicyParams, Preparation,
-		SubmissionPolicy, VerdictFailureKind, WaitCondition,
+		SubmissionPolicy, VerdictFailureKind,
 	},
 };
 
@@ -61,7 +61,10 @@ impl SubmissionPolicy for CoinageSubmissionPolicy {
 		batch: &[DeferredDurableTx],
 	) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
 		let Some(round) = BuildRound::open(&self.deps, self.token_read_limit).await? else {
-			return Ok(batch.iter().map(|waiting| (waiting.id, ask_again())).collect());
+			return Ok(batch
+				.iter()
+				.map(|waiting| (waiting.id, Preparation::ask_again()))
+				.collect());
 		};
 		let answers = round.prepare_batch(batch).await?;
 		log_rebuilds(batch, &answers);
@@ -69,21 +72,16 @@ impl SubmissionPolicy for CoinageSubmissionPolicy {
 	}
 }
 
-/// Warns about each transaction of `batch` that is built again. [`is_retried`] limits only
+/// Logs each transaction of `batch` that is built again. [`is_retried`] limits only
 /// the time and not the number of tries, and each unload that fails on chain uses up a free
 /// token.
 fn log_rebuilds(batch: &[DeferredDurableTx], answers: &HashMap<DurableTxId, Preparation>) {
 	for waiting in batch.iter().filter(|waiting| waiting.attempts > 0) {
 		if matches!(answers.get(&waiting.id), Some(Preparation::Ready { .. })) {
 			let (id, failed_attempts) = (waiting.id.0, waiting.attempts);
-			tracing::warn!(id, failed_attempts, "a coinage transaction is built again");
+			tracing::debug!(id, failed_attempts, "a coinage transaction is built again");
 		}
 	}
-}
-
-/// The answer that leaves a transaction waiting, to be asked about again.
-fn ask_again() -> Preparation {
-	Preparation::Wait(WaitCondition::AskAgain)
 }
 
 fn policy_error(error: impl core::fmt::Display) -> PolicyError {

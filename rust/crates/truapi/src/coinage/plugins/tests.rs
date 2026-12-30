@@ -278,10 +278,6 @@ fn waits_for(tag: CoinageWaitTag) -> Preparation {
 	Preparation::Wait(WaitCondition::Tag(tag.into()))
 }
 
-fn asks_again() -> Preparation {
-	Preparation::Wait(WaitCondition::AskAgain)
-}
-
 /// A spawner that runs one build after the other, and calls `before_build` before
 /// each.
 fn spawner_calling(before_build: impl Fn() + Send + Sync + 'static) -> Spawner {

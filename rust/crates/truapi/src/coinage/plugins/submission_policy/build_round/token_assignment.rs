@@ -1,7 +1,7 @@
 //! Gives each unload of a round a free token of its own.
 
 use super::{
-	BuildRound, ask_again,
+	BuildRound,
 	decision::{EndReason, end_transaction},
 	planned::{PlannedBuild, PlannedUnload},
 };
@@ -99,7 +99,7 @@ impl BuildRound {
 		let answer = if unload.wait_limit.has_passed(self.proven_time) {
 			end_transaction(unload.record, EndReason::NoFreeToken, &self.view)
 		} else {
-			ask_again()
+			Preparation::ask_again()
 		};
 		(unload.record, answer)
 	}
@@ -107,6 +107,6 @@ impl BuildRound {
 
 /// The result when nobody knows whether a token is free.
 fn leave_waiting(unloads: &[PlannedUnload]) -> AssignedTokens {
-	let unpaid = unloads.iter().map(|unload| (unload.record, ask_again())).collect();
+	let unpaid = unloads.iter().map(|unload| (unload.record, Preparation::ask_again())).collect();
 	AssignedTokens { paid: Vec::new(), unpaid }
 }

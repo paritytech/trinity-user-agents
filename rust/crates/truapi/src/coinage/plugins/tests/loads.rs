@@ -50,11 +50,11 @@ fn a_load_waits_for_the_signer_and_the_funds_of_its_payer() {
 	let load = load(&bench, 1);
 	let set_funds = |funds| bench.chain.best_state.funds.lock().insert(payer().account().0, funds);
 	set_funds(8 * 10_000);
-	assert_eq!(bench.answer(load), asks_again());
+	assert_eq!(bench.answer(load), Preparation::ask_again());
 
 	fund(&bench, 1);
 	set_funds(8 * 10_000 - 1);
-	assert_eq!(bench.answer(load), asks_again());
+	assert_eq!(bench.answer(load), Preparation::ask_again());
 	set_funds(8 * 10_000);
 	assert!(is_built(&bench.answer(load)));
 	bench.set_clock(DEADLINE + 1);
@@ -85,10 +85,10 @@ fn a_load_waits_until_the_earlier_one_of_its_payer_is_final() {
 	fund(&bench, 2);
 	let answers = bench.answers(&loads);
 	assert!(is_built(&answers[0]));
-	assert_eq!(answers[1], asks_again());
+	assert_eq!(answers[1], Preparation::ask_again());
 
 	set_status(&bench.wallet.db, loads[0], "PENDING_SUCCESS", None);
-	assert_eq!(bench.answer(loads[1]), asks_again());
+	assert_eq!(bench.answer(loads[1]), Preparation::ask_again());
 	set_status(&bench.wallet.db, loads[0], "FINALIZED_SUCCESS", None);
 	assert!(is_built(&bench.answer(loads[1])));
 }
@@ -203,6 +203,6 @@ fn a_load_is_not_built_once_its_deadline_has_passed_during_the_round() {
 	};
 	let deps = CoinageDeps { spawner: spawner_calling(second_passes), ..bench.deps() };
 
-	assert_eq!(bench.answers_with_deps(deps, &[load]), [asks_again()]);
+	assert_eq!(bench.answers_with_deps(deps, &[load]), [Preparation::ask_again()]);
 	assert!(is_given_up(&bench.answer(load)), "the next round ends it");
 }

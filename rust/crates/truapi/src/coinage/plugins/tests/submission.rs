@@ -23,9 +23,9 @@ fn nothing_is_built_before_the_layer_started_or_while_the_runtime_check_fails() 
 	bench.observe_coin(Asset::PeerCoin(coin.account()), present_coin(2, 0, None));
 	let not_started = CoinageDeps { layer_state: SharedLayerState::new(), ..bench.deps() };
 
-	assert_eq!(bench.answers_with_deps(not_started, &[claim]), [asks_again()]);
+	assert_eq!(bench.answers_with_deps(not_started, &[claim]), [Preparation::ask_again()]);
 	bench.layer_state.update(|state| state.check_failed = true);
-	assert_eq!(bench.answer(claim), asks_again());
+	assert_eq!(bench.answer(claim), Preparation::ask_again());
 	bench.layer_state.update(|state| state.check_failed = false);
 	assert!(is_built(&bench.answer(claim)));
 }
@@ -38,7 +38,7 @@ fn nothing_is_built_before_the_installation_is_registered() {
 	let (claim, coin) = bench.claim(1);
 	bench.observe_coin(Asset::PeerCoin(coin.account()), present_coin(2, 0, None));
 
-	assert_eq!(bench.answer(claim), asks_again());
+	assert_eq!(bench.answer(claim), Preparation::ask_again());
 	bench.wallet.register_installation();
 	assert!(is_built(&bench.answer(claim)));
 }
@@ -75,7 +75,7 @@ fn a_node_that_is_behind_decides_nothing() {
 	};
 	block_on(bench.wallet.db.write(observe)).unwrap();
 
-	assert_eq!(bench.answer(claim), asks_again());
+	assert_eq!(bench.answer(claim), Preparation::ask_again());
 	*bench.chain.best.lock() = Some(11);
 	assert!(is_given_up(&bench.answer(claim)));
 }
@@ -382,7 +382,7 @@ fn a_round_that_takes_long_leaves_the_rest_for_the_next_one() {
 	assert!(is_built(&quick[1]));
 	let slow = answers_when_a_build_takes(31);
 	assert!(is_built(&slow[0]));
-	assert_eq!(slow[1], asks_again());
+	assert_eq!(slow[1], Preparation::ask_again());
 }
 
 /// The user cancels while the proofs are made. The transaction was not sent yet, so

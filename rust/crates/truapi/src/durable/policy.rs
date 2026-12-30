@@ -57,6 +57,14 @@ pub enum Preparation {
 	GiveUp(GiveUpReason),
 }
 
+impl Preparation {
+	/// Leaves the transaction waiting for nothing in particular, so that the engine asks about it
+	/// again later.
+	pub fn ask_again() -> Self {
+		Self::Wait(WaitCondition::AskAgain)
+	}
+}
+
 /// Why a policy gave a transaction up, in its domain's encoding.
 ///
 /// The engine stores it with the failure and never reads it. Only the domain

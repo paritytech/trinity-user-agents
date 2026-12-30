@@ -54,11 +54,6 @@ fn answer_when_build_fails(
 fn ready_in_slot(slot_index: u8) -> Preparation {
 	Preparation::Ready { extrinsic: extrinsic(slot_index, 130, 64), params: None }
 }
-/// The answer for a claim that is not built yet.
-fn still_waiting() -> Option<Preparation> {
-	Some(Preparation::Wait(WaitCondition::AskAgain))
-}
-
 /// Two claims of this process never take one slot, so neither attempt is
 /// refused for the other.
 #[test]
@@ -108,7 +103,7 @@ fn a_claim_without_a_session_waits_until_its_deadline() {
 	let answer =
 		answer_when_build_fails(waiting_claim(1, destination(7)), || ClaimBuildError::NoSession);
 
-	assert_eq!(answer, still_waiting());
+	assert_eq!(answer, Some(Preparation::ask_again()));
 }
 
 /// No wait and no rebuild outlives the deadline: a lost session, a
@@ -135,7 +130,7 @@ fn a_transient_build_failure_keeps_the_claim_waiting() {
 		ClaimBuildError::Transient(anyhow::anyhow!("ring revision 9 has not arrived"))
 	});
 
-	assert_eq!(answer, still_waiting());
+	assert_eq!(answer, Some(Preparation::ask_again()));
 }
 
 /// A refusal that repeats cannot loop forever.
@@ -224,8 +219,8 @@ fn an_indefinite_claim_outlives_missing_personhood_full_days_and_a_failed_dispat
 	let retried =
 		policy.can_retry(&entry(), &indefinite_params().into(), VerdictFailureKind::DispatchFailed);
 
-	assert_eq!(without_personhood, still_waiting());
-	assert_eq!(on_a_full_day, still_waiting());
+	assert_eq!(without_personhood, Some(Preparation::ask_again()));
+	assert_eq!(on_a_full_day, Some(Preparation::ask_again()));
 	assert_eq!(built, Some(ready_in_slot(0)));
 	assert!(retried, "a failed dispatch does not end the claim");
 }

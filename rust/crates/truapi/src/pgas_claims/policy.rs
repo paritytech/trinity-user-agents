@@ -19,7 +19,7 @@ use super::{
 use crate::{
 	durable::{
 		DeferredDurableTx, DurableTxEntry, DurableTxId, GiveUpReason, PolicyError, PolicyParams,
-		Preparation, SubmissionPolicy, VerdictFailureKind, WaitCondition,
+		Preparation, SubmissionPolicy, VerdictFailureKind,
 	},
 	unix_time::current_unix_secs,
 };
@@ -71,7 +71,7 @@ impl PreparedClaim {
 		match self {
 			Self::Success(built) => Preparation::Ready { extrinsic: built.extrinsic, params: None },
 			Self::GiveUp => Preparation::GiveUp(GiveUpReason::default()),
-			Self::Retry => Preparation::Wait(WaitCondition::AskAgain),
+			Self::Retry => Preparation::ask_again(),
 		}
 	}
 }

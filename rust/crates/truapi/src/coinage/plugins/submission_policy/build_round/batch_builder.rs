@@ -5,7 +5,7 @@ use std::{collections::HashMap, sync::Arc};
 use futures::{StreamExt, channel::oneshot, stream};
 
 use super::{
-	BuildRound, ask_again,
+	BuildRound,
 	decision::{EndReason, end_transaction},
 	planned::{Authorization, PlannedBuild},
 };
@@ -90,7 +90,7 @@ impl BuildRound {
 			BuildOutcome::WronglyPlanned => {
 				end_transaction(record, EndReason::WronglyPlanned, &self.view)
 			},
-			BuildOutcome::NotNow => ask_again(),
+			BuildOutcome::NotNow => Preparation::ask_again(),
 		}
 	}
 }

@@ -16,7 +16,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use self::decision::{EndReason, end_transaction, is_cancelled};
 use super::{
-	ask_again, policy_error,
+	policy_error,
 	retries::{ChainClock, WaitLimit, find_wait_limit, retry_for_attempt},
 };
 use crate::{
