@@ -330,20 +330,22 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     initSync({ module: readFileSync(wasmUrl) });
 
     const mock = createMockHost();
-    const invoked: string[] = [];
-    const settingsStorage = mock.callbacks.settingsStorage;
-    const readSetting = settingsStorage.readSetting.bind(settingsStorage);
-    settingsStorage.readSetting = async (key) => {
-      invoked.push(`readSetting:${key.tag}`);
+    const { settingsStorage, secretStorage } = mock.callbacks;
+    const { readSetting } = settingsStorage;
+    let stackReads = 0;
+    settingsStorage.readSetting = (key) => {
+      if (key.tag === "StackRecord") stackReads++;
       return readSetting(key);
     };
 
-    const secretStorage = mock.callbacks.secretStorage;
-    const readSecret = secretStorage.readSecret.bind(secretStorage);
+    const { readSecret } = secretStorage;
+    let sessionReads = 0;
     let sessionRead = Promise.withResolvers<void>();
-    secretStorage.readSecret = async (key) => {
-      invoked.push(`readSecret:${key.tag}`);
-      if (key.tag === "AuthSession") sessionRead.resolve();
+    secretStorage.readSecret = (key) => {
+      if (key.tag === "AuthSession") {
+        sessionReads++;
+        sessionRead.resolve();
+      }
       return readSecret(key);
     };
 
@@ -357,21 +359,17 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     // it per-core outside the generated adapter, so the harness does too.
     runtime.productRuntime({ productId }, { emitFrame: () => {} });
     await sessionRead.promise;
-    expect(invoked).toContain("readSetting:StackRecord");
+    expect(stackReads).toBeGreaterThan(0);
 
     // Another tab can replace the paired session after this one starts.
     sessionRead = Promise.withResolvers<void>();
     runtime.notifySessionStoreChanged();
     await sessionRead.promise;
-    expect(
-      invoked.filter((call) => call === "readSecret:AuthSession"),
-    ).toHaveLength(2);
+    expect(sessionReads).toBe(2);
 
     // The same traffic must be visible through the control surface, because
     // that count is what a harness waits on to decide the wire is live.
-    expect(mock.getHostCallCount()).toBeGreaterThan(
-      invoked.filter((call) => call === "readSetting:StackRecord").length,
-    );
+    expect(mock.getHostCallCount()).toBeGreaterThan(stackReads);
   });
 
   it("takes a stack link without a key only without reserved values", async () => {

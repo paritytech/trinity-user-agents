@@ -1,14 +1,15 @@
 use super::*;
+use crate::test_support::MemoryCoreStorage;
 use futures::lock::Mutex;
-use std::{
-	collections::HashMap,
-	sync::{
-		LazyLock,
-		atomic::{AtomicUsize, Ordering},
-	},
+use std::sync::{
+	LazyLock,
+	atomic::{AtomicUsize, Ordering},
 };
 use strum::VariantArray;
-use truapi::{latest::RemotePermission, v01, v01::GenericError};
+use truapi::{
+	latest::{GenericError, RemotePermission},
+	v01,
+};
 
 static PRODUCT: LazyLock<ProductContext> =
 	LazyLock::new(|| ProductContext::new(ProductId::for_test("product.dot")));
@@ -24,34 +25,6 @@ static STACK: LazyLock<Stack> = LazyLock::new(crate::test_support::dot_test_stac
 
 static PEOPL: LazyLock<ProductContext> =
 	LazyLock::new(|| ProductContext::new(ProductId::for_test("peopl.dot")));
-
-#[derive(Default)]
-struct MemStorage {
-	inner: Mutex<HashMap<String, Vec<u8>>>,
-}
-
-#[async_trait::async_trait]
-impl SettingsStorage for MemStorage {
-	async fn read_setting(&self, key: SettingsKey) -> Result<Option<Vec<u8>>, v01::GenericError> {
-		Ok(self.inner.lock().await.get(&test_key(key)).cloned())
-	}
-	async fn write_setting(
-		&self,
-		key: SettingsKey,
-		value: Vec<u8>,
-	) -> Result<(), v01::GenericError> {
-		self.inner.lock().await.insert(test_key(key), value);
-		Ok(())
-	}
-	async fn clear_setting(&self, key: SettingsKey) -> Result<(), v01::GenericError> {
-		self.inner.lock().await.remove(&test_key(key));
-		Ok(())
-	}
-}
-
-fn test_key(key: SettingsKey) -> String {
-	hex::encode(key.encode())
-}
 
 #[test]
 fn concurrent_remote_operations_recheck_the_first_decision() {
@@ -80,7 +53,7 @@ fn concurrent_remote_operations_recheck_the_first_decision() {
 					2,
 				),
 			] {
-				let storage = MemStorage::default();
+				let storage = MemoryCoreStorage::default();
 				let prompt =
 					ScriptedPrompt::decisions(vec![], vec![PermissionDecision::Deny, decision]);
 				let grants = Arc::default();
@@ -116,7 +89,7 @@ fn concurrent_device_operations_reuse_a_persisted_decision() {
 			(PermissionDecision::AllowAlways, PermissionAuthorizationStatus::Authorized),
 			(PermissionDecision::Deny, PermissionAuthorizationStatus::Denied),
 		] {
-			let storage = MemStorage::default();
+			let storage = MemoryCoreStorage::default();
 			let prompt =
 				ScriptedPrompt::decisions(vec![PermissionDecision::Deny, decision], vec![]);
 			let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
@@ -144,7 +117,7 @@ fn concurrent_device_operations_reuse_a_persisted_decision() {
 #[test]
 fn cancelling_a_prompt_releases_waiting_operations_without_blocking_other_products() {
 	futures::executor::block_on(async {
-		let storage = MemStorage::default();
+		let storage = MemoryCoreStorage::default();
 		let prompt = ScriptedPrompt::decisions(vec![], vec![PermissionDecision::AllowAlways]);
 		let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 		let request = remote_domains(&["cdn.example.com"]);
@@ -174,7 +147,7 @@ fn cancelling_a_prompt_releases_waiting_operations_without_blocking_other_produc
 #[test]
 fn an_upfront_one_use_grant_is_shared_with_one_operation_but_never_persisted() {
 	futures::executor::block_on(async {
-		let storage = MemStorage::default();
+		let storage = MemoryCoreStorage::default();
 		let prompt = ScriptedPrompt::decisions(
 			vec![],
 			vec![PermissionDecision::Deny, PermissionDecision::AllowOnce],
@@ -195,7 +168,7 @@ fn an_upfront_one_use_grant_is_shared_with_one_operation_but_never_persisted() {
 				sdk.peek_remote(&request).await.unwrap(),
 				other_product.peek_remote(&request).await.unwrap(),
 				other_execution.peek_remote(&request).await.unwrap(),
-				storage.inner.lock().await.len(),
+				storage.values().len(),
 			),
 			(
 				PermissionAuthorizationStatus::Authorized,
@@ -218,7 +191,7 @@ fn an_upfront_one_use_grant_is_shared_with_one_operation_but_never_persisted() {
 fn a_denied_bundle_preserves_one_use_grants_for_a_later_operation() {
 	futures::executor::block_on(async {
 		for prompt_denial in [false, true] {
-			let storage = MemStorage::default();
+			let storage = MemoryCoreStorage::default();
 			let prompt = ScriptedPrompt::decisions(
 				vec![],
 				vec![PermissionDecision::Deny, PermissionDecision::AllowOnce],
@@ -258,7 +231,7 @@ fn a_denied_bundle_preserves_one_use_grants_for_a_later_operation() {
 #[test]
 fn concurrent_operations_cannot_share_a_one_use_wildcard_grant() {
 	futures::executor::block_on(async {
-		let storage = MemStorage::default();
+		let storage = MemoryCoreStorage::default();
 		let prompt = ScriptedPrompt::decisions(
 			vec![],
 			vec![PermissionDecision::Deny, PermissionDecision::AllowOnce],
@@ -282,7 +255,7 @@ fn concurrent_operations_cannot_share_a_one_use_wildcard_grant() {
 #[test]
 fn a_one_use_answer_to_an_operation_is_consumed_by_that_operation() {
 	futures::executor::block_on(async {
-		let storage = MemStorage::default();
+		let storage = MemoryCoreStorage::default();
 		let prompt = ScriptedPrompt::decisions(
 			vec![PermissionDecision::AllowOnce],
 			vec![PermissionDecision::AllowOnce],
@@ -296,7 +269,7 @@ fn a_one_use_answer_to_an_operation_is_consumed_by_that_operation() {
 				service.peek_remote(&remote).await.unwrap(),
 				service.authorize_device(device).await.unwrap(),
 				service.peek_device(&device).await.unwrap(),
-				storage.inner.lock().await.len(),
+				storage.values().len(),
 			),
 			(
 				PermissionAuthorizationStatus::Authorized,
@@ -312,7 +285,7 @@ fn a_one_use_answer_to_an_operation_is_consumed_by_that_operation() {
 #[test]
 fn blessed_domains_need_no_prompt_but_explicit_denials_still_apply() {
 	futures::executor::block_on(async {
-		let storage = MemStorage::default();
+		let storage = MemoryCoreStorage::default();
 		let prompt = ScriptedPrompt::new(vec![], vec![]);
 		let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 		for domain in BLESSED_REMOTE_DOMAINS {
@@ -337,7 +310,7 @@ fn blessed_domains_need_no_prompt_but_explicit_denials_still_apply() {
 #[test]
 fn blessed_domains_do_not_consume_a_one_use_grant_for_other_hosts() {
 	futures::executor::block_on(async {
-		let storage = MemStorage::default();
+		let storage = MemoryCoreStorage::default();
 		let prompt = ScriptedPrompt::decisions(vec![], vec![PermissionDecision::AllowOnce]);
 		let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 		let wildcard = remote_domains(&["*"]);
@@ -363,7 +336,7 @@ fn blessed_domains_do_not_consume_a_one_use_grant_for_other_hosts() {
 #[test]
 fn a_one_use_exception_to_a_denial_is_consumed_even_for_a_blessed_domain() {
 	futures::executor::block_on(async {
-		let storage = MemStorage::default();
+		let storage = MemoryCoreStorage::default();
 		let prompt = ScriptedPrompt::decisions(vec![], vec![PermissionDecision::AllowOnce]);
 		let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 		service
@@ -392,7 +365,7 @@ fn a_one_use_exception_to_a_denial_is_consumed_even_for_a_blessed_domain() {
 #[test]
 fn resetting_a_permission_removes_its_temporary_grant() {
 	futures::executor::block_on(async {
-		let storage = MemStorage::default();
+		let storage = MemoryCoreStorage::default();
 		let prompt = ScriptedPrompt::decisions(vec![], vec![PermissionDecision::AllowOnce]);
 		let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 		let request = remote_domains(&["api.example.com"]);
@@ -536,7 +509,7 @@ impl PermissionStatusHost for ScriptedStatus {
 
 /// Persist a product-scoped grant for `capability` the way a first
 /// successful request does, with no OS status source involved.
-fn grant_stored(storage: &MemStorage, capability: HostDevicePermissionRequest) {
+fn grant_stored(storage: &MemoryCoreStorage, capability: HostDevicePermissionRequest) {
 	let prompt = ScriptedPrompt::new(vec![true], vec![]);
 	let service = PermissionsService::new(storage, &prompt, &PRODUCT, &STACK);
 	assert_eq!(
@@ -555,7 +528,7 @@ fn remote_domains(domains: &[&str]) -> RemotePermissionRequest {
 
 #[test]
 fn check_or_prompt_device_caches_grant() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![true], vec![]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 
@@ -575,7 +548,7 @@ fn check_or_prompt_device_caches_grant() {
 
 #[test]
 fn check_or_prompt_remote_caches_denial() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![false]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 
@@ -595,7 +568,7 @@ fn check_or_prompt_remote_caches_denial() {
 /// undecided forever.
 #[test]
 fn a_bundle_grant_is_visible_to_a_single_domain_lookup() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![true]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 
@@ -626,7 +599,7 @@ fn a_bundle_grant_is_visible_to_a_single_domain_lookup() {
 
 #[test]
 fn a_wildcard_grant_covers_descendants_but_not_its_root() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![true]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 
@@ -652,7 +625,7 @@ fn a_wildcard_grant_covers_descendants_but_not_its_root() {
 
 #[test]
 fn the_most_specific_stored_decision_wins() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 
@@ -702,7 +675,7 @@ fn the_most_specific_stored_decision_wins() {
 
 #[test]
 fn a_prompt_covers_only_undetermined_domains_and_never_revokes_a_grant() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	// Answers pop from the end: grant first, then deny.
 	let prompt = ScriptedPrompt::new(vec![], vec![false, true]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
@@ -733,7 +706,7 @@ fn a_prompt_covers_only_undetermined_domains_and_never_revokes_a_grant() {
 
 #[test]
 fn a_multi_domain_denial_leaves_the_narrower_question_askable() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	// Answers pop from the end: deny the pair, then grant the single domain.
 	let prompt = ScriptedPrompt::new(vec![], vec![true, false]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
@@ -780,7 +753,7 @@ fn a_multi_domain_denial_leaves_the_narrower_question_askable() {
 
 #[test]
 fn unsupported_wildcards_are_rejected_without_prompting_or_storing() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 
@@ -791,18 +764,12 @@ fn unsupported_wildcards_are_rejected_without_prompting_or_storing() {
 			PermissionAuthorizationStatus::Denied,
 		);
 	}
-	assert_eq!(
-		(
-			prompt.remote_calls.load(Ordering::SeqCst),
-			futures::executor::block_on(storage.inner.lock()).len()
-		),
-		(0, 0),
-	);
+	assert_eq!((prompt.remote_calls.load(Ordering::SeqCst), storage.values().len()), (0, 0),);
 }
 
 #[test]
 fn a_grant_covers_every_spelling_of_the_granted_host() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![true]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 
@@ -825,7 +792,7 @@ fn a_grant_covers_every_spelling_of_the_granted_host() {
 
 #[test]
 fn a_denied_domain_short_circuits_the_bundle_without_prompting() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![false]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 
@@ -842,7 +809,7 @@ fn a_denied_domain_short_circuits_the_bundle_without_prompting() {
 
 #[test]
 fn an_empty_domain_bundle_is_denied_without_prompting() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 
@@ -859,7 +826,7 @@ fn an_empty_domain_bundle_is_denied_without_prompting() {
 
 #[test]
 fn clearing_a_bundle_clears_each_domain_it_names() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![true]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 
@@ -884,7 +851,7 @@ fn clearing_a_bundle_clears_each_domain_it_names() {
 
 #[test]
 fn resetting_a_bundle_clears_a_recorded_denial() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![false]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 	let pair = remote_domains(&["a.com", "b.com"]);
@@ -905,7 +872,7 @@ fn resetting_a_bundle_clears_a_recorded_denial() {
 
 #[test]
 fn remote_domain_grants_are_scoped_to_one_product() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![true]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 	futures::executor::block_on(service.check_or_prompt_remote(remote_domains(&["a.com"])))
@@ -921,9 +888,9 @@ fn remote_domain_grants_are_scoped_to_one_product() {
 /// A trusted product, so `ScriptedPrompt` is built with no scripted answers:
 /// reaching either callback panics rather than silently answering.
 fn trusted_service<'a>(
-	storage: &'a MemStorage,
+	storage: &'a MemoryCoreStorage,
 	prompt: &'a ScriptedPrompt,
-) -> PermissionsService<'a, MemStorage, ScriptedPrompt> {
+) -> PermissionsService<'a, MemoryCoreStorage, ScriptedPrompt> {
 	PermissionsService::new(storage, prompt, &PEOPL, &STACK)
 }
 
@@ -945,7 +912,7 @@ fn every_remote_permission() -> Vec<RemotePermission> {
 
 #[test]
 fn a_trusted_product_holds_every_remote_permission_without_prompting() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = trusted_service(&storage, &prompt);
 
@@ -963,7 +930,7 @@ fn a_trusted_product_holds_every_remote_permission_without_prompting() {
 
 #[test]
 fn a_trusted_product_is_authorized_for_any_domain() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = trusted_service(&storage, &prompt);
 
@@ -980,7 +947,7 @@ fn a_trusted_product_is_authorized_for_any_domain() {
 
 #[test]
 fn a_trusted_product_reports_authorized_to_the_admin_surface() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = trusted_service(&storage, &prompt);
 
@@ -997,7 +964,7 @@ fn a_trusted_product_reports_authorized_to_the_admin_surface() {
 
 #[test]
 fn a_trusted_product_grant_is_not_persisted() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = trusted_service(&storage, &prompt);
 	let request = remote(RemotePermission::ChainSubmit);
@@ -1019,7 +986,7 @@ fn a_trusted_product_grant_is_not_persisted() {
 
 #[test]
 fn a_trusted_product_ignores_stored_remote_denials() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = trusted_service(&storage, &prompt);
 
@@ -1044,7 +1011,7 @@ fn a_trusted_product_ignores_stored_remote_denials() {
 
 #[test]
 fn a_trusted_product_ignores_stored_wildcard_denials() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = trusted_service(&storage, &prompt);
 
@@ -1069,7 +1036,7 @@ fn a_trusted_product_ignores_stored_wildcard_denials() {
 /// neither.
 #[test]
 fn a_trusted_label_is_trusted_only_under_an_id_the_stack_serves() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let stack = crate::test_support::paseo_test_stack();
 
@@ -1094,7 +1061,7 @@ fn a_trusted_label_is_trusted_only_under_an_id_the_stack_serves() {
 
 #[test]
 fn a_subdomain_of_a_trusted_label_is_not_trusted() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![true]);
 	let service = PermissionsService::new(&storage, &prompt, &PEOPL_APP, &STACK);
 	let request = remote(RemotePermission::ChainSubmit);
@@ -1112,7 +1079,7 @@ fn a_subdomain_of_a_trusted_label_is_not_trusted() {
 
 #[test]
 fn a_localhost_product_is_not_trusted() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![true, true]);
 
 	for product_id in ["localhost", "localhost:3000"] {
@@ -1131,7 +1098,7 @@ fn a_localhost_product_is_not_trusted() {
 
 #[test]
 fn an_untrusted_product_still_prompts_for_every_remote_permission() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let permissions = every_remote_permission();
 	let prompt = ScriptedPrompt::new(vec![], vec![true; permissions.len()]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
@@ -1149,7 +1116,7 @@ fn an_untrusted_product_still_prompts_for_every_remote_permission() {
 /// product.
 #[test]
 fn trust_for_remote_permissions_covers_remote_permissions_alone() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![true], vec![]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK)
 		.with_trusted_remote_permissions(true);
@@ -1197,7 +1164,7 @@ fn trust_for_remote_permissions_covers_remote_permissions_alone() {
 
 #[test]
 fn a_trusted_product_holds_every_device_permission_without_prompting() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = trusted_service(&storage, &prompt);
 
@@ -1216,7 +1183,7 @@ fn a_trusted_product_holds_every_device_permission_without_prompting() {
 
 #[test]
 fn a_trusted_product_is_denied_a_device_capability_the_os_refuses() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let status = ScriptedStatus::per_capability(
 		vec![
@@ -1276,7 +1243,7 @@ fn a_trusted_product_reads_no_permission_storage() {
 
 #[test]
 fn an_empty_domain_bundle_is_denied_for_a_trusted_product() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = trusted_service(&storage, &prompt);
 
@@ -1294,7 +1261,7 @@ fn an_empty_domain_bundle_is_denied_for_a_trusted_product() {
 
 #[test]
 fn device_and_remote_caches_are_independent() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	// Device denies, remote grants. If the caches collided we'd see the
 	// same answer on the second call.
 	let prompt = ScriptedPrompt::new(vec![false], vec![true]);
@@ -1318,7 +1285,7 @@ fn device_and_remote_caches_are_independent() {
 
 #[test]
 fn device_prompt_does_not_invoke_remote_callback() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![true], vec![]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 
@@ -1332,7 +1299,7 @@ fn device_prompt_does_not_invoke_remote_callback() {
 
 #[test]
 fn remote_prompt_does_not_invoke_device_callback() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![true]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 
@@ -1347,7 +1314,7 @@ fn remote_prompt_does_not_invoke_device_callback() {
 
 #[test]
 fn peek_returns_not_determined_until_authorized() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![true], vec![]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 
@@ -1369,7 +1336,7 @@ fn peek_returns_not_determined_until_authorized() {
 
 #[test]
 fn set_authorization_status_writes_and_clears() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 	let request = PermissionAuthorizationRequest::Device(HostDevicePermissionRequest::Camera);
@@ -1395,7 +1362,7 @@ fn set_authorization_status_writes_and_clears() {
 
 #[test]
 fn identity_disclosure_authorization_round_trips() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 	let request = PermissionAuthorizationRequest::IdentityDisclosure;
@@ -1423,7 +1390,7 @@ fn identity_disclosure_authorization_round_trips() {
 
 #[test]
 fn account_access_authorization_is_scoped_by_requester_and_target() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 	let request = PermissionAuthorizationRequest::AccountAccess {
@@ -1483,7 +1450,7 @@ fn stored(storage: &dyn SettingsStorage, key: SettingsKey) -> PermissionAuthoriz
 
 #[test]
 fn settings_show_the_account_decision_made_at_the_prompt() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 	store(&storage, product_decision_key("target.dot"), PermissionAuthorizationStatus::Authorized);
@@ -1499,7 +1466,7 @@ fn settings_show_the_account_decision_made_at_the_prompt() {
 // from settings, so the change lands in the entry the prompt reads.
 #[test]
 fn settings_change_the_account_decision_the_prompt_reads() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 	store(&storage, product_decision_key("target.dot"), PermissionAuthorizationStatus::Authorized);
@@ -1520,7 +1487,7 @@ fn settings_change_the_account_decision_the_prompt_reads() {
 
 #[test]
 fn account_decision_covers_every_executable_of_both_products() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let app = ProductContext::new(ProductId::for_test("app.product.dot"));
 	let app_service = PermissionsService::new(&storage, &prompt, &app, &STACK);
@@ -1544,7 +1511,7 @@ fn account_decision_covers_every_executable_of_both_products() {
 // ignored by the prompt, which asks again.
 #[test]
 fn an_executable_refusal_reads_as_denied_and_an_executable_approval_does_not() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 	store(&storage, executable_decision_key("refused.dot"), PermissionAuthorizationStatus::Denied);
@@ -1569,7 +1536,7 @@ fn an_executable_refusal_reads_as_denied_and_an_executable_approval_does_not() {
 // settings must not report the product-wide approval over it.
 #[test]
 fn a_product_approval_does_not_hide_an_executable_refusal() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 	store(&storage, product_decision_key("target.dot"), PermissionAuthorizationStatus::Authorized);
@@ -1584,7 +1551,7 @@ fn a_product_approval_does_not_hide_an_executable_refusal() {
 
 #[test]
 fn a_settings_change_clears_the_executable_refusal() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 	store(&storage, executable_decision_key("target.dot"), PermissionAuthorizationStatus::Denied);
@@ -1606,24 +1573,17 @@ fn a_settings_change_clears_the_executable_refusal() {
 
 /// Storage whose writes fail while reads and clears work.
 #[derive(Default)]
-struct RefusingWrites(MemStorage);
+struct RefusingWrites(MemoryCoreStorage);
 
 #[async_trait::async_trait]
 impl SettingsStorage for RefusingWrites {
-	async fn read_setting(
-		&self,
-		key: SettingsKey,
-	) -> Result<Option<Vec<u8>>, truapi::latest::GenericError> {
+	async fn read_setting(&self, key: SettingsKey) -> Result<Option<Vec<u8>>, GenericError> {
 		self.0.read_setting(key).await
 	}
-	async fn write_setting(
-		&self,
-		_key: SettingsKey,
-		_value: Vec<u8>,
-	) -> Result<(), truapi::latest::GenericError> {
-		Err(truapi::latest::GenericError { reason: "write failed".into() })
+	async fn write_setting(&self, _key: SettingsKey, _value: Vec<u8>) -> Result<(), GenericError> {
+		Err(GenericError { reason: "write failed".into() })
 	}
-	async fn clear_setting(&self, key: SettingsKey) -> Result<(), truapi::latest::GenericError> {
+	async fn clear_setting(&self, key: SettingsKey) -> Result<(), GenericError> {
 		self.0.clear_setting(key).await
 	}
 }
@@ -1674,7 +1634,7 @@ impl Permissions for FailingPrompt {
 
 #[test]
 fn prompt_failure_stays_not_determined_without_persisting() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = FailingPrompt;
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 
@@ -1713,7 +1673,7 @@ fn prompt_failure_stays_not_determined_without_persisting() {
 /// not panic. The service falls back to prompting.
 #[test]
 fn corrupt_cache_entry_returns_none() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	// Write garbage bytes under the canonical key.
 	futures::executor::block_on(storage.write_setting(
 		SettingsKey::device_permission_authorization(
@@ -1744,18 +1704,14 @@ struct FailingStorage;
 
 #[async_trait::async_trait]
 impl SettingsStorage for FailingStorage {
-	async fn read_setting(&self, _key: SettingsKey) -> Result<Option<Vec<u8>>, v01::GenericError> {
-		Err(v01::GenericError { reason: "read failed".into() })
+	async fn read_setting(&self, _key: SettingsKey) -> Result<Option<Vec<u8>>, GenericError> {
+		Err(GenericError { reason: "read failed".into() })
 	}
-	async fn write_setting(
-		&self,
-		_key: SettingsKey,
-		_value: Vec<u8>,
-	) -> Result<(), v01::GenericError> {
-		Err(v01::GenericError { reason: "write failed".into() })
+	async fn write_setting(&self, _key: SettingsKey, _value: Vec<u8>) -> Result<(), GenericError> {
+		Err(GenericError { reason: "write failed".into() })
 	}
-	async fn clear_setting(&self, _key: SettingsKey) -> Result<(), v01::GenericError> {
-		Err(v01::GenericError { reason: "clear failed".into() })
+	async fn clear_setting(&self, _key: SettingsKey) -> Result<(), GenericError> {
+		Err(GenericError { reason: "clear failed".into() })
 	}
 }
 
@@ -1774,7 +1730,7 @@ fn storage_read_error_propagates() {
 
 #[test]
 fn an_os_denial_overrides_a_stored_grant() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	grant_stored(&storage, HostDevicePermissionRequest::Camera);
 
 	// No device answers scripted: reaching the prompt at all would panic,
@@ -1796,7 +1752,7 @@ fn an_os_denial_overrides_a_stored_grant() {
 
 #[test]
 fn an_os_denial_leaves_the_stored_grant_intact() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	grant_stored(&storage, HostDevicePermissionRequest::Camera);
 
 	let denied_prompt = ScriptedPrompt::new(vec![], vec![]);
@@ -1827,7 +1783,7 @@ fn an_os_denial_leaves_the_stored_grant_intact() {
 
 #[test]
 fn an_os_reset_never_reprompts_a_stored_grant() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	grant_stored(&storage, HostDevicePermissionRequest::Camera);
 
 	// Android auto-resets runtime permissions for unused apps. The core
@@ -1854,7 +1810,7 @@ fn an_os_reset_never_reprompts_a_stored_grant() {
 
 #[test]
 fn an_os_reset_cannot_turn_a_stored_grant_into_a_permanent_denial() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	grant_stored(&storage, HostDevicePermissionRequest::Camera);
 
 	// On iOS and Android the prompt callback *is* the OS dialog, so a
@@ -1885,7 +1841,7 @@ fn an_os_reset_cannot_turn_a_stored_grant_into_a_permanent_denial() {
 
 #[test]
 fn a_prompt_failure_cannot_mask_a_stored_grant() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	grant_stored(&storage, HostDevicePermissionRequest::Camera);
 
 	// A failing prompt callback resolves to `NotDetermined`, which the
@@ -1908,7 +1864,7 @@ fn a_prompt_failure_cannot_mask_a_stored_grant() {
 fn a_first_request_still_prompts_while_the_os_is_undetermined() {
 	// The guard against re-prompting must not swallow the first ask, which
 	// is the only one that establishes the product decision at all.
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![true], vec![]);
 	let status = ScriptedStatus::always(DevicePermissionStatus::NotDetermined);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK)
@@ -1926,7 +1882,7 @@ fn a_first_request_still_prompts_while_the_os_is_undetermined() {
 
 #[test]
 fn an_os_reset_does_not_reprompt_a_stored_denial() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let seed = ScriptedPrompt::new(vec![false], vec![]);
 	futures::executor::block_on(
 		PermissionsService::new(&storage, &seed, &PRODUCT, &STACK)
@@ -1953,7 +1909,7 @@ fn an_os_reset_does_not_reprompt_a_stored_denial() {
 
 #[test]
 fn a_failed_status_query_falls_back_to_the_stored_grant() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	grant_stored(&storage, HostDevicePermissionRequest::Camera);
 
 	// A dropped IPC is not a refusal. Reading it as one would let a flaky
@@ -1975,7 +1931,7 @@ fn a_failed_status_query_falls_back_to_the_stored_grant() {
 
 #[test]
 fn an_os_denial_denies_before_any_prompt_and_persists_nothing() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let denied = ScriptedStatus::always(DevicePermissionStatus::Denied);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK)
@@ -2002,7 +1958,7 @@ fn an_os_denial_denies_before_any_prompt_and_persists_nothing() {
 
 #[test]
 fn os_status_is_read_for_the_capability_being_checked() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	grant_stored(&storage, HostDevicePermissionRequest::Camera);
 	grant_stored(&storage, HostDevicePermissionRequest::Microphone);
 
@@ -2038,7 +1994,7 @@ fn os_status_is_read_for_the_capability_being_checked() {
 
 #[test]
 fn a_host_without_the_capability_resolves_from_stored_state_alone() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![true], vec![]);
 	let service =
 		PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK).with_status_host(None);
@@ -2059,7 +2015,7 @@ fn a_host_without_the_capability_resolves_from_stored_state_alone() {
 
 #[test]
 fn os_device_status_does_not_reach_remote_permissions() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![true]);
 	// Every device capability refused by the OS. A remote grant is a
 	// TrUAPI-level decision with no OS gate behind it, so it must resolve
@@ -2083,7 +2039,7 @@ fn a_peeked_grant_the_os_refuses_reads_as_denied() {
 	// A settings screen and a request must not disagree. Reporting the
 	// stored grant here sends the user hunting for a product toggle when
 	// the OS is what refused.
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	grant_stored(&storage, HostDevicePermissionRequest::Camera);
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let refusing = ScriptedStatus::always(DevicePermissionStatus::Denied);
@@ -2099,7 +2055,7 @@ fn a_peeked_grant_the_os_refuses_reads_as_denied() {
 
 #[test]
 fn a_peek_under_an_os_refusal_leaves_the_stored_grant_intact() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	grant_stored(&storage, HostDevicePermissionRequest::Camera);
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let refusing = ScriptedStatus::always(DevicePermissionStatus::Denied);
@@ -2126,7 +2082,7 @@ fn a_peek_under_an_os_refusal_leaves_the_stored_grant_intact() {
 
 #[test]
 fn a_peeked_grant_survives_an_os_reset_and_a_failed_query() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	grant_stored(&storage, HostDevicePermissionRequest::Camera);
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 
@@ -2148,7 +2104,7 @@ fn a_peeked_grant_survives_an_os_reset_and_a_failed_query() {
 
 #[test]
 fn a_status_read_of_a_remote_permission_never_reaches_the_os() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![true]);
 	let refusing = ScriptedStatus::always(DevicePermissionStatus::Denied);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK)
@@ -2168,7 +2124,7 @@ fn a_status_read_of_a_remote_permission_never_reaches_the_os() {
 
 #[test]
 fn a_device_request_and_a_status_read_agree_once_the_os_refuses() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	grant_stored(&storage, HostDevicePermissionRequest::Camera);
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let refusing = ScriptedStatus::always(DevicePermissionStatus::Denied);
@@ -2194,7 +2150,7 @@ fn a_device_request_and_a_status_read_agree_once_the_os_refuses() {
 /// is stored, because the approval ends when the product closes.
 #[test]
 fn a_signature_approval_is_administered_in_memory_only() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let grants = Arc::new(TemporaryPermissions::default());
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK)
@@ -2229,7 +2185,7 @@ fn a_signature_approval_is_administered_in_memory_only() {
 		(
 			futures::executor::block_on(service.authorization_status(&request)).unwrap(),
 			grants.authorize(&checked_by_runtime, false),
-			futures::executor::block_on(storage.inner.lock()).is_empty(),
+			storage.values().is_empty(),
 		),
 		(PermissionAuthorizationStatus::NotDetermined, false, true),
 	);

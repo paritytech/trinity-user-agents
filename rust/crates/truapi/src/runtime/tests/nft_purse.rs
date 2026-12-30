@@ -14,7 +14,6 @@ use self::operations::{Purses, purses_with_installation};
 use super::*;
 use crate::{
 	installation::InstallationStatus,
-	memory_secret_storage::MemorySecretStorage,
 	nft::{
 		NftLedger, NftLedgerDeps, PurseId, TEST_INSTALLATION, TestInstallation, test_ledger,
 		test_ledger_deps,
@@ -443,16 +442,8 @@ mod operations {
 
 	/// [`Purses`] over in-memory encrypted storage.
 	pub fn product_purses(platform: Arc<StubPlatform>) -> Purses {
-		product_purses_over(platform, Arc::new(MemorySecretStorage::default()))
-	}
-
-	/// [`product_purses`] with receive key secrets kept in `encrypted`.
-	pub fn product_purses_over(
-		platform: Arc<StubPlatform>,
-		encrypted: Arc<dyn SecretStorage>,
-	) -> Purses {
 		let installation = Arc::new(TestInstallation::active(TEST_INSTALLATION));
-		let purses = purses_over(platform, encrypted, installation);
+		let purses = purses_over(platform, installation);
 		create(&purses.host, "Tickets").unwrap();
 		create(&purses.host, "Spare").unwrap();
 		purses
@@ -461,17 +452,11 @@ mod operations {
 	/// A product host and ledger over a fresh core database without purses, on
 	/// `installation`, whose status the test reports.
 	pub fn purses_with_installation(installation: Arc<TestInstallation>) -> Purses {
-		let encrypted = Arc::new(MemorySecretStorage::default());
-		purses_over(Arc::new(StubPlatform::default()), encrypted, installation)
+		purses_over(Arc::new(StubPlatform::default()), installation)
 	}
 
 	/// A product host and ledger over a fresh core database without purses.
-	fn purses_over(
-		platform: Arc<StubPlatform>,
-		encrypted: Arc<dyn SecretStorage>,
-		installation: Arc<TestInstallation>,
-	) -> Purses {
-		assert!(platform.secrets.set(encrypted).is_ok());
+	fn purses_over(platform: Arc<StubPlatform>, installation: Arc<TestInstallation>) -> Purses {
 		let services = payment_services_over(platform);
 		let (dir, db) = open_temporary_core_db();
 		let host = payment_host(&services, PRODUCT, true);

@@ -120,7 +120,7 @@ impl AppliedGrants {
 /// their own config file. Callers seed at startup and, for a long-lived host,
 /// again on the same period.
 pub async fn apply(
-	platform: &dyn SettingsStorage,
+	platform: &impl SettingsStorage,
 	run: &StackRun,
 	configs: &[LocalProductConfig],
 	now_secs: u64,

@@ -48,12 +48,10 @@ fn core_storage_round_trips() {
 fn core_and_product_keys_do_not_collide() {
 	let p = MockPlatform::new();
 	block_on(p.write_secret(SecretKey::AuthSession, vec![1])).unwrap();
-	// Reading the same logical name as a product key must miss the core slot.
-	assert_eq!(block_on(p.read("auth-session".into())).unwrap(), None);
-	assert_eq!(block_on(p.read("core:auth-session".into())).unwrap(), None);
-	// ...and a product key must not be visible through core storage.
-	block_on(p.write("x".into(), vec![2])).unwrap();
-	assert_eq!(block_on(p.read_secret(SecretKey::PairingDeviceIdentity)).unwrap(), None);
+	let key = storage::core_storage_test_key(SecretKey::AuthSession);
+	assert_eq!(block_on(p.read(key.clone())).unwrap(), None);
+	block_on(p.write(key, vec![2])).unwrap();
+	assert_eq!(block_on(p.read_secret(SecretKey::AuthSession)).unwrap(), Some(vec![1]));
 }
 
 #[test]
@@ -222,7 +220,14 @@ fn storage_error_injected() {
 		..Default::default()
 	});
 	assert!(block_on(p.read("k".into())).is_err());
-	assert!(block_on(p.read_secret(SecretKey::AuthSession)).is_err());
+	assert_eq!(
+		block_on(p.read_secret(SecretKey::AuthSession)),
+		Err(latest::GenericError { reason: "disk".into() })
+	);
+	assert_eq!(
+		block_on(p.read_setting(SettingsKey::SessionTimes)),
+		Err(latest::GenericError { reason: "disk".into() })
+	);
 }
 
 #[test]

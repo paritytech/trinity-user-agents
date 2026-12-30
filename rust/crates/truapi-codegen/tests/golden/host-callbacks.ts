@@ -2989,7 +2989,7 @@ export interface ScannerPlatform {
  */
 export interface SecretStorage {
   /**
-   * Return ``undefined`` only for an absent secret. Locked or corrupt entries are errors.
+   * Report a missing secret only when the entry is absent. Locked or corrupt entries are errors.
    */
   readSecret(key: SecretKey): Promise<Uint8Array | undefined>;
 

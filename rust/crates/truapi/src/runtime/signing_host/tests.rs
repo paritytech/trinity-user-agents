@@ -45,7 +45,7 @@ use crate::{
 		product_account::{SR25519_SIGNING_CONTEXT, index_bytes},
 		root_entropy::RootEntropy,
 	},
-	platform::{Platform, ProductContext, ProductId, SettingsKey},
+	platform::{Platform, ProductContext, ProductId, SettingsKey, SettingsStorage},
 	runtime::{
 		membership::{
 			BEST_BLOCK, COLLECTION, GENESIS, MembersChain, MembershipProver, RING_REVISION,
@@ -266,11 +266,9 @@ fn cache_grant(platform: &StubPlatform, owner: &str, trusted_products: &str) {
 		Some(&json),
 		crate::unix_time::current_unix_secs(),
 	);
-	futures::executor::block_on(<StubPlatform as crate::platform::SettingsStorage>::write_setting(
-		platform,
-		SettingsKey::product_manifest(&ProductId::for_test(owner)),
-		entry,
-	))
+	futures::executor::block_on(
+		platform.write_setting(SettingsKey::product_manifest(&ProductId::for_test(owner)), entry),
+	)
 	.expect("stub core storage accepts the entry");
 }
 
@@ -562,17 +560,14 @@ fn refusal_lines_from_an_hour_old_cache(trusted_products: Option<&str>) -> Vec<S
 	let json = trusted_products.map(crate::host_internal::product_manifest::test_manifest_json);
 	let lines = host_lines_before_teardown(|| {
 		let _ = foreign_proof_through_with(Door::Product, None, |platform| {
-			futures::executor::block_on(
-				<StubPlatform as crate::platform::SettingsStorage>::write_setting(
-					platform,
-					SettingsKey::product_manifest(&ProductId::for_test("peopl.dot")),
-					crate::runtime::product_manifest::encode_cached_root_manifest(
-						&paseo_test_stack().run(),
-						json.as_deref(),
-						fetched_at_secs,
-					),
+			futures::executor::block_on(platform.write_setting(
+				SettingsKey::product_manifest(&ProductId::for_test("peopl.dot")),
+				crate::runtime::product_manifest::encode_cached_root_manifest(
+					&paseo_test_stack().run(),
+					json.as_deref(),
+					fetched_at_secs,
 				),
-			)
+			))
 			.expect("stub core storage accepts the entry");
 		});
 	});
@@ -813,17 +808,14 @@ fn third_product_context(
 	cache_grant(&platform, "peopl.dot", owner_grants);
 	match context_grants {
 		Some(grants) => cache_grant(&platform, "dim2.dot", grants),
-		None => futures::executor::block_on(
-			<StubPlatform as crate::platform::SettingsStorage>::write_setting(
-				&platform,
-				SettingsKey::product_manifest(&ProductId::for_test("dim2.dot")),
-				crate::runtime::product_manifest::encode_cached_root_manifest(
-					&paseo_test_stack().run(),
-					None,
-					crate::unix_time::current_unix_secs(),
-				),
+		None => futures::executor::block_on(platform.write_setting(
+			SettingsKey::product_manifest(&ProductId::for_test("dim2.dot")),
+			crate::runtime::product_manifest::encode_cached_root_manifest(
+				&paseo_test_stack().run(),
+				None,
+				crate::unix_time::current_unix_secs(),
 			),
-		)
+		))
 		.expect("stub core storage accepts the entry"),
 	}
 	seed(&platform);

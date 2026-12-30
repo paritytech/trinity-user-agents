@@ -288,17 +288,23 @@ async fn unreadable_account_storage_blocks_access_without_losing_secrets() {
 		r#"{"values":{"00":"cafebabe""#,
 	] {
 		fs::write(&path, damaged).expect("seed unreadable account storage");
-		let platform = CliPlatform::new(
-			&test_network(),
-			Some(test_storage_paths(directory.path(), "session")),
-			ApprovalPolicy::AutoAccept,
-			None,
-		);
-
-		assert!(platform.read_secret(SecretKey::AuthSession).await.is_err());
-		assert!(platform.write_secret(SecretKey::AuthSession, vec![1]).await.is_err());
-		assert!(platform.clear_secret(SecretKey::PairingDeviceIdentity).await.is_err());
-		assert!(platform.write_setting(SettingsKey::SessionTimes, vec![2]).await.is_err());
+		let platform = session_platform(directory.path());
+		platform
+			.read_secret(SecretKey::AuthSession)
+			.await
+			.expect_err("an unreadable session must not look absent");
+		platform
+			.write_secret(SecretKey::AuthSession, vec![1])
+			.await
+			.expect_err("a replacement session would discard the other secrets");
+		platform
+			.clear_secret(SecretKey::PairingDeviceIdentity)
+			.await
+			.expect_err("deleting one key must preserve all others");
+		platform
+			.write_setting(SettingsKey::SessionTimes, vec![2])
+			.await
+			.expect_err("settings share the file with the unreadable session");
 		assert_eq!(fs::read_to_string(&path).unwrap(), damaged);
 	}
 }
@@ -308,27 +314,25 @@ async fn a_settings_save_cannot_commit_failed_secret_changes() {
 	let directory = tempdir().expect("create storage directory");
 	let path = directory.path().join("core-storage.json");
 	let backup = directory.path().join("saved");
-	let open = || {
-		CliPlatform::new(
-			&test_network(),
-			Some(test_storage_paths(directory.path(), "session")),
-			ApprovalPolicy::AutoAccept,
-			None,
-		)
-	};
-	let platform = open();
+	let platform = session_platform(directory.path());
 	platform.write_secret(SecretKey::AuthSession, vec![1]).await.unwrap();
 	platform.write_secret(SecretKey::PairingDeviceIdentity, vec![2]).await.unwrap();
 
 	fs::rename(&path, &backup).unwrap();
 	fs::create_dir(&path).unwrap();
-	assert!(platform.write_secret(SecretKey::AuthSession, vec![3]).await.is_err());
-	assert!(platform.clear_secret(SecretKey::PairingDeviceIdentity).await.is_err());
+	platform
+		.write_secret(SecretKey::AuthSession, vec![3])
+		.await
+		.expect_err("the directory blocks the session write");
+	platform
+		.clear_secret(SecretKey::PairingDeviceIdentity)
+		.await
+		.expect_err("the directory blocks the deletion");
 	fs::remove_dir(&path).unwrap();
 	fs::rename(&backup, &path).unwrap();
 
 	platform.write_setting(SettingsKey::SessionTimes, vec![4]).await.unwrap();
-	for host in [platform, open()] {
+	for host in [platform, session_platform(directory.path())] {
 		assert_eq!(
 			(
 				host.read_secret(SecretKey::AuthSession).await.unwrap(),
@@ -361,8 +365,13 @@ async fn an_unreadable_target_account_never_exposes_the_previous_accounts_secret
 	let damaged = r#"{"values":{"00":"zz"}}"#;
 	fs::write(&path, damaged).unwrap();
 
-	assert!(platform.switch_pairing_user_storage(BOB).is_err());
-	assert!(platform.read_secret(SecretKey::AutoSigningKeys).await.is_err());
+	platform
+		.switch_pairing_user_storage(BOB)
+		.expect_err("the target profile is unreadable");
+	platform
+		.read_secret(SecretKey::AutoSigningKeys)
+		.await
+		.expect_err("an unreadable profile must not serve Alice's signing keys");
 	assert_eq!(
 		(
 			platform.state_dir(),
@@ -371,6 +380,15 @@ async fn an_unreadable_target_account_never_exposes_the_previous_accounts_secret
 		),
 		(Some(bob), damaged.to_owned(), Some(vec![1]))
 	);
+}
+
+fn session_platform(root: &Path) -> Arc<CliPlatform> {
+	CliPlatform::new(
+		&test_network(),
+		Some(test_storage_paths(root, "session")),
+		ApprovalPolicy::AutoAccept,
+		None,
+	)
 }
 
 fn test_storage_paths(root: &Path, session: &str) -> CliStoragePaths {
@@ -526,17 +544,6 @@ fn a_switch_that_cannot_write_the_new_account_keeps_the_session() {
 #[tokio::test]
 async fn nft_secrets_stay_in_the_signing_profile_apart_from_the_device_identity() {
 	let directory = tempdir().expect("create storage directory");
-	let open = || {
-		CliPlatform::new(
-			&test_network(),
-			Some(CliStoragePaths::new(
-				directory.path().to_owned(),
-				directory.path().join("products"),
-			)),
-			ApprovalPolicy::AutoAccept,
-			None,
-		)
-	};
 	let path = directory.path().join("cleartext-storage.json");
 	let item = SecretKey::NftItemSecret { public_key: [1; 32] };
 	let receive = SecretKey::NftReceiveKey { public_key: [2; 32] };
@@ -544,10 +551,10 @@ async fn nft_secrets_stay_in_the_signing_profile_apart_from_the_device_identity(
 	let receive_key = hex::encode([b"nft/receive-key/".as_slice(), &[2; 32]].concat());
 	fs::write(&path, format!(r#"{{"{item_key}":"ab"}}"#)).expect("seed imported secret");
 
-	let platform = open();
+	let platform = session_platform(directory.path());
 	assert_eq!(platform.read_secret(item.clone()).await.unwrap(), Some(vec![0xab]));
 	platform.write_secret(receive, vec![0xcd]).await.unwrap();
-	open().clear_secret(item).await.unwrap();
+	session_platform(directory.path()).clear_secret(item).await.unwrap();
 
 	assert_eq!(
 		serde_json::from_slice::<HashMap<String, String>>(&fs::read(path).unwrap()).unwrap(),
@@ -565,17 +572,12 @@ async fn an_unreadable_device_key_must_not_generate_a_new_identity() {
 	let path = directory.path().join("device-storage.json");
 	let unreadable = r#"{"values":{"09":"zzzz"}}"#;
 	fs::write(&path, unreadable).expect("seed unreadable device storage");
-	let platform = CliPlatform::new(
-		&test_network(),
-		Some(CliStoragePaths::new(directory.path().to_owned(), directory.path().join("products"))),
-		ApprovalPolicy::AutoAccept,
-		None,
-	);
+	let platform = session_platform(directory.path());
 
-	assert!(
-		platform.read_secret(SecretKey::DeviceEncryptionKey).await.is_err(),
-		"an absent key would cause the core to replace the identity"
-	);
+	platform
+		.read_secret(SecretKey::DeviceEncryptionKey)
+		.await
+		.expect_err("an absent key would cause the core to replace the identity");
 	assert_eq!(fs::read_to_string(path).expect("read device storage"), unreadable);
 }
 

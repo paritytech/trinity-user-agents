@@ -29,7 +29,7 @@ use std::{
 	collections::{BTreeMap, HashMap},
 	pin::Pin,
 	sync::{
-		Arc, Mutex,
+		Arc, Mutex, MutexGuard,
 		atomic::{AtomicBool, AtomicU32, Ordering},
 	},
 	task::{Context, Poll},
@@ -43,12 +43,16 @@ use futures::{
 
 use truapi::latest;
 
-use crate::platform::{
-	AuthPresenter, AuthState, ChainProvider, ChatFeedOutcome, ChatPlatform, ChatRoomChangeOutcome,
-	ChatRoomState, Features, HostScan, JsonRpcConnection, LocaleHost, Navigation, Notifications,
-	PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId, ProductStorage,
-	ProductStorageKey, ProviderError, ScannerPlatform, SecretKey, SecretStorage, SettingsKey,
-	SettingsStorage, ThemeHost, UserConfirmation, UserConfirmationReview,
+use crate::{
+	platform::{
+		AuthPresenter, AuthState, ChainProvider, ChatFeedOutcome, ChatPlatform,
+		ChatRoomChangeOutcome, ChatRoomState, Features, HostScan, JsonRpcConnection, LocaleHost,
+		Navigation, Notifications, PermissionDecision, Permissions, PreimageHost, ProductContext,
+		ProductId, ProductStorage, ProductStorageKey, ProviderError, ScannerPlatform, SecretKey,
+		SecretStorage, SettingsKey, SettingsStorage, ThemeHost, UserConfirmation,
+		UserConfirmationReview,
+	},
+	storage,
 };
 
 /// How the mock answers a permission prompt for one capability.
@@ -636,6 +640,15 @@ impl MockPlatform {
 		self.preimages.lock().expect("preimages poisoned").clear();
 	}
 
+	fn core_storage(
+		&self,
+	) -> Result<MutexGuard<'_, HashMap<String, Vec<u8>>>, latest::GenericError> {
+		if let Some(reason) = &self.config.faults.storage_error {
+			return Err(latest::GenericError { reason: reason.clone() });
+		}
+		Ok(self.storage.lock().expect("storage poisoned"))
+	}
+
 	/// Drop the product and core storage contents.
 	pub fn clear_storage(&self) {
 		self.storage.lock().expect("storage poisoned").clear();
@@ -863,78 +876,6 @@ fn product_key(key: &str) -> String {
 	format!("product:{key}")
 }
 
-/// Lowercase hex for a 32-byte key used in a storage slot name.
-fn hex_key(bytes: &[u8; 32]) -> String {
-	bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn secret_key(key: &SecretKey) -> String {
-	match key {
-		SecretKey::AuthSession => "core:auth-session".to_string(),
-		SecretKey::PairingDeviceIdentity => "core:pairing-device-identity".to_string(),
-		SecretKey::AutoSigningKey { product_id } => {
-			format!("core:auto-signing-key:{product_id}")
-		},
-		SecretKey::AutoSigningKeys => "core:auto-signing-keys".to_string(),
-		SecretKey::AllowanceKeys { session_id } => {
-			format!("core:allowance-keys:{session_id}")
-		},
-		SecretKey::PendingSessionRotation => "core:pending-session-rotation".to_string(),
-		SecretKey::DeviceEncryptionKey => "core:device-encryption-key".to_string(),
-		SecretKey::NftReceiveKey { .. } | SecretKey::NftItemSecret { .. } => {
-			format!("secret:{}", hex::encode(key.storage_key()))
-		},
-	}
-}
-
-/// Stable string key for a typed core-storage slot.
-fn core_key(key: &SettingsKey) -> String {
-	match key {
-		SettingsKey::PermissionAuthorization { scope, request } => {
-			format!("core:permission:{scope}:{request:?}")
-		},
-		SettingsKey::RingVrfRegistry { root_public_key } => {
-			format!("core:ring-vrf-registry:{}", hex_key(root_public_key))
-		},
-		SettingsKey::StatementRenewalTargets => "core:statement-renewal-targets".to_string(),
-		SettingsKey::ProductSubtree { session_id, product_id } => {
-			format!("core:product-subtree:{session_id}:{product_id}")
-		},
-		SettingsKey::SsoResponderRequestLedger {
-			root_public_key,
-			peer_statement_account_id,
-			peer_encryption_public_key,
-		} => {
-			format!(
-				"core:sso-responder-ledger:{}:{}:{}",
-				hex_key(root_public_key),
-				hex_key(peer_statement_account_id),
-				hex_key(peer_encryption_public_key)
-			)
-		},
-		SettingsKey::ProductManifest { product_label } => {
-			format!("core:product-manifest:{product_label}")
-		},
-		SettingsKey::WorkerManifest { product_label } => {
-			format!("core:worker-manifest:{product_label}")
-		},
-		SettingsKey::FundingSupport => "core:funding-support".to_string(),
-		SettingsKey::AppManifest { product_label } => {
-			format!("core:app-manifest:{product_label}")
-		},
-		SettingsKey::LastProcessedPairingStatement => {
-			"core:last-processed-pairing-statement".to_string()
-		},
-		SettingsKey::StackRecord { stack_id } => format!("core:stack-record:{stack_id}"),
-		SettingsKey::SessionTimes => "core:session-times".to_string(),
-		SettingsKey::UndeliveredGrants => "core:undelivered-grants".to_string(),
-		SettingsKey::UnscopedProductStorageOwner => {
-			"core:unscoped-product-storage-owner".to_string()
-		},
-		SettingsKey::RemoteConfigOverrides => "core:remote-config-overrides".to_string(),
-	}
-}
-
 /// Content address of a preimage value: blake2b-256 of the raw bytes.
 ///
 /// This is the same key the core derives before it asks the host to look a
@@ -1054,10 +995,7 @@ impl ProductStorage for MockPlatform {
 #[async_trait::async_trait]
 impl SecretStorage for MockPlatform {
 	async fn read_secret(&self, key: SecretKey) -> Result<Option<Vec<u8>>, latest::GenericError> {
-		if let Some(reason) = &self.config.faults.storage_error {
-			return Err(latest::GenericError { reason: reason.clone() });
-		}
-		Ok(self.storage.lock().expect("storage poisoned").get(&secret_key(&key)).cloned())
+		Ok(self.core_storage()?.get(&storage::core_storage_test_key(key)).cloned())
 	}
 
 	async fn write_secret(
@@ -1065,18 +1003,12 @@ impl SecretStorage for MockPlatform {
 		key: SecretKey,
 		value: Vec<u8>,
 	) -> Result<(), latest::GenericError> {
-		if let Some(reason) = &self.config.faults.storage_error {
-			return Err(latest::GenericError { reason: reason.clone() });
-		}
-		self.storage.lock().expect("storage poisoned").insert(secret_key(&key), value);
+		self.core_storage()?.insert(storage::core_storage_test_key(key), value);
 		Ok(())
 	}
 
 	async fn clear_secret(&self, key: SecretKey) -> Result<(), latest::GenericError> {
-		if let Some(reason) = &self.config.faults.storage_error {
-			return Err(latest::GenericError { reason: reason.clone() });
-		}
-		self.storage.lock().expect("storage poisoned").remove(&secret_key(&key));
+		self.core_storage()?.remove(&storage::core_storage_test_key(key));
 		Ok(())
 	}
 }
@@ -1087,10 +1019,7 @@ impl SettingsStorage for MockPlatform {
 		&self,
 		key: SettingsKey,
 	) -> Result<Option<Vec<u8>>, latest::GenericError> {
-		if let Some(reason) = &self.config.faults.storage_error {
-			return Err(latest::GenericError { reason: reason.clone() });
-		}
-		Ok(self.storage.lock().expect("storage poisoned").get(&core_key(&key)).cloned())
+		Ok(self.core_storage()?.get(&storage::core_storage_test_key(key)).cloned())
 	}
 
 	async fn write_setting(
@@ -1098,18 +1027,12 @@ impl SettingsStorage for MockPlatform {
 		key: SettingsKey,
 		value: Vec<u8>,
 	) -> Result<(), latest::GenericError> {
-		if let Some(reason) = &self.config.faults.storage_error {
-			return Err(latest::GenericError { reason: reason.clone() });
-		}
-		self.storage.lock().expect("storage poisoned").insert(core_key(&key), value);
+		self.core_storage()?.insert(storage::core_storage_test_key(key), value);
 		Ok(())
 	}
 
 	async fn clear_setting(&self, key: SettingsKey) -> Result<(), latest::GenericError> {
-		if let Some(reason) = &self.config.faults.storage_error {
-			return Err(latest::GenericError { reason: reason.clone() });
-		}
-		self.storage.lock().expect("storage poisoned").remove(&core_key(&key));
+		self.core_storage()?.remove(&storage::core_storage_test_key(key));
 		Ok(())
 	}
 }

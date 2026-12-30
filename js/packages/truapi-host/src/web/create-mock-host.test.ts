@@ -1225,42 +1225,28 @@ describe("createMockHost TestHostAPI parity", () => {
   });
 
   it("every fault knob refuses the calls its doc names", async () => {
-    const storage = createMockHost({ faults: { storageError: "disk" } });
-    await expect(storage.callbacks.productStorage.read("k")).rejects.toThrow(
-      "disk",
-    );
+    const { productStorage, settingsStorage, secretStorage } = createMockHost({
+      faults: { storageError: "disk" },
+    }).callbacks;
+    const value = new Uint8Array([1]);
+    await expect(productStorage.read("k")).rejects.toThrow("disk");
+    await expect(productStorage.write("k", value)).rejects.toThrow("disk");
+    await expect(productStorage.clear("k")).rejects.toThrow("disk");
     await expect(
-      storage.callbacks.productStorage.write("k", new Uint8Array([1])),
-    ).rejects.toThrow("disk");
-    await expect(storage.callbacks.productStorage.clear("k")).rejects.toThrow(
-      "disk",
-    );
-    await expect(
-      storage.callbacks.productStorage.clearProduct(asProductId("mock.dot")),
-    ).rejects.toThrow("disk");
-    await expect(
-      storage.callbacks.settingsStorage.readSetting({ tag: "SessionTimes" }),
-    ).rejects.toThrow("disk");
-    await expect(
-      storage.callbacks.settingsStorage.writeSetting(
-        { tag: "SessionTimes" },
-        new Uint8Array([1]),
-      ),
-    ).rejects.toThrow("disk");
-    await expect(
-      storage.callbacks.settingsStorage.clearSetting({ tag: "SessionTimes" }),
+      productStorage.clearProduct(asProductId("mock.dot")),
     ).rejects.toThrow("disk");
 
+    const times = { tag: "SessionTimes" } as const;
+    await expect(settingsStorage.readSetting(times)).rejects.toThrow("disk");
+    await expect(settingsStorage.writeSetting(times, value)).rejects.toThrow(
+      "disk",
+    );
+    await expect(settingsStorage.clearSetting(times)).rejects.toThrow("disk");
+
     const key = { tag: "DeviceEncryptionKey" } as const;
-    await expect(
-      storage.callbacks.secretStorage.readSecret(key),
-    ).rejects.toThrow("disk");
-    await expect(
-      storage.callbacks.secretStorage.writeSecret(key, new Uint8Array([1])),
-    ).rejects.toThrow("disk");
-    await expect(
-      storage.callbacks.secretStorage.clearSecret(key),
-    ).rejects.toThrow("disk");
+    await expect(secretStorage.readSecret(key)).rejects.toThrow("disk");
+    await expect(secretStorage.writeSecret(key, value)).rejects.toThrow("disk");
+    await expect(secretStorage.clearSecret(key)).rejects.toThrow("disk");
 
     const navigation = createMockHost({ faults: { navigateError: "blocked" } });
     await expect(

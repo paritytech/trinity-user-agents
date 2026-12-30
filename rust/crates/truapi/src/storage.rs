@@ -57,3 +57,9 @@ impl<Host: SecretStorage + ?Sized> Storage<SecretKey> for Host {
 		self.clear_secret(key).await
 	}
 }
+
+#[cfg(any(test, feature = "mock"))]
+/// Stable string key used by the stub core-storage map.
+pub fn core_storage_test_key(key: impl parity_scale_codec::Encode) -> String {
+	format!("core:{}", hex::encode(key.encode()))
+}

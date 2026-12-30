@@ -1704,7 +1704,7 @@ pub trait Features: Send + Sync {
 }
 
 /// Secrets kept separately from ordinary host settings.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, strum::IntoStaticStr)]
 pub enum SecretKey {
 	/// Opaque SSO/auth session blob.
 	#[codec(index = 0)]
@@ -1779,7 +1779,7 @@ impl SecretKey {
 ///
 /// Storage is host-local; `storage.md` records the current status quo:
 /// <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/storage.md?plain=1#L1-L7>
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, strum::IntoStaticStr)]
 pub enum SettingsKey {
 	/// Persisted authorization for one product-scoped permission request.
 	#[codec(index = 2)]
@@ -1954,6 +1954,7 @@ pub enum CoreStorageKeyOwner {
 
 /// Failure to decode exactly one [`SettingsKey`] or [`SecretKey`].
 #[derive(Debug, Clone, PartialEq, Eq, derive_more::Display, derive_more::Error)]
+#[must_use]
 pub enum CoreStorageKeyDescriptionError {
 	/// The bytes are not a valid SCALE-encoded key.
 	#[display("invalid storage key encoding")]
@@ -1970,55 +1971,36 @@ pub fn describe_core_storage_key(
 ) -> Result<CoreStorageKeyDescription, CoreStorageKeyDescriptionError> {
 	let mut input = encoded;
 	let (kind, owner) = if let Ok(key) = SettingsKey::decode(&mut input) {
-		match key {
-			SettingsKey::PermissionAuthorization { scope, .. } => {
-				let owner = match scope.parse() {
-					Ok(product_id) => CoreStorageKeyOwner::Product(product_id),
-					Err(_) if is_dns_label(&scope) => CoreStorageKeyOwner::ProductLabel(scope),
-					Err(_) => return Err(CoreStorageKeyDescriptionError::InvalidEncoding),
-				};
-				("PermissionAuthorization", Some(owner))
-			},
-			SettingsKey::LastProcessedPairingStatement => ("LastProcessedPairingStatement", None),
+		let kind: &'static str = (&key).into();
+		let owner = match key {
+			SettingsKey::PermissionAuthorization { scope, .. } => Some(match scope.parse() {
+				Ok(product_id) => CoreStorageKeyOwner::Product(product_id),
+				Err(_) if is_dns_label(&scope) => CoreStorageKeyOwner::ProductLabel(scope),
+				Err(_) => return Err(CoreStorageKeyDescriptionError::InvalidEncoding),
+			}),
 			SettingsKey::ProductSubtree { product_id, .. } => {
-				("ProductSubtree", Some(CoreStorageKeyOwner::Product(product_id)))
+				Some(CoreStorageKeyOwner::Product(product_id))
 			},
-			SettingsKey::RingVrfRegistry { .. } => ("RingVrfRegistry", None),
-			SettingsKey::StatementRenewalTargets => ("StatementRenewalTargets", None),
-			SettingsKey::SsoResponderRequestLedger { .. } => ("SsoResponderRequestLedger", None),
-			SettingsKey::ProductManifest { product_label } => {
-				("ProductManifest", Some(CoreStorageKeyOwner::ProductLabel(product_label)))
-			},
-			SettingsKey::WorkerManifest { product_label } => {
-				("WorkerManifest", Some(CoreStorageKeyOwner::ProductLabel(product_label)))
-			},
-			SettingsKey::FundingSupport => ("FundingSupport", None),
+			SettingsKey::ProductManifest { product_label } |
+			SettingsKey::WorkerManifest { product_label } |
 			SettingsKey::AppManifest { product_label } => {
-				("AppManifest", Some(CoreStorageKeyOwner::ProductLabel(product_label)))
+				Some(CoreStorageKeyOwner::ProductLabel(product_label))
 			},
-			SettingsKey::StackRecord { .. } => ("StackRecord", None),
-			SettingsKey::SessionTimes => ("SessionTimes", None),
-			SettingsKey::UndeliveredGrants => ("UndeliveredGrants", None),
-			SettingsKey::UnscopedProductStorageOwner => ("UnscopedProductStorageOwner", None),
-			SettingsKey::RemoteConfigOverrides => ("RemoteConfigOverrides", None),
-		}
+			_ => None,
+		};
+		(kind, owner)
 	} else {
 		input = encoded;
 		let key = SecretKey::decode(&mut input)
 			.map_err(|_| CoreStorageKeyDescriptionError::InvalidEncoding)?;
-		match key {
-			SecretKey::AuthSession => ("AuthSession", None),
-			SecretKey::PairingDeviceIdentity => ("PairingDeviceIdentity", None),
-			SecretKey::AllowanceKeys { .. } => ("AllowanceKeys", None),
+		let kind: &'static str = (&key).into();
+		let owner = match key {
 			SecretKey::AutoSigningKey { product_id } => {
-				("AutoSigningKey", Some(CoreStorageKeyOwner::Product(product_id)))
+				Some(CoreStorageKeyOwner::Product(product_id))
 			},
-			SecretKey::AutoSigningKeys => ("AutoSigningKeys", None),
-			SecretKey::PendingSessionRotation => ("PendingSessionRotation", None),
-			SecretKey::DeviceEncryptionKey => ("DeviceEncryptionKey", None),
-			SecretKey::NftReceiveKey { .. } => ("NftReceiveKey", None),
-			SecretKey::NftItemSecret { .. } => ("NftItemSecret", None),
-		}
+			_ => None,
+		};
+		(kind, owner)
 	};
 	if !input.is_empty() {
 		return Err(CoreStorageKeyDescriptionError::TrailingBytes);
@@ -2233,7 +2215,7 @@ mod tests;
 /// encrypt values at rest and exclude them from backups.
 #[async_trait::async_trait]
 pub trait SecretStorage: Send + Sync {
-	/// Return `None` only for an absent secret. Locked or corrupt entries are errors.
+	/// Report a missing secret only when the entry is absent. Locked or corrupt entries are errors.
 	async fn read_secret(&self, key: SecretKey) -> Result<Option<Vec<u8>>, GenericError>;
 
 	/// Persist a secret, replacing any earlier value only on success.

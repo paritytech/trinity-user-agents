@@ -10,7 +10,6 @@ use crate::{
 	},
 	durable::{DomainId, DurableTxStatus, SubmissionPlan, Window},
 	host_logic::root_entropy::RootEntropy,
-	memory_secret_storage::MemorySecretStorage,
 	nft::{
 		ItemSlot, PurseId,
 		keys::ItemIndex,
@@ -19,7 +18,7 @@ use crate::{
 	},
 	platform::{SecretKey, SecretStorage},
 	runtime::AuthorityError,
-	test_support::{ASSET_HUB_METADATA_BYTES, asset_hub_metadata},
+	test_support::{ASSET_HUB_METADATA_BYTES, MemoryCoreStorage, asset_hub_metadata},
 	unix_time::current_unix_secs,
 };
 
@@ -185,7 +184,7 @@ fn deferred_transfer(params: TransferParams, attempts: u32) -> RegisteredTransfe
 }
 
 fn policy(chain: ScriptedScarcity) -> ScarcityTransferPolicy {
-	policy_importing_from(chain, Arc::new(MemorySecretStorage::default()))
+	policy_importing_from(chain, Arc::new(MemoryCoreStorage::default()))
 }
 
 /// A policy that reads imported secrets from `encrypted`.
@@ -205,7 +204,7 @@ fn policy_importing_from(
 
 /// Encrypted storage holding the secret of [`imported_test_key`] 0.
 fn storage_with_imported_secret() -> Arc<dyn SecretStorage> {
-	let encrypted = Arc::new(MemorySecretStorage::default());
+	let encrypted = Arc::new(MemoryCoreStorage::default());
 	let store = ImportedSecretStore::new(encrypted.clone());
 	block_on(store.store_secrets(&[imported_test_key(0)])).unwrap();
 	encrypted
@@ -479,7 +478,7 @@ fn without_a_session_a_transfer_waits_until_its_limit() {
 		ScarcityTransferPolicy::new(ScarcityTransferPolicyDeps {
 			chain: Arc::new(holding(registered, held_nft())),
 			signer: Arc::new(SignedOut),
-			imported: ImportedSecretStore::new(Arc::new(MemorySecretStorage::default())),
+			imported: ImportedSecretStore::new(Arc::new(MemoryCoreStorage::default())),
 			extrinsics: transfer_extrinsics(),
 			genesis: GENESIS,
 			budget: Arc::new(FixedMoveBudget(MoveBudget::new(16))),
@@ -548,7 +547,7 @@ fn an_import_is_signed_with_the_stored_secret_of_its_key() {
 #[test]
 fn an_import_without_a_stored_secret_is_given_up() {
 	let import = registered_import_until(current_unix_secs() + 60);
-	let nothing_stored = Arc::new(MemorySecretStorage::default());
+	let nothing_stored = Arc::new(MemoryCoreStorage::default());
 
 	let prepared = prepare_import(&import, holding(&import, held_nft()), nothing_stored);
 

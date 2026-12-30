@@ -1,9 +1,9 @@
 use super::*;
-use crate::{host_logic::root_entropy::RootEntropy, test_support::StubPlatform};
-use std::{
-	collections::HashMap,
-	sync::{Arc, Mutex},
+use crate::{
+	host_logic::root_entropy::RootEntropy,
+	test_support::{MemoryCoreStorage, StubPlatform},
 };
+use std::sync::{Arc, Mutex};
 
 use truapi::ProductId;
 
@@ -14,7 +14,7 @@ fn wallet_for(storage: Arc<dyn SettingsStorage>, entropy: u8) -> Arc<WalletAccou
 
 #[derive(Default)]
 struct MemStorage {
-	inner: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
+	inner: MemoryCoreStorage,
 	writes: Mutex<usize>,
 }
 
@@ -27,18 +27,16 @@ impl MemStorage {
 #[async_trait::async_trait]
 impl SettingsStorage for MemStorage {
 	async fn read_setting(&self, key: SettingsKey) -> Result<Option<Vec<u8>>, GenericError> {
-		Ok(self.inner.lock().expect("storage mutex poisoned").get(&key.encode()).cloned())
+		self.inner.read_setting(key).await
 	}
 
 	async fn write_setting(&self, key: SettingsKey, value: Vec<u8>) -> Result<(), GenericError> {
 		*self.writes.lock().expect("write counter mutex poisoned") += 1;
-		self.inner.lock().expect("storage mutex poisoned").insert(key.encode(), value);
-		Ok(())
+		self.inner.write_setting(key, value).await
 	}
 
 	async fn clear_setting(&self, key: SettingsKey) -> Result<(), GenericError> {
-		self.inner.lock().expect("storage mutex poisoned").remove(&key.encode());
-		Ok(())
+		self.inner.clear_setting(key).await
 	}
 }
 

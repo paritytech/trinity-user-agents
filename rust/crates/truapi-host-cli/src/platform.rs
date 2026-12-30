@@ -155,7 +155,7 @@ impl SlotStorage {
 		Self { path, cached: None }
 	}
 
-	fn values(&mut self) -> Result<&SlotValues, StorageError> {
+	fn values(&mut self) -> Result<&mut SlotValues, StorageError> {
 		match &mut self.cached {
 			Some(values) => Ok(values),
 			empty @ None => {
@@ -388,6 +388,20 @@ impl CliPlatform {
 		}
 	}
 
+	fn update_secret(
+		&self,
+		key: &SecretKey,
+		value: Option<Vec<u8>>,
+	) -> Result<(), api::GenericError> {
+		match self.secret_store(key) {
+			SecretStore::Slots(slots) => slots
+				.lock()
+				.expect("secret storage mutex poisoned")
+				.update(key.storage_key(), value),
+			SecretStore::Nft(storage) => storage.update(key, value.as_deref()),
+		}
+	}
+
 	/// Current identity-owned state directory (or the pairing bootstrap before
 	/// a user has connected).
 	pub fn state_dir(&self) -> Option<PathBuf> {
@@ -447,9 +461,7 @@ impl CliPlatform {
 				target.extend(
 					previous
 						.values()?
-						.iter()
-						.filter(|(key, _)| migrating_bootstrap || transient_keys.contains(key))
-						.map(|(key, value)| (key.clone(), value.clone())),
+						.extract_if(|key, _| migrating_bootstrap || transient_keys.contains(key)),
 				);
 				core.store(target)?;
 				persist_current_pairing_user(&scope.bootstrap_dir, user_id)
@@ -457,11 +469,7 @@ impl CliPlatform {
 			let left_behind = previous
 				.path
 				.zip(previous.cached)
-				.filter(|_| written.is_ok() && !migrating_bootstrap)
-				.map(|(path, mut values)| {
-					values.retain(|key, _| !transient_keys.contains(key));
-					(path, values)
-				});
+				.filter(|_| written.is_ok() && !migrating_bootstrap);
 			(written, left_behind)
 		};
 		*self.product_storage.lock().expect("product storage mutex poisoned") = target_products;
@@ -705,28 +713,16 @@ impl SecretStorage for CliPlatform {
 			SecretStore::Slots(slots) => {
 				slots.lock().expect("secret storage mutex poisoned").read(&key.storage_key())
 			},
-			SecretStore::Nft(storage) => storage.read_secret(key).await,
+			SecretStore::Nft(storage) => storage.read(&key),
 		}
 	}
 
 	async fn write_secret(&self, key: SecretKey, value: Vec<u8>) -> Result<(), api::GenericError> {
-		match self.secret_store(&key) {
-			SecretStore::Slots(slots) => slots
-				.lock()
-				.expect("secret storage mutex poisoned")
-				.update(key.storage_key(), Some(value)),
-			SecretStore::Nft(storage) => storage.write_secret(key, value).await,
-		}
+		self.update_secret(&key, Some(value))
 	}
 
 	async fn clear_secret(&self, key: SecretKey) -> Result<(), api::GenericError> {
-		match self.secret_store(&key) {
-			SecretStore::Slots(slots) => slots
-				.lock()
-				.expect("secret storage mutex poisoned")
-				.update(key.storage_key(), None),
-			SecretStore::Nft(storage) => storage.clear_secret(key).await,
-		}
+		self.update_secret(&key, None)
 	}
 }
 

@@ -1,6 +1,5 @@
 import Foundation
 import CryptoKit
-import Keystore_iOS
 import TrUAPIHost
 
 protocol DeviceEncryptionKeyManaging {
@@ -22,7 +21,7 @@ final class DeviceEncryptionKeyManager: DeviceEncryptionKeyManaging {
     private let runtimeProvider: () -> TrUAPIHostRuntimeProviding?
 
     init(
-        encryptedStorage: TrUAPIEncryptedStorage = TrUAPIEncryptedStorage(keychain: Keychain()),
+        encryptedStorage: TrUAPIEncryptedStorage = TrUAPIEncryptedStorage(),
         runtimeProvider: @escaping () -> TrUAPIHostRuntimeProviding? = { RootDependencyLocator.getDependency() }
     ) {
         self.encryptedStorage = encryptedStorage

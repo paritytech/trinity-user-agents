@@ -83,7 +83,7 @@ class EncryptedHostSettingsStorage private constructor(
 
     private fun qualify(key: ByteArray): String {
         if (key.contentEquals(deviceStorageKey)) throw HostRejection.Rejected("the device key is not a setting")
-        return "truapi/core/${key.toHex()}"
+        return "truapi/core/${key.hexKey()}"
     }
 
     companion object {
@@ -129,11 +129,11 @@ class EncryptedHostValues(
     }
 
     private fun qualify(key: ByteArray): String =
-        if (key.contentEquals(deviceStorageKey)) deviceKeyPreference else "truapi/encrypted/${key.toHex()}"
+        if (key.contentEquals(deviceStorageKey)) deviceKeyPreference else "truapi/encrypted/${key.hexKey()}"
 }
 
 private val deviceStorageKey by lazy { deviceEncryptionStorageKey() }
-internal val deviceKeyPreference by lazy { "truapi/core/${deviceStorageKey.toHex()}" }
+internal val deviceKeyPreference by lazy { "truapi/core/${deviceStorageKey.hexKey()}" }
 
 /** Namespace for one product's core-facing local storage. */
 fun productStorageNamespace(productId: ProductId): String = "truapi/product/$productId"
@@ -148,7 +148,7 @@ fun productStorageNamespace(productId: ProductId): String = "truapi/product/$pro
  */
 private const val VALUE_TAG = "v1:"
 
-private fun ByteArray.tagged() = VALUE_TAG + toHex()
+private fun ByteArray.tagged() = VALUE_TAG + hexKey()
 
 private fun readValue(preferences: EncryptedPreferences, key: String): ByteArray? {
     val stored = preferences.getDecryptedString(key) ?: return null
@@ -174,9 +174,6 @@ private fun writeValue(
 
 private fun storageFailure(reason: String): HostLocalStorageReadException =
     HostLocalStorageReadException.Unknown(reason)
-
-@OptIn(ExperimentalStdlibApi::class)
-private fun ByteArray.toHex(): String = toHexString()
 
 @OptIn(ExperimentalStdlibApi::class)
 private fun decodeOrNull(hex: String?): ByteArray? =

@@ -13,15 +13,19 @@ use parity_scale_codec::Encode;
 use std::collections::BTreeMap;
 use truapi::latest::GenericError;
 
+/// Storage shared by pairing tests that interrupt reads, writes and clears.
 #[derive(Default)]
-pub(super) struct CleanupStorage {
-	pub(super) values: Mutex<BTreeMap<Vec<u8>, Vec<u8>>>,
+pub struct CleanupStorage {
+	/// Persisted entries indexed by encoded slot.
+	pub values: Mutex<BTreeMap<Vec<u8>, Vec<u8>>>,
 	pause: Mutex<Option<StoragePause>>,
 	failure: Mutex<Option<Vec<u8>>>,
 	read_failure: Mutex<Option<Vec<u8>>>,
-	pub(super) write_failure: Mutex<Option<Vec<u8>>>,
+	/// Slot whose writes must fail.
+	pub write_failure: Mutex<Option<Vec<u8>>>,
 	write_pause: Mutex<Option<StoragePause>>,
-	pub(super) read_pause: Mutex<Option<ReadPause>>,
+	/// Next read to hold open.
+	pub read_pause: Mutex<Option<ReadPause>>,
 	write_after_clear: Mutex<Option<WriteAfterClear>>,
 }
 
@@ -32,18 +36,22 @@ type WriteAfterClear = (Vec<u8>, BTreeMap<Vec<u8>, Vec<u8>>);
 
 /// A read of `key`, after `skip` others, that reports it has started and
 /// answers once resumed.
-pub(super) struct ReadPause {
-	pub(super) key: Vec<u8>,
-	pub(super) skip: usize,
-	pub(super) started: oneshot::Sender<()>,
-	pub(super) resume: oneshot::Receiver<()>,
+pub struct ReadPause {
+	/// Encoded slot to pause.
+	pub key: Vec<u8>,
+	/// Matching reads to let through.
+	pub skip: usize,
+	/// Signals when the paused read starts.
+	pub started: oneshot::Sender<()>,
+	/// Releases the paused read.
+	pub resume: oneshot::Receiver<()>,
 }
 
 impl CleanupStorage {
 	/// What the core stores, without the owner of unscoped product storage
 	/// values. A pairing host records it when it installs a session, and it
 	/// belongs to product storage, so it stays after the session ends.
-	pub(super) fn session_values(&self) -> BTreeMap<Vec<u8>, Vec<u8>> {
+	pub fn session_values(&self) -> BTreeMap<Vec<u8>, Vec<u8>> {
 		let mut values = self.values.lock().unwrap().clone();
 		values.remove(&SettingsKey::UnscopedProductStorageOwner.encode());
 		values
@@ -156,11 +164,7 @@ fn take_pause(pause: &Mutex<Option<StoragePause>>, key: &[u8]) -> Option<oneshot
 fn interrupted_cleanup_retains_its_scope_and_later_auth_deletion() {
 	for cancel in [false, true] {
 		let storage = Arc::new(CleanupStorage::default());
-		let platform = Arc::new(StubPlatform {
-			core_storage_override: Some(storage.clone()),
-			secret_storage_override: Some(storage.clone()),
-			..Default::default()
-		});
+		let platform = Arc::new(StubPlatform::default().with_storage(storage.clone()));
 		let (_, pairing) =
 			ProductRuntimeHost::new_compat_with_pairing(platform, Spawner::for_test());
 		let host = pairing.session().clone();
@@ -220,11 +224,7 @@ fn interrupted_cleanup_retains_its_scope_and_later_auth_deletion() {
 #[test]
 fn clearing_the_old_session_during_login_keeps_the_new_one_connected() {
 	let storage = Arc::new(CleanupStorage::default());
-	let platform = Arc::new(StubPlatform {
-		core_storage_override: Some(storage.clone()),
-		secret_storage_override: Some(storage.clone()),
-		..Default::default()
-	});
+	let platform = Arc::new(StubPlatform::default().with_storage(storage.clone()));
 	let states = Arc::new(Mutex::new(Vec::new()));
 	let recorded = states.clone();
 	*platform.on_auth_state.lock().unwrap() =
@@ -258,11 +258,7 @@ fn clearing_the_old_session_during_login_keeps_the_new_one_connected() {
 fn login_store_notifications_follow_the_persisted_value() {
 	for changed in [false, true] {
 		let storage = Arc::new(CleanupStorage::default());
-		let platform = Arc::new(StubPlatform {
-			core_storage_override: Some(storage.clone()),
-			secret_storage_override: Some(storage.clone()),
-			..Default::default()
-		});
+		let platform = Arc::new(StubPlatform::default().with_storage(storage.clone()));
 		let (_, pairing) =
 			ProductRuntimeHost::new_compat_with_pairing(platform, Spawner::for_test());
 		let host = pairing.session().clone();
@@ -330,11 +326,7 @@ fn offline() -> StubPlatform {
 /// A pairing host on `chains` that keeps core storage in `storage`, with no
 /// session selected.
 fn pairing_host(storage: &Arc<CleanupStorage>, chains: StubPlatform) -> Arc<SsoRequestService> {
-	let platform = Arc::new(StubPlatform {
-		core_storage_override: Some(storage.clone()),
-		secret_storage_override: Some(storage.clone()),
-		..chains
-	});
+	let platform = Arc::new(chains.with_storage(storage.clone()));
 	let (_, pairing) = ProductRuntimeHost::new_compat_with_pairing(platform, Spawner::for_test());
 	pairing.session().clone()
 }
@@ -650,7 +642,7 @@ fn a_lookup_that_finds_its_session_already_named_still_stores_it() {
 		let host = host_with_session(&storage, offline(), &installed);
 		let (blob, named) = (encode_persisted_session(&installed), named(&installed));
 		for knows_the_slot in knows_the_slot_in_turn {
-			let stored = knows_the_slot.then(|| blob.clone().into());
+			let stored = knows_the_slot.then(|| Zeroizing::new(blob.clone()));
 			block_on(host.name_session(&installed, named.clone(), stored));
 		}
 		let stored = block_on(storage.read_secret(SecretKey::AuthSession)).unwrap();
@@ -862,11 +854,7 @@ fn spawned_while<T>(
 fn a_lookup_stops_when_its_service_is_dropped() {
 	let (spawner, tasks) = polled_by_hand();
 	let storage = Arc::new(CleanupStorage::default());
-	let platform = Arc::new(StubPlatform {
-		core_storage_override: Some(storage.clone()),
-		secret_storage_override: Some(storage.clone()),
-		..Default::default()
-	});
+	let platform = Arc::new(StubPlatform::default().with_storage(storage.clone()));
 	let host = ProductRuntimeHost::new_compat_with_pairing(platform, spawner)
 		.1
 		.session()
@@ -921,11 +909,7 @@ fn a_failed_write_of_the_named_session_keeps_it_selected() {
 fn stored_session_host(
 	storage: Arc<CleanupStorage>,
 ) -> (Arc<StubPlatform>, Arc<SsoRequestService>) {
-	let platform = Arc::new(StubPlatform {
-		core_storage_override: Some(storage.clone()),
-		secret_storage_override: Some(storage),
-		..Default::default()
-	});
+	let platform = Arc::new(StubPlatform::default().with_storage(storage));
 	let (_, pairing) =
 		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 	(platform, pairing.session().clone())

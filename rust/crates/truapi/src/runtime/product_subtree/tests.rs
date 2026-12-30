@@ -1,35 +1,9 @@
 use super::*;
-use std::{collections::HashMap, sync::Mutex};
-
-use parity_scale_codec::Encode;
-
-use crate::test_support::sso_session_info;
-
-#[derive(Default)]
-struct MemStorage {
-	inner: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
-}
-
-#[async_trait::async_trait]
-impl SettingsStorage for MemStorage {
-	async fn read_setting(&self, key: SettingsKey) -> Result<Option<Vec<u8>>, GenericError> {
-		Ok(self.inner.lock().expect("storage mutex poisoned").get(&key.encode()).cloned())
-	}
-
-	async fn write_setting(&self, key: SettingsKey, value: Vec<u8>) -> Result<(), GenericError> {
-		self.inner.lock().expect("storage mutex poisoned").insert(key.encode(), value);
-		Ok(())
-	}
-
-	async fn clear_setting(&self, key: SettingsKey) -> Result<(), GenericError> {
-		self.inner.lock().expect("storage mutex poisoned").remove(&key.encode());
-		Ok(())
-	}
-}
+use crate::test_support::{MemoryCoreStorage, sso_session_info};
 
 #[test]
 fn each_product_keeps_its_own_slot() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let session = sso_session_info();
 
 	futures::executor::block_on(async {
@@ -66,7 +40,7 @@ fn each_product_keeps_its_own_slot() {
 
 #[test]
 fn the_value_is_the_bare_key_a_host_can_read() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let session = sso_session_info();
 
 	futures::executor::block_on(async {
@@ -86,7 +60,7 @@ fn the_value_is_the_bare_key_a_host_can_read() {
 
 #[test]
 fn removing_one_product_leaves_the_others() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let session = sso_session_info();
 
 	futures::executor::block_on(async {
@@ -119,7 +93,7 @@ fn removing_one_product_leaves_the_others() {
 
 #[test]
 fn a_wrong_length_slot_reads_as_empty() {
-	let storage = MemStorage::default();
+	let storage = MemoryCoreStorage::default();
 	let session = sso_session_info();
 
 	futures::executor::block_on(async {

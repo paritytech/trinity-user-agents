@@ -703,7 +703,6 @@ The example uses the [iOS app's Keychain backend](../../hosts/ios/polkadot-app/M
 
 ```swift
 import Foundation
-import Keystore_iOS
 import WebKit
 import TrUAPIHost
 
@@ -727,7 +726,7 @@ final class MySettingsStorage: HostSettingsStorage, @unchecked Sendable {
 final class MyBridge: HostBridge, @unchecked Sendable {
     let storage: HostStorageBackend = MyStorage()
     let settingsStorage: HostSettingsStorage = MySettingsStorage()
-    private let secrets = TrUAPIEncryptedStorage(keychain: Keychain())
+    private let secrets = TrUAPIEncryptedStorage()
 
     func readSecret(key: Data) async throws -> Data? {
         try secrets.read(key: key)

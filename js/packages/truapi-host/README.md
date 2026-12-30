@@ -527,11 +527,11 @@ since the session holds the same keys.
 
 After a restore, and once an hour while a session is selected, the core asks the signing host to move a session whose
 keys last changed more than a day ago to new keys. Until the signing host answers, the new keys wait in the
-`PendingSessionRotation` slot of `secretStorage`, so every instance can finish the same change. Once answered, the core
-stores and restores the session on its new keys. It keeps the 30-day lifetime from the original pairing and the
-allowance and automatic-signing grants, and fetches the product subtree keys again. A signing host that refuses the
-change, or cannot decode the request, leaves the session on its keys until the next restore asks again. A signing
-host that served another change of the same keys first ends the session,
+`PendingSessionRotation` slot of `secretStorage`. Share it across tabs like `AuthSession`, so every instance
+finishes the same change. Once answered, the core stores the session on its new keys, with the 30-day lifetime that runs
+from the original pairing and its allowance and automatic-signing grants, and restores it; product subtree keys are
+fetched again. A signing host that refuses the change, or cannot decode the request, leaves the session on its keys
+until the next restore asks again. A signing host that served another change of the same keys first ends the session,
 unless within a minute the store holds the session on other keys, as it does when another instance made that change.
 
 A signing host records every allowance registration that reaches the chain in the `UndeliveredGrants` slot, and clears

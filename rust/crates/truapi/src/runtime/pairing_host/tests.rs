@@ -643,11 +643,7 @@ fn unserved_stack() -> Stack {
 
 /// A pairing host over `storage` on the [`unserved_stack`].
 fn pairing_host_on_unserved_asset_hub(storage: Arc<MemoryCoreStorage>) -> Arc<PairingHost> {
-	let platform = Arc::new(StubPlatform {
-		core_storage_override: Some(storage.clone()),
-		secret_storage_override: Some(storage),
-		..StubPlatform::default()
-	});
+	let platform = Arc::new(StubPlatform::default().with_storage(storage));
 	let config = pairing_config_on(unserved_stack());
 	let services = RuntimeServices::new(
 		platform,
@@ -707,11 +703,7 @@ fn activating_a_session_does_not_wait_for_its_usernames() {
 		let blob = encode_persisted_session(&session);
 		let storage = Arc::new(MemoryCoreStorage::default());
 		seed_session(&storage, &blob);
-		let platform = Arc::new(StubPlatform {
-			core_storage_override: Some(storage.clone()),
-			secret_storage_override: Some(storage),
-			..StubPlatform::default()
-		});
+		let platform = Arc::new(StubPlatform::default().with_storage(storage));
 		let never_run = Arc::new(Mutex::new(Vec::new()));
 		let spawner = Spawner::with_test_scheduler({
 			let never_run = never_run.clone();

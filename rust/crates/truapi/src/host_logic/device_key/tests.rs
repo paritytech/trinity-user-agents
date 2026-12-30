@@ -1,5 +1,8 @@
 use super::*;
-use crate::{platform::Platform, test_support::StubPlatform};
+use crate::{
+	platform::Platform,
+	test_support::{MemoryCoreStorage, StubPlatform},
+};
 use std::sync::Arc;
 
 #[test]
@@ -36,15 +39,15 @@ fn a_stored_secret_replaces_the_generated_one() {
 
 #[tokio::test]
 async fn malformed_secret_is_never_replaced() {
-	let storage = crate::memory_secret_storage::MemorySecretStorage::default();
+	let storage = MemoryCoreStorage::default();
 	storage.write_secret(SecretKey::DeviceEncryptionKey, vec![7; 31]).await.unwrap();
 	std::assert_matches!(
 		read_or_create_device_encryption_secret(&storage).await,
 		Err(DeviceKeyError::Malformed)
 	);
 	assert_eq!(
-		(storage.calls(), storage.stored()),
-		(2, std::collections::HashMap::from([(vec![9], vec![7; 31])])),
+		storage.read_secret(SecretKey::DeviceEncryptionKey).await.unwrap(),
+		Some(vec![7; 31]),
 		"an unreadable identity must survive the read without a replacement write"
 	);
 }

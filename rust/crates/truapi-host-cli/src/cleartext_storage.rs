@@ -10,10 +10,7 @@ use std::{
 	sync::Mutex,
 };
 
-use truapi::{
-	latest::GenericError,
-	platform::{SecretKey, SecretStorage},
-};
+use truapi::{latest::GenericError, platform::SecretKey};
 
 use crate::file_access::{self, FileAccess};
 
@@ -28,11 +25,9 @@ impl CliCleartextStorage {
 	pub fn new(path: PathBuf) -> Self {
 		Self { path, writing: Mutex::new(()) }
 	}
-}
 
-#[async_trait::async_trait]
-impl SecretStorage for CliCleartextStorage {
-	async fn read_secret(&self, key: SecretKey) -> Result<Option<Vec<u8>>, GenericError> {
+	/// Read an NFT secret, returning an error for unreadable data.
+	pub fn read(&self, key: &SecretKey) -> Result<Option<Vec<u8>>, GenericError> {
 		let values = read_values(&self.path)?;
 		let Some(value) = values.get(&hex::encode(key.storage_key())) else {
 			return Ok(None);
@@ -42,17 +37,16 @@ impl SecretStorage for CliCleartextStorage {
 		Ok(Some(bytes))
 	}
 
-	async fn write_secret(&self, key: SecretKey, value: Vec<u8>) -> Result<(), GenericError> {
+	/// Store an NFT secret or remove it when absent.
+	///
+	/// Failed updates leave the file intact.
+	pub fn update(&self, key: &SecretKey, value: Option<&[u8]>) -> Result<(), GenericError> {
 		let _writing = self.writing.lock().expect("cleartext storage mutex poisoned");
 		let mut values = read_values(&self.path)?;
-		values.insert(hex::encode(key.storage_key()), hex::encode(value));
-		write_values(&self.path, &values)
-	}
-
-	async fn clear_secret(&self, key: SecretKey) -> Result<(), GenericError> {
-		let _writing = self.writing.lock().expect("cleartext storage mutex poisoned");
-		let mut values = read_values(&self.path)?;
-		if values.remove(&hex::encode(key.storage_key())).is_none() {
+		let key = hex::encode(key.storage_key());
+		if let Some(value) = value {
+			values.insert(key, hex::encode(value));
+		} else if values.remove(&key).is_none() {
 			return Ok(());
 		}
 		write_values(&self.path, &values)

@@ -10,7 +10,6 @@ import FoundationExt
 import Products
 import SubstrateSdk
 import KeyDerivation
-import Keystore_iOS
 
 /// Shares one ``TrUAPIHostRuntime`` across the dashboard session's products.
 protocol TrUAPIHostRuntimeProviding: AnyObject, Sendable, ProductWorkerReloading {
@@ -171,7 +170,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             dateProvider: NowDateProvider()
         )
 
-        let encryptedStorage = TrUAPIEncryptedStorage(keychain: Keychain())
+        let encryptedStorage = TrUAPIEncryptedStorage()
         try encryptedStorage.migrateDeviceKey(from: settingsStorage)
         let bridge = RustHostRuntimeBridge(
             chainRegistry: chainRegistry,

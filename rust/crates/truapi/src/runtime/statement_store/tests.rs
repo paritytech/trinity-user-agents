@@ -11,7 +11,7 @@ use crate::{
 		root_entropy::RootEntropy,
 		statement_store::{MAX_MATCH_ANY_TOPICS, SUBMIT_STATEMENT_METHOD, TopicFilterKind},
 	},
-	platform::{ProductContext, ProductId, SettingsKey},
+	platform::{ProductContext, ProductId, SettingsKey, SettingsStorage},
 	test_support::{
 		StubPlatform, account_id, dot_test_stack, new_statements_frame, runtime_config,
 		signed_statement, sso_session_info, sso_success_response_script, statement, stub_platform,
@@ -49,11 +49,9 @@ fn cache_context_grant(platform: &StubPlatform, owner: &str, grantee: &str) {
 		Some(&format!(r#"{{"$v":1,"trustedProducts":{{"{grantee}":["context"]}}}}"#)),
 		crate::unix_time::current_unix_secs(),
 	);
-	futures::executor::block_on(crate::platform::SettingsStorage::write_setting(
-		platform,
-		SettingsKey::product_manifest(&ProductId::for_test(owner)),
-		entry,
-	))
+	futures::executor::block_on(
+		platform.write_setting(SettingsKey::product_manifest(&ProductId::for_test(owner)), entry),
+	)
 	.expect("stub core storage accepts the entry");
 }
 

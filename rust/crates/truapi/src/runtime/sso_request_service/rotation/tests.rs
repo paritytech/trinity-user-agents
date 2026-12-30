@@ -124,12 +124,13 @@ fn pairing_host(
 	storage: Arc<CleanupStorage>,
 	wallet: Wallet,
 ) -> (Arc<StubPlatform>, Arc<SsoRequestService>) {
-	let platform = Arc::new(StubPlatform {
-		core_storage_override: Some(storage.clone()),
-		secret_storage_override: Some(storage),
-		rpc_responder: Some(signing_host(sso_session_info(), wallet)),
-		..Default::default()
-	});
+	let platform = Arc::new(
+		StubPlatform {
+			rpc_responder: Some(signing_host(sso_session_info(), wallet)),
+			..Default::default()
+		}
+		.with_storage(storage),
+	);
 	let (_, pairing) =
 		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 	(platform, pairing.session().clone())

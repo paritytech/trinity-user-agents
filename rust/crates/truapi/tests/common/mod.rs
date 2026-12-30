@@ -4,6 +4,7 @@ pub use spawner::test_spawner;
 use futures::stream::{self, BoxStream};
 use truapi::{
 	ProductId,
+	latest::GenericError,
 	platform::{
 		AuthPresenter, ChainProvider, Features, HostInfo, JsonRpcConnection, LocaleHost,
 		Navigation, Notifications, PairingHostConfig, Permissions, PlatformInfo, PreimageHost,
@@ -141,34 +142,26 @@ impl AuthPresenter for WireShapePlatform {}
 
 #[async_trait::async_trait]
 impl SecretStorage for WireShapePlatform {
-	async fn read_secret(&self, _key: SecretKey) -> Result<Option<Vec<u8>>, v01::GenericError> {
+	async fn read_secret(&self, _key: SecretKey) -> Result<Option<Vec<u8>>, GenericError> {
 		Ok(None)
 	}
-	async fn write_secret(
-		&self,
-		_key: SecretKey,
-		_value: Vec<u8>,
-	) -> Result<(), v01::GenericError> {
+	async fn write_secret(&self, _key: SecretKey, _value: Vec<u8>) -> Result<(), GenericError> {
 		Ok(())
 	}
-	async fn clear_secret(&self, _key: SecretKey) -> Result<(), v01::GenericError> {
+	async fn clear_secret(&self, _key: SecretKey) -> Result<(), GenericError> {
 		Ok(())
 	}
 }
 
 #[async_trait::async_trait]
 impl SettingsStorage for WireShapePlatform {
-	async fn read_setting(&self, _key: SettingsKey) -> Result<Option<Vec<u8>>, v01::GenericError> {
+	async fn read_setting(&self, _key: SettingsKey) -> Result<Option<Vec<u8>>, GenericError> {
 		Ok(None)
 	}
-	async fn write_setting(
-		&self,
-		_key: SettingsKey,
-		_value: Vec<u8>,
-	) -> Result<(), v01::GenericError> {
+	async fn write_setting(&self, _key: SettingsKey, _value: Vec<u8>) -> Result<(), GenericError> {
 		Ok(())
 	}
-	async fn clear_setting(&self, _key: SettingsKey) -> Result<(), v01::GenericError> {
+	async fn clear_setting(&self, _key: SettingsKey) -> Result<(), GenericError> {
 		Ok(())
 	}
 }

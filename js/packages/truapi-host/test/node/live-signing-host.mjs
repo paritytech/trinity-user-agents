@@ -20,7 +20,6 @@ import {
   createHeadlessHostCallbacks,
 } from "@parity/truapi-host/node";
 import { bundledStack } from "./support/stack.mjs";
-import { memoryStorage } from "./support/storage.mjs";
 
 const { TRUAPI_HOST_CLI, TRUAPI_HOST_BASE, TRUAPI_HOST_SESSION } = process.env;
 
@@ -118,10 +117,13 @@ test(
         return "AllowOnce";
       },
     };
+    const { createMockHost } = await import("@parity/truapi-host/testing");
+    const { settingsStorage, secretStorage } = createMockHost().callbacks;
     const session = new Promise((resolve) => (connected = resolve));
     const runtime = await createNodePairingHostRuntime(
       createHeadlessHostCallbacks({
-        ...memoryStorage(),
+        settingsStorage,
+        secretStorage,
         chain: webSocketChain(),
         auth: {
           authStateChanged(state) {

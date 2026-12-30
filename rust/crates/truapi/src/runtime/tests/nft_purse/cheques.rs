@@ -2,18 +2,22 @@
 
 use futures::{StreamExt, executor::block_on};
 use sp_crypto_hashing::blake2_256;
-use truapi::versioned::nft_purse::{
-	HostNftPurseCreateChequeError, HostNftPurseCreateChequeRequest,
-	HostNftPurseCreateChequeResponse, HostNftPurseCreateReceiveKeyError,
-	HostNftPurseCreateReceiveKeyRequest, HostNftPurseCreateReceiveKeyResponse,
-	HostNftPurseListChequesError, HostNftPurseListChequesRequest, HostNftPurseListChequesResponse,
-	HostNftPurseObserveOperationStatusError, HostNftPurseObserveOperationStatusItem,
-	HostNftPurseObserveOperationStatusRequest, HostNftPurseRevokeChequeError,
-	HostNftPurseRevokeChequeRequest, HostNftPurseRevokeChequeResponse,
+use truapi::{
+	latest::GenericError,
+	versioned::nft_purse::{
+		HostNftPurseCreateChequeError, HostNftPurseCreateChequeRequest,
+		HostNftPurseCreateChequeResponse, HostNftPurseCreateReceiveKeyError,
+		HostNftPurseCreateReceiveKeyRequest, HostNftPurseCreateReceiveKeyResponse,
+		HostNftPurseListChequesError, HostNftPurseListChequesRequest,
+		HostNftPurseListChequesResponse, HostNftPurseObserveOperationStatusError,
+		HostNftPurseObserveOperationStatusItem, HostNftPurseObserveOperationStatusRequest,
+		HostNftPurseRevokeChequeError, HostNftPurseRevokeChequeRequest,
+		HostNftPurseRevokeChequeResponse,
+	},
 };
 
 use super::{
-	operations::{Purses, product_purses, product_purses_over, purses_with_installation},
+	operations::{Purses, product_purses, purses_with_installation},
 	*,
 };
 use crate::{
@@ -28,20 +32,16 @@ struct RejectingStorage;
 
 #[async_trait::async_trait]
 impl SecretStorage for RejectingStorage {
-	async fn read_secret(&self, _key: SecretKey) -> Result<Option<Vec<u8>>, v01::GenericError> {
+	async fn read_secret(&self, _key: SecretKey) -> Result<Option<Vec<u8>>, GenericError> {
 		Ok(None)
 	}
 
-	async fn write_secret(
-		&self,
-		_key: SecretKey,
-		_value: Vec<u8>,
-	) -> Result<(), v01::GenericError> {
-		Err(v01::GenericError { reason: "this host keeps no encrypted storage".to_owned() })
+	async fn write_secret(&self, _key: SecretKey, _value: Vec<u8>) -> Result<(), GenericError> {
+		Err(GenericError { reason: "this host keeps no encrypted storage".to_owned() })
 	}
 
-	async fn clear_secret(&self, _key: SecretKey) -> Result<(), v01::GenericError> {
-		Err(v01::GenericError { reason: "this host keeps no encrypted storage".to_owned() })
+	async fn clear_secret(&self, _key: SecretKey) -> Result<(), GenericError> {
+		Err(GenericError { reason: "this host keeps no encrypted storage".to_owned() })
 	}
 }
 
@@ -78,13 +78,13 @@ fn recorded_receive_keys(purses: &Purses) -> Vec<([u8; 32], u32, String)> {
 /// is looked up by, and the key recorded with its purse and creator.
 #[test]
 fn a_receive_key_keeps_its_secret_in_encrypted_storage_and_records_its_purse() {
-	let encrypted = Arc::new(MemorySecretStorage::default());
-	let purses = product_purses_over(Arc::new(StubPlatform::default()), encrypted.clone());
+	let platform = Arc::new(StubPlatform::default());
+	let purses = product_purses(platform.clone());
 
 	let key = create_receive_key(&purses.host, TICKETS).unwrap();
 
 	let storage_key = [b"nft/receive-key/".as_slice(), &key.0].concat();
-	let secret: [u8; 32] = encrypted.stored()[&storage_key].clone().try_into().unwrap();
+	let secret: [u8; 32] = platform.secrets.values()[&storage_key].clone().try_into().unwrap();
 	assert_eq!(public_key_of(secret), key.0);
 	assert_eq!(recorded_receive_keys(&purses), vec![(key.0, TICKETS, PRODUCT.to_owned())]);
 }
@@ -105,21 +105,24 @@ fn a_receive_key_into_roots_purse_needs_no_grant() {
 
 #[test]
 fn a_receive_key_into_an_unknown_purse_is_refused() {
-	let encrypted = Arc::new(MemorySecretStorage::default());
-	let purses = product_purses_over(Arc::new(StubPlatform::default()), encrypted.clone());
+	let platform = Arc::new(StubPlatform::default());
+	let purses = product_purses(platform.clone());
 
 	let refused = create_receive_key(&purses.host, 7);
 
 	let expected = receive_key_refusal(v01::NftPurseCreateReceiveKeyError::PurseNotFound);
 	assert_eq!(refused, Err(expected));
-	assert!(encrypted.stored().is_empty());
+	assert!(platform.secrets.values().is_empty(), "a missing purse must leave no orphan secret");
 }
 
 /// A recorded key without its secret could never open a cheque, so a host
 /// that does not keep the secret gets no key.
 #[test]
 fn a_receive_key_whose_secret_was_not_stored_is_not_recorded() {
-	let purses = product_purses_over(Arc::new(StubPlatform::default()), Arc::new(RejectingStorage));
+	let purses = product_purses(Arc::new(StubPlatform {
+		secret_storage_override: Some(Arc::new(RejectingStorage)),
+		..Default::default()
+	}));
 
 	let refused = create_receive_key(&purses.host, TICKETS);
 

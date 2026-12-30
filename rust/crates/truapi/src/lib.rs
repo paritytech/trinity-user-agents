@@ -481,9 +481,6 @@ cfg_select! {
 		#[cfg(not(target_arch = "wasm32"))]
 		pub mod durable;
 
-		#[cfg(test)]
-		mod memory_secret_storage;
-
 		mod image_loader;
 
 		#[cfg(not(target_arch = "wasm32"))]

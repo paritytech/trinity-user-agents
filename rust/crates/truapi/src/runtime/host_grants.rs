@@ -22,7 +22,7 @@ use std::{
 	sync::{Arc, Mutex, MutexGuard},
 };
 use tracing::warn;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 #[derive(Clone, PartialEq, Eq, Hash, Encode, Decode)]
 struct AutoSigningOwner {
@@ -53,8 +53,10 @@ struct PersistedAutoSigningKey {
 
 type AutoSigningCacheKey = (AutoSigningOwner, ProductId);
 
-fn decode_auto_signing_keys(blob: &[u8]) -> Result<Vec<PersistedAutoSigningKey>, AuthorityError> {
-	let mut input = blob;
+fn decode_auto_signing_keys(
+	blob: Zeroizing<Vec<u8>>,
+) -> Result<Vec<PersistedAutoSigningKey>, AuthorityError> {
+	let mut input = blob.as_slice();
 	let keys = Vec::<PersistedAutoSigningKey>::decode(&mut input).map_err(|_| {
 		AuthorityError::Unavailable {
 			reason: "persisted AutoSigning capabilities are invalid".to_string(),
@@ -564,11 +566,7 @@ impl HostGrantStore {
 					reason: format!("failed to read AutoSigning capabilities: {}", err.reason),
 				}
 			})? {
-				Some(mut blob) => {
-					let decoded = decode_auto_signing_keys(&blob).unwrap_or_default();
-					blob.zeroize();
-					decoded
-				},
+				Some(blob) => decode_auto_signing_keys(blob).unwrap_or_default(),
 				None => Vec::new(),
 			};
 		keys.retain(|persisted| persisted.owner == owner && &persisted.product_id != product_id);
@@ -622,7 +620,7 @@ impl HostGrantStore {
 			return Ok(Some(key));
 		}
 		let legacy_present = persistence.clear_legacy_auto_signing_key(product_id).await?;
-		let Some(mut blob) =
+		let Some(blob) =
 			self.storage.read_slot(SecretKey::AutoSigningKeys).await.map_err(|err| {
 				AuthorityError::Unknown {
 					reason: format!("failed to read AutoSigning capabilities: {}", err.reason),
@@ -637,9 +635,7 @@ impl HostGrantStore {
 				Ok(None)
 			};
 		};
-		let decoded = decode_auto_signing_keys(&blob);
-		blob.zeroize();
-		let keys = match decoded {
+		let keys = match decode_auto_signing_keys(blob) {
 			Ok(keys) => keys,
 			Err(err) => {
 				let _ = persistence.clear_auto_signing_keys().await;
@@ -906,36 +902,32 @@ impl HostGrantPersistence<'_> {
 		{
 			Err(error) => Err(error.reason),
 			Ok(None) => Ok(()),
-			Ok(Some(mut blob)) => {
-				let decoded = decode_auto_signing_keys(&blob);
-				blob.zeroize();
-				match decoded {
-					Err(_) => self
-						.store
-						.storage
-						.clear_slot(SecretKey::AutoSigningKeys)
-						.await
-						.map_err(|error| error.reason),
-					Ok(mut keys) => {
-						let before = keys.len();
-						keys.retain(|key| &key.product_id != product_id);
-						if keys.len() == before {
-							Ok(())
-						} else if keys.is_empty() {
-							self.store
-								.storage
-								.clear_slot(SecretKey::AutoSigningKeys)
-								.await
-								.map_err(|error| error.reason)
-						} else {
-							self.store
-								.storage
-								.write_slot(SecretKey::AutoSigningKeys, keys.encode())
-								.await
-								.map_err(|error| error.reason)
-						}
-					},
-				}
+			Ok(Some(blob)) => match decode_auto_signing_keys(blob) {
+				Err(_) => self
+					.store
+					.storage
+					.clear_slot(SecretKey::AutoSigningKeys)
+					.await
+					.map_err(|error| error.reason),
+				Ok(mut keys) => {
+					let before = keys.len();
+					keys.retain(|key| &key.product_id != product_id);
+					if keys.len() == before {
+						Ok(())
+					} else if keys.is_empty() {
+						self.store
+							.storage
+							.clear_slot(SecretKey::AutoSigningKeys)
+							.await
+							.map_err(|error| error.reason)
+					} else {
+						self.store
+							.storage
+							.write_slot(SecretKey::AutoSigningKeys, keys.encode())
+							.await
+							.map_err(|error| error.reason)
+					}
+				},
 			},
 		};
 		let legacy_result = self
@@ -951,7 +943,7 @@ impl HostGrantPersistence<'_> {
 		session: &SessionInfo,
 	) -> Result<(), String> {
 		let owner = AutoSigningOwner::from_session(session);
-		let Some(mut blob) = self
+		let Some(blob) = self
 			.store
 			.storage
 			.read_slot(SecretKey::AutoSigningKeys)
@@ -960,10 +952,7 @@ impl HostGrantPersistence<'_> {
 		else {
 			return Ok(());
 		};
-		let decoded = decode_auto_signing_keys(&blob);
-		blob.zeroize();
-		let should_clear = decoded
-			.as_ref()
+		let should_clear = decode_auto_signing_keys(blob)
 			.map(|keys| keys.iter().any(|key| key.owner != owner))
 			.unwrap_or(true);
 		if !should_clear {
@@ -982,17 +971,15 @@ impl HostGrantPersistence<'_> {
 		product_id: &ProductId,
 	) -> Result<bool, AuthorityError> {
 		let storage_key = SecretKey::AutoSigningKey { product_id: product_id.clone() };
-		let legacy = self.store.storage.read_slot(storage_key.clone()).await.map_err(|err| {
-			AuthorityError::Unknown {
+		let present = self
+			.store
+			.storage
+			.read_slot(storage_key.clone())
+			.await
+			.map_err(|err| AuthorityError::Unknown {
 				reason: format!("failed to inspect legacy AutoSigning key: {}", err.reason),
-			}
-		})?;
-		let present = if let Some(mut secret) = legacy {
-			secret.zeroize();
-			true
-		} else {
-			false
-		};
+			})?
+			.is_some();
 		if present {
 			self.store.storage.clear_slot(storage_key).await.map_err(|err| {
 				AuthorityError::Unknown {

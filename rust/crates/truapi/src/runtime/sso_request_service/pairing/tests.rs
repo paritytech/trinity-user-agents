@@ -525,12 +525,10 @@ impl SettingsStorage for YieldingStorage {
 fn successful_pairing_deletes_the_pairing_device_identity_and_records_its_times() {
 	for yields in [false, true] {
 		let storage = Arc::new(YieldingStorage { yields, ..Default::default() });
-		let platform = Arc::new(StubPlatform {
-			pairing_success_response: true,
-			core_storage_override: Some(storage.clone()),
-			secret_storage_override: Some(storage.clone()),
-			..Default::default()
-		});
+		let platform = Arc::new(
+			StubPlatform { pairing_success_response: true, ..Default::default() }
+				.with_storage(storage.clone()),
+		);
 		let host = ProductRuntimeHost::new(
 			platform.clone(),
 			runtime_config("myapp.dot"),
@@ -568,12 +566,10 @@ fn successful_pairing_deletes_the_pairing_device_identity_and_records_its_times(
 #[test]
 fn a_login_records_the_owner_of_unscoped_values_once_the_host_hears_it_connect() {
 	let storage = Arc::new(CleanupStorage::default());
-	let platform = Arc::new(StubPlatform {
-		pairing_success_response: true,
-		core_storage_override: Some(storage.clone()),
-		secret_storage_override: Some(storage.clone()),
-		..Default::default()
-	});
+	let platform = Arc::new(
+		StubPlatform { pairing_success_response: true, ..Default::default() }
+			.with_storage(storage.clone()),
+	);
 	let owner = SettingsKey::UnscopedProductStorageOwner.encode();
 	let owner_when_connected: Arc<Mutex<Option<Option<Vec<u8>>>>> = Arc::new(Mutex::new(None));
 	let (stored, seen, owner_key) = (storage.clone(), owner_when_connected.clone(), owner.clone());
@@ -609,12 +605,10 @@ fn a_login_records_the_owner_of_unscoped_values_once_the_host_hears_it_connect()
 fn a_login_whose_session_cannot_be_stored_records_no_owner() {
 	let storage = Arc::new(CleanupStorage::default());
 	*storage.write_failure.lock().unwrap() = Some(SecretKey::AuthSession.encode());
-	let platform = Arc::new(StubPlatform {
-		pairing_success_response: true,
-		core_storage_override: Some(storage.clone()),
-		secret_storage_override: Some(storage.clone()),
-		..Default::default()
-	});
+	let platform = Arc::new(
+		StubPlatform { pairing_success_response: true, ..Default::default() }
+			.with_storage(storage.clone()),
+	);
 	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
 	let request = HostRequestLoginRequest::V1(api::HostRequestLoginRequest { reason: None });
 

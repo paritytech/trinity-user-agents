@@ -224,7 +224,7 @@ pub fn test_purses_watching(db: Db, statements: Arc<ScriptedStatements>) -> NftP
 #[cfg(test)]
 pub fn test_purses_over(db: Db, statements: Arc<dyn StatementStoreApi>) -> NftPurses {
 	let ledger = crate::nft::test_ledger(db.clone());
-	let encrypted = Arc::new(crate::memory_secret_storage::MemorySecretStorage::default());
+	let encrypted = Arc::new(crate::test_support::MemoryCoreStorage::default());
 	let static_secret = Arc::new(FixedStaticSecret(TEST_STATIC_SECRET));
 	NftPurses::new(NftPursesDeps { ledger, db, encrypted, static_secret, statements })
 }

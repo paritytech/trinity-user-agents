@@ -178,6 +178,7 @@ impl WorkerEngine for mpsc::Sender<Arc<WorkerAttempt>> {
 	}
 }
 
+/// Byte store shared by the native callback fixtures.
 #[derive(Default)]
 pub struct TestCoreStorage(Mutex<HashMap<Vec<u8>, Vec<u8>>>);
 
@@ -252,7 +253,9 @@ pub struct EventCallbacks {
 	pub remote_permission_reply: Mutex<
 		Option<futures::channel::oneshot::Receiver<Result<PermissionDecision, HostRejection>>>,
 	>,
+	/// Settings available before runtime startup.
 	pub settings_storage: Arc<dyn HostSettingsStorage>,
+	/// Separate storage so a settings write cannot satisfy a secret read.
 	pub secrets: TestCoreStorage,
 	/// Disclosure consent is distinct from boolean action confirmation.
 	pub permission_confirmation_result: PermissionDecision,

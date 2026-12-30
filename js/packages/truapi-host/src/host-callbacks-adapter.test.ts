@@ -30,6 +30,7 @@ import {
   UserConfirmationReview,
 } from "./generated/host-callbacks.js";
 import { makeHostCallbacks, settle } from "./test-support.js";
+import { createMockHost } from "./web/create-mock-host.js";
 
 // The generated `createWasmRawCallbacks` adapter speaks the symmetric SCALE
 // byte boundary: codec-typed requests arrive as `Uint8Array` and are decoded
@@ -209,36 +210,21 @@ describe("createWasmRawCallbacks", () => {
     expect(cancelled).toEqual([9]);
   });
 
-  it("routes the device encryption key through secret storage", async () => {
-    const calls: unknown[][] = [];
-    const secret = new Uint8Array(32).fill(7);
-    const raw = createWasmRawCallbacks(
-      makeHostCallbacks({
-        secretStorage: {
-          readSecret: async (key) => {
-            calls.push(["read", key]);
-            return secret;
-          },
-          writeSecret: async (key, value) => {
-            calls.push(["write", key, value]);
-          },
-          clearSecret: async (key) => {
-            calls.push(["clear", key]);
-          },
-        },
-      }),
-    );
-
-    const encoded = new Uint8Array([9]);
-    await raw.writeSecret(encoded, secret);
-    expect(await raw.readSecret(encoded)).toEqual(secret);
-    await raw.clearSecret(encoded);
-    const key = { tag: "DeviceEncryptionKey", value: undefined };
-    expect(calls).toEqual([
-      ["write", key, secret],
-      ["read", key],
-      ["clear", key],
-    ]);
+  it("routes session and device keys through secret storage", async () => {
+    const { secretStorage } = createMockHost().callbacks;
+    const raw = createWasmRawCallbacks(makeHostCallbacks({ secretStorage }));
+    const slots: [SecretKey, Uint8Array][] = [
+      [{ tag: "AuthSession" }, new Uint8Array([3, 2, 1])],
+      [{ tag: "DeviceEncryptionKey" }, new Uint8Array(32).fill(7)],
+    ];
+    for (const [key, secret] of slots) {
+      const encoded = SecretKey.enc(key);
+      await raw.writeSecret(encoded, secret);
+      expect(await secretStorage.readSecret(key)).toEqual(secret);
+      expect(await raw.readSecret(encoded)).toEqual(secret);
+      await raw.clearSecret(encoded);
+      expect(await secretStorage.readSecret(key)).toBeUndefined();
+    }
   });
 
   it("bridges lifecycle, confirmations, and preimage callbacks", async () => {
@@ -253,16 +239,6 @@ describe("createWasmRawCallbacks", () => {
         auth: {
           authStateChanged: (state) => {
             calls.push(["authStateChanged", state]);
-          },
-        },
-        secretStorage: {
-          readSecret: async (key) =>
-            key.tag === "AuthSession" ? new Uint8Array([1, 2, 3]) : undefined,
-          writeSecret: async (key, value) => {
-            calls.push(["writeSecret", key, [...value]]);
-          },
-          clearSecret: async (key) => {
-            calls.push(["clearSecret", key]);
           },
         },
         userConfirmation: {
@@ -342,12 +318,6 @@ describe("createWasmRawCallbacks", () => {
         value: { deeplink: "polkadotapp://example" },
       }),
     );
-    const authSessionKey = SecretKey.enc({ tag: "AuthSession" });
-    expect(await raw.readSecret!(authSessionKey)).toEqual(
-      new Uint8Array([1, 2, 3]),
-    );
-    await raw.writeSecret!(authSessionKey, new Uint8Array([3, 2, 1]));
-    await raw.clearSecret!(authSessionKey);
     expect(
       await raw.confirmUserAction?.(
         UserConfirmationReview.enc({
@@ -463,8 +433,6 @@ describe("createWasmRawCallbacks", () => {
         "authStateChanged",
         { tag: "Pairing", value: { deeplink: "polkadotapp://example" } },
       ],
-      ["writeSecret", { tag: "AuthSession", value: undefined }, [3, 2, 1]],
-      ["clearSecret", { tag: "AuthSession", value: undefined }],
     ]);
 
     disposePreimages?.();

@@ -12,7 +12,7 @@ import android.webkit.WebViewClient
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dagger.hilt.android.testing.HiltAndroidTest
-import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockk
 import io.parity.truapi.HostBridge
 import io.parity.truapi.LocalhostBridgeBootstrap
@@ -53,7 +53,7 @@ class RendererLossRecoveryTest : BaseIntegrationTest() {
         val context = instrumentation.targetContext
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         val reports = Reports()
-        val bridge = mockk<HostBridge>(relaxed = true) { coEvery { settingsStorage.read(any()) } returns null }
+        val bridge = mockk<HostBridge>(relaxed = true) { every { settingsStorage.read(any()) } returns null }
         val remoteConfig = CoreRemoteConfigStore.open(storage = null)
         TrUAPIHostRuntime(bridge, CONFIG, remoteConfig, NoWorkers).use { runtime ->
             runtime.openAppExecution(bridge, PRODUCT).use { execution ->

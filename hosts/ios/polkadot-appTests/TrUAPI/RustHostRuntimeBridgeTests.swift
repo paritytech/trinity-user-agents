@@ -2,7 +2,6 @@ import Foundation
 import Testing
 import ChainRegistry
 import Keystore_iOS
-import KeyDerivation
 import SubstrateSdk
 import TrUAPIHost
 @testable import polkadot_app
@@ -190,9 +189,8 @@ struct TrUAPIHostRuntimeProviderConfigTests {
 
         let keychain = InMemoryKeychain()
         let deviceKey = Data(repeating: 3, count: 32)
-        let deviceId = UUID().uuidString
-        makeHostDefaults().set(deviceId, forKey: SettingsKey.deviceEncryptId.rawValue)
-        try keychain.saveKey(deviceKey, with: KeystoreTag.deviceEncryptionKeyTag(for: deviceId))
+        let tag = DeviceEncryptionStorage(userDefaults: makeHostDefaults()).keyTag
+        try keychain.saveKey(deviceKey, with: tag)
 
         func start() throws -> TrUAPIHostRuntime {
             try TrUAPIHostRuntime(

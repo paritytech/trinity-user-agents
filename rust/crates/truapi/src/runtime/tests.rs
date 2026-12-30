@@ -9125,9 +9125,13 @@ fn pairing_logout_clears_session_and_bootstrap_identity() {
 
 	assert!(host.test_session_state().current().is_none());
 	let storage = platform.local_storage.lock().expect("local storage mutex poisoned");
-	assert!(!storage.contains_key(&core_storage_test_key(SecretKey::PairingDeviceIdentity)));
-	assert!(
-		!storage.contains_key(&core_storage_test_key(SettingsKey::LastProcessedPairingStatement))
+	assert_eq!(
+		(
+			storage.get(&core_storage_test_key(SecretKey::PairingDeviceIdentity)),
+			storage.get(&core_storage_test_key(SettingsKey::LastProcessedPairingStatement)),
+		),
+		(None, None),
+		"a new pairing must inherit neither the bootstrap key nor the last response"
 	);
 }
 

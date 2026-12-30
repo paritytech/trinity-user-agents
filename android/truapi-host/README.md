@@ -351,7 +351,7 @@ Title each prompt with the product `confirmationAskingProduct(review)` returns, 
 
 The core keeps this device's X25519 encryption key. Chat and device sync encrypt with `deviceEncryptionKey()`, and `SessionUiInfo.deviceEncPublicKey` carries its public key on every `AuthState.Connected`. The core generates the key only if the secret is absent. Use `uniffi.truapi.deviceEncryptionStorageKey()` to identify this key in the secret callbacks. Keep the existing encrypted record accessible across upgrades and logout, scoped to the installation and stack.
 
-A host that announced a key of its own before the core kept one passes it as `HostRuntimeConfig.deviceEncryptionKey`. The core adopts it before the local session activates, so contacts addressing that key stay reachable, and the host can delete its own copy once the runtime is built.
+If the host already announced its own device key, pass it as `HostRuntimeConfig.deviceEncryptionKey` only when the secret store has no device key. The core adopts it before activating the local session so contacts can still reach the device. Delete the host's separate copy only after startup succeeds and `deviceEncryptionKey()` returns the same key.
 
 A device that takes over another device's key in a device transfer calls `replaceDeviceEncryptionKey(secret)` while it runs. The core stores the key, `deviceEncryptionKey()` returns it from then on, and an active session's `AuthState.Connected` is announced again with the new public key. The core keeps no copy of the previous secret, and the host app has to unregister hosts paired under the previous key so they pair again. Hosts paired with the device it replaces keep that device's key, which this device now holds.
 

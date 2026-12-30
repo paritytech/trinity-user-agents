@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import { ok } from "neverthrow";
 
+import { makeHostCallbacks } from "../test-support.js";
 import { createHeadlessHostCallbacks } from "./default-callbacks.js";
 
 const PEOPLE =
@@ -9,21 +10,10 @@ const PEOPLE =
 const OTHER =
   "0x1111111111111111111111111111111111111111111111111111111111111111";
 
+const { settingsStorage, secretStorage } = makeHostCallbacks();
 const hostCallbacks = {
-  settingsStorage: {
-    async readSetting() {
-      return undefined;
-    },
-    async writeSetting() {},
-    async clearSetting() {},
-  },
-  secretStorage: {
-    async readSecret() {
-      return undefined;
-    },
-    async writeSecret() {},
-    async clearSecret() {},
-  },
+  settingsStorage,
+  secretStorage,
   chain: {
     async connect(): Promise<never> {
       throw new Error("not used");

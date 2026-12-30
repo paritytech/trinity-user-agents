@@ -11,6 +11,12 @@ final class TrUAPIStorageTests {
     private let defaults: UserDefaults
     private let suiteName: String
     private let deviceSlot = Data([0x09])
+    private let keychain = InMemoryKeychain()
+    private lazy var settings = TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults)
+    private lazy var secrets = TrUAPIEncryptedStorage(
+        keychain: keychain,
+        deviceKeys: DeviceEncryptionStorage(userDefaults: defaults)
+    )
 
     init() throws {
         suiteName = "io.polkadotapp.tests.truapi-storage.\(UUID().uuidString)"
@@ -116,102 +122,85 @@ final class TrUAPIStorageTests {
         #expect(try storage.keys(prefix: prefix) == ["\(prefix)count"])
     }
 
-    private func makeSecrets(keychain: KeystoreProtocol = InMemoryKeychain()) -> TrUAPIEncryptedStorage {
-        TrUAPIEncryptedStorage(keychain: keychain, deviceKeys: DeviceEncryptionStorage(userDefaults: defaults))
-    }
-
     @Test func deviceTransferAndTheCoreShareOneKeychainItem() throws {
-        let keychain = InMemoryKeychain()
-        let storage = makeSecrets(keychain: keychain)
         let deviceId = DeviceEncryptionStorage(userDefaults: defaults).deviceEncryptId
         let tag = KeystoreTag.deviceEncryptionKeyTag(for: deviceId)
         let transferred = Data(repeating: 3, count: 32)
-        let local = TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults)
-        try local.write(key: deviceSlot.toHex(), value: Data(repeating: 2, count: 32))
+        try settings.write(key: deviceSlot.toHex(), value: Data(repeating: 2, count: 32))
 
-        try storage.importDeviceKey(transferred, settings: local)
+        try secrets.importDeviceKey(transferred, settings: settings)
 
-        #expect(try local.read(key: deviceSlot.toHex()) == nil)
-        #expect(try storage.read(key: deviceSlot) == transferred)
+        #expect(try settings.read(key: deviceSlot.toHex()) == nil)
+        #expect(try secrets.read(key: deviceSlot) == transferred)
         let replacement = Data(repeating: 4, count: 32)
-        try storage.write(key: deviceSlot, value: replacement)
+        try secrets.write(key: deviceSlot, value: replacement)
         #expect(try keychain.fetchKey(for: tag) == replacement)
-        try storage.delete(key: deviceSlot)
+        try secrets.delete(key: deviceSlot)
         #expect(try !keychain.checkKey(for: tag))
     }
 
     @Test(arguments: [false, true])
     func upgradePreservesTheDeviceKeyEvenAfterAnInterruptedCopy(alreadySaved: Bool) throws {
-        let local = TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults)
-        let storage = makeSecrets()
         let original = Data(repeating: 3, count: 32)
-        try local.write(key: deviceSlot.toHex(), value: original)
+        try settings.write(key: deviceSlot.toHex(), value: original)
         if alreadySaved {
-            try storage.write(key: deviceSlot, value: original)
+            try secrets.write(key: deviceSlot, value: original)
         }
 
-        try storage.migrateDeviceKey(from: local)
-        try storage.migrateDeviceKey(from: local)
+        try secrets.migrateDeviceKey(from: settings)
+        try secrets.migrateDeviceKey(from: settings)
 
-        #expect(try storage.read(key: deviceSlot) == original)
-        #expect(try local.read(key: deviceSlot.toHex()) == nil)
+        #expect(try secrets.read(key: deviceSlot) == original)
+        #expect(try settings.read(key: deviceSlot.toHex()) == nil)
     }
 
     @Test func retryCannotEraseEitherCopyOfConflictingDeviceKeys() throws {
-        let local = TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults)
-        let storage = makeSecrets()
         let original = Data(repeating: 3, count: 32)
         let conflicting = Data(repeating: 4, count: 32)
-        try local.write(key: deviceSlot.toHex(), value: original)
-        try storage.write(key: deviceSlot, value: conflicting)
+        try settings.write(key: deviceSlot.toHex(), value: original)
+        try secrets.write(key: deviceSlot, value: conflicting)
 
-        #expect(throws: (any Error).self) { try storage.migrateDeviceKey(from: local) }
-        #expect(throws: (any Error).self) { try storage.migrateDeviceKey(from: local) }
-        #expect(try local.read(key: deviceSlot.toHex()) == original)
-        #expect(try storage.read(key: deviceSlot) == conflicting)
+        #expect(throws: (any Error).self) { try self.secrets.migrateDeviceKey(from: self.settings) }
+        #expect(throws: (any Error).self) { try self.secrets.migrateDeviceKey(from: self.settings) }
+        #expect(try settings.read(key: deviceSlot.toHex()) == original)
+        #expect(try secrets.read(key: deviceSlot) == conflicting)
     }
 
     @Test func malformedDeviceKeyStopsUpgradeWithoutErasingTheOnlyCopy() throws {
-        let local = TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults)
-        let storage = makeSecrets()
         let malformed = Data([0x01])
-        try local.write(key: deviceSlot.toHex(), value: malformed)
+        try settings.write(key: deviceSlot.toHex(), value: malformed)
 
-        #expect(throws: (any Error).self) { try storage.migrateDeviceKey(from: local) }
-        #expect(try local.read(key: deviceSlot.toHex()) == malformed)
-        #expect(try storage.read(key: deviceSlot) == nil)
+        #expect(throws: (any Error).self) { try self.secrets.migrateDeviceKey(from: self.settings) }
+        #expect(try settings.read(key: deviceSlot.toHex()) == malformed)
+        #expect(try secrets.read(key: deviceSlot) == nil)
     }
 
     @Test func wrongPreferenceTypeCannotTriggerDeviceKeyGeneration() throws {
-        let local = TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults)
-        let storage = makeSecrets()
         let key = "io.polkadotapp.truapi.core.\(deviceSlot.toHex())"
         defaults.set("invalid", forKey: key)
 
-        #expect(throws: CocoaError.self) { try storage.migrateDeviceKey(from: local) }
+        #expect(throws: CocoaError.self) { try self.secrets.migrateDeviceKey(from: self.settings) }
         #expect(defaults.string(forKey: key) == "invalid")
     }
 
     @Test func settingsStorageRoundTrip() throws {
-        let storage = TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults)
         let key = Data([0x16]).toHex()
         let value = Data([0xAA])
 
-        try storage.write(key: key, value: value)
-        #expect(try storage.read(key: key) == value)
+        try settings.write(key: key, value: value)
+        #expect(try settings.read(key: key) == value)
 
-        try storage.clear(key: key)
-        #expect(try storage.read(key: key) == nil)
+        try settings.clear(key: key)
+        #expect(try settings.read(key: key) == nil)
     }
 
     @Test func settingsStorageIsolatedFromProductStorage() throws {
-        let core = TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults)
         let product = TrUAPILocalStorage.createProductLocalStorage(
             productId: try! ProductId("test.product.dot"),
             defaults: defaults
         )
 
-        try core.write(key: "k", value: Data([0x01]))
+        try settings.write(key: "k", value: Data([0x01]))
 
         #expect(try product.read(key: "k") == nil)
     }

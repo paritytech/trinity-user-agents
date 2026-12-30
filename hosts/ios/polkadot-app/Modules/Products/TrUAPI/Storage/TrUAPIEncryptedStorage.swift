@@ -12,7 +12,7 @@ final class TrUAPIEncryptedStorage: @unchecked Sendable {
     private let keychain: KeystoreProtocol
     private let deviceKeys: DeviceEncryptionStoring
 
-    init(keychain: KeystoreProtocol, deviceKeys: DeviceEncryptionStoring = DeviceEncryptionStorage()) {
+    init(keychain: KeystoreProtocol = Keychain(), deviceKeys: DeviceEncryptionStoring = DeviceEncryptionStorage()) {
         self.keychain = keychain
         self.deviceKeys = deviceKeys
     }
