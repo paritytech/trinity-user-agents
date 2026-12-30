@@ -1145,35 +1145,29 @@ fn an_untrusted_product_still_prompts_for_every_remote_permission() {
 	assert_eq!(prompt.remote_calls.load(Ordering::SeqCst), permissions.len());
 }
 
-/// A product trusted for remote permissions alone, such as a funding provider
-/// the host lists, gets every remote permission the way a privileged product
-/// does, stored denials included, and nothing else: device permissions,
-/// identity disclosure and account access are asked and stored as for any
-/// product.
+/// A funding provider the host offers gets chain submission and an exact host
+/// without a prompt, and nothing else: every other remote permission, device
+/// permissions, identity disclosure and account access are asked and stored as
+/// for any product.
 #[test]
-fn trust_for_remote_permissions_covers_remote_permissions_alone() {
+fn a_funding_provider_is_granted_chain_submit_and_exact_hosts_alone() {
 	let storage = MemStorage::default();
-	let prompt = ScriptedPrompt::new(vec![true], vec![]);
-	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK)
-		.with_trusted_remote_permissions(true);
-	futures::executor::block_on(service.set_authorization_status(
-		&PermissionAuthorizationRequest::Remote(remote(RemotePermission::ChainSubmit)),
-		PermissionAuthorizationStatus::Denied,
-	))
-	.unwrap();
+	let prompt = ScriptedPrompt::new(vec![true], vec![false; 5]);
+	let service =
+		PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK).with_funding_provider(true);
 	let status =
 		|request| futures::executor::block_on(service.authorization_status(&request)).unwrap();
 
-	let remote_statuses: Vec<_> = every_remote_permission()
+	let granted: Vec<_> = every_remote_permission()
 		.into_iter()
-		.map(|permission| {
-			futures::executor::block_on(service.check_or_prompt_remote(remote(permission)))
-				.unwrap()
+		.filter(|permission| {
+			futures::executor::block_on(service.check_or_prompt_remote(remote(permission.clone())))
+				.unwrap() == PermissionAuthorizationStatus::Authorized
 		})
 		.collect();
 	assert_eq!(
 		(
-			remote_statuses,
+			granted,
 			[
 				status(PermissionAuthorizationRequest::IdentityDisclosure),
 				status(PermissionAuthorizationRequest::AccountAccess {
@@ -1189,11 +1183,76 @@ fn trust_for_remote_permissions_covers_remote_permissions_alone() {
 			prompt.device_calls.load(Ordering::SeqCst),
 		),
 		(
-			vec![PermissionAuthorizationStatus::Authorized; every_remote_permission().len()],
+			vec![
+				RemotePermission::Remote { domains: vec!["example.com".to_string()] },
+				RemotePermission::ChainSubmit,
+			],
 			[PermissionAuthorizationStatus::NotDetermined; 3],
 			PermissionAuthorizationStatus::Authorized,
-			0,
+			5,
 			1,
+		)
+	);
+}
+
+/// A wildcard reaches hosts the provider did not name, so the user is asked
+/// about it, and only about it.
+#[test]
+fn a_funding_provider_is_asked_for_a_wildcard_domain() {
+	let storage = MemStorage::default();
+	let prompt = ScriptedPrompt::new(vec![], vec![false]);
+	let service =
+		PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK).with_funding_provider(true);
+
+	let status = futures::executor::block_on(
+		service.check_or_prompt_remote(remote_domains(&["api.ramp.com", "*.ramp.com", "*"])),
+	)
+	.unwrap();
+
+	assert_eq!(
+		(status, prompt.domains_asked()),
+		(
+			PermissionAuthorizationStatus::Denied,
+			vec![vec!["*.ramp.com".to_string(), "*".to_string()]],
+		)
+	);
+}
+
+/// What the user refused stays refused once the host offers the product as a
+/// funding provider: a permission, a host, and a set of hosts refused together.
+#[test]
+fn a_stored_refusal_outranks_the_funding_provider_grant() {
+	let storage = MemStorage::default();
+	let prompt = ScriptedPrompt::new(vec![], vec![false, false, false]);
+	let pair = remote_domains(&["api.ramp.com", "pay.ramp.com"]);
+	let refused = [
+		remote(RemotePermission::ChainSubmit),
+		remote_domains(&["faucet.example.com"]),
+		pair.clone(),
+	];
+	let unlisted = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
+	for request in refused.iter().cloned() {
+		futures::executor::block_on(unlisted.check_or_prompt_remote(request)).unwrap();
+	}
+	let provider =
+		PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK).with_funding_provider(true);
+	let ask = |request| {
+		futures::executor::block_on(provider.check_or_prompt_remote(request)).unwrap()
+	};
+
+	assert_eq!(
+		(
+			refused.map(ask),
+			// The pair was refused together, which refuses neither host alone.
+			ask(remote_domains(&["api.ramp.com"])),
+			futures::executor::block_on(provider.peek_remote(&pair)).unwrap(),
+			prompt.remote_calls.load(Ordering::SeqCst),
+		),
+		(
+			[PermissionAuthorizationStatus::Denied; 3],
+			PermissionAuthorizationStatus::Authorized,
+			PermissionAuthorizationStatus::Denied,
+			3,
 		)
 	);
 }

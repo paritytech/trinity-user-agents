@@ -10129,6 +10129,25 @@ fn a_listed_funding_provider_gets_remote_permissions_without_a_prompt_while_list
 	);
 }
 
+// The host's list names a product; what makes it a provider is the Worker
+// manifest published under that name. A listed product with no manifest
+// serving Funding is asked like any other.
+#[test]
+fn a_listed_product_that_publishes_no_funding_manifest_is_asked() {
+	let platform = stub_platform();
+	let services = funding_services_over(platform.clone());
+	services.set_funding_providers(vec![
+		crate::host_logic::funding_providers::FundingProviderEntry {
+			product_id: ProductId::for_test("ramp.dot"),
+			worker_manifest: None,
+		},
+	]);
+
+	request_top_up_permissions(&signed_out_provider_worker(&services, "ramp.dot"));
+
+	assert_eq!(prompted_products(&platform), vec!["ramp.dot".to_string(); 2]);
+}
+
 // Listing a provider trusts it with remote permissions alone. The host's
 // remote configuration can change the list, so a listed provider is not part
 // of the host: it is asked before using another product's accounts, and a
