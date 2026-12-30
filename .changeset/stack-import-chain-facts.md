@@ -13,7 +13,11 @@ no token until a running core has read it.
 
 The import connects to the stack's RPC nodes before the person confirms, so those nodes see the device's address. It
 waits up to 60 seconds for the chains. If a chain cannot be read, the import fails with `Unreachable`, and trying again
-later may work. If the chain that issues the payment asset does not have it, or has it without a symbol or decimals the
-core can use, the import fails with `Refused`. A first import that fails in either way saves no stack.
+later may work. The import fails with `Refused` if a chain has another genesis hash than the descriptor says, or if the
+payment asset is missing from its chain or has no symbol or decimals the core can use. A first import that fails in
+either way saves no stack.
+
+If the build config sets `paymentAssetIds`, an imported stack has to name a payment asset the app can use. Without one
+the import fails with `Refused`, because the app's wallet would not work.
 
 When a node fails, `truapi-host stack chain-facts` asks that chain's next node.

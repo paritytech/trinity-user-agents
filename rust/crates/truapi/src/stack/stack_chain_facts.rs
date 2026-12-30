@@ -5,7 +5,7 @@
 use core::{ops::ControlFlow, time::Duration};
 use std::{
 	collections::{BTreeMap, HashMap},
-	sync::Arc,
+	sync::{Arc, OnceLock},
 };
 
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ use truapi_provider::{ChainSource, EmbeddedChainProvider};
 use url::Url;
 
 use super::{
-	HostChain, StackServices,
+	HostChain, StackMismatch, StackServices,
 	chain_facts::{ChainFacts, Token},
 	native_token::NativeToken,
 	payment_asset::PaymentAsset,
@@ -29,7 +29,7 @@ use crate::{
 	time::{self, RealTimer, Timer},
 };
 
-/// How many times [`BundledChainFacts::read_from_nodes`] asks the nodes of a
+/// How many times [`StackChainFacts::read_from_nodes`] asks the nodes of a
 /// chain that does not answer.
 const ROUNDS: usize = 3;
 
@@ -47,19 +47,19 @@ const ROUND_PAUSE: Duration = Duration::from_secs(1);
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(Debug, PartialEq))]
-pub struct BundledChainFacts {
+pub struct StackChainFacts {
 	/// The stack's id, as its link gives it.
 	stack: String,
 	/// By the chain's role, such as `People`.
-	chains: BTreeMap<String, BundledChain>,
+	chains: BTreeMap<String, ChainEntry>,
 	#[serde(skip_serializing_if = "Option::is_none")]
-	payment_asset: Option<BundledPaymentAsset>,
+	payment_asset: Option<PaymentAssetEntry>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(Debug, PartialEq))]
-struct BundledChain {
+struct ChainEntry {
 	#[serde(skip_serializing_if = "Option::is_none")]
 	native_token: Option<Token>,
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -71,7 +71,7 @@ struct BundledChain {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(Debug, PartialEq))]
-struct BundledPaymentAsset {
+struct PaymentAssetEntry {
 	pallet: String,
 	id: u32,
 	issuer_para_id: u32,
@@ -83,7 +83,11 @@ struct BundledPaymentAsset {
 #[derive(Debug, thiserror::Error)]
 #[must_use]
 pub enum ChainFactsReadError {
-	/// A chain did not answer, or runs under another genesis hash.
+	/// A chain gave another genesis hash than the stack names for it, as after
+	/// it restarted.
+	#[error("{0}")]
+	WrongGenesis(StackMismatch),
+	/// A chain did not answer, or not with what the read needs.
 	#[error("the {role} chain cannot be read: {failure}")]
 	Chain {
 		/// The chain's role in the stack.
@@ -105,15 +109,20 @@ pub enum ChainFactsReadError {
 }
 
 impl ChainFactsReadError {
-	/// Whether the chain answered, and has no payment asset the core can use.
+	/// Whether the chain answered, and either is another chain than the stack
+	/// names or has no payment asset the core can use.
 	///
-	/// Another of its nodes may still have one.
+	/// Another of its nodes may still answer right.
 	pub fn is_permanent(&self) -> bool {
-		matches!(self, Self::PaymentAsset(cause) if cause.is_permanent())
+		match self {
+			Self::WrongGenesis(_) => true,
+			Self::PaymentAsset(cause) => cause.is_permanent(),
+			Self::Chain { .. } | Self::TimedOut { .. } => false,
+		}
 	}
 }
 
-impl BundledChainFacts {
+impl StackChainFacts {
 	/// The facts in `file`, as [`Self::to_file`] writes them.
 	///
 	/// Fails when `file` is not such JSON, a token in it is outside the limits
@@ -286,8 +295,8 @@ const STORE_FACTS: &str = r#"
 
 /// What one chain says of itself, and of the payment asset when it issues it.
 struct ChainRead {
-	chain: BundledChain,
-	payment_asset: Option<BundledPaymentAsset>,
+	chain: ChainEntry,
+	payment_asset: Option<PaymentAssetEntry>,
 }
 
 /// What `chain` says of itself, and of the asset `issued` when it issues it.
@@ -344,26 +353,41 @@ async fn read_from(
 	issued: Option<&IssuedPaymentAsset>,
 	node: ChainRuntime,
 ) -> Result<ChainRead, ChainFactsReadError> {
-	let node = node.checking_genesis(Arc::new(NobodyToTell));
-	let facts = BundledChain::read(&chain.genesis_hash, &node)
-		.await
-		.map_err(|failure| ChainFactsReadError::Chain { role: chain.role.clone(), failure })?;
+	let answer = Arc::new(WrongAnswer::default());
+	let node = node.checking_genesis(answer.clone());
+	let named = chain.genesis_hash;
+	let facts = ChainEntry::read(&named, &node).await.map_err(|failure| {
+		let role = chain.role.clone();
+		match answer.0.get() {
+			Some(&answered) => ChainFactsReadError::WrongGenesis(StackMismatch::GenesisHash {
+				role,
+				named,
+				answered,
+			}),
+			None => ChainFactsReadError::Chain { role, failure },
+		}
+	})?;
 	let payment_asset = match issued {
-		Some(issued) => Some(BundledPaymentAsset::read(issued, &node).await?),
+		Some(issued) => Some(PaymentAssetEntry::read(issued, &node).await?),
 		None => None,
 	};
 	Ok(ChainRead { chain: facts, payment_asset })
 }
 
-/// Hears the genesis hash each chain gives. The read itself fails on a wrong
-/// one, so nothing else has to know.
-struct NobodyToTell;
+/// The genesis hash a node gave, when it is not the one the stack names.
+#[derive(Default)]
+struct WrongAnswer(OnceLock<[u8; 32]>);
 
-impl GenesisCheck for NobodyToTell {
-	fn chain_answered(&self, _: GenesisHashes) {}
+impl GenesisCheck for WrongAnswer {
+	fn chain_answered(&self, GenesisHashes { named, answered }: GenesisHashes) {
+		if answered != named {
+			// A later connection to the same node says nothing new.
+			let _ = self.0.set(answered);
+		}
+	}
 }
 
-impl BundledChain {
+impl ChainEntry {
 	/// What the chain with `genesis_hash` says of itself, read over `chain`.
 	async fn read(genesis_hash: &[u8; 32], chain: &ChainRuntime) -> Result<Self, RuntimeFailure> {
 		use crate::chain::WatchedStorage;
@@ -385,7 +409,7 @@ impl BundledChain {
 	}
 }
 
-impl BundledPaymentAsset {
+impl PaymentAssetEntry {
 	/// The asset `issued`, with what the chain that issues it says of it, read
 	/// over `chain`.
 	async fn read(

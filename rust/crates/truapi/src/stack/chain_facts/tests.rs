@@ -88,7 +88,7 @@ fn the_chains_are_described_once_the_running_chains_were_read() {
 fn bundled_facts_stand_in_only_for_what_was_not_read() {
 	let db = open_memory_core_db();
 	let services = fixtures::nightly("0xkey:first");
-	let bundled = BundledChainFacts::parse(&bundled_file()).expect("a facts file");
+	let bundled = StackChainFacts::parse(&bundled_file()).expect("a facts file");
 	keep_token(&db, &services, "PAS");
 	let issued = IssuedPaymentAsset::of(&services).expect("the services name a payment asset");
 	block_on(issued.store_facts(&db, Some(read_pusd()))).expect("the facts are kept");
@@ -110,6 +110,44 @@ fn bundled_facts_stand_in_only_for_what_was_not_read() {
 		HashMap::from([
 			("nightly-ah".to_owned(), asset_hub),
 			("nightly-people".to_owned(), people),
+		])
+	);
+}
+
+/// A running core read a chain last, so what it read is newest. The file a build
+/// ships comes next, and what an import read fills in the rest.
+#[test]
+fn a_fact_comes_from_the_core_then_the_build_then_the_import() {
+	let db = open_memory_core_db();
+	let services = fixtures::nightly("0xkey:first");
+	let file = |chains: serde_json::Value| {
+		let file = serde_json::json!({ "stack": "0xkey", "chains": chains });
+		StackChainFacts::parse(file.to_string().as_bytes()).expect("a facts file")
+	};
+	let token = |symbol: &str| serde_json::json!({ "symbol": symbol, "decimals": 10 });
+	let bundled = file(serde_json::json!({
+		"AssetHub": { "nativeToken": token("BUILD"), "addressPrefix": 1 },
+		"People": { "nativeToken": token("BUILD") },
+	}));
+	let imported = file(serde_json::json!({
+		"AssetHub": { "nativeToken": token("IMPORT"), "addressPrefix": 2 },
+		"People": { "nativeToken": token("IMPORT"), "addressPrefix": 2 },
+	}));
+	block_on(imported.store(&db)).expect("the facts are kept");
+	keep_token(&db, &services, "CORE");
+
+	let facts = block_on(services.known_chain_facts(&db, Some(&bundled)));
+
+	let chain = |symbol: &str, address_prefix: u16| ChainFacts {
+		native_token: Some(fixtures::token(symbol, 10)),
+		address_prefix: Some(address_prefix),
+		payment_asset: None,
+	};
+	assert_eq!(
+		facts.expect("the database reads"),
+		HashMap::from([
+			("nightly-ah".to_owned(), chain("CORE", 1)),
+			("nightly-people".to_owned(), chain("BUILD", 2)),
 		])
 	);
 }
@@ -169,7 +207,7 @@ fn an_imports_facts_stand_in_as_a_shipped_file_does() {
 		let mut file: serde_json::Value =
 			serde_json::from_slice(&bundled_file()).expect("a JSON file");
 		file["stack"] = stack.into();
-		let imported: BundledChainFacts = serde_json::from_value(file).expect("a facts file");
+		let imported: StackChainFacts = serde_json::from_value(file).expect("a facts file");
 		block_on(imported.store(&db)).expect("the facts are kept");
 	}
 	let running = fixtures::nightly("0xkey:restarted");
