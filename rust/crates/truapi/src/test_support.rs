@@ -624,6 +624,15 @@ pub fn with_host_services(mut descriptor: serde_json::Value) -> serde_json::Valu
 	descriptor
 }
 
+/// `descriptor` naming asset `id` of Asset Hub's `Assets` pallet as the one
+/// payments are made in.
+pub fn paying_in(mut descriptor: serde_json::Value, id: u32) -> serde_json::Value {
+	descriptor["assets"] = serde_json::json!([
+		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": id },
+	]);
+	descriptor
+}
+
 /// `descriptor` moved to the `testnet` TLD.
 pub fn on_testnet(mut descriptor: serde_json::Value) -> serde_json::Value {
 	descriptor["tld"] = "testnet".into();
