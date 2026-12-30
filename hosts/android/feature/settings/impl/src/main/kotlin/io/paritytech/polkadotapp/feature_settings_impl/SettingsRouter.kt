@@ -13,6 +13,7 @@ interface SettingsRouter : ReturnableRouter {
     fun openBlockedUsers()
     fun openLinkedDevices()
     fun openDeviceDetails(deviceId: String)
+    suspend fun closeDeviceDetails()
     fun openScanQr()
     fun openContactChat(accountId: AccountId)
     fun openNotificationSettings()

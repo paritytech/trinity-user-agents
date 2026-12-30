@@ -1,6 +1,8 @@
 package io.paritytech.polkadotapp.feature_settings_impl.domain.deviceDetails
 
 import io.paritytech.polkadotapp.common.utils.coerceToUnit
+import io.paritytech.polkadotapp.common.utils.flatRecover
+import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.feature_sso_api.domain.PairedHosts
 import io.paritytech.polkadotapp.feature_sso_api.domain.deviceId
 import kotlinx.coroutines.flow.Flow
@@ -21,6 +23,9 @@ class DeviceDetailsInteractor @Inject constructor(
     suspend fun removeDevice(device: PairedHost): Result<Unit> {
         // A device that disconnected while its removal was being confirmed is removed already.
         return pairedHosts.unpair(device.peer).coerceToUnit()
-            .recoverCatching { failure -> if (failure !is UnpairHostException.NotPaired) throw failure }
+            .flatRecover { failure ->
+                if (failure is UnpairHostException.NotPaired) Result.success(Unit) else Result.failure(failure)
+            }
+            .logFailure("Failed to remove paired host")
     }
 }

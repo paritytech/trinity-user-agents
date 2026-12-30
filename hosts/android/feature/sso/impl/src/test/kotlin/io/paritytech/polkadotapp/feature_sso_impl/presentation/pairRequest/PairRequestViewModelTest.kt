@@ -1,14 +1,12 @@
 package io.paritytech.polkadotapp.feature_sso_impl.presentation.pairRequest
 
 import androidx.lifecycle.SavedStateHandle
-import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.common.presentation.notification.AppNotification
 import io.paritytech.polkadotapp.common.presentation.notification.AppNotificationText
 import io.paritytech.polkadotapp.common.presentation.notification.AppNotifier
-import io.paritytech.polkadotapp.common.presentation.resources.ContextManager
 import io.paritytech.polkadotapp.feature_chain_resources_api.domain.slotAllocator.NoFreeStmtStoreSlotsException
 import io.paritytech.polkadotapp.feature_sso_api.domain.PairedHosts
 import io.paritytech.polkadotapp.feature_sso_impl.SsoRouter
@@ -16,8 +14,10 @@ import io.paritytech.polkadotapp.feature_sso_impl.domain.pairRequest.PairRequest
 import io.paritytech.polkadotapp.feature_sso_impl.domain.pairRequest.pairedHostsThatPair
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlotAllocator
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -25,6 +25,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import uniffi.truapi.PairHostException
@@ -39,9 +40,6 @@ import io.paritytech.polkadotapp.common.R as RCommon
 class PairRequestViewModelTest {
     private val router = mockk<SsoRouter>(relaxed = true)
     private val notifier = mockk<AppNotifier>(relaxed = true)
-    private val contextManager = mockk<ContextManager> {
-        every { applicationContext.getString(RCommon.string.device_connected_notification) } returns CONNECTED
-    }
 
     private val review = PairHostReview(
         peer = PairedSsoPeer(ByteArray(32) { 1 }, ByteArray(32) { 2 }),
@@ -61,8 +59,7 @@ class PairRequestViewModelTest {
     fun `the host is shown once the core has read the code and pairs when the user approves`() = runTest {
         val sheet = sheet(
             pairedHostsThatPair { confirm ->
-                confirm(review)
-                Result.success(paired)
+                Result.success(if (confirm(review)) paired else PairHostOutcome.Declined)
             }
         )
         assertEquals(LoadingState.Loaded(PairRequestUiState.Confirmation(device)), sheet.state.value)
@@ -70,29 +67,54 @@ class PairRequestViewModelTest {
 
         sheet.onApproveClicked()
 
-        verify { notifier.notify(AppNotification.Success(AppNotificationText.Plain(CONNECTED))) }
+        val connected = AppNotificationText.Resource(RCommon.string.device_connected_notification)
+        verify { notifier.notify(AppNotification.Success(connected)) }
         verify { router.back() }
     }
 
-    /** Nothing reaches the pairing host until the core's question is answered, so leaving is the whole of a refusal. */
     @Test
-    fun `closing the sheet in place of approving leaves the core's question unanswered`() = runTest {
-        val asked = CompletableDeferred<Unit>()
-        var answer: Boolean? = null
+    fun `closing the sheet also cancels a confirmation running on the core's callback scope`() = runTest {
+        lateinit var answer: Deferred<Boolean>
         val sheet = sheet(
             pairedHostsThatPair { confirm ->
-                asked.complete(Unit)
-                answer = confirm(review)
+                answer = backgroundScope.async(Dispatchers.Main.immediate) { confirm(review) }
+                answer.await()
                 Result.success(paired)
             }
         )
+        assertEquals(LoadingState.Loaded(PairRequestUiState.Confirmation(device)), sheet.state.value)
 
         sheet.onRejectClicked()
         sheet.cancel()
 
-        verify { router.back() }
-        assertEquals(true to null, asked.isCompleted to answer)
+        verify(exactly = 1) { router.back() }
+        assertTrue(answer.isCancelled)
         verify(exactly = 0) { notifier.notify(any()) }
+    }
+
+    @Test
+    fun `approval is only accepted after review and the sheet shows progress until the core finishes`() = runTest {
+        val read = CompletableDeferred<Unit>()
+        val connected = CompletableDeferred<Unit>()
+        val sheet = sheet(
+            pairedHostsThatPair { confirm ->
+                read.await()
+                assertTrue(confirm(review))
+                connected.await()
+                Result.success(paired)
+            }
+        )
+
+        sheet.onApproveClicked()
+        read.complete(Unit)
+        assertEquals(LoadingState.Loaded(PairRequestUiState.Confirmation(device)), sheet.state.value)
+
+        sheet.onApproveClicked()
+        assertEquals(LoadingState.Loaded(PairRequestUiState.Connecting(device)), sheet.state.value)
+        verify(exactly = 0) { router.back() }
+
+        connected.complete(Unit)
+        verify(exactly = 1) { router.back() }
     }
 
     /** The user can free a slot by removing a device, which no other pairing failure lets them do. */
@@ -127,11 +149,9 @@ class PairRequestViewModelTest {
         router = router,
         interactor = PairRequestInteractor(pairedHosts, mockk<StatementStoreSlotAllocator>()),
         appNotifier = notifier,
-        contextManager = contextManager,
     )
 
     private companion object {
         const val DEEPLINK = "polkadotapp://pair?handshake=0x01"
-        const val CONNECTED = "Device connected"
     }
 }
