@@ -104,6 +104,30 @@ class EncryptedTrUAPIStorageTest {
         assertEquals(listOf("${prefix}count"), storage.keys(prefix))
     }
 
+    /** The core stores what a provider kept outside it with no product calling, and the product then reads it. */
+    @Test
+    fun `a write for no product lands in the storage of the product the key names`() = runTest {
+        val key = "truapi:product-storage:v2:13:counter.paseo:anonymous:count"
+        val hostLevel = OwnerHostStorage(prefs)
+
+        hostLevel.write(key, byteArrayOf(7))
+
+        assertArrayEquals(byteArrayOf(7), EncryptedHostStorage(prefs, ProductId.parse("counter.paseo").getOrThrow()).read(key))
+        assertArrayEquals(byteArrayOf(7), hostLevel.read(key))
+        hostLevel.clear(key)
+        assertNull(hostLevel.read(key))
+    }
+
+    @Test
+    fun `a key naming no product is refused for no product`() = runTest {
+        val hostLevel = OwnerHostStorage(prefs)
+
+        val failure = runCatching { hostLevel.write("k", byteArrayOf(1)) }.exceptionOrNull()
+
+        assertTrue("expected HostLocalStorageReadException, got $failure", failure is HostLocalStorageReadException)
+        assertNull(hostLevel.read("k"))
+    }
+
     @Test
     fun `both core storage callers read the same tagged bytes and clear the same slot`() = runTest {
         val runtime = EncryptedHostCoreStorage.forRuntime(prefs)
