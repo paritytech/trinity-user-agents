@@ -1,11 +1,12 @@
 import DesignSystem
+import PolkadotUI
 import SwiftUI
 import TrUAPIHost
 
-/// A session's timeline: its three milestones, labelled, with two dots
-/// between each that fill as the session moves. Done milestones are a green
-/// check joined in green, the dot the session is at is white (amber when it is
-/// slow), upcoming ones grey, and a failed milestone red.
+/// A session's timeline: its three milestones, labelled, on one line with two
+/// dots between each. The line is green up to where the session stands and,
+/// while the session moves, keeps charging towards the next dot. Done
+/// milestones are a green check, upcoming ones grey, and a failed one red.
 struct FundingStepBar: View {
     enum State: Equatable {
         case done
@@ -23,9 +24,25 @@ struct FundingStepBar: View {
     /// How far the session is past the last done milestone: 0 at it, then 1
     /// or 2 for the dots towards the next.
     var between = 1
+    /// How far the line has charged past where the session stands, as a share
+    /// of the way to the next dot. It never reaches the dot: only a report
+    /// moves the session there.
+    var charge: CGFloat = 0
+    /// Whether the session is still live.
+    var isMoving = false
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// The points between two milestones, the second one included.
+    static let pointsPerStep = 3
 
     private static let size: CGFloat = 22
     private static let dot: CGFloat = 8
+    private static let head: CGFloat = 10
+    private static let line: CGFloat = 3
+    /// The bar sits on a `bgSurfaceMain` card, and the light themes give
+    /// `bgSurfaceNested` that same value.
+    private static let ahead = Color.strokePrimary
 
     /// Which dot towards the next milestone a band stands at.
     static func between(_ band: FundingBand?) -> Int {
@@ -35,6 +52,16 @@ struct FundingStepBar: View {
              .sending: 2
         default: 1
         }
+    }
+
+    /// The point the session stands at, counting milestones and the dots
+    /// between them from the first milestone at 0.
+    static func position(steps: [Step], between: Int) -> Int {
+        let done = steps.prefix { $0.state == .done }.count
+        guard done > 0 else { return 0 }
+        let lastDone = (done - 1) * pointsPerStep
+        guard done < steps.count, case .current = steps[done].state else { return lastDone }
+        return lastDone + between
     }
 
     /// A milestone's name; a withdrawal's second one is the provider's.
@@ -49,22 +76,20 @@ struct FundingStepBar: View {
     }
 
     var body: some View {
-        HStack(spacing: DSSpacings.zero) {
-            ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
-                if index > 0 {
-                    segment(into: step.state)
+        GeometryReader { geometry in
+            let span = max(geometry.size.width - Self.size, 0)
+            ZStack(alignment: .leading) {
+                track(span: span)
+                dots(span: span)
+                milestones(span: span)
+                if let current {
+                    FundingStepBarHead(color: headColor(isAmber: current), pulses: isMoving, size: Self.head)
+                        .offset(x: Self.size / 2 + filled(span: span) - Self.head / 2)
                 }
-                mark(step.state)
-                    .overlay(alignment: .top) {
-                        Text(verbatim: step.title)
-                            .typography(.labelSmallEmphasized)
-                            .foregroundStyle(labelColor(step.state))
-                            .lineLimit(1)
-                            .fixedSize()
-                            .offset(y: Self.size + DSSpacings.extraSmall)
-                    }
             }
+            .frame(height: Self.size)
         }
+        .frame(height: Self.size)
         .padding(.bottom, 20)
         .padding(.horizontal, DSSpacings.medium)
         .animation(.easeInOut, value: steps)
@@ -73,10 +98,68 @@ struct FundingStepBar: View {
 }
 
 private extension FundingStepBar {
-    enum DotState {
-        case done
-        case current(isAmber: Bool)
-        case upcoming
+    var position: Int {
+        Self.position(steps: steps, between: between)
+    }
+
+    var lastPoint: Int {
+        max((steps.count - 1) * Self.pointsPerStep, 1)
+    }
+
+    /// Whether the current step is amber, while the session has one.
+    var current: Bool? {
+        steps.lazy.compactMap { step -> Bool? in
+            if case let .current(isAmber) = step.state { return isAmber }
+            return nil
+        }.first
+    }
+
+    func offset(of point: Int, span: CGFloat) -> CGFloat {
+        span * CGFloat(point) / CGFloat(lastPoint)
+    }
+
+    func filled(span: CGFloat) -> CGFloat {
+        let charged = current == nil ? 0 : min(max(charge, 0), 1)
+        return min(span * (CGFloat(position) + charged) / CGFloat(lastPoint), span)
+    }
+
+    func track(span: CGFloat) -> some View {
+        ZStack(alignment: .leading) {
+            Capsule()
+                .fill(Self.ahead)
+                .frame(width: span, height: Self.line)
+            Capsule()
+                .fill(Color.fgSuccess)
+                .frame(width: filled(span: span), height: Self.line)
+                .shimmering(active: isMoving && current != nil && !reduceMotion, color: .fgStaticWhite)
+        }
+        .offset(x: Self.size / 2)
+    }
+
+    func dots(span: CGFloat) -> some View {
+        ForEach(0 ... lastPoint, id: \.self) { point in
+            if !point.isMultiple(of: Self.pointsPerStep) {
+                Circle()
+                    .fill(point <= position ? Color.fgSuccess : Self.ahead)
+                    .frame(width: Self.dot, height: Self.dot)
+                    .offset(x: Self.size / 2 + offset(of: point, span: span) - Self.dot / 2)
+            }
+        }
+    }
+
+    func milestones(span: CGFloat) -> some View {
+        ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+            mark(step.state)
+                .overlay(alignment: .top) {
+                    Text(verbatim: step.title)
+                        .typography(.labelSmallEmphasized)
+                        .foregroundStyle(labelColor(step.state))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .offset(y: Self.size + DSSpacings.extraSmall)
+                }
+                .offset(x: offset(of: index * Self.pointsPerStep, span: span))
+        }
     }
 
     @ViewBuilder
@@ -88,7 +171,7 @@ private extension FundingStepBar {
         case .current,
              .upcoming:
             symbol("checkmark", color: .fgTertiary)
-                .background(Color.bgSurfaceNested, in: Circle())
+                .background(Self.ahead, in: Circle())
         case .failed:
             symbol("xmark", color: .fgStaticWhite)
                 .background(Color.fgError, in: Circle())
@@ -102,54 +185,11 @@ private extension FundingStepBar {
             .frame(width: Self.size, height: Self.size)
     }
 
-    /// The line and two dots leading into a milestone in `state`.
-    func segment(into state: State) -> some View {
-        let dots = dots(into: state)
-        return HStack(spacing: DSSpacings.zero) {
-            line(filled: dots[0].isFilled)
-            dotMark(dots[0])
-            line(filled: dots[1].isFilled)
-            dotMark(dots[1])
-            line(filled: state == .done)
-        }
-    }
-
-    /// The two dots before a milestone: both done once it is reached, the
-    /// session's position on the way to the current one, grey after it.
-    func dots(into state: State) -> [DotState] {
-        switch state {
-        case .done:
-            [.done, .done]
-        case let .current(isAmber):
-            (0 ..< 2).map { index in
-                if index < between - 1 { return .done }
-                return index == max(between - 1, 0) ? .current(isAmber: isAmber) : .upcoming
-            }
-        case .upcoming,
-             .failed:
-            [.upcoming, .upcoming]
-        }
-    }
-
-    func dotMark(_ state: DotState) -> some View {
-        Circle()
-            .fill(dotColor(state))
-            .frame(width: Self.dot, height: Self.dot)
-    }
-
-    func dotColor(_ state: DotState) -> Color {
-        switch state {
-        case .done: .fgSuccess
-        case let .current(isAmber): isAmber ? .fgWarning : .fgPrimary
-        case .upcoming: .bgSurfaceNested
-        }
-    }
-
-    func line(filled: Bool) -> some View {
-        Rectangle()
-            .fill(filled ? Color.fgSuccess : Color.bgSurfaceNested)
-            .frame(height: 2)
-            .frame(maxWidth: .infinity)
+    /// Where the session stands: amber when slow, green while it moves, and
+    /// white while it waits on the user.
+    func headColor(isAmber: Bool) -> Color {
+        if isAmber { return .fgWarning }
+        return isMoving ? .fgSuccess : .fgPrimary
     }
 
     func labelColor(_ state: State) -> Color {
@@ -162,9 +202,33 @@ private extension FundingStepBar {
     }
 }
 
-private extension FundingStepBar.DotState {
-    var isFilled: Bool {
-        if case .done = self { return true }
-        return false
+/// The dot at the end of the line, with a halo that pulses while the session
+/// moves.
+private struct FundingStepBarHead: View {
+    let color: Color
+    let pulses: Bool
+    let size: CGFloat
+
+    @State private var isExpanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Circle()
+            .fill(color)
+            .frame(width: size, height: size)
+            .background {
+                if pulses, !reduceMotion {
+                    Circle()
+                        .fill(color)
+                        .scaleEffect(isExpanded ? 2 : 1)
+                        .opacity(isExpanded ? 0 : 0.5)
+                        .onAppear {
+                            withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) {
+                                isExpanded = true
+                            }
+                        }
+                        .onDisappear { isExpanded = false }
+                }
+            }
     }
 }

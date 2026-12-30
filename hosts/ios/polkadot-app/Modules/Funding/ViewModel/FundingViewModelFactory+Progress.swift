@@ -119,6 +119,7 @@ extension FundingViewModelFactory {
             figure: cashAmount.map(cashFigure),
             symbol: cashSymbol,
             isSlow: isSlow,
+            isMoving: model.ended == nil,
             steps: progressSteps(for: model, isSlow: isSlow),
             stepsBetween: FundingStepBar.between(progress?.band),
             note: progressNote(for: model, amount: cashAmount.map(cashLabel)),
