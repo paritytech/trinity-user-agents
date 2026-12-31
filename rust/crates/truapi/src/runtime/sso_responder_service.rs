@@ -318,7 +318,11 @@ impl SsoResponderService {
 		wallet_session: &AuthoritySession,
 		code: &PairingCode,
 	) -> Result<(), AuthorityError> {
-		let secret = self.wallet.encryption_secret().await.map_err(|reason| AuthorityError::Unknown { reason })?;
+		let secret = self
+			.wallet
+			.encryption_secret()
+			.await
+			.map_err(|reason| AuthorityError::Unknown { reason })?;
 		let device_enc_secret = X25519PrivateKey::from(secret);
 		let device_enc_pub_key = device_enc_secret.public_key().0;
 		let statement = self.wallet.pairing_answer(wallet_session, code, device_enc_pub_key)?;

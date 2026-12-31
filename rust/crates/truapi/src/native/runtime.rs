@@ -911,8 +911,7 @@ impl NativeTrUApiHostRuntime {
 			.get_or_insert_with(|| {
 				self.spawner.create_task(async move {
 					match keep_serving_paired_hosts(&RealTimer, || runtime.serve_paired_hosts())
-						.await
-					{}
+						.await {}
 				})
 			});
 	}
@@ -922,7 +921,10 @@ impl NativeTrUApiHostRuntime {
 	/// Does nothing while they are not served. Returns before serving has
 	/// ended. A removal already in progress finishes releasing its slot.
 	pub fn stop_serving_paired_hosts(&self) {
-		self.paired_hosts_serving.lock().expect("paired hosts serving mutex poisoned").take();
+		self.paired_hosts_serving
+			.lock()
+			.expect("paired hosts serving mutex poisoned")
+			.take();
 	}
 
 	/// Core-owned logout for the process-wide authentication session.

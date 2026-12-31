@@ -159,9 +159,7 @@ impl From<PairingDeeplinkDecodeError> for PairHostError {
 			},
 			PairingDeeplinkDecodeError::InvalidHex(_) |
 			PairingDeeplinkDecodeError::InvalidHandshakeProposal(_) |
-			PairingDeeplinkDecodeError::TrailingBytes => {
-				Self::UnreadableCode { reason: error.to_string() }
-			},
+			PairingDeeplinkDecodeError::TrailingBytes => Self::UnreadableCode { reason: error.to_string() },
 		}
 	}
 }
@@ -322,13 +320,13 @@ impl PairedHosts {
 		}
 
 		let hosts = self.clone();
-		self.finish(async move {
-			hosts.pair_approved(&db, slots.as_ref(), &session, &code).await
-		})
-		.await
-		.unwrap_or_else(|_| {
-			Err(PairHostError::Unanswered { reason: "pairing stopped before its end".to_string() })
-		})
+		self.finish(async move { hosts.pair_approved(&db, slots.as_ref(), &session, &code).await })
+			.await
+			.unwrap_or_else(|_| {
+				Err(PairHostError::Unanswered {
+					reason: "pairing stopped before its end".to_string(),
+				})
+			})
 	}
 
 	/// A caller can stop waiting after approval or disconnect. Its slot and
@@ -409,7 +407,11 @@ impl PairedHosts {
 				return Err(error);
 			},
 		};
-		let answer = self.responder.establish_pairing(&session, code).await.map_err(PairHostError::from);
+		let answer = self
+			.responder
+			.establish_pairing(&session, code)
+			.await
+			.map_err(PairHostError::from);
 		let (host, previous) = match saved {
 			SavedPairing::Existing(host) => {
 				return answer.map(|()| PairHostOutcome::AlreadyPaired { host });
@@ -457,7 +459,8 @@ impl PairedHosts {
 					},
 					previous => previous.map(Box::new),
 				};
-				let host = store::insert(tx, &wallet, peer, metadata, unix_time::current_unix_secs())?;
+				let host =
+					store::insert(tx, &wallet, peer, metadata, unix_time::current_unix_secs())?;
 				Ok(SavedPairing::Stored { host, previous })
 			})
 			.await?;
@@ -465,7 +468,10 @@ impl PairedHosts {
 	}
 
 	/// End the pairing even if the host cannot be told.
-	pub async fn unpair(self: &Arc<Self>, peer: PairedSsoPeer) -> Result<Unpaired, UnpairHostError> {
+	pub async fn unpair(
+		self: &Arc<Self>,
+		peer: PairedSsoPeer,
+	) -> Result<Unpaired, UnpairHostError> {
 		let session = self.wallet.current_session().ok_or(UnpairHostError::NoActiveWallet)?;
 		let wallet = session.public_key;
 		let hosts = self.clone();
@@ -477,8 +483,10 @@ impl PairedHosts {
 				.await?
 				.filter(|stored| stored.host.peer == peer)
 				.ok_or(UnpairHostError::NotPaired)?;
-			let notice =
-				time::within(DISCONNECT_NOTICE_LIMIT, hosts.responder.disconnect_paired_host(&session, peer));
+			let notice = time::within(
+				DISCONNECT_NOTICE_LIMIT,
+				hosts.responder.disconnect_paired_host(&session, peer),
+			);
 			let outcome = match notice.await {
 				Some(Ok(())) => Unpaired::Notified,
 				Some(Err(reason)) => {

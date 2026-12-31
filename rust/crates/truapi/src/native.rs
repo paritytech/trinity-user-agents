@@ -73,9 +73,7 @@ pub use product_archive::{ArchiveFile, archive_files};
 pub use product_source::{ProductSource, product_source};
 pub use product_storage::product_storage_key_owner;
 pub use public_profile::NativePublicProfileObserver;
-pub use runtime::{
-	NativePairedHostObserver, NativeProductExecution, NativeTrUApiHostRuntime,
-};
+pub use runtime::{NativePairedHostObserver, NativeProductExecution, NativeTrUApiHostRuntime};
 pub use sso::SsoRequestOutcome;
 pub use subscription::NativeSubscription;
 pub use ws_bridge::{WsBridgeEndpoint, WsBridgeStartError};

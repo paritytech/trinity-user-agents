@@ -382,10 +382,7 @@ fn v3_reader_drops_an_entry_whose_key_it_does_not_know() {
 			device: device(),
 			metadata: v3::Metadata(vec![
 				v3::MetadataEntry { key: v3::MetadataKey::HostName, value: "Web".to_string() },
-				v3::MetadataEntry {
-					key: v3::MetadataKey::PlatformVersion,
-					value: "9".to_string()
-				},
+				v3::MetadataEntry { key: v3::MetadataKey::PlatformVersion, value: "9".to_string() },
 			]),
 		})
 	);
