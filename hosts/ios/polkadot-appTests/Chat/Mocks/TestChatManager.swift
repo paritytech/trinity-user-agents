@@ -25,6 +25,11 @@ final class TestChatManager {
     }
 
     func setup() async throws {
+        try FileManager.default.createDirectory(
+            at: UserStorageParams.sharedStorageDirectoryURL,
+            withIntermediateDirectories: true
+        )
+
         let chatExists = try await chatRepository.fetchOperation(
             by: { [chatId] in chatId.rawRepresentation },
             options: RepositoryFetchOptions()

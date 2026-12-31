@@ -14,6 +14,11 @@ private func makeHostDefaults() -> UserDefaults {
     UserDefaults(suiteName: "io.polkadotapp.tests.truapi-host-bridge") ?? .standard
 }
 
+private struct UnusedPairedHostSlots: PairedHostSlotAllocating {
+    func allocate(for _: PairedSsoPeer) async throws {}
+    func release(for _: PairedSsoPeer) async throws {}
+}
+
 private func makeHostBridge(
     chainRegistry: ChainRegistryProtocol = MockChainRegistry(),
     confirmationPresenter: MockConfirmationPresenter = MockConfirmationPresenter()
@@ -28,6 +33,8 @@ private func makeHostBridge(
         coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeHostDefaults()),
         chainConnections: chainConnections,
         confirmationPresenter: confirmationPresenter,
+        pendingPairing: PendingHostPairing(),
+        pairedHostSlots: UnusedPairedHostSlots(),
         backedUpInstallation: TrUAPIBackedUpInstallation(),
         encryptedStorage: TrUAPIEncryptedStorage(keychain: InMemoryKeychain()),
         logger: Logger.shared
@@ -159,6 +166,8 @@ struct TrUAPIHostRuntimeProviderConfigTests {
             settingsManager: InMemorySettingsManager(),
             coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeHostDefaults()),
             confirmationRouterFacade: ProductRoutersFacade.worker(),
+            pendingPairing: PendingHostPairing(),
+            pairedHostSlots: UnusedPairedHostSlots(),
             workerEngine: NoWorkerEngine(),
             fundingHandler: FundingService(logger: MockLogger()),
             coreRemoteConfig: CoreRemoteConfigStore.open(storage: nil),

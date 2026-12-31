@@ -1,5 +1,6 @@
 import UIKit
 import PolkadotUI
+import TrUAPIHost
 
 @MainActor
 final class LinkedDevicesWireframe: LinkedDevicesWireframeProtocol {
@@ -14,9 +15,9 @@ final class LinkedDevicesWireframe: LinkedDevicesWireframeProtocol {
         self.schemeNormalizer = schemeNormalizer
     }
 
-    func showDeviceDetails(from view: LinkedDevicesViewProtocol?, device: Chat.LocalDevice) {
+    func showDeviceDetails(from view: LinkedDevicesViewProtocol?, host: PairedHost) {
         guard let detailsView = DeviceDetailsViewFactory.createView(
-            device: device,
+            host: host,
             serviceCoordinator: serviceCoordinator
         ) else {
             return

@@ -1,45 +1,67 @@
 @testable import polkadot_app
 import AsyncExtensions
-import CoreData
 import Foundation
 import Foundation_iOS
 import MessageExchangeKit
-import Operation_iOS
 import SubstrateSdk
+import TrUAPIHost
 
 private let ownSignKeyId = try! WalletDerivationPath.main(in: TestStacks.paseoNextV2())
+
+extension PairedHost {
+    static func desktop(accountId: Data, pairingId: PairingId = 1, pairedAt: UInt64 = 0) -> PairedHost {
+        PairedHost(
+            pairingId: pairingId,
+            peer: PairedSsoPeer(
+                statementAccountId: accountId,
+                encryptionPublicKey: Data(repeating: 4, count: 32)
+            ),
+            metadata: PairingProposalMetadata(
+                hostName: "Polkadot Desktop",
+                hostVersion: nil,
+                platformType: nil,
+                platformVersion: nil,
+                stack: nil
+            ),
+            pairedAt: pairedAt
+        )
+    }
+}
 
 extension DeviceSyncExchangeTests {
     func makeSession(
         peerAccountId: Data,
+        pairingId: PairingId = 1,
+        initialCheckpoint: UInt64? = nil,
         flow: MockDevicePeerConnectionFlow,
         failureRecorder: DeviceSyncFailureRecorder? = nil,
         remoteContactResolver: RemoteContactResolving = MockRemoteContactResolver(result: .success(nil)),
-        deviceRepositoryFactory: LocalDeviceRepositoryMaking = MockLocalDeviceRepositoryFactory(),
+        pairedHosts: any PairedHostsProviding = MockPairedHosts(),
         contactRepositoryFactory: ChatContactRepositoryMaking = MockChatContactRepositoryFactory(),
         messageRepositoryFactory: ChatMessageRepositoryMaking = MockChatMessageRepositoryFactory(),
         removedChatRepositoryFactory: RemovedChatRepositoryMaking = MockRemovedChatRepositoryFactory(),
-        outgoingUpdateTimeRepositoryFactory: OutgoingUpdateTimeRepositoryMaking =
-            MockOutgoingUpdateTimeRepositoryFactory(),
+        dateProvider: MockDateProvider = MockDateProvider(now: Date(timeIntervalSince1970: 1_700_000_000.625)),
         ackTimeout: Duration = .seconds(3_600),
         sleep: @escaping DeviceSyncSleep = liveDeviceSyncSleep,
         entityChunker: DeviceSyncEntityChunker = .init(),
         fileTransferFactory: (any DeviceSyncFileTransferMaking)? = nil
     ) -> DeviceSyncExchange {
-        let storageFacade = UnusedDeviceSyncStorageFacade()
-
+        let storageFacade = UserDataStorageTestFacade()
         return DeviceSyncExchange(
-            peer: .init(statementAccountId: peerAccountId, initialCheckpoint: nil),
+            peer: .init(
+                statementAccountId: peerAccountId,
+                pairingId: pairingId,
+                initialCheckpoint: initialCheckpoint
+            ),
             flow: flow,
             dependencies: .init(
                 remoteContactResolver: remoteContactResolver,
                 noContactStrategy: DeviceSyncRetryOnceNoContactStrategy(),
-                deviceRepositoryFactory: deviceRepositoryFactory,
+                pairedHosts: pairedHosts,
                 contactRepositoryFactory: contactRepositoryFactory,
                 chatRepositoryFactory: MockChatRepositoryFactory(),
                 messageRepositoryFactory: messageRepositoryFactory,
                 removedChatRepositoryFactory: removedChatRepositoryFactory,
-                outgoingUpdateTimeRepositoryFactory: outgoingUpdateTimeRepositoryFactory,
                 contactDataProviderFactory: MockChatContactDataProviderFactory(),
                 messageDataProviderFactory: MockChatMessageDataProviderFactory(),
                 ownSignKeyIds: [ownSignKeyId],
@@ -54,7 +76,8 @@ extension DeviceSyncExchangeTests {
                 chatStateApplier: EmptyChatStateApplier(),
                 coinageStateCollector: EmptyCoinageStateCollector(),
                 coinageStateApplier: EmptyCoinageStateApplier(),
-                fileTransferFactory: fileTransferFactory
+                fileTransferFactory: fileTransferFactory,
+                dateProvider: dateProvider
             ),
             peerLogger: MockLogger(),
             behavior: .init(
@@ -68,20 +91,6 @@ extension DeviceSyncExchangeTests {
                 }
             )
         )
-    }
-}
-
-private final class UnusedDeviceSyncStorageFacade: StorageFacadeProtocol {
-    var databaseService: CoreDataServiceProtocol {
-        fatalError("Storage is not used by these device sync tests")
-    }
-
-    func createRepository<T, U>(
-        filter _: NSPredicate?,
-        sortDescriptors _: [NSSortDescriptor],
-        mapper _: AnyCoreDataMapper<T, U>
-    ) -> CoreDataRepository<T, U> where T: Identifiable, U: NSManagedObject {
-        fatalError("Storage is not used by these device sync tests")
     }
 }
 

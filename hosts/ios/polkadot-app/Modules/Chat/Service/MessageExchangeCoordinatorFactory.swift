@@ -12,10 +12,7 @@ import Individuality
 import StatementStore
 
 protocol MessageExchangeCoordinatorMaking {
-    func makeChatCoordinator() throws -> MessageExchangeChatCoordinating
-    func makeTrUAPIHostCoordinator(
-        runtimeProvider: TrUAPIHostRuntimeProviding
-    ) throws -> MessageExchangeSignInHostCoordinating
+    func makeChatCoordinator(pairedHosts: any PairedHostsProviding) throws -> MessageExchangeChatCoordinating
 }
 
 final class MessageExchangeCoordinatorFactory {
@@ -52,11 +49,10 @@ final class MessageExchangeCoordinatorFactory {
 extension MessageExchangeCoordinatorFactory: MessageExchangeCoordinatorMaking {
     enum Constants {
         static let maxChatStatementSize = 50 * 1_024
-        static let maxSSOStatementSize = 50 * 1_024
         static let maxDeviceSyncStatementSize = 50 * 1_024
     }
 
-    func makeChatCoordinator() throws -> MessageExchangeChatCoordinating {
+    func makeChatCoordinator(pairedHosts: any PairedHostsProviding) throws -> MessageExchangeChatCoordinating {
         let encryptionManager = ChatEncryptionManager(
             entropyManager: entropyManager
         )
@@ -105,40 +101,8 @@ extension MessageExchangeCoordinatorFactory: MessageExchangeCoordinatorMaking {
                 operationQueue: operationQueue,
                 logger: logger
             ),
+            pairedHosts: pairedHosts,
             statementStoreMonitor: statementStoreMonitor
-        )
-    }
-
-    func makeTrUAPIHostCoordinator(
-        runtimeProvider: TrUAPIHostRuntimeProviding
-    ) throws -> MessageExchangeSignInHostCoordinating {
-        let ownKeyId = try Chat.Contact.Own.sso()
-        let signer = try ChatSignerManager(entropyManager: entropyManager)
-            .makeSigner(for: ownKeyId.signKeyId)
-        let encryptor = try ChatEncryptionManager(entropyManager: entropyManager)
-            .makeEncryptorFactory(ownEncryptionKeyId: ownKeyId.encryptionKeyId)
-        let signManager = ClosureSignerManager { _ in signer }
-
-        return SSOTruAPICoordinator(
-            ownKeyId: ownKeyId,
-            serviceFactory: MessageExchangeServiceFactory(
-                messageExchangeModeProvider: FixedMessageExchangeModeProvider(mode: .identity),
-                signManager: signManager,
-                encryptionManager: ClosureEncryptionManager { _ in encryptor },
-                deviceEncryptionKeyFactory: nil,
-                maxStatementSize: Constants.maxSSOStatementSize,
-                accountProvider: SignerSessionAccountProvider(signerManager: signManager),
-                operationQueue: operationQueue,
-                logger: logger
-            ),
-            signerResolver: IdentitySignerResolver(signManager: signManager),
-            runtimeProvider: runtimeProvider,
-            makeAccountHolderService: {
-                try runtimeProvider.sharedRuntime().openSsoService(
-                    ownStatementAccountId: signer.accountId,
-                    ownEncryptionPublicKey: encryptor.localPublicKey
-                )
-            }
         )
     }
 }

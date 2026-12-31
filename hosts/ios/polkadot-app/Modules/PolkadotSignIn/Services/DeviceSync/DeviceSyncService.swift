@@ -1,14 +1,15 @@
 import Foundation
+import Algorithms
 import CryptoKit
 import SubstrateSdk
 import StatementStore
 import MessageExchangeKit
 import AsyncExtensions
-import Operation_iOS
 import FoundationExt
 import Products
 import Coinage
 import KeyDerivation
+import TrUAPIHost
 @preconcurrency import WebRTC
 
 protocol DeviceSyncServicing {
@@ -27,19 +28,19 @@ struct DeviceSyncServiceConfiguration {
 actor DeviceSyncService {
     typealias PeerEngineFactory = (
         Data,
-        any DeviceSyncPeerEngineContextMaking
+        DeviceSyncPeerEngineDependencies
     ) -> any DeviceSyncPeerEngining
 
     private let ownStatementAccountId: Data
+    private let pairedHosts: any PairedHostsProviding
     private let configFactory: WebRTCConfigMaking
     private let peerConnectionFactory: RTCPeerConnectionFactory
-    private let storageDependencies: DeviceSyncServiceStorageDependencies
     private let restartDelayPolicy: DeviceSyncRestartDelayPolicy
     private let logger: LoggerProtocol
     private let exchangeDependencies: DeviceSyncExchangeDependencies
     private let peerEngineFactory: PeerEngineFactory
 
-    private var peerEngines = [Data: any DeviceSyncPeerEngining]()
+    private var peerEngines = [AccountId: (pairingId: PairingId, engine: any DeviceSyncPeerEngining)]()
     private var deviceSubscriptionTask: Task<Void, Never>?
 
     private var configuration: DeviceSyncServiceConfiguration?
@@ -47,6 +48,7 @@ actor DeviceSyncService {
     init(
         ownStatementAccountId: Data,
         ownSignKeyIds: Set<String>,
+        pairedHosts: any PairedHostsProviding,
         configFactory: WebRTCConfigMaking,
         peerConnectionFactory: RTCPeerConnectionFactory = WebRTCPeerConnectionFactoryProvider.make(),
         remoteContactResolver: RemoteContactResolving = RemoteContactOperationFactory(),
@@ -60,28 +62,22 @@ actor DeviceSyncService {
         restartDelayPolicy: DeviceSyncRestartDelayPolicy = DeviceSyncRestartDelayPolicy(),
         fileTransferFactory: (any DeviceSyncFileTransferMaking)? = nil,
         logger: LoggerProtocol = Logger.shared,
-        peerEngineFactory: @escaping PeerEngineFactory = { peerAccountId, contextFactory in
-            DeviceSyncPeerEngine(
-                peerStatementAccountId: peerAccountId,
-                contextFactory: contextFactory
-            )
-        }
+        peerEngineFactory: @escaping PeerEngineFactory = DeviceSyncPeerEngineContext.init
     ) {
         self.ownStatementAccountId = ownStatementAccountId
+        self.pairedHosts = pairedHosts
         self.configFactory = configFactory
         self.peerConnectionFactory = peerConnectionFactory
-        self.storageDependencies = storageDependencies
         self.restartDelayPolicy = restartDelayPolicy
         self.logger = logger
         exchangeDependencies = DeviceSyncExchangeDependencies(
             remoteContactResolver: remoteContactResolver,
             noContactStrategy: DeviceSyncRetryOnceNoContactStrategy(),
-            deviceRepositoryFactory: storageDependencies.deviceRepositoryFactory,
+            pairedHosts: pairedHosts,
             contactRepositoryFactory: storageDependencies.contactRepositoryFactory,
             chatRepositoryFactory: storageDependencies.chatRepositoryFactory,
             messageRepositoryFactory: storageDependencies.messageRepositoryFactory,
             removedChatRepositoryFactory: storageDependencies.removedChatRepositoryFactory,
-            outgoingUpdateTimeRepositoryFactory: storageDependencies.outgoingUpdateTimeRepositoryFactory,
             contactDataProviderFactory: ChatContactDataProviderFactory(
                 repositoryFactory: storageDependencies.contactRepositoryFactory,
                 logger: logger
@@ -122,25 +118,59 @@ actor DeviceSyncService {
 
 extension DeviceSyncService: DeviceSyncServicing {
     func setup(configuration: DeviceSyncServiceConfiguration) async {
-        if self.configuration != nil {
-            await throttle()
+        guard !Task.isCancelled else { return }
+
+        let previous = deviceSubscriptionTask
+        previous?.cancel()
+        deviceSubscriptionTask = Task { [weak self] in
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            await self?.runDeviceSubscription(configuration: configuration)
         }
-
-        self.configuration = configuration
-
-        startDeviceSubscription()
     }
 
     func throttle() async {
-        let subscriptionTask = deviceSubscriptionTask
-        subscriptionTask?.cancel()
-        deviceSubscriptionTask = nil
-        configuration = nil
+        deviceSubscriptionTask?.cancel()
+        await deviceSubscriptionTask?.value
+    }
+}
 
-        await subscriptionTask?.value
+// MARK: - Device Observation
 
-        let engines = Array(peerEngines.values)
+private extension DeviceSyncService {
+    func runDeviceSubscription(configuration: DeviceSyncServiceConfiguration) async {
+        self.configuration = configuration
+        for await hosts in pairedHosts.observeHosts() {
+            guard !Task.isCancelled else { break }
+            await handleHostsUpdate(hosts)
+        }
+
+        self.configuration = nil
+        let engines = peerEngines.values.map(\.engine)
         peerEngines.removeAll()
+        await dispose(engines)
+    }
+
+    func handleHostsUpdate(_ hosts: [PairedHost]) async {
+        let supported = hosts.filter {
+            $0.peer.statementAccountId != ownStatementAccountId && $0.metadata.supportsDeviceSyncSession
+        }
+        let activeIds = Set(supported.map(\.pairingId))
+        let removed = peerEngines.filter { !activeIds.contains($0.value.pairingId) }
+        for accountId in removed.keys {
+            logger.debug("Removing sync peer engine for device \(accountId.toHex())")
+            peerEngines[accountId] = nil
+        }
+        let (newHosts, replacements) = supported.filter { peerEngines[$0.peer.statementAccountId] == nil }
+            .partitioned { removed[$0.peer.statementAccountId] != nil }
+
+        async let removal: Void = dispose(removed.values.map(\.engine))
+        await startPeerEngines(for: newHosts)
+        await removal
+        await startPeerEngines(for: replacements)
+    }
+
+    func dispose(_ engines: [any DeviceSyncPeerEngining]) async {
         await withTaskGroup(of: Void.self) { group in
             for engine in engines {
                 group.addTask {
@@ -149,98 +179,40 @@ extension DeviceSyncService: DeviceSyncServicing {
             }
         }
     }
-}
 
-// MARK: - Device Observation
-
-private extension DeviceSyncService {
-    func startDeviceSubscription() {
-        deviceSubscriptionTask?.cancel()
-        deviceSubscriptionTask = Task { [weak self] in
-            await self?.runDeviceSubscription()
-        }
-    }
-
-    func runDeviceSubscription() async {
-        let stream = storageDependencies.deviceDataProviderFactory.subscribeDevices()
-
-        for await devices in stream {
+    func startPeerEngines(for hosts: [PairedHost]) async {
+        for host in hosts {
             guard !Task.isCancelled else { return }
-            await handleDevicesUpdate(devices)
+            await startPeerEngine(for: host)
         }
     }
 
-    func handleDevicesUpdate(_ devices: [Chat.LocalDevice]) async {
-        let remoteDevices = devices.filter {
-            $0.statementAccountId != ownStatementAccountId && $0.supportsDeviceSyncSession
-        }
-        let remoteAccountIds = Set(remoteDevices.map(\.statementAccountId))
-
-        // Remove engines for devices that are no longer present
-        let removedIds = Set(peerEngines.keys).subtracting(remoteAccountIds)
-        var removedEngines = [any DeviceSyncPeerEngining]()
-        for removedId in removedIds {
-            logger.debug("Removing sync peer engine for device \(removedId.toHex())")
-            if let engine = peerEngines.removeValue(forKey: removedId) {
-                removedEngines.append(engine)
-            }
-        }
-
-        await withTaskGroup(of: Void.self) { group in
-            for engine in removedEngines {
-                group.addTask {
-                    await engine.dispose()
-                }
-            }
-
-            // New peers start while unrelated removed peers finish shutting down.
-            if !Task.isCancelled {
-                for device in remoteDevices {
-                    guard !Task.isCancelled else { break }
-                    guard peerEngines[device.statementAccountId] == nil else {
-                        continue
-                    }
-                    await startPeerEngine(for: device)
-                }
-            }
-        }
-    }
-
-    func startPeerEngine(for device: Chat.LocalDevice) async {
-        guard !Task.isCancelled else { return }
-
-        let peerAccountId = device.statementAccountId
+    func startPeerEngine(for host: PairedHost) async {
+        let peerAccountId = host.peer.statementAccountId
         let peerLogger = TaggedLogger(
             tag: "DeviceSync:\(peerAccountId.toHex().prefix(8))",
             logger: logger
         )
-        let componentFactory = makeComponentFactory(for: device, peerLogger: peerLogger)
-        let sessionDelegate = DeviceSyncPeerSessionDelegate(peerLogger: peerLogger)
-        let contextFactory = DeviceSyncPeerEngineContextFactory(
-            componentFactory: componentFactory,
-            sessionDelegate: sessionDelegate,
-            persistedOfferId: device.lastSyncOfferId,
-            offerIdPersistenceHandler: makeOfferIdPersistenceHandler(for: peerAccountId),
+        let dependencies = DeviceSyncPeerEngineDependencies(
+            componentFactory: makeComponentFactory(for: host.peer, peerLogger: peerLogger),
+            sessionDelegate: DeviceSyncPeerSessionDelegate(peerLogger: peerLogger),
+            pairedHosts: pairedHosts,
+            pairingId: host.pairingId,
             restartDelayPolicy: restartDelayPolicy,
             peerLogger: peerLogger
         )
-        let engine = peerEngineFactory(peerAccountId, contextFactory)
+        let engine = peerEngineFactory(peerAccountId, dependencies)
 
-        guard !Task.isCancelled else {
-            await engine.dispose()
-            return
-        }
-
-        peerEngines[peerAccountId] = engine
+        peerEngines[peerAccountId] = (host.pairingId, engine)
         peerLogger.debug("Starting peer engine")
         await engine.start()
     }
 
     func makeComponentFactory(
-        for device: Chat.LocalDevice,
+        for peer: PairedSsoPeer,
         peerLogger: LoggerProtocol
     ) -> DeviceSyncPeerComponentFactory {
-        let role = determineSyncRole(peerAccountId: device.statementAccountId)
+        let role = determineSyncRole(peerAccountId: peer.statementAccountId)
         let configFactory = configFactory
         let peerConnectionFactory = peerConnectionFactory
         let sessionFactory = DeviceSyncSessionFactory(peerLogger: peerLogger)
@@ -251,7 +223,7 @@ private extension DeviceSyncService {
                     throw DeviceSyncPeerEngineError.dependenciesUnavailable
                 }
                 return try await sessionFactory.makeSession(
-                    device: device,
+                    peer: peer,
                     configuration: configuration,
                     role: role,
                     delegate: delegate,
@@ -267,15 +239,12 @@ private extension DeviceSyncService {
                     peerLogger: peerLogger
                 )
             },
-            exchangeFactory: { [weak self] flow, failureHandler in
+            exchangeFactory: { [weak self] peer, flow, failureHandler in
                 guard let self else {
                     throw DeviceSyncPeerEngineError.dependenciesUnavailable
                 }
-                guard let currentDevice = try await fetchDevice(device.statementAccountId) else {
-                    throw DeviceSyncPeerEngineError.dependenciesUnavailable
-                }
                 return await makeExchange(
-                    for: currentDevice,
+                    peer: peer,
                     flow: flow,
                     peerLogger: peerLogger,
                     failureHandler: failureHandler
@@ -284,24 +253,14 @@ private extension DeviceSyncService {
         )
     }
 
-    func fetchDevice(_ peerAccountId: Data) async throws -> Chat.LocalDevice? {
-        try await storageDependencies.deviceRepositoryFactory
-            .createRepository(forFilter: nil)
-            .fetchOperation(by: { peerAccountId.toHex() }, options: .init())
-            .asyncExecute()
-    }
-
     func makeExchange(
-        for device: Chat.LocalDevice,
+        peer: DeviceSyncExchangePeer,
         flow: any DevicePeerConnectionFlowing,
         peerLogger: LoggerProtocol,
         failureHandler: @escaping @Sendable (DeviceSyncConnectionFailure) async -> Void
     ) -> DeviceSyncExchange {
         DeviceSyncExchange(
-            peer: .init(
-                statementAccountId: device.statementAccountId,
-                initialCheckpoint: device.outgoingUpdateTime
-            ),
+            peer: peer,
             flow: flow,
             dependencies: exchangeDependencies,
             peerLogger: peerLogger,
@@ -310,34 +269,10 @@ private extension DeviceSyncService {
         )
     }
 
-    func persistLastSyncOfferId(_ offerId: String, for peerAccountId: Data) async throws {
-        let update = Chat.LastSyncOfferIdUpdate(
-            statementAccountId: peerAccountId,
-            lastSyncOfferId: offerId
-        )
-
-        let repository = storageDependencies.lastSyncOfferIdRepositoryFactory.createRepository(forFilter: nil)
-        try await repository.saveOperation({ [update] }, { [] }).asyncExecute()
-    }
-
     func determineSyncRole(peerAccountId: Data) -> CallRole {
         // Deterministic role: device with lexicographically smaller account ID initiates
         ownStatementAccountId.lexicographicallyPrecedes(peerAccountId)
             ? .initiator
             : .acceptor
-    }
-}
-
-extension DeviceSyncService {
-    /// Test seam for verifying durable offer-id persistence without constructing WebRTC resources.
-    func makeOfferIdPersistenceHandler(
-        for peerAccountId: Data
-    ) -> @Sendable (String) async throws -> Void {
-        { [weak self] offerId in
-            guard let self else {
-                throw DeviceSyncPeerEngineError.dependenciesUnavailable
-            }
-            try await persistLastSyncOfferId(offerId, for: peerAccountId)
-        }
     }
 }

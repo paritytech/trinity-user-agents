@@ -1,5 +1,6 @@
 import Foundation
 import PolkadotUI
+import TrUAPIHost
 
 @MainActor
 final class DeviceDetailsPresenter {
@@ -7,29 +8,29 @@ final class DeviceDetailsPresenter {
 
     private let wireframe: DeviceDetailsWireframeProtocol
     private let viewModelFactory: DeviceDetailsViewModelMaking
-    private let device: Chat.LocalDevice
+    private let host: PairedHost
 
     init(
         wireframe: DeviceDetailsWireframeProtocol,
         viewModelFactory: DeviceDetailsViewModelMaking,
-        device: Chat.LocalDevice
+        host: PairedHost
     ) {
         self.wireframe = wireframe
         self.viewModelFactory = viewModelFactory
-        self.device = device
+        self.host = host
     }
 }
 
 extension DeviceDetailsPresenter: DeviceDetailsPresenterProtocol {
     func setup() {
-        let viewModel = viewModelFactory.makeViewModel(from: device)
+        let viewModel = viewModelFactory.makeViewModel(from: host)
         view?.didReceive(viewModel: viewModel)
     }
 
     func removeDevice() {
         wireframe.showRemoveDevice(
             from: view,
-            device: device
+            host: host
         ) { [weak self] success in
             guard let self else { return }
 

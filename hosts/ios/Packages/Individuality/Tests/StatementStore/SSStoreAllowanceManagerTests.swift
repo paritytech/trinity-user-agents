@@ -77,6 +77,60 @@ struct SSStoreAllowanceManagerTests {
         #expect(allocator.assignSlotCalls.isEmpty)
     }
 
+    @Test(arguments: [true, false], [true, false])
+    func reusesSlotOnlyWhenRecordedAndOnChain(recorded: Bool, onChain: Bool) async throws {
+        let repository = CapturingRepository(storedRecords: recorded ? [record(domain: .device)] : [])
+        let allocator = FakeAllowanceSlotAllocating(period: 100)
+        let manager = makeManager(
+            allocator: allocator,
+            repository: AnyDataProviderRepository(repository),
+            slotInfoProvider: CustomFakeSlotInfoProvider(hasExistingSlot: onChain)
+        )
+
+        try await manager.ensureCanSubmit(holder: .remote(accountId: testAccountId), priority: .high, domain: .device)
+
+        if recorded, onChain {
+            #expect(allocator.assignSlotCalls.isEmpty)
+            #expect(repository.savedRecords.isEmpty)
+        } else {
+            #expect(allocator.assignSlotCalls == [testAccountId])
+            #expect(repository.savedRecords.map(\.domain) == [.device])
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func pairingCannotClaimChatSlot(onChain: Bool) async throws {
+        let repository = CapturingRepository(storedRecords: [record(domain: .chat)])
+        let allocator = FakeAllowanceSlotAllocating(period: 100)
+        let manager = makeManager(
+            allocator: allocator,
+            repository: AnyDataProviderRepository(repository),
+            slotInfoProvider: CustomFakeSlotInfoProvider(hasExistingSlot: onChain)
+        )
+
+        await #expect(throws: StatementStoreAllowanceError.domainConflict) {
+            try await manager.ensureCanSubmit(
+                holder: .remote(accountId: testAccountId),
+                priority: .high,
+                domain: .device
+            )
+        }
+
+        #expect(allocator.assignSlotCalls.isEmpty)
+        #expect(repository.savedRecords.isEmpty)
+    }
+
+    private func record(domain: AllowanceRecord.Domain) -> AllowanceRecord {
+        AllowanceRecord(
+            accountId: testAccountId,
+            allocatedAt: Date(timeIntervalSince1970: 0),
+            kind: .statementStore,
+            domain: domain,
+            priority: .high,
+            latestRenewedPeriod: 100
+        )
+    }
+
     // Test: allocate without eviction
     @Test func allocateUpsertsRecord() async throws {
         let capturingRepo = CapturingRepository()

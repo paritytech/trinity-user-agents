@@ -1,20 +1,22 @@
 import Foundation
+import FoundationExt
 import MessageExchangeKit
+import TrUAPIHost
 
 struct DeviceSyncExchangePeer {
     let statementAccountId: Data
+    let pairingId: PairingId
     let initialCheckpoint: UInt64?
 }
 
 struct DeviceSyncExchangeDependencies {
     let remoteContactResolver: RemoteContactResolving
     let noContactStrategy: any DeviceSyncNoContactStrategyProtocol
-    let deviceRepositoryFactory: LocalDeviceRepositoryMaking
+    let pairedHosts: any PairedHostsProviding
     let contactRepositoryFactory: ChatContactRepositoryMaking
     let chatRepositoryFactory: ChatRepositoryMaking
     let messageRepositoryFactory: ChatMessageRepositoryMaking
     let removedChatRepositoryFactory: RemovedChatRepositoryMaking
-    let outgoingUpdateTimeRepositoryFactory: OutgoingUpdateTimeRepositoryMaking
     let contactDataProviderFactory: ChatContactDataProviderMaking
     let messageDataProviderFactory: ChatMessageDataProviderMaking
     /// Own identities whose chats are synced to other devices.
@@ -29,6 +31,7 @@ struct DeviceSyncExchangeDependencies {
     let coinageStateApplier: DeviceSyncCoinageStateApplying
     /// `nil` keeps the `device-sync-file` use case off for this exchange.
     var fileTransferFactory: (any DeviceSyncFileTransferMaking)?
+    var dateProvider: any DateProviding = NowDateProvider()
 }
 
 extension DeviceSyncExchangeDependencies {
@@ -55,7 +58,6 @@ extension DeviceSyncExchangeDependencies {
 
     func makeOutgoingChangesCollector() -> DeviceSyncOutgoingChangesCollector {
         DeviceSyncOutgoingChangesCollector(
-            deviceRepositoryFactory: deviceRepositoryFactory,
             contactRepositoryFactory: contactRepositoryFactory,
             messageRepositoryFactory: messageRepositoryFactory,
             removedChatRepositoryFactory: removedChatRepositoryFactory,

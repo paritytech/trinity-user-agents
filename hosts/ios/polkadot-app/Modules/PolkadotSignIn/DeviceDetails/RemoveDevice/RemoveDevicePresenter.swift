@@ -1,4 +1,5 @@
 import Foundation
+import TrUAPIHost
 
 @MainActor
 final class RemoveDevicePresenter {
@@ -6,31 +7,31 @@ final class RemoveDevicePresenter {
 
     private let interactor: RemoveDeviceInteractorInputProtocol
     private let wireframe: RemoveDeviceWireframeProtocol
-    private let device: Chat.LocalDevice
+    private let host: PairedHost
     private let onResult: (Bool) -> Void
 
     init(
         interactor: RemoveDeviceInteractorInputProtocol,
         wireframe: RemoveDeviceWireframeProtocol,
-        device: Chat.LocalDevice,
+        host: PairedHost,
         onResult: @escaping (Bool) -> Void
     ) {
         self.interactor = interactor
         self.wireframe = wireframe
-        self.device = device
+        self.host = host
         self.onResult = onResult
     }
 }
 
 extension RemoveDevicePresenter: RemoveDevicePresenterProtocol {
     func setup() {
-        let description = "\(device.displayHostName) (\(device.displayDeviceName))"
+        let description = "\(host.metadata.displayHostName) (\(host.metadata.displayDeviceName))"
         view?.didReceive(deviceDescription: description)
     }
 
     func confirm() {
         view?.didReceive(isLoading: true)
-        interactor.removeDevice(identifier: device.identifier)
+        interactor.removeDevice(host.peer)
     }
 
     func cancel() {

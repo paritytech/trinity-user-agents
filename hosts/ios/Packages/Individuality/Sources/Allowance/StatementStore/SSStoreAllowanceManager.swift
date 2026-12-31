@@ -45,6 +45,21 @@ extension SSStoreAllowanceManager: AllowanceManaging {
         }
     }
 
+    public func ensureCanSubmit(
+        holder: StatementStoreAllowanceHolder,
+        priority: AllowanceRecord.Priority,
+        domain: AllowanceRecord.Domain
+    ) async throws {
+        let record = try await allocation(for: holder.accountId)
+        if let record, record.domain != domain {
+            throw StatementStoreAllowanceError.domainConflict
+        }
+
+        // A released slot can still appear on chain, but only a recorded slot gets renewed.
+        let policy: OnExistingAllowancePolicy = record == nil ? .increase : .ignore
+        try await allocate(holder: holder, policy: policy, priority: priority, domain: domain)
+    }
+
     public func release(with strategy: AllowanceReleaseStrategy) async throws {
         try await backgroundExecutor.execute { [repository] in
             let identifiers: [String] =
@@ -70,7 +85,7 @@ extension SSStoreAllowanceManager: AllowanceManaging {
 
 extension SSStoreAllowanceManager: StatementAccountFunding {
     public func hasAllocation(accountId: AccountId, coveringPeriod period: UInt32) async throws -> Bool {
-        let record = try await repository.fetchOperation(by: { accountId.toHex() }, options: .init()).asyncExecute()
+        let record = try await allocation(for: accountId)
         return record?.latestRenewedPeriod.map { $0 >= period } ?? false
     }
 
@@ -88,6 +103,10 @@ extension SSStoreAllowanceManager: StatementAccountFunding {
 }
 
 private extension SSStoreAllowanceManager {
+    func allocation(for accountId: AccountId) async throws -> AllowanceRecord? {
+        try await repository.fetchOperation(by: { accountId.toHex() }, options: .init()).asyncExecute()
+    }
+
     struct AllocationRequest {
         let holder: StatementStoreAllowanceHolder
         let policy: OnExistingAllowancePolicy

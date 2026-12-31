@@ -36,6 +36,8 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let settingsManager: SettingsManagerProtocol
     private let coreStorage: TrUAPILocalStoring
     private let confirmationRouterFacade: ProductRoutersFacadeProtocol
+    private let pendingPairing: PendingHostPairing
+    private let pairedHostSlots: PairedHostSlotAllocating
     private let workerEngine: any WorkerEngine
     private let backedUpInstallation = TrUAPIBackedUpInstallation()
     private let fundingHandler: FundingCoreEventHandling
@@ -64,6 +66,8 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         settingsManager: SettingsManagerProtocol,
         coreStorage: TrUAPILocalStoring,
         confirmationRouterFacade: ProductRoutersFacadeProtocol,
+        pendingPairing: PendingHostPairing,
+        pairedHostSlots: PairedHostSlotAllocating,
         workerEngine: any WorkerEngine,
         fundingHandler: FundingCoreEventHandling,
         coreRemoteConfig: CoreRemoteConfigStore,
@@ -80,6 +84,8 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         self.settingsManager = settingsManager
         self.coreStorage = coreStorage
         self.confirmationRouterFacade = confirmationRouterFacade
+        self.pendingPairing = pendingPairing
+        self.pairedHostSlots = pairedHostSlots
         self.workerEngine = workerEngine
         self.fundingHandler = fundingHandler
         self.coreRemoteConfig = coreRemoteConfig
@@ -181,6 +187,8 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             coreStorage: coreStorage,
             chainConnections: chainConnections,
             confirmationPresenter: TrUAPIConfirmationPresenter(routerFacade: confirmationRouterFacade),
+            pendingPairing: pendingPairing,
+            pairedHostSlots: pairedHostSlots,
             backedUpInstallation: backedUpInstallation,
             encryptedStorage: TrUAPIEncryptedStorage(keychain: Keychain()),
             logger: logger

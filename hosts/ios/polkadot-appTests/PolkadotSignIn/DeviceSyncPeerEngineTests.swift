@@ -5,9 +5,28 @@ import MessageExchangeKit
 import SubstrateSdk
 import StructuredConcurrency
 import Testing
+import TrUAPIHost
 
 @Suite(.timeLimit(.minutes(1)))
 struct DeviceSyncPeerEngineTests {
+    @Test("An inactive pairing cannot start a flow until the core restores its checkpoint")
+    func inactivePairingWaitsForItsCheckpoint() async {
+        let recorder = DeviceSyncPeerEngineRecorder()
+        let pairedHosts = MockPairedHosts(checkpoint: .failure(.NotPaired))
+        let engine = makeEngine(recorder: recorder, pairedHosts: pairedHosts, sleep: { _ in
+            pairedHosts.restoreCheckpoint(.init(outgoingUpdateTime: 42, lastSyncOfferId: "restored"))
+        })
+
+        await engine.start()
+        await recorder.waitForCreationCount(1)
+
+        #expect(pairedHosts.checkpoints.snapshot == [.read(7), .read(7)])
+        #expect(recorder.signalingSessionCreationCount == 2)
+        #expect(recorder.peers.snapshot.first?.initialCheckpoint == 42)
+        #expect(recorder.latestTransport?.sentMessages.count == 1)
+        await engine.dispose()
+    }
+
     @Test("Disposed engine ignores a stale connection failure")
     func disposedEngineIgnoresStaleConnectionFailure() async throws {
         let recorder = DeviceSyncPeerEngineRecorder()
@@ -139,58 +158,43 @@ struct DeviceSyncPeerEngineTests {
     @Test("New initiator offers wait for the acceptor's scheduled replacement")
     func newOffersWaitForScheduledAcceptorReplacement() async throws {
         let recorder = DeviceSyncPeerEngineRecorder(role: .acceptor)
-        let offerIdRecorder = DeviceSyncOfferIdPersistenceRecorder()
+        let pairedHosts = MockPairedHosts()
         let sessionDelegate = DeviceSyncPeerSessionDelegate(peerLogger: MockLogger())
         let sleeper = ManualDeviceSyncSleeper()
         let engine = makeEngine(
             recorder: recorder,
             sessionDelegate: sessionDelegate,
-            offerIdPersistenceHandler: { offerId in
-                await offerIdRecorder.persist(offerId)
-            },
+            pairedHosts: pairedHosts,
             sleep: { duration in try await sleeper.sleep(for: duration) }
         )
 
         await engine.start()
         await recorder.waitForCreationCount(1)
 
-        let sourceTransport = MockDeviceSyncMessageTransport()
-        let initiator = DeviceSyncSignalingSession(
-            transport: sourceTransport,
-            role: .initiator,
-            peerLogger: MockLogger()
-        )
-        try await initiator.send([.offer(SdpCoderTests.validOfferSdp)])
-        try await initiator.send([.offer(SdpCoderTests.validOfferSdp)])
-        let offerData = sourceTransport.sentMessages
-        let firstData = try #require(offerData.first)
-        let latestData = try #require(offerData.last)
-        let firstOffer = try Chat.DeviceSyncSignalingEnvelope(
-            scaleDecoder: ScaleDecoder(data: firstData)
-        )
-        let latestOffer = try Chat.DeviceSyncSignalingEnvelope(
-            scaleDecoder: ScaleDecoder(data: latestData)
-        )
+        let setup = SdpCoderSetup(setupSdp: SdpCoderTests.validOfferSdp, candidates: [])
+        let offer = try SdpCoder().encodeSetup(setup)
+        let firstOffer = Chat.DeviceSyncSignalingEnvelope(offerId: "first", message: .offer(offer))
+        let latestOffer = Chat.DeviceSyncSignalingEnvelope(offerId: "latest", message: .offer(offer))
         let session = try #require(recorder.latestSession)
         await session.handleIncomingEnvelopes([firstOffer])
         let exchange = try #require(recorder.latestExchange)
         await exchange.fail(.disconnected)
         await sleeper.waitUntilSleeping()
 
-        sessionDelegate.peerSession(
+        try sessionDelegate.peerSession(
             MockDeviceSyncPeerSession(),
-            didReceiveMessages: [latestData],
+            didReceiveMessages: [latestOffer.scaleEncoded()],
             respondHandler: { _ in }
         )
 
         sleeper.advance()
         await recorder.waitForCreationCount(2)
-        await offerIdRecorder.waitForCount(2)
+        let calls = await pairedHosts.checkpoints.waitForCount(4)
 
         #expect(await sleeper.waitForOutcome() == .completed)
         #expect(recorder.closedConnections == [1])
         #expect(recorder.createdBeforePreviousClosed == false)
-        #expect(await offerIdRecorder.offerIds == [firstOffer.offerId, latestOffer.offerId])
+        #expect(calls == [.read(7), .offer(7, firstOffer.offerId), .read(7), .offer(7, latestOffer.offerId)])
         await engine.dispose()
     }
 
@@ -231,34 +235,25 @@ struct DeviceSyncPeerEngineTests {
     @Test("Accepted offer refreshes the reconnect fallback after durable persistence")
     func acceptedOfferRefreshesReconnectFallback() async throws {
         let recorder = DeviceSyncPeerEngineRecorder(role: .acceptor)
-        let offerIdRecorder = DeviceSyncOfferIdPersistenceRecorder()
-        let engine = makeEngine(
-            recorder: recorder,
-            persistedOfferId: "stale-offer",
-            offerIdPersistenceHandler: { offerId in
-                await offerIdRecorder.persist(offerId)
-            }
-        )
+        let pairedHosts = MockPairedHosts(checkpoint: .success(
+            .init(outgoingUpdateTime: 42, lastSyncOfferId: "stale-offer")
+        ))
+        let engine = makeEngine(recorder: recorder, pairedHosts: pairedHosts)
 
         await engine.start()
         await recorder.waitForCreationCount(1)
 
-        let sourceTransport = MockDeviceSyncMessageTransport()
-        let initiator = DeviceSyncSignalingSession(
-            transport: sourceTransport,
-            role: .initiator,
-            peerLogger: MockLogger()
-        )
-        try await initiator.send([.offer(SdpCoderTests.validOfferSdp)])
-        let offerData = try #require(sourceTransport.sentMessages.first)
+        let setup = SdpCoderSetup(setupSdp: SdpCoderTests.validOfferSdp, candidates: [])
         let offer = try Chat.DeviceSyncSignalingEnvelope(
-            scaleDecoder: ScaleDecoder(data: offerData)
+            offerId: "accepted",
+            message: .offer(SdpCoder().encodeSetup(setup))
         )
         let session = try #require(recorder.latestSession)
         await session.handleIncomingEnvelopes([offer])
 
-        #expect(await offerIdRecorder.offerIds == [offer.offerId])
+        #expect(pairedHosts.checkpoints.snapshot == [.read(7), .offer(7, offer.offerId)])
 
+        pairedHosts.restoreCheckpoint(.init(outgoingUpdateTime: 54, lastSyncOfferId: "stale-offer"))
         let firstExchange = try #require(recorder.latestExchange)
         await firstExchange.fail(.disconnected)
         await recorder.waitForCreationCount(2)
@@ -275,6 +270,9 @@ struct DeviceSyncPeerEngineTests {
             return envelope.message == .reconnected ? envelope.offerId : nil
         }
         #expect(reconnectOfferIds == ["stale-offer", offer.offerId, offer.offerId])
+        #expect(pairedHosts.checkpoints.snapshot == [.read(7), .offer(7, offer.offerId), .read(7), .read(7)])
+        #expect(recorder.peers.snapshot.map(\.pairingId) == [7, 7, 7])
+        #expect(recorder.peers.snapshot.map(\.initialCheckpoint) == [42, 54, 54])
 
         await engine.dispose()
     }
@@ -308,23 +306,23 @@ private extension DeviceSyncPeerEngineTests {
         peerByte: UInt8 = 1,
         recorder: DeviceSyncPeerEngineRecorder,
         sessionDelegate: DeviceSyncPeerSessionDelegate? = nil,
-        persistedOfferId: String? = "persisted-offer",
-        offerIdPersistenceHandler: @escaping @Sendable (String) async throws -> Void = { _ in },
+        pairedHosts: MockPairedHosts = MockPairedHosts(checkpoint: .success(
+            .init(outgoingUpdateTime: nil, lastSyncOfferId: "persisted-offer")
+        )),
         sleep: @escaping DeviceSyncSleep = { _ in }
-    ) -> DeviceSyncPeerEngine {
-        let delegate = sessionDelegate ?? DeviceSyncPeerSessionDelegate(peerLogger: MockLogger())
-        let contextFactory = DeviceSyncPeerEngineContextFactory(
+    ) -> DeviceSyncPeerEngineContext {
+        let dependencies = DeviceSyncPeerEngineDependencies(
             componentFactory: recorder,
-            sessionDelegate: delegate,
-            persistedOfferId: persistedOfferId,
-            offerIdPersistenceHandler: offerIdPersistenceHandler,
+            sessionDelegate: sessionDelegate ?? DeviceSyncPeerSessionDelegate(peerLogger: MockLogger()),
+            pairedHosts: pairedHosts,
+            pairingId: 7,
             restartDelayPolicy: DeviceSyncRestartDelayPolicy(),
             peerLogger: MockLogger(),
             sleep: sleep
         )
-        return DeviceSyncPeerEngine(
+        return DeviceSyncPeerEngineContext(
             peerStatementAccountId: Data(repeating: peerByte, count: 32),
-            contextFactory: contextFactory
+            dependencies: dependencies
         )
     }
 }
@@ -333,7 +331,7 @@ private final class DeviceSyncPeerEngineRecorder: DeviceSyncPeerComponentMaking,
     private let role: CallRole
     private let exchangeCreationGate: DeviceSyncExchangeCreationGate?
     private let lock = NSLock()
-    private let creationEvents = DeviceSyncTestEventRecorder<Int>()
+    let peers = DeviceSyncTestEventRecorder<DeviceSyncExchangePeer>()
     private let signalingSessionCreationEvents = DeviceSyncTestEventRecorder<Int>()
     private var _creationCount = 0
     private var _signalingSessionCreationCount = 0
@@ -405,6 +403,7 @@ private final class DeviceSyncPeerEngineRecorder: DeviceSyncPeerComponentMaking,
     }
 
     func makeExchange(
+        peer: DeviceSyncExchangePeer,
         flow _: any DevicePeerConnectionFlowing,
         failureHandler: @escaping @Sendable (DeviceSyncConnectionFailure) async -> Void
     ) async throws -> any DeviceSyncExchanging {
@@ -417,13 +416,13 @@ private final class DeviceSyncPeerEngineRecorder: DeviceSyncPeerComponentMaking,
             }
         )
         lock.withLock { _latestExchange = exchange }
-        creationEvents.record(connection)
+        peers.record(peer)
         await exchangeCreationGate?.wait(connection: connection)
         return exchange
     }
 
     func waitForCreationCount(_ expected: Int) async {
-        _ = await creationEvents.waitForCount(expected)
+        _ = await peers.waitForCount(expected)
     }
 
     func waitForSignalingSessionCreationCount(_ expected: Int) async {
@@ -438,19 +437,5 @@ private final class DeviceSyncPeerEngineRecorder: DeviceSyncPeerComponentMaking,
         lock.withLock {
             if !_closedConnections.contains(connection) { _closedConnections.append(connection) }
         }
-    }
-}
-
-private actor DeviceSyncOfferIdPersistenceRecorder {
-    private let events = DeviceSyncTestEventRecorder<String>()
-    private(set) var offerIds = [String]()
-
-    func persist(_ offerId: String) {
-        offerIds.append(offerId)
-        events.record(offerId)
-    }
-
-    func waitForCount(_ count: Int) async {
-        _ = await events.waitForCount(count)
     }
 }

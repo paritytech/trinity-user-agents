@@ -16,10 +16,9 @@ Central hub managing the app's long-lived services. Created in MainTabBar module
 ### Managed Services
 - `balancesUpdatingService` — asset balance syncing
 - `chatCoordinator`, `callCoordinator` — messaging & calls
-- `signInHostCoordinator` — authentication
+- `pairedHosts`, `pairedHostsCoordinator` — paired hosts, kept and served by the core
 - `attachmentUploadService`, `attachmentDownloadService` — file handling
 - `depositService` — deposit operations
-- `polkadotHandshakeService` — protocol handshake
 - `coinageService`, `coinageBackupSyncService` — digital identity
 - `audioSessionManager` — audio management
 - `determineStateSyncService` — state synchronization

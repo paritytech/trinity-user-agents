@@ -1,6 +1,6 @@
 import UIKit
 import PolkadotUI
-import Individuality
+import TrUAPIHost
 
 @MainActor
 final class PolkadotSignInPresenter {
@@ -11,8 +11,8 @@ final class PolkadotSignInPresenter {
 
     private enum State {
         case loading
-        case loaded(HandshakeInput)
-        case sendingHandshake
+        case reviewing(PairHostReview)
+        case pairing
     }
 
     private var state: State = .loading
@@ -24,6 +24,10 @@ final class PolkadotSignInPresenter {
         self.interactor = interactor
         self.wireframe = wireframe
     }
+
+    deinit {
+        interactor.answer(approved: false)
+    }
 }
 
 extension PolkadotSignInPresenter: PolkadotSignInPresenterProtocol {
@@ -33,49 +37,48 @@ extension PolkadotSignInPresenter: PolkadotSignInPresenterProtocol {
     }
 
     func approve() {
-        guard case let .loaded(input) = state else {
+        guard case .reviewing = state else {
             return
         }
         wireframe.authorize(animated: true, retriable: false) { [weak self] isAuthorized in
-            guard isAuthorized else {
+            guard isAuthorized, let self, case .reviewing = state else {
                 return
             }
-            self?.interactor.approve(with: input)
+            state = .pairing
+            provideViewModel()
+            interactor.answer(approved: true)
         }
     }
 
     func cancel() {
-        wireframe.hide(view: view, with: nil)
+        guard case .reviewing = state else {
+            return
+        }
+        state = .loading
+        provideViewModel()
+        interactor.answer(approved: false)
     }
 }
 
 extension PolkadotSignInPresenter: PolkadotSignInInteractorOutputProtocol {
-    func didStartFetchingInput() {
-        state = .loading
+    func didReceiveReview(_ review: PairHostReview) {
+        state = .reviewing(review)
         provideViewModel()
     }
 
-    func didFinishFetchingInput(_ input: HandshakeInput) {
-        state = .loaded(input)
-        provideViewModel()
+    func didFinishPairing(with outcome: PairHostOutcome) {
+        switch outcome {
+        case let .paired(host),
+             let .alreadyPaired(host):
+            wireframe.hide(view: view, with: .success(host))
+        case .declined:
+            wireframe.hide(view: view, with: nil)
+        }
     }
 
-    func didFailToFetchInput(with _: Error) {
-        wireframe.hide(view: view, with: .failed)
-    }
-
-    func didStartSendingHandshake() {
-        state = .sendingHandshake
-        provideViewModel()
-    }
-
-    func didFinishSendingHandshake(with device: Chat.LocalDevice) {
-        wireframe.hide(view: view, with: .success(device))
-    }
-
-    func didFailToSendHandshake(with error: Error) {
-        if let message = noSlotsMessage(for: error) {
-            wireframe.hide(view: view, with: .noFreeSlots(message: message))
+    func didFailToPair(with error: Error) {
+        if case PairHostError.NoFreeSlot = error {
+            wireframe.hide(view: view, with: .noFreeSlots(message: String(localized: .polkadotSignInNoSlots)))
             return
         }
 
@@ -84,57 +87,24 @@ extension PolkadotSignInPresenter: PolkadotSignInInteractorOutputProtocol {
 }
 
 private extension PolkadotSignInPresenter {
-    func noSlotsMessage(for error: Error) -> String? {
-        if case AllowanceSlotAssignmentError.noSlotsAvailable = error {
-            return String(localized: .polkadotSignInNoSlots)
-        }
-
-        guard let allowanceError = error as? StatementStoreAllowanceError else {
-            return nil
-        }
-
-        switch allowanceError {
-        case .noEvictableSlots,
-             .noSlotsAvailable:
-            return String(localized: .polkadotSignInNoSlots)
-        case .replacementRejected:
-            return nil
-        }
-    }
-
     func provideViewModel() {
         switch state {
         case .loading:
             view?.didReceive(viewModel: .inProgress)
-        case let .loaded(input):
+        case let .reviewing(review):
             view?.didReceive(viewModel: .result(.init(
-                deviceDescription: makeDeviceDescription(from: input)
+                deviceDescription: makeDeviceDescription(from: review.metadata)
             )))
-        case .sendingHandshake:
+        case .pairing:
             view?.didReceive(viewModel: .sendingHandshake)
         }
     }
 
-    func makeDeviceDescription(from input: HandshakeInput) -> String {
-        let deviceData = input.hostData.deviceData
-
-        let hostName =
-            if let version = deviceData.hostVersion {
-                "\(input.metadata.name) v.\(version)"
-            } else {
-                input.metadata.name
-            }
-
-        let deviceParts = [
-            deviceData.platformType,
-            deviceData.platformVersion
-        ].compactMap { $0 }
-
-        if deviceParts.isEmpty {
-            return hostName
+    func makeDeviceDescription(from metadata: PairingProposalMetadata) -> String {
+        guard let platformName = metadata.platformName else {
+            return metadata.displayHostName
         }
 
-        let deviceName = deviceParts.joined(separator: " ")
-        return "\(hostName)\n(\(deviceName))"
+        return "\(metadata.displayHostName)\n(\(platformName))"
     }
 }

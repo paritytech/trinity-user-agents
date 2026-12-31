@@ -37,12 +37,12 @@ extension ServiceCoordinator {
         notificationBadgeSyncService.setup()
         messageExpansionService.start()
         statementRenewalLoop.setup()
+        pairedHostsCoordinator.setup()
         stackNotices.setup()
 
         interactiveStart = Task { [self] in
             await ProductNotificationScheduler.shared.start()
             await chainStatusProvider.start()
-            await signInHostCoordinator.setup()
             await setupDeviceSyncService()
             await setupDeviceTransferServices()
 
@@ -101,6 +101,7 @@ private extension ServiceCoordinator {
         attachmentDownloadService.throttle()
         notificationBadgeSyncService.throttle()
         statementRenewalLoop.throttle()
+        pairedHostsCoordinator.throttle()
         stackNotices.throttle()
 
         messageExpansionService.stop()
@@ -112,7 +113,6 @@ private extension ServiceCoordinator {
         await activeInstallationService.throttle()
         await coinageTransferMonitor.throttle()
         await w3sPaymentTracking.throttle()
-        await signInHostCoordinator.throttle()
     }
 
     func runDurabilityStart() async -> Bool {

@@ -22,9 +22,8 @@ import StructuredConcurrency
 protocol ServiceCoordinatorProtocol: DashboardServicesCoordinating {
     var fundingService: FundingServiceProtocol { get }
     var fundingActivityCenter: FundingActivityCenterProtocol { get }
-    var polkadotHandshakeService: PolkadotHandshakeServicing { get }
+    var pairedHosts: PairedHostsProviding { get }
     var chatExtensionsRegistry: ChatExtensionsRegistering { get }
-    var signInHostCoordinator: MessageExchangeSignInHostCoordinating { get }
     var chatCoordinator: MessageExchangeChatCoordinating { get }
     var callCoordinator: CallCoordinating { get }
     var attachmentUploadService: AttachmentUploadingServicing { get }
@@ -47,8 +46,8 @@ final class ServiceCoordinator {
     let chatCoordinator: MessageExchangeChatCoordinating
     let fundingService: FundingServiceProtocol
     let fundingActivityCenter: FundingActivityCenterProtocol
-    let polkadotHandshakeService: PolkadotHandshakeServicing
-    let signInHostCoordinator: MessageExchangeSignInHostCoordinating
+    let pairedHosts: PairedHostsProviding
+    let pairedHostsCoordinator: ApplicationServiceProtocol
     let chatExtensionsRegistry: ChatExtensionsRegistering
     let callCoordinator: CallCoordinating
     let chatRequestCoordinator: ChatRequestCoordinatorServicing
@@ -94,8 +93,8 @@ final class ServiceCoordinator {
         chatCoordinator: MessageExchangeChatCoordinating,
         fundingService: FundingServiceProtocol,
         fundingActivityCenter: FundingActivityCenterProtocol,
-        polkadotHandshakeService: PolkadotHandshakeServicing,
-        signInHostCoordinator: MessageExchangeSignInHostCoordinating,
+        pairedHosts: PairedHostsProviding,
+        pairedHostsCoordinator: ApplicationServiceProtocol,
         chatExtensionsRegistry: ChatExtensionsRegistering,
         callCoordinator: CallCoordinating,
         chatRequestCoordinator: ChatRequestCoordinatorServicing,
@@ -128,8 +127,8 @@ final class ServiceCoordinator {
         self.chatCoordinator = chatCoordinator
         self.fundingService = fundingService
         self.fundingActivityCenter = fundingActivityCenter
-        self.polkadotHandshakeService = polkadotHandshakeService
-        self.signInHostCoordinator = signInHostCoordinator
+        self.pairedHosts = pairedHosts
+        self.pairedHostsCoordinator = pairedHostsCoordinator
         self.chatExtensionsRegistry = chatExtensionsRegistry
         self.callCoordinator = callCoordinator
         self.chatRequestCoordinator = chatRequestCoordinator
@@ -167,13 +166,6 @@ extension ServiceCoordinator {
     @MainActor
     // swiftlint:disable:next function_body_length
     static func createDefault(spaFlowState: SPAFlowState, stackNotices: StackNoticeModule) -> ServiceCoordinator? {
-        let walletRepo: WalletManagerRepositoryProtocol = .shared
-
-        // The dashboard is only reachable when the build has a TLD, which built-in accounts derive under.
-        guard let mainWallet = try? walletRepo.main() else {
-            return nil
-        }
-
         let logger: CoreEventLoggerProtocol = Logger.shared
 
         guard let allowanceManagerFacade = AllowanceManagerFacade.create() else {
@@ -241,12 +233,20 @@ extension ServiceCoordinator {
         // Host-level core confirmations route through an SSO-style facade whose
         // presentation view is attached with the main tab bar; until then,
         // host-level prompts deny.
+        let pendingPairing = PendingHostPairing()
+        let pairedHostSlots = PairedHostSlots(
+            allowanceManager: allowanceManagerFacade.sssManager,
+            pendingPairing: pendingPairing,
+            logger: logger
+        )
         let truapiRuntimeProvider = TrUAPIHostRuntimeProvider(
             chainRegistry: ChainRegistryFacade.sharedRegistry,
             entropyManager: RootEntropyManager.shared,
             settingsManager: SettingsManager.shared,
             coreStorage: TrUAPILocalStorage.createCoreLocalStorage(),
             confirmationRouterFacade: confirmationRouter,
+            pendingPairing: pendingPairing,
+            pairedHostSlots: pairedHostSlots,
             workerEngine: WebViewWorkerHost(builder: workerBuilder),
             fundingHandler: fundingService,
             coreRemoteConfig: FirebaseApplicationService.shared.coreRemoteConfig,
@@ -257,6 +257,7 @@ extension ServiceCoordinator {
             logger: logger
         )
         let workerRuntimeProvider = ProductWorkerRuntimeProvider(host: truapiRuntimeProvider)
+        let pairedHosts = CorePairedHosts(runtimeProvider: truapiRuntimeProvider, pendingPairing: pendingPairing)
 
         RootDependencyLocator.setDependency(truapiRuntimeProvider as TrUAPIHostRuntimeProviding)
         RootDependencyLocator.setDependency(
@@ -273,26 +274,23 @@ extension ServiceCoordinator {
         pocket.start(runtimeProvider: workerRuntimeProvider, flowState: spaFlowState)
 
         guard
-            let signInHostCoordinator = createSignInHostCoordinator(
+            let chatCoordinator = createChatCoordinator(
                 factory: chatCoordinatorFactory,
-                runtimeProvider: truapiRuntimeProvider,
+                pairedHosts: pairedHosts,
                 logger: logger
             ),
-            let chatCoordinator = createChatCoordinator(factory: chatCoordinatorFactory, logger: logger),
             let coinageServices = createCoinageServices(
                 allowanceManager: allowanceManagerFacade.smartContractManager
-            ),
-            let mainChatEncryptorFactory = try? ChatEncryptionManager().makeEncryptorFactory(
-                ownEncryptionKeyId: Chat.Contact.Own.main().encryptionKeyId
-            ),
-            let ssoEncryptorFactory = try? ChatEncryptionManager().makeEncryptorFactory(
-                ownEncryptionKeyId: Chat.Contact.Own.sso().encryptionKeyId
             ),
             let attachmentUploadService = createAttachmentUploadService(
                 bulletInManager: allowanceManagerFacade.bulletInManager
             ),
             let attachmentDownloadService = createAttachmentDownloadService(),
-            let deviceSyncService = try? createDeviceSyncService(turnService: turnService, logger: logger),
+            let deviceSyncService = try? createDeviceSyncService(
+                turnService: turnService,
+                pairedHosts: pairedHosts,
+                logger: logger
+            ),
             let notificationAllocator = try? createNotificationAllocator(
                 durable: coinageServices.durableTransactionEngine,
                 keyResolver: personKeyResolver
@@ -403,14 +401,12 @@ extension ServiceCoordinator {
             chatCoordinator: chatCoordinator,
             fundingService: fundingService,
             fundingActivityCenter: FundingActivityCenter(service: fundingService, logger: logger),
-            polkadotHandshakeService: PolkadotHandshakeService(
-                rootWallet: DynamicDerivedWallet(derivationPath: nil),
-                identityWallet: mainWallet,
-                chatEncryptorFactory: mainChatEncryptorFactory,
-                ssoEncryptorFactory: ssoEncryptorFactory,
-                sssManager: allowanceManagerFacade.sssManager
+            pairedHosts: pairedHosts,
+            pairedHostsCoordinator: PairedHostsCoordinator(
+                runtimeProvider: truapiRuntimeProvider,
+                deviceMessageBroadcaster: DeviceMessageBroadcaster(),
+                slots: pairedHostSlots
             ),
-            signInHostCoordinator: signInHostCoordinator,
             chatExtensionsRegistry: chatExtensionsRegistry,
             callCoordinator: callCoordinator,
             chatRequestCoordinator: chatRequestCoordinator,
@@ -449,25 +445,13 @@ extension ServiceCoordinator {
 private extension ServiceCoordinator {
     static func createChatCoordinator(
         factory: MessageExchangeCoordinatorMaking,
+        pairedHosts: PairedHostsProviding,
         logger: LoggerProtocol
     ) -> MessageExchangeChatCoordinating? {
         do {
-            return try factory.makeChatCoordinator()
+            return try factory.makeChatCoordinator(pairedHosts: pairedHosts)
         } catch {
             logger.error("Message exchange chat coordinator error: \(error)")
-            return nil
-        }
-    }
-
-    static func createSignInHostCoordinator(
-        factory: MessageExchangeCoordinatorMaking,
-        runtimeProvider: TrUAPIHostRuntimeProviding,
-        logger: LoggerProtocol
-    ) -> MessageExchangeSignInHostCoordinating? {
-        do {
-            return try factory.makeTrUAPIHostCoordinator(runtimeProvider: runtimeProvider)
-        } catch {
-            logger.error("Message exchange sign in host coordinator error: \(error)")
             return nil
         }
     }

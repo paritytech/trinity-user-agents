@@ -24,9 +24,7 @@ enum MainTabBarViewFactory {
 
         let serviceCoordinator = servicesLease.coordinator
 
-        let polkadotSignInService = PolkadotSignInService(
-            polkadotHandshakeService: serviceCoordinator.polkadotHandshakeService
-        )
+        let polkadotSignInService = PolkadotSignInService()
 
         let storageFacade = UserDataStorageFacade.shared
         let flowState = createFlowState(
@@ -226,7 +224,6 @@ enum MainTabBarViewFactory {
         in serviceCoordinator: ServiceCoordinatorProtocol,
     ) {
         serviceCoordinator.accountManager.setPresentationView(view)
-        serviceCoordinator.signInHostCoordinator.setPresentationView(view)
         serviceCoordinator.truapiRuntimeProvider.setPresentationView(view)
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import TrUAPIHost
 
 protocol DeviceSyncPeerEngining: AnyObject, Sendable {
     func start() async
@@ -9,16 +10,12 @@ enum DeviceSyncPeerEngineError: Error {
     case dependenciesUnavailable
 }
 
-final class DeviceSyncPeerEngine: DeviceSyncPeerEngining {
-    private let context: DeviceSyncPeerEngineContext
-
-    init(
-        peerStatementAccountId: Data,
-        contextFactory: any DeviceSyncPeerEngineContextMaking
-    ) {
-        context = contextFactory.makeContext(peerStatementAccountId: peerStatementAccountId)
-    }
-
-    func start() async { await context.start() }
-    func dispose() async { await context.dispose() }
+struct DeviceSyncPeerEngineDependencies {
+    let componentFactory: any DeviceSyncPeerComponentMaking
+    let sessionDelegate: any DeviceSyncPeerSessionDelegating
+    let pairedHosts: any PairedHostsProviding
+    let pairingId: PairingId
+    let restartDelayPolicy: DeviceSyncRestartDelayPolicy
+    let peerLogger: LoggerProtocol
+    var sleep: DeviceSyncSleep = liveDeviceSyncSleep
 }

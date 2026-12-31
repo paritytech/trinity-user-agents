@@ -1,4 +1,5 @@
 import PolkadotUI
+import TrUAPIHost
 import UIKitExt
 
 protocol PolkadotSignInViewProtocol: ControllerBackedProtocol {
@@ -12,24 +13,20 @@ protocol PolkadotSignInPresenterProtocol: AnyObject {
     func cancel()
 }
 
-protocol PolkadotSignInInteractorInputProtocol: AnyObject {
+protocol PolkadotSignInInteractorInputProtocol: AnyObject, Sendable {
     func setup()
-    func approve(with input: HandshakeInput)
+    func answer(approved: Bool)
 }
 
 @MainActor
 protocol PolkadotSignInInteractorOutputProtocol: AnyObject {
-    func didStartFetchingInput()
-    func didFinishFetchingInput(_ input: HandshakeInput)
-    func didFailToFetchInput(with error: Error)
-
-    func didStartSendingHandshake()
-    func didFinishSendingHandshake(with device: Chat.LocalDevice)
-    func didFailToSendHandshake(with error: Error)
+    func didReceiveReview(_ review: PairHostReview)
+    func didFinishPairing(with outcome: PairHostOutcome)
+    func didFailToPair(with error: Error)
 }
 
 enum PolkadotSignInResult {
-    case success(Chat.LocalDevice)
+    case success(PairedHost)
     case noFreeSlots(message: String)
     case failed
 }

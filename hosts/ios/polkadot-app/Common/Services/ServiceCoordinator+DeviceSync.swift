@@ -6,6 +6,7 @@ import ChainRegistry
 extension ServiceCoordinator {
     static func createDeviceSyncService(
         turnService: TURNCredentialsProviding,
+        pairedHosts: any PairedHostsProviding,
         logger: LoggerProtocol
     ) throws -> DeviceSyncServicing {
         do {
@@ -16,6 +17,7 @@ extension ServiceCoordinator {
             return DeviceSyncService(
                 ownStatementAccountId: signer.accountId,
                 ownSignKeyIds: [ownSignKeyId],
+                pairedHosts: pairedHosts,
                 configFactory: WebRTCConfigFactory(turnService: turnService),
                 logger: logger
             )

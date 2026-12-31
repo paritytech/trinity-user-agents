@@ -20,7 +20,7 @@ If you experience problems with any product or service that was built on or depl
 
 </div>
 
-The app uses the in-tree TrUAPIHost SDK in this repository.
+The app uses the in-tree TrUAPIHost SDK in this repository. The core stores and serves paired hosts and keeps [device sync checkpoints](.claude/docs/architecture/device-sync.md) for each pairing. The [iOS pairing flow](.claude/docs/architecture/sso.md) handles device authentication, statement slots and device sync.
 
 ## Features
 
@@ -126,7 +126,7 @@ Non-release TrUAPI SPA runtimes publish an immutable `globalThis.__trinityHostTe
 the product container starts. It contains the WebView's `hostSessionId` plus the native app version, build, variant,
 platform, OS version and TrUAPI host version, which a product reads so its own diagnostics name the WebView they came from.
 
-With the Rust runtime enabled, the SSO coordinator binds its transport keys to one wallet activation and retains a separate account-holder service for each peer. Ordinary requests share one FIFO queue; cancellation reaches its peer's service immediately. Replies validate the same wallet activation before posting.
+The app shows pairing requests on the sign-in sheet and allocates a statement slot for each approved host. While the app is interactive, the core serves paired hosts and the app runs one sync session per supported pairing. After unpairing, the next pairing starts a fresh session even if the device uses the same keys.
 
 This repository ships a **GitHub Actions + Fastlane CI/CD setup** — PR build and
 tests, plus maintainer-gated TestFlight and Firebase App Distribution. Build-time

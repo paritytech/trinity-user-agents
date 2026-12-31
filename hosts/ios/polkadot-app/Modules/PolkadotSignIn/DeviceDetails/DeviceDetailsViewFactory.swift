@@ -1,9 +1,10 @@
 import Foundation
+import TrUAPIHost
 
 @MainActor
 enum DeviceDetailsViewFactory {
     static func createView(
-        device: Chat.LocalDevice,
+        host: PairedHost,
         serviceCoordinator: ServiceCoordinatorProtocol
     ) -> DeviceDetailsViewProtocol? {
         let wireframe = DeviceDetailsWireframe(serviceCoordinator: serviceCoordinator)
@@ -11,7 +12,7 @@ enum DeviceDetailsViewFactory {
         let presenter = DeviceDetailsPresenter(
             wireframe: wireframe,
             viewModelFactory: DeviceDetailsViewModelFactory(),
-            device: device
+            host: host
         )
 
         let view = DeviceDetailsViewController(presenter: presenter)

@@ -1,46 +1,27 @@
 import Foundation
 
 final class LinkedDevicesInteractor {
-    weak var presenter: LinkedDevicesInteractorOutputProtocol?
+    @MainActor weak var presenter: LinkedDevicesInteractorOutputProtocol?
 
-    private let deviceDataProviderFactory: LocalDeviceDataProviderMaking
+    private let pairedHosts: any PairedHostsProviding
 
     private var devicesSubscriptionTask: Task<Void, Never>?
 
-    init(deviceDataProviderFactory: LocalDeviceDataProviderMaking = LocalDeviceDataProviderFactory()) {
-        self.deviceDataProviderFactory = deviceDataProviderFactory
+    init(pairedHosts: any PairedHostsProviding) {
+        self.pairedHosts = pairedHosts
     }
 
     deinit {
-        unsubscribeFromDevices()
+        devicesSubscriptionTask?.cancel()
     }
 }
 
 extension LinkedDevicesInteractor: LinkedDevicesInteractorInputProtocol {
     func setup() {
-        subscribeToDevices()
-    }
-}
-
-private extension LinkedDevicesInteractor {
-    func subscribeToDevices() {
-        devicesSubscriptionTask = Task { [weak self] in
-            guard let sequence = self?.deviceDataProviderFactory.subscribeDevices() else {
-                return
-            }
-            for await devices in sequence {
-                await self?.reportNewDevices(devices)
+        devicesSubscriptionTask = Task { [weak self, pairedHosts] in
+            for await hosts in pairedHosts.observeHosts() {
+                await self?.presenter?.didReceiveHosts(hosts)
             }
         }
-    }
-
-    func unsubscribeFromDevices() {
-        devicesSubscriptionTask?.cancel()
-        devicesSubscriptionTask = nil
-    }
-
-    @MainActor
-    func reportNewDevices(_ devices: [Chat.LocalDevice]) {
-        presenter?.didReceiveDevices(devices)
     }
 }

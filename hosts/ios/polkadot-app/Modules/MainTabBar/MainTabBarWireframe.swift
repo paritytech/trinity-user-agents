@@ -155,12 +155,12 @@ extension MainTabBarWireframe {
 private extension MainTabBarWireframe {
     func handleSignInResult(_ result: PolkadotSignInResult, view: MainTabBarViewProtocol?) {
         switch result {
-        case let .success(device):
+        case let .success(host):
             view?.controller.showToast(
                 message: String(localized: .linkedDevicesSignInDeviceConnected),
                 type: .success
             )
-            showDeviceDetails(device, view: view)
+            showDeviceDetails(host, view: view)
         case let .noFreeSlots(message):
             let controller = NoSlotsAvailableViewFactory.createView(message: message)
             view?.controller.topmostPresented.present(controller, animated: true)
@@ -172,12 +172,12 @@ private extension MainTabBarWireframe {
         }
     }
 
-    func showDeviceDetails(_ device: Chat.LocalDevice, view: MainTabBarViewProtocol?) {
+    func showDeviceDetails(_ host: PairedHost, view: MainTabBarViewProtocol?) {
         guard
             let presenter = view?.controller.topmostPresented,
             let linkedDevicesView = LinkedDevicesViewFactory.createView(serviceCoordinator: serviceCoordinator),
             let detailsView = DeviceDetailsViewFactory.createView(
-                device: device,
+                host: host,
                 serviceCoordinator: serviceCoordinator
             )
         else {

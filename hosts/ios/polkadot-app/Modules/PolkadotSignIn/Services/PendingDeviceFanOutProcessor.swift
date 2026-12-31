@@ -3,12 +3,13 @@ import AsyncExtensions
 import MessageExchangeKit
 import Operation_iOS
 import SubstrateSdk
+import TrUAPIHost
 
 actor PendingDeviceFanOutProcessor {
     private let chatContactDataProviderFactory: ChatContactDataProviderMaking
     private let fanOutSettingsRepository: AnyDataProviderRepository<Chat.ContactDevicesFanOutSettings>
     private let messageRepository: AnyDataProviderRepository<Chat.LocalMessage>
-    private let localDeviceRepository: AnyDataProviderRepository<Chat.LocalDevice>
+    private let pairedHosts: any PairedHostsProviding
     private let logger: LoggerProtocol
 
     private var subscriptionTask: Task<Void, Never>?
@@ -16,8 +17,8 @@ actor PendingDeviceFanOutProcessor {
 
     init(
         chatContactDataProviderFactory: ChatContactDataProviderMaking,
+        pairedHosts: any PairedHostsProviding,
         messageRepositoryFactory: ChatMessageRepositoryMaking = ChatMessageRepositoryFactory(),
-        localDeviceRepositoryFactory: LocalDeviceRepositoryMaking = LocalDeviceRepositoryFactory(),
         storageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared,
         logger: LoggerProtocol = Logger.shared
     ) {
@@ -26,7 +27,7 @@ actor PendingDeviceFanOutProcessor {
             mapper: AnyCoreDataMapper(ContactDevicesFanOutSettingsMapper())
         ))
         messageRepository = messageRepositoryFactory.createRepository(forFilter: nil)
-        localDeviceRepository = localDeviceRepositoryFactory.createRepository(forFilter: nil)
+        self.pairedHosts = pairedHosts
         self.logger = logger
     }
 
@@ -92,25 +93,23 @@ private extension PendingDeviceFanOutProcessor {
 
         defer { finishFanOut(for: contactsToProcess) }
 
-        let localDevices = try await localDeviceRepository
-            .fetchAllOperation(with: .init())
-            .asyncExecute()
+        let hosts = try await pairedHosts.hosts()
 
-        guard !localDevices.isEmpty else {
-            logger.debug("No local devices; clearing pending flags")
+        guard !hosts.isEmpty else {
+            logger.debug("No paired hosts; clearing pending flags")
             try await clearPendingDevicesFanOut(for: contactsToProcess)
             return
         }
 
-        logger.debug("Local devices count: \(localDevices.count)")
+        logger.debug("Paired hosts count: \(hosts.count)")
 
         let messages = contactsToProcess.flatMap { contact in
-            localDevices.map { device in
+            hosts.map { host in
                 Chat.LocalMessage.newMessageToPerson(
                     contact.accountId,
                     content: .deviceAdded(.init(
-                        statementAccountId: device.statementAccountId,
-                        encryptionPublicKey: device.encryptionPublicKey
+                        statementAccountId: host.peer.statementAccountId,
+                        encryptionPublicKey: host.peer.encryptionPublicKey
                     ))
                 )
             }

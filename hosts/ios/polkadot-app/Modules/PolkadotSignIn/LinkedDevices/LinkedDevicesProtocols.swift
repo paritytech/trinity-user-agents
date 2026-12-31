@@ -1,5 +1,6 @@
 import Foundation
 import PolkadotUI
+import TrUAPIHost
 import UIKitExt
 
 protocol LinkedDevicesViewProtocol: ControllerBackedProtocol {
@@ -20,11 +21,11 @@ protocol LinkedDevicesInteractorInputProtocol: AnyObject {
 
 @MainActor
 protocol LinkedDevicesInteractorOutputProtocol: AnyObject {
-    func didReceiveDevices(_ devices: [Chat.LocalDevice])
+    func didReceiveHosts(_ hosts: [PairedHost])
 }
 
 @MainActor
 protocol LinkedDevicesWireframeProtocol: AlertPresentable, ErrorPresentable, ScanURLPresentable {
-    func showDeviceDetails(from view: LinkedDevicesViewProtocol?, device: Chat.LocalDevice)
+    func showDeviceDetails(from view: LinkedDevicesViewProtocol?, host: PairedHost)
     func completeOpeningURL(from view: LinkedDevicesViewProtocol?, url: URL)
 }

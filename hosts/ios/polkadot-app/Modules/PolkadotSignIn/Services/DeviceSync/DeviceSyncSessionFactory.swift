@@ -1,6 +1,7 @@
 import Foundation
 import Foundation_iOS
 import MessageExchangeKit
+import TrUAPIHost
 
 final class DeviceSyncSessionFactory {
     private let peerLogger: LoggerProtocol
@@ -10,7 +11,7 @@ final class DeviceSyncSessionFactory {
     }
 
     func makeSession(
-        device: Chat.LocalDevice,
+        peer: PairedSsoPeer,
         configuration: DeviceSyncServiceConfiguration,
         role: CallRole,
         delegate: AnyPeerSessionDelegate<Data>,
@@ -22,8 +23,8 @@ final class DeviceSyncSessionFactory {
             encryptionManager: configuration.encryptionManager,
             ownSignKeyId: configuration.ownSignKeyId,
             ownEncryptionKeyId: configuration.ownEncryptionKeyId,
-            peerStatementAccountId: device.statementAccountId,
-            peerEncryptionPublicKey: device.encryptionPublicKey,
+            peerStatementAccountId: peer.statementAccountId,
+            peerEncryptionPublicKey: peer.encryptionPublicKey,
             peerLogger: peerLogger
         )
         try await transport.open(delegate: delegate)

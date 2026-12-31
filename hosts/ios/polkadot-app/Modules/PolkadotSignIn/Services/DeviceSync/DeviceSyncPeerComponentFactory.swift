@@ -13,6 +13,7 @@ protocol DeviceSyncPeerComponentMaking: Sendable {
     ) -> any DevicePeerConnectionFlowing
 
     func makeExchange(
+        peer: DeviceSyncExchangePeer,
         flow: any DevicePeerConnectionFlowing,
         failureHandler: @escaping @Sendable (DeviceSyncConnectionFailure) async -> Void
     ) async throws -> any DeviceSyncExchanging
@@ -25,6 +26,7 @@ final class DeviceSyncPeerComponentFactory: DeviceSyncPeerComponentMaking, Senda
     ) async throws -> DeviceSyncSignalingSession
     typealias FlowFactory = @Sendable (DeviceSyncSignalingSession) -> any DevicePeerConnectionFlowing
     typealias ExchangeFactory = @Sendable (
+        DeviceSyncExchangePeer,
         any DevicePeerConnectionFlowing,
         @escaping @Sendable (DeviceSyncConnectionFailure) async -> Void
     ) async throws -> any DeviceSyncExchanging
@@ -57,9 +59,10 @@ final class DeviceSyncPeerComponentFactory: DeviceSyncPeerComponentMaking, Senda
     }
 
     func makeExchange(
+        peer: DeviceSyncExchangePeer,
         flow: any DevicePeerConnectionFlowing,
         failureHandler: @escaping @Sendable (DeviceSyncConnectionFailure) async -> Void
     ) async throws -> any DeviceSyncExchanging {
-        try await exchangeFactory(flow, failureHandler)
+        try await exchangeFactory(peer, flow, failureHandler)
     }
 }

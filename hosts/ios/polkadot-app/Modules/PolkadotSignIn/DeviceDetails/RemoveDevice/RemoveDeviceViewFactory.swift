@@ -1,24 +1,21 @@
 import Foundation
+import TrUAPIHost
 
 @MainActor
 enum RemoveDeviceViewFactory {
     static func createView(
-        device: Chat.LocalDevice,
+        host: PairedHost,
         serviceCoordinator: ServiceCoordinatorProtocol,
         onResult: @escaping (Bool) -> Void
     ) -> RemoveDeviceViewProtocol? {
         let wireframe = RemoveDeviceWireframe()
 
-        let interactor = RemoveDeviceInteractor(
-            localDeviceRepository: LocalDeviceRepositoryFactory().createRepository(forFilter: nil),
-            serviceCoordinator: serviceCoordinator,
-            deviceMessageBroadcaster: MultideviceComponentFactory.makeDeviceMessageBroadcaster()
-        )
+        let interactor = RemoveDeviceInteractor(pairedHosts: serviceCoordinator.pairedHosts)
 
         let presenter = RemoveDevicePresenter(
             interactor: interactor,
             wireframe: wireframe,
-            device: device,
+            host: host,
             onResult: onResult
         )
 

@@ -1,52 +1,30 @@
 import Foundation
-import Operation_iOS
-import SubstrateSdk
-import Individuality
+import TrUAPIHost
 
 final class RemoveDeviceInteractor {
     weak var presenter: RemoveDeviceInteractorOutputProtocol?
 
-    private let localDeviceRepository: AnyDataProviderRepository<Chat.LocalDevice>
-    private let serviceCoordinator: ServiceCoordinatorProtocol
-    private let deviceMessageBroadcaster: DeviceMessageBroadcasting
+    private let pairedHosts: any PairedHostsProviding
     private let logger: LoggerProtocol
 
     init(
-        localDeviceRepository: AnyDataProviderRepository<Chat.LocalDevice>,
-        serviceCoordinator: ServiceCoordinatorProtocol,
-        deviceMessageBroadcaster: DeviceMessageBroadcasting,
+        pairedHosts: any PairedHostsProviding,
         logger: LoggerProtocol = Logger.shared
     ) {
-        self.localDeviceRepository = localDeviceRepository
-        self.serviceCoordinator = serviceCoordinator
-        self.deviceMessageBroadcaster = deviceMessageBroadcaster
+        self.pairedHosts = pairedHosts
         self.logger = logger
     }
 }
 
 extension RemoveDeviceInteractor: RemoveDeviceInteractorInputProtocol {
-    func removeDevice(identifier: String) {
-        Task { [weak self] in
+    func removeDevice(_ peer: PairedSsoPeer) {
+        Task { [weak self, pairedHosts] in
             do {
-                guard let self else { return }
-
-                let statementAccountId = try Data(hexString: identifier)
-                try await deviceMessageBroadcaster.broadcastDeviceRemoved(
-                    statementAccountId: statementAccountId
-                )
-
-                logger.debug("Disconnecting host for device \(identifier)...")
-                try await serviceCoordinator.signInHostCoordinator.disconnectHost(
-                    byAccountId: statementAccountId
-                )
-                logger.debug("Disconnected host for device \(identifier)")
-
-                await releaseAllowance(for: statementAccountId)
-
-                let operation = localDeviceRepository.saveOperation({ [] }, { [identifier] })
-                try await operation.asyncExecute()
-
-                await reportSuccess()
+                try await pairedHosts.unpair(peer: peer)
+                await self?.reportSuccess()
+            } catch UnpairHostError.NotPaired {
+                // The device disconnected while its removal was being confirmed.
+                await self?.reportSuccess()
             } catch {
                 self?.logger.error("Failed to remove device: \(error)")
                 await self?.reportFailure(error)
@@ -56,15 +34,6 @@ extension RemoveDeviceInteractor: RemoveDeviceInteractorInputProtocol {
 }
 
 private extension RemoveDeviceInteractor {
-    func releaseAllowance(for accountId: AccountId) async {
-        do {
-            try await serviceCoordinator.allowanceManagerFacade.sssManager.release(with: .accountIds([accountId]))
-            logger.debug("Released allowance for device \(accountId.toHex())")
-        } catch {
-            logger.error("Failed to release allowance: \(error)")
-        }
-    }
-
     @MainActor
     func reportSuccess() {
         presenter?.didRemoveDevice()
