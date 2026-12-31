@@ -47,16 +47,16 @@ The design has three parts:
 The worker's entry module and everything it imports load as ES modules from the worker executable's directory. A
 specifier resolves only to a file inside that directory, and a bare specifier fails, so a product bundles its
 dependencies. The global object offers timers, `queueMicrotask`, `console`, `performance.now`, `crypto.getRandomValues`,
-`TextEncoder` and `TextDecoder`, `fetch`, and the transport. The DOM, Web Storage, IndexedDB, `WebSocket`,
-`XMLHttpRequest`, `EventSource` and `WebAssembly` are absent but each named global exists and throws `ApiUnavailableError`
-when used, so feature detection still works. State that must survive a stop goes through host storage, as
-[Worker Lifecycle](worker-lifecycle.md) requires.
+`TextEncoder` and `TextDecoder`, `fetch`, and the transport. `window` is the global object, as in Polkadot Desktop's
+worker sandbox, so a product built against a published client finds the transport without a rebuild. The DOM, Web
+Storage, IndexedDB and `WebAssembly` are undefined, because a library that finds `window` guards each of them with
+`typeof` before use. `WebSocket`, `XMLHttpRequest` and `EventSource` are defined and throw `ApiUnavailableError` when
+called. State that must survive a stop goes through host storage, as [Worker Lifecycle](worker-lifecycle.md) requires.
 
 ### Transport
 
 The core opens one in-process frame channel per worker execution and carries the same frames a web view exchanged. The
-worker finds the channel as `__HOST_API_TRANSPORT__` on the global object, where `getClientSync()` in `@parity/truapi`
-looks for it when there is no window.
+worker finds the channel as `window.__HOST_API_TRANSPORT__`, where `getClientSync()` in `@parity/truapi` looks for it.
 
 ### Engine
 
@@ -98,7 +98,9 @@ The compiled worker module declares a maximum memory (for example, 128 MiB), and
 worker's maximum as address space when it creates the instance and grows in place; physical memory is used only as the
 worker touches it. A turn is the work one inbound frame, one timer or one job queue drain causes. Each turn has a CPU
 time budget, measured on the worker's thread so a suspended app does not spend it. On a trap or a budget overrun the
-host frees the worker's instance and counts a crash; the app and its other workers keep running.
+host frees the worker's instance and counts a crash; the app and its other workers keep running. The host keeps a
+worker's pending timers outside the worker's memory. A worker that sets a timer while 10,000 are pending is ended and
+counted as a crash too.
 
 ## Measurements
 

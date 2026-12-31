@@ -1,0 +1,13 @@
+[package]
+name = "truapi-worker-guest"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "QuickJS and the product worker environment, which use their host through one interface"
+publish = false
+
+[dependencies]
+rquickjs.workspace = true
+
+[lints]
+workspace = true

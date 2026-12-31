@@ -1,6 +1,7 @@
 js/packages/truapi/src/explorer/codegen/versions/** linguist-generated=true
 
 rust/crates/truapi-codegen/tests/golden/* linguist-generated=true
+rust/crates/truapi-worker/tests/fixtures/replay/** linguist-generated=true
 rust/crates/truapi/src/generated/* linguist-generated=true
 rust/crates/truapi/src/wasm/generated_bridge.rs linguist-generated=true
 
