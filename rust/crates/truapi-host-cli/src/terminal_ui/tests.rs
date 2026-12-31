@@ -753,7 +753,10 @@ fn pairing_image_lifecycle_has_actionable_terminal_copy() {
 fn pairing_deeplink_renders_a_high_contrast_qr_without_copying_it() {
 	let mut app = test_app();
 	let url = format!("polkadotapp://pair?handshake={}", "0123456789abcdef".repeat(13));
-	let rendered_side = QrCode::new(url.as_bytes()).expect("encode QR").width() + QR_QUIET_ZONE * 2;
+	let rendered_side = QrCode::with_error_correction_level(url.as_bytes(), EcLevel::L)
+		.expect("encode QR")
+		.width() +
+		QR_QUIET_ZONE * 2;
 
 	app.handle_system_event(SystemEvent::PairingDeeplink { url });
 
@@ -804,7 +807,7 @@ fn pairing_event_encodes_the_exact_deeplink() {
 #[test]
 fn solid_qr_cells_preserve_every_module() {
 	let url = format!("polkadotapp://pair?handshake={}", "0123456789abcdef".repeat(13));
-	let code = QrCode::new(url.as_bytes()).expect("encode QR");
+	let code = QrCode::with_error_correction_level(url.as_bytes(), EcLevel::L).expect("encode QR");
 	let side = code.width() + QR_QUIET_ZONE * 2;
 	let dark = code.to_colors();
 	let module = |row: usize, column: usize| {
@@ -863,30 +866,21 @@ fn narrow_terminal_keeps_the_link_without_rendering_a_wrapped_qr() {
 	assert!(app.transcript_text().contains("<pairing link>"));
 }
 
+/// A person pairs by scanning this code from an ordinary 80x40 terminal, where
+/// the composer takes some of the rows. The code of a pairing host on a built-in
+/// network has to fit in what is left, even with keys that pack badly.
 #[test]
-fn solid_pairing_qr_fits_an_eighty_column_forty_row_viewport() {
+fn a_built_in_network_pairing_qr_is_drawn_whole_at_eighty_by_forty() -> Result<()> {
 	let mut app = test_app();
-	let url = format!("polkadotapp://pair?handshake={}", "0123456789abcdef".repeat(13));
+	let url = crate::tests::linked_pairing_deeplink();
+	let expected = PairingQr::encode(&url).expect("encode pairing QR").rows;
 	app.handle_system_event(SystemEvent::PairingDeeplink { url });
 
-	let lines = app
-		.entries
-		.iter()
-		.flat_map(|item| feed_item_lines(item, 80, 40))
-		.collect::<Vec<_>>();
+	let mut terminal = Terminal::new(TestBackend::new(80, 40))?;
+	terminal.draw(|frame| render(frame, &mut app))?;
 
-	assert!(
-		lines
-			.iter()
-			.flat_map(|line| line.spans.iter())
-			.any(|span| { span.style == Style::default().fg(Color::Black).bg(Color::White) })
-	);
-	assert!(
-		!lines
-			.iter()
-			.flat_map(|line| line.spans.iter())
-			.any(|span| span.content.contains("QR code needs"))
-	);
+	assert_eq!(drawn_qr_rows(&terminal), expected);
+	Ok(())
 }
 
 #[test]
@@ -943,27 +937,13 @@ fn pairing_qr_is_focused_completely_and_stays_anchored() -> Result<()> {
 	let backend = TestBackend::new(120, 43);
 	let mut terminal = Terminal::new(backend)?;
 	terminal.draw(|frame| render(frame, &mut app))?;
-	let visible_qr_rows = terminal
-		.backend()
-		.buffer()
-		.content()
-		.chunks(120)
-		.filter(|row| row.iter().any(|cell| cell.style().bg == Some(Color::White)))
-		.count();
-	assert_eq!(visible_qr_rows, expected_qr_rows);
+	assert_eq!(drawn_qr_rows(&terminal).len(), expected_qr_rows);
 	let transcript_top = app.max_scroll_from_bottom - app.scroll_from_bottom;
 
 	app.stream(StreamKind::Stdout, "new output while reading the QR".to_string());
 	terminal.draw(|frame| render(frame, &mut app))?;
 	assert_eq!(app.max_scroll_from_bottom - app.scroll_from_bottom, transcript_top);
-	let visible_qr_rows = terminal
-		.backend()
-		.buffer()
-		.content()
-		.chunks(120)
-		.filter(|row| row.iter().any(|cell| cell.style().bg == Some(Color::White)))
-		.count();
-	assert_eq!(visible_qr_rows, expected_qr_rows);
+	assert_eq!(drawn_qr_rows(&terminal).len(), expected_qr_rows);
 	Ok(())
 }
 
@@ -984,7 +964,7 @@ fn pairing_progress_returns_to_the_latest_output() {
 #[test]
 fn unencodable_pairing_deeplink_keeps_the_link_and_reports_the_qr_failure() {
 	let mut app = test_app();
-	let url = format!("polkadotapp://pair?handshake={}", "01".repeat(3_000));
+	let url = format!("polkadotapp://pair?handshake={}", "ab".repeat(3_000));
 
 	app.handle_system_event(SystemEvent::PairingDeeplink { url });
 
@@ -1300,6 +1280,22 @@ fn forced_color_styles_redirected_output_but_never_overrides_no_color() {
 	assert!(should_style_output(false, false, true));
 	assert!(!should_style_output(false, false, false));
 	assert!(!should_style_output(true, true, true));
+}
+
+/// The rows of the QR code on screen, whose cells alone have a white background.
+fn drawn_qr_rows(terminal: &Terminal<TestBackend>) -> Vec<String> {
+	let screen = terminal.backend().buffer();
+	screen
+		.content()
+		.chunks(usize::from(screen.area.width))
+		.map(|row| {
+			row.iter()
+				.filter(|cell| cell.style().bg == Some(Color::White))
+				.map(|cell| cell.symbol())
+				.collect::<String>()
+		})
+		.filter(|row| !row.is_empty())
+		.collect()
 }
 
 fn render_app(app: &mut App, width: u16, height: u16) -> Result<(String, Position)> {

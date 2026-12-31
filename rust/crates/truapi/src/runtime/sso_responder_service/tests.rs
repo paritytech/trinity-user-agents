@@ -18,10 +18,9 @@ use crate::{
 		},
 		statement_store::build_signed_statement,
 	},
-	platform::ProductId,
+	platform::{ProductId, Stack},
 	runtime::{signing_host::SigningHost, sso_service::SsoWithdrawals},
 };
-use parity_scale_codec::Encode;
 
 /// The key a host advertises on chain must be the one it serves over
 /// pairing. These derive independently, so a test that asks only one of
@@ -39,7 +38,7 @@ fn the_advertised_chat_key_is_the_one_the_responder_serves() {
 		statement_account_id: host.statement_store_public_key,
 		encryption_public_key: host.encryption_public_key,
 	};
-	let (_, answer) = responder.wallet.pairing_answer(&session, peer, [0; 32]).unwrap();
+	let answer = responder.wallet.pairing_answer(&session, peer, [0; 32]).unwrap();
 	let verified = decode_verified_statement_data(&answer, session.identity_account_id).unwrap();
 	let VersionedHandshakeResponse::V2 { public_key, encrypted_message } =
 		decode_app_handshake_data(&verified.data).unwrap();
@@ -74,7 +73,7 @@ use crate::{
 		SigningHostConfig,
 	},
 	runtime::{HostSession, services::RuntimeServices},
-	test_support::{StubPlatform, recorded_rpc_method_count},
+	test_support::{StubPlatform, paired_peer, recorded_rpc_method_count},
 };
 use std::sync::Arc;
 use truapi::latest as api;
@@ -85,6 +84,19 @@ const ENTROPY: [u8; 16] = [0xab; 16];
 const NETWORK_SUFFIX: &str = "paseo";
 
 fn signing_fixture(platform: Arc<StubPlatform>) -> (Arc<RuntimeServices>, Arc<SigningHost>) {
+	let stack = crate::test_support::test_stack(
+		NETWORK_SUFFIX,
+		[0; 32],
+		[0xbb; 32],
+		crate::test_support::UNSERVED_GENESIS,
+	);
+	signing_fixture_on(platform, stack)
+}
+
+fn signing_fixture_on(
+	platform: Arc<StubPlatform>,
+	stack: Stack,
+) -> (Arc<RuntimeServices>, Arc<SigningHost>) {
 	let platform: Arc<dyn Platform> = platform;
 	let config = SigningHostConfig::new(
 		HostInfo {
@@ -94,12 +106,7 @@ fn signing_fixture(platform: Arc<StubPlatform>) -> (Arc<RuntimeServices>, Arc<Si
 			platform: truapi::latest::HostPlatform::Unknown,
 		},
 		PlatformInfo::default(),
-		crate::test_support::test_stack(
-			NETWORK_SUFFIX,
-			[0; 32],
-			[0xbb; 32],
-			crate::test_support::UNSERVED_GENESIS,
-		),
+		stack,
 	)
 	.expect("signing host config is valid");
 	let services = RuntimeServices::new(
@@ -203,14 +210,10 @@ fn the_pairing_notices_decode_on_the_pairing_host() {
 }
 
 fn pairing_deeplink(peer: PairedSsoPeer) -> String {
-	let proposal = VersionedHandshakeProposal::V2(v2::Proposal {
-		device: v2::Device {
-			statement_account_id: peer.statement_account_id,
-			encryption_public_key: peer.encryption_public_key,
-		},
-		metadata: vec![v2::MetadataEntry(v2::MetadataKey::HostName, "paired host".to_string())],
-	});
-	format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()))
+	crate::test_support::proposal_deeplink(
+		peer,
+		vec![v2::MetadataEntry(v2::MetadataKey::HostName, "paired host".to_string())],
+	)
 }
 
 #[derive(Default)]
@@ -230,6 +233,16 @@ impl DevicePairingObserver for RecordingPairingObserver {
 	}
 }
 
+/// An observer that records every device `services` pairs from now on.
+fn observe_pairings(services: &RuntimeServices) -> Arc<RecordingPairingObserver> {
+	let observer = Arc::new(RecordingPairingObserver::default());
+	assert!(
+		services.install_device_pairing_observer(observer.clone()),
+		"an observer already installed would take this one's reports"
+	);
+	observer
+}
+
 fn pairing_fixture(submit_status: &'static str) -> (Arc<RuntimeServices>, Arc<SigningHost>) {
 	signing_fixture(Arc::new(StubPlatform {
 		rpc_method_responses: submit_answers(submit_status, 1),
@@ -243,8 +256,7 @@ fn pairing_fixture(submit_status: &'static str) -> (Arc<RuntimeServices>, Arc<Si
 fn a_paired_device_is_reported_to_the_host() {
 	let peer = paired_peer();
 	let (services, signing_host) = pairing_fixture("new");
-	let observer = Arc::new(RecordingPairingObserver::default());
-	assert!(services.install_device_pairing_observer(observer.clone()));
+	let observer = observe_pairings(&services);
 
 	futures::executor::block_on(
 		signing_host.sso_responder().establish_pairing(&pairing_deeplink(peer)),
@@ -261,8 +273,7 @@ fn a_handshake_that_never_landed_reports_no_device() {
 	let peer = paired_peer();
 	// Neither "new" nor "known", so the submit is rejected.
 	let (services, signing_host) = pairing_fixture("ignored");
-	let observer = Arc::new(RecordingPairingObserver::default());
-	assert!(services.install_device_pairing_observer(observer.clone()));
+	let observer = observe_pairings(&services);
 
 	let failure = futures::executor::block_on(
 		signing_host.sso_responder().establish_pairing(&pairing_deeplink(peer)),
@@ -271,11 +282,71 @@ fn a_handshake_that_never_landed_reports_no_device() {
 	// Without this the test would also pass on a failure from earlier,
 	// leaving the rule unexercised.
 	assert!(
-		failure.contains("statement_submit not accepted"),
+		failure.to_string().contains("statement_submit not accepted"),
 		"pairing failed before the handshake submit: {failure}"
 	);
 
 	assert_eq!(observer.paired(), Vec::new());
+}
+
+/// A signing host on the signed test stack whose statements land, the platform
+/// that records them, and an observer that records every device it pairs.
+fn signed_stack_fixture() -> (Arc<SigningHost>, Arc<StubPlatform>, Arc<RecordingPairingObserver>) {
+	let platform = Arc::new(StubPlatform {
+		rpc_method_responses: submit_answers("new", 2),
+		..Default::default()
+	});
+	let (services, signing_host) =
+		signing_fixture_on(platform.clone(), crate::test_support::signed_test_stack());
+	let observer = observe_pairings(&services);
+	(signing_host, platform, observer)
+}
+
+/// A signing host answering a pairing host on another stack would pair two
+/// hosts reading different chains. It refuses before it sends the pairing host
+/// a notice or an answer, and reports no paired device.
+#[test]
+fn a_pairing_host_on_another_stack_is_refused_before_anything_is_submitted() {
+	let other = crate::test_support::deeplink_naming(&["0x00".to_owned()]);
+	let (signing_host, platform, observer) = signed_stack_fixture();
+	let responder = signing_host.sso_responder();
+
+	let announced =
+		futures::executor::block_on(responder.notify_pairing_allowance_allocation(&other));
+	let answered = futures::executor::block_on(responder.establish_pairing(&other));
+
+	for refused in [announced.map(|_| ()), answered] {
+		std::assert_matches!(
+			refused,
+			Err(PairingError::StackRefused { refusal: PairingStackRefusal::OtherStack { .. } })
+		);
+	}
+	assert_eq!(
+		(observer.paired(), recorded_rpc_method_count(&platform.sent_rpc, SUBMIT_STATEMENT_METHOD)),
+		(Vec::new(), 0)
+	);
+}
+
+/// The same fixture pairs once the handshake names this host's own stack, so
+/// the refusal above comes from the stack check and not from the fixture.
+#[test]
+fn a_pairing_host_on_the_same_stack_is_answered() {
+	let own =
+		crate::test_support::test_stack_pointer(Some(&crate::test_support::TEST_STACK_SECRET));
+	let (signing_host, platform, observer) = signed_stack_fixture();
+	let peer = paired_peer();
+
+	futures::executor::block_on(
+		signing_host
+			.sso_responder()
+			.establish_pairing(&crate::test_support::deeplink_naming(&[own.stack_id()])),
+	)
+	.expect("both hosts run the same stack");
+
+	assert_eq!(
+		(observer.paired(), recorded_rpc_method_count(&platform.sent_rpc, SUBMIT_STATEMENT_METHOD)),
+		(vec![peer], 1)
+	);
 }
 
 #[test]
@@ -322,27 +393,30 @@ fn a_pairing_failure_is_sent_after_the_wallet_changes() {
 #[test]
 fn proposal_metadata_is_sanitized_before_a_host_prompts_with_it() {
 	let long = "n".repeat(MAX_PAIRING_METADATA_CHARS + 10);
-	let proposal = VersionedHandshakeProposal::V2(v2::Proposal {
-		device: v2::Device { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] },
-		metadata: vec![
-			// A right-to-left override and a newline, either of which
-			// rewrites what the surrounding prompt text reads as.
-			v2::MetadataEntry(v2::MetadataKey::HostName, "  Wallet\u{202e}trebo\n  ".to_string()),
+	let deeplink = crate::test_support::proposal_deeplink(
+		paired_peer(),
+		vec![
+			// A right-to-left override and line breaks rewrite what the
+			// surrounding prompt text reads as. A zero width space and a tag
+			// character make this name look like another host's.
+			v2::MetadataEntry(
+				v2::MetadataKey::HostName,
+				"  Wal\u{200b}let\u{202e}tr\u{2028}ebo\u{e0041}\n  ".to_string(),
+			),
 			v2::MetadataEntry(v2::MetadataKey::HostVersion, long.clone()),
-			v2::MetadataEntry(v2::MetadataKey::HostIcon, "\u{2066}\t ".to_string()),
+			v2::MetadataEntry(v2::MetadataKey::HostIcon, "\u{2066}\t \u{2060}".to_string()),
 			v2::MetadataEntry(v2::MetadataKey::Custom("seat".to_string()), "3".to_string()),
 		],
-	});
-	let deeplink = format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()));
+	);
 
 	assert_eq!(
-		PairingProposal::from_deeplink(&deeplink)
+		PairingProposal::answerable_on(&deeplink, &crate::test_support::dot_test_stack())
 			.expect("a well-formed deeplink decodes")
 			.metadata,
 		PairingProposalMetadata {
 			host_name: Some("Wallettrebo".to_string()),
 			host_version: Some("n".repeat(MAX_PAIRING_METADATA_CHARS)),
-			// Nothing renderable survived, so the host has no name to show
+			// Nothing visible survived, so the host has no icon to show
 			// rather than an empty one.
 			host_icon: None,
 			// Neither key was sent, and a key outside the well-known set
@@ -350,20 +424,6 @@ fn proposal_metadata_is_sanitized_before_a_host_prompts_with_it() {
 			platform_type: None,
 			platform_version: None,
 		}
-	);
-}
-
-#[test]
-fn pairing_deeplink_exposes_the_public_material_needed_to_resume() {
-	let proposal = VersionedHandshakeProposal::V2(v2::Proposal {
-		device: v2::Device { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] },
-		metadata: vec![v2::MetadataEntry(v2::MetadataKey::HostName, "paired host".to_string())],
-	});
-	let deeplink = format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()));
-
-	assert_eq!(
-		PairedSsoPeer::from_deeplink(&deeplink).unwrap(),
-		PairedSsoPeer { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] }
 	);
 }
 
@@ -863,13 +923,6 @@ fn a_failing_subscription_lets_the_request_being_served_finish() {
 		(before_the_request_finished, once_it_finished),
 		(None, Some(Some(Err("subscription failed".to_string()))))
 	);
-}
-
-fn paired_peer() -> PairedSsoPeer {
-	PairedSsoPeer {
-		statement_account_id: [0x31; 32],
-		encryption_public_key: X25519PrivateKey::from([0x42; 32]).public_key().0,
-	}
 }
 
 fn subtree_request() -> IncomingSsoRequest {

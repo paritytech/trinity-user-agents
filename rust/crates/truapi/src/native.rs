@@ -53,7 +53,7 @@ pub use crate::{
 pub use callbacks::{
 	ExecutionCallbacks, HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks,
 	NativeContactsCallbacks, NativeFundingCallbacks, NativeGameCallbacks, NativePaymentCallbacks,
-	NativeScannerCallbacks, NativeStackCallbacks, NativeTopUpCallbacks,
+	NativeScannerCallbacks, NativeStackCallbacks, NativeStackFetcher, NativeTopUpCallbacks,
 };
 pub use config::{
 	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
@@ -76,9 +76,7 @@ pub use product_archive::{ArchiveFile, archive_files};
 pub use product_source::{ProductSource, product_source};
 pub use product_storage::product_storage_key_owner;
 pub use public_profile::NativePublicProfileObserver;
-pub use runtime::{
-	NativeAnnouncedPairing, NativePairingError, NativeProductExecution, NativeTrUApiHostRuntime,
-};
+pub use runtime::{NativeAnnouncedPairing, NativeProductExecution, NativeTrUApiHostRuntime};
 #[cfg(feature = "script-workers")]
 pub use script_worker::run_worker_script;
 pub use sso::SsoRequestOutcome;
@@ -91,31 +89,47 @@ use parity_scale_codec::{DecodeLimit, Encode};
 use serde::Deserialize;
 use truapi::latest;
 
+use self::config::ParsedStack;
 use crate::{
-	PairingProposal, PrivilegedProductEntry, ProductId, ProductIdError,
+	PairingError, PairingProposal, PrivilegedProductEntry, ProductId, ProductIdError,
 	host_logic::dotns,
 	platform::UserConfirmationReview,
-	stack::{BuildConfig, Stack},
+	stack::Stack,
 };
 
-/// The stack a host build bundles, opened before the runtime starts.
+/// The stack a host runs, opened before the runtime starts.
 ///
 /// A host opens it from the same [`BundledStack`] it passes in
 /// [`HostRuntimeConfig`], so its link and trust checks judge product ids by
-/// the build's stack even before the runtime is built. The runtime starts
-/// from that copy or from a newer one it stored, which
+/// that stack even before the runtime is built. The runtime starts from the
+/// copy it opens or from a newer one it stored, which
 /// [`StackStatus`](crate::platform::StackStatus) reports.
 #[uniffi::export]
 impl Stack {
-	/// Open the bundled copy alone, under the same checks the runtime applies
-	/// to it. Fails `Invalid` when the config is not a build config, when it
-	/// allows reserved values but its link carries no key, or when the
-	/// descriptor does not verify under the link's key or breaks the build's
-	/// reserved-value rule.
-	#[uniffi::constructor]
-	pub fn open_bundled(stack: BundledStack) -> Result<Arc<Self>, NativeRuntimeConfigError> {
-		let config = BuildConfig::parse(&stack.config)?;
-		Ok(Arc::new(Self::bundled(config.pointer(), &stack.descriptor, config.reserved_values())?))
+	/// Open `stack` under the checks the runtime applies to it.
+	///
+	/// The bundled stack opens from the bundled copy alone, and
+	/// `database_directory` is ignored. An imported stack opens from the copy
+	/// [`BundledStack::import_stack`] stored in that directory's core database.
+	/// Blocks while it opens the database, which it creates when it is missing.
+	///
+	/// Fails with `Invalid` when the build config, the link or the stack's copy
+	/// is refused. An imported stack can also fail with `ImportsNotAccepted` or
+	/// `NotImported`, or with `DatabaseUnavailable` when it has no
+	/// `database_directory` or its database cannot be read.
+	#[uniffi::constructor(default(database_directory = None))]
+	pub fn open_bundled(
+		stack: BundledStack,
+		database_directory: Option<String>,
+	) -> Result<Arc<Self>, NativeRuntimeConfigError> {
+		let ParsedStack { config, imported } = stack.parse()?;
+		let Some(pointer) = imported else {
+			let bundled =
+				Self::bundled(config.pointer(), &stack.descriptor, config.reserved_values())?;
+			return Ok(Arc::new(bundled));
+		};
+		let opened = config::open_imported(&config, pointer, database_directory)?;
+		Ok(Arc::new(opened.stack_alone()))
 	}
 
 	/// Classify a navigation input exactly like the core's internal navigate
@@ -208,6 +222,28 @@ impl Stack {
 	/// under this id.
 	pub fn personhood_product_id(&self) -> ProductId {
 		crate::host_logic::product_account::personhood_product_id(self.tld())
+	}
+
+	/// Read what a pairing deeplink offers, refusing one that a runtime on this
+	/// stack cannot answer.
+	///
+	/// A host calls this first. The peer's `statement_account_id` has to be a
+	/// tracked renewal target by the time the session opens, or the peer has no
+	/// allowance for its own session statements, and no other call gives the id
+	/// in time.
+	///
+	/// The core shows no prompt, so the host shows one, naming the peer by its
+	/// [`crate::PairingProposalMetadata`]. That is safe to render but
+	/// unverified: nothing signs it, so it only says what the peer calls itself.
+	///
+	/// Fails with [`PairingError::UndecodableDeeplink`] when the deeplink does
+	/// not decode, and with [`PairingError::StackRefused`] when its handshake
+	/// names a stack this one cannot pair with.
+	pub fn check_pairing_deeplink(
+		&self,
+		deeplink: String,
+	) -> Result<PairingProposal, PairingError> {
+		PairingProposal::answerable_on(&deeplink, self)
 	}
 }
 
@@ -316,39 +352,6 @@ pub fn parse_dev_server(input: String) -> Result<DevServerProduct, DevServerErro
 #[uniffi::export]
 pub fn localhost_bridge_bootstrap_script(port: u16, token: String) -> String {
 	crate::bootstrap::script(&format!("ws://127.0.0.1:{port}/?t={token}"))
-}
-
-/// Read what a pairing deeplink offers: the peer it advertises, and how that
-/// peer describes itself.
-///
-/// A host needs the peer's `statement_account_id` before it answers: the
-/// peer's device statement account has to be a tracked renewal target by the
-/// time the session opens, or the peer has no allowance to author its own
-/// session statements under. It is also what a failed pairing untracks again,
-/// unless the device was already paired. Neither the notice, the answer, nor
-/// [`HostCallbacks::device_paired`] yields it in time for that, so the host
-/// reads it here first.
-///
-/// The core prompts for nothing here, so the pairing prompt is the host's, and
-/// [`crate::PairingProposalMetadata`] is what it names the peer by. It arrives
-/// sanitized for rendering but unverified: nothing signs it, so it says what
-/// the peer calls itself and not who it is.
-///
-/// Pure and stateless, and the same decoder the responder itself runs, so a
-/// deeplink this rejects is one no pairing call would have accepted either.
-#[uniffi::export]
-pub fn parse_pairing_deeplink(deeplink: String) -> Result<PairingProposal, NativePairingError> {
-	PairingProposal::from_deeplink(&deeplink)
-		.map_err(|error| NativePairingError::UndecodableDeeplink { reason: error.to_string() })
-}
-
-/// Refuse a deeplink the core's decoder would refuse anyway, so the caller
-/// hears [`NativePairingError::UndecodableDeeplink`] rather than the
-/// [`NativePairingError::Rejected`] every later failure shares.
-fn reject_undecodable_deeplink(deeplink: &str) -> Result<(), NativePairingError> {
-	PairingProposal::from_deeplink(deeplink)
-		.map(|_| ())
-		.map_err(|error| NativePairingError::UndecodableDeeplink { reason: error.to_string() })
 }
 
 /// Largest nesting a face may carry, counted as the core's decoder counts it:

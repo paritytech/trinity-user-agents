@@ -611,6 +611,24 @@ pub trait NativeStackCallbacks: Send + Sync {
 	fn chain_facts_changed(&self);
 }
 
+/// The host's HTTP client for [`BundledStack::import_stack`].
+///
+/// A host imports a stack before it builds a runtime, so the import cannot use
+/// [`NativeStackCallbacks`].
+///
+/// [`BundledStack::import_stack`]: super::BundledStack::import_stack
+#[uniffi::export(rust, foreign)]
+#[async_trait::async_trait]
+pub trait NativeStackFetcher: Send + Sync {
+	/// Send the `GET` for the stack's descriptor the way
+	/// [`NativeStackCallbacks::fetch_stack_descriptor`] does. The core counts
+	/// a slow fetch as failed.
+	async fn fetch_stack_descriptor(
+		&self,
+		request: StackFetchRequest,
+	) -> Result<StackFetchAnswer, HostRejection>;
+}
+
 /// Native funding overlay. A host with a funding modality passes an
 /// implementation to [`NativeTrUApiHostRuntime::set_funding_callbacks`];
 /// without one, funding requests answer `Unsupported`.

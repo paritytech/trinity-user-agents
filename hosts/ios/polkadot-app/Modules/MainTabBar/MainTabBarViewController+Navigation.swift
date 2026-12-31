@@ -54,6 +54,10 @@ private extension MainTabBarViewController {
             applyChrome(incoming)
             return
         }
+        // UIKit announces the staying screen again when a back swipe is cancelled. The swipe's own handlers settle it.
+        guard !coordinator.isCancelled else {
+            return
+        }
 
         applyWidgetLayout(for: incoming, animatingAlongside: coordinator)
         if !coordinator.isInteractive {
