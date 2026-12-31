@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="540" viewBox="0 0 760 540" role="img" aria-labelledby="title desc" font-family="Noto Sans, sans-serif" font-size="13">
+  <title id="title">The core drives pairing and calls the app for the pairing sheet and the slot</title>
+  <desc id="desc">The pairing host shows a pairing code. The app scans it and calls pair_host. The paired hosts service in the Rust core reads the code, asks the user to accept through the app's pairing sheet, gets a statement slot from the app, saves the record, answers the pairing host over the statement store and serves the paired host.</desc>
+  <style>
+    .ink {fill:#142D40}
+    .quiet {fill:#435C6A}
+    .box {fill:none;stroke:#758B98;stroke-width:1.25}
+    .step {fill:#FFFFFF;stroke:#758B98;stroke-width:1.25}
+    .edge {fill:none;stroke:#758B98;stroke-width:1.25}
+    .arrowhead {fill:#758B98}
+    .core {fill:#086454;fill-opacity:0.12;stroke:#086454;stroke-width:2}
+    .name {font-weight:600}
+    .detail {font-size:11.5px}
+    @media (prefers-color-scheme: dark) {
+      .ink {fill:#DCE7EF}
+      .quiet {fill:#B8CBD7}
+      .box {stroke:#768B99}
+      .step {fill:#202D39;stroke:#768B99}
+      .edge {stroke:#768B99}
+      .arrowhead {fill:#768B99}
+      .core {fill:#73E0BE;stroke:#73E0BE}
+    }
+  </style>
+  <defs>
+    <marker id="pairing-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path class="arrowhead" d="M0 0L10 5L0 10z"/>
+    </marker>
+  </defs>
+
+  <text class="ink" x="24" y="34" font-size="15" font-weight="600">The core drives pairing and calls the app for the pairing sheet and the slot</text>
+
+  <text class="quiet detail" x="24" y="80">Pairing host</text>
+  <text class="quiet detail" x="224" y="80">iOS or Android app</text>
+  <text class="quiet detail" x="448" y="80">Rust core</text>
+
+  <rect class="core" x="448" y="96" width="288" height="392" rx="8"/>
+  <text class="ink name" x="464" y="118">Paired hosts service</text>
+
+  <g class="edge">
+    <path d="M200 156H224" marker-end="url(#pairing-arrow)"/>
+    <path d="M424 156H464" marker-end="url(#pairing-arrow)"/>
+    <path d="M464 244H424" marker-end="url(#pairing-arrow)"/>
+    <path d="M464 316H424" marker-end="url(#pairing-arrow)"/>
+    <path d="M464 388H200" marker-end="url(#pairing-arrow)"/>
+  </g>
+
+  <rect class="box" x="24" y="128" width="176" height="56" rx="8"/>
+  <text class="ink name" x="36" y="152">Shows a pairing code</text>
+  <text class="quiet detail" x="36" y="168">version 2 or version 3</text>
+
+  <rect class="box" x="224" y="128" width="200" height="56" rx="8"/>
+  <text class="ink name" x="236" y="152">Scans the pairing code</text>
+  <text class="quiet detail" x="236" y="168">calls pair_host</text>
+
+  <rect class="step" x="464" y="128" width="256" height="72" rx="8"/>
+  <text class="ink name" x="476" y="152">Reads the pairing code</text>
+  <text class="quiet detail" x="476" y="168">converts version 2 to version 3</text>
+  <text class="quiet detail" x="476" y="184">refuses a version it does not know</text>
+
+  <rect class="step" x="464" y="216" width="256" height="56" rx="8"/>
+  <text class="ink name" x="476" y="240">Asks the user to accept</text>
+  <text class="quiet detail" x="476" y="256">through confirmUserAction</text>
+
+  <rect class="box" x="224" y="216" width="200" height="56" rx="8"/>
+  <text class="ink name" x="236" y="240">Shows the pairing sheet</text>
+  <text class="quiet detail" x="236" y="256">host name</text>
+
+  <rect class="step" x="464" y="288" width="256" height="56" rx="8"/>
+  <text class="ink name" x="476" y="312">Gets a statement slot</text>
+  <text class="quiet detail" x="476" y="328">after it sends the pending notice</text>
+
+  <rect class="box" x="224" y="288" width="200" height="56" rx="8"/>
+  <text class="ink name" x="236" y="312">Gives a statement slot</text>
+  <text class="quiet detail" x="236" y="328">from its own slot table</text>
+
+  <rect class="step" x="464" y="360" width="256" height="56" rx="8"/>
+  <text class="ink name" x="476" y="384">Saves the record, then answers</text>
+  <text class="quiet detail" x="476" y="400">in the version of the pairing code</text>
+
+  <rect class="box" x="24" y="360" width="176" height="56" rx="8"/>
+  <text class="ink name" x="36" y="384">Reads the answer</text>
+  <text class="quiet detail" x="36" y="400">accepts both versions</text>
+
+  <text class="quiet detail" x="324" y="380" text-anchor="middle">over the statement store</text>
+
+  <rect class="step" x="464" y="432" width="256" height="40" rx="8"/>
+  <text class="ink name" x="476" y="456">Serves the paired host</text>
+
+  <rect class="core" x="24" y="506" width="12" height="12" rx="3"/>
+  <text class="quiet detail" x="44" y="516">runs in the core, the same for every host</text>
+</svg>
