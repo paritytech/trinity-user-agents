@@ -1,12 +1,16 @@
-use trinity_stack::Pointer;
+use trinity_stack::{DEFAULT_LINK_BASE, Pointer};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::*;
 use crate::{
-	PairingProposal,
-	host_logic::{root_entropy::RootEntropy, statement_store::statement_public_key_from_secret},
+	PairingCode,
+	host_logic::{
+		root_entropy::RootEntropy, statement_store::statement_public_key_from_secret,
+		x25519_seal::SealedBox,
+	},
 	stack::MAX_DISPLAY_NAME_CHARS,
 	test_support::{self, pairing_deeplink_on},
+	versioned::IntoLatest,
 };
 
 const SS_PUBLIC: [u8; 32] = [
@@ -35,8 +39,8 @@ fn runtime_config() -> PairingHostConfig {
 	.expect("test runtime config is valid")
 }
 
-fn response(public_key: [u8; 32]) -> v2::EncryptedResponse {
-	v2::EncryptedResponse::Success(Box::new(v2::Success {
+fn success(public_key: [u8; 32]) -> v2::HandshakeAnswer {
+	v2::HandshakeAnswer::Success(Box::new(v2::Success {
 		identity_account_id: [8; 32],
 		root_account_id: [7; 32],
 		identity_chat_private_key: [6; 32],
@@ -63,18 +67,17 @@ fn pairing_deeplink_carries_raw_x25519_key() {
 	let deeplink = build_pairing_deeplink("polkadotapp", SS_PUBLIC, public, &runtime_config());
 	assert!(deeplink.starts_with("polkadotapp://pair?handshake=01"));
 
-	let VersionedHandshakeProposal::V2(proposal) = decode_pairing_deeplink(&deeplink).unwrap();
-	assert_eq!(proposal.device.statement_account_id, SS_PUBLIC);
-	assert_eq!(proposal.device.encryption_public_key, public);
-	assert_eq!(proposal.device.encryption_public_key.len(), 32);
+	assert_eq!(
+		PairingCode::from_deeplink(&deeplink).unwrap().peer(),
+		PairedSsoPeer { statement_account_id: SS_PUBLIC, encryption_public_key: public }
+	);
 }
 
 #[test]
 fn established_session_carries_the_account_the_deeplink_advertises() {
 	let identity = generate_pairing_device_identity().unwrap();
 	let bootstrap = create_pairing_bootstrap_from_identity(&runtime_config(), identity).unwrap();
-	let VersionedHandshakeProposal::V2(proposal) =
-		decode_pairing_deeplink(&bootstrap.deeplink).unwrap();
+	let proposal = decode_pairing_deeplink(&bootstrap.deeplink).unwrap().into_latest();
 
 	let session = establish_sso_session_info(&bootstrap, [0x77; 32], x25519_keypair(3).1).unwrap();
 
@@ -102,12 +105,8 @@ fn deeplink_decoder_accepts_bare_hex_and_rejects_trailing_bytes() {
 	);
 }
 
-/// The proposal [`pairing_deeplink_on`] carries, with an entry for each of
-/// `stacks` following the host's own metadata.
-fn proposal_naming(stacks: &[String]) -> VersionedHandshakeProposal {
-	let config = test_support::pairing_config_on(test_support::dot_test_stack());
-	let metadata = [handshake_metadata(&config), test_support::stack_entries(stacks)].concat();
-	test_support::pairing_proposal(test_support::paired_peer(), metadata)
+fn proposal_naming(stacks: &[String]) -> PairingCode {
+	PairingCode::from_deeplink(&test_support::deeplink_naming(stacks)).unwrap()
 }
 
 /// The deeplink keeps the shape every deployed reader parses, hex after
@@ -117,7 +116,10 @@ fn proposal_naming(stacks: &[String]) -> VersionedHandshakeProposal {
 fn deeplink_names_the_pairing_host_stack_in_its_handshake() {
 	let pointer = test_support::test_stack_pointer(Some(&test_support::TEST_STACK_SECRET));
 	let deeplink = pairing_deeplink_on(test_support::signed_test_stack());
-	let proposal = proposal_naming(&[pointer.stack_id()]);
+	let config = test_support::pairing_config_on(test_support::dot_test_stack());
+	let metadata =
+		[handshake_metadata(&config), test_support::stack_entries(&[pointer.stack_id()])].concat();
+	let proposal = test_support::pairing_proposal(test_support::paired_peer(), metadata);
 
 	assert_eq!(
 		deeplink,
@@ -126,24 +128,25 @@ fn deeplink_names_the_pairing_host_stack_in_its_handshake() {
 	assert_eq!(decode_pairing_deeplink(&deeplink).unwrap(), proposal);
 }
 
-/// A host's prompt shows the same metadata with or without a stack entry.
 #[test]
-fn the_stack_entry_leaves_the_prompt_metadata_unchanged() {
+fn the_stack_entry_only_adds_the_stack_id_to_the_prompt() {
 	let running = test_support::signed_test_stack();
-	let offered_by = |pairing_host: Stack| {
-		PairingProposal::answerable_on(&pairing_deeplink_on(pairing_host), &running).unwrap()
-	};
+	let linked = PairingCode::from_deeplink(&pairing_deeplink_on(running.clone())).unwrap();
+	let local =
+		PairingCode::from_deeplink(&pairing_deeplink_on(test_support::dot_test_stack())).unwrap();
+	let mut expected = local.metadata();
+	expected.stack = Some(running.id().to_owned());
 
-	assert_eq!(
-		offered_by(test_support::signed_test_stack()),
-		offered_by(test_support::dot_test_stack())
-	);
+	assert_eq!(linked.metadata(), expected);
 }
 
 #[test]
 fn deeplink_of_a_stack_without_a_link_names_no_stack() {
 	let VersionedHandshakeProposal::V2(proposal) =
-		decode_pairing_deeplink(&pairing_deeplink_on(test_support::dot_test_stack())).unwrap();
+		decode_pairing_deeplink(&pairing_deeplink_on(test_support::dot_test_stack())).unwrap()
+	else {
+		panic!("a locally generated code must be readable by a V2 host")
+	};
 	let is_custom = |entry: &v2::MetadataEntry| matches!(entry.0, v2::MetadataKey::Custom(_));
 
 	assert!(
@@ -260,13 +263,12 @@ fn a_handshake_naming_no_stack_pairs_on_any_stack() {
 /// Other custom metadata is not a stack, so it cannot refuse a pairing.
 #[test]
 fn another_custom_entry_is_not_read_as_a_stack() {
-	let VersionedHandshakeProposal::V2(mut proposal) = proposal_naming(&[]);
-	proposal
-		.metadata
-		.push(v2::MetadataEntry(v2::MetadataKey::Custom("seat".to_owned()), "3".to_owned()));
+	let metadata =
+		vec![v2::MetadataEntry(v2::MetadataKey::Custom("seat".to_owned()), "3".to_owned())];
+	let proposal = test_support::pairing_proposal(test_support::paired_peer(), metadata);
 
 	assert_eq!(
-		VersionedHandshakeProposal::V2(proposal).require_stack(&test_support::signed_test_stack()),
+		test_support::pairing_code(proposal).require_stack(&test_support::signed_test_stack()),
 		Ok(())
 	);
 }
@@ -288,51 +290,208 @@ fn a_host_without_a_stack_link_refuses_a_handshake_that_names_one() {
 #[test]
 fn every_stack_a_handshake_names_has_to_match() {
 	let running = test_support::signed_test_stack();
-	let own = running.pointer().unwrap().stack_id();
+	let own = running.id().to_owned();
 	let other = test_support::test_stack_pointer(None).stack_id();
-	let check = |stack_ids: [&str; 2]| {
-		proposal_naming(&stack_ids.map(str::to_owned)).require_stack(&running)
-	};
+	let padded = format!(" {own}");
+	for (ids, expected) in [
+		([&own, &own], Ok(())),
+		([&own, &other], refusal_from(&running)),
+		([&other, &own], refusal_from(&running)),
+		([&padded, &own], refusal_from(&running)),
+	] {
+		let v2 = proposal_naming(&ids.map(Clone::clone));
+		let entries = ids
+			.map(|value| v3::MetadataEntry { key: v3::MetadataKey::Stack, value: value.clone() });
+		let proposal =
+			v3::HandshakeProposal { device: v2.peer(), metadata: v3::Metadata(entries.into()) };
+		let v3 = test_support::pairing_code(VersionedHandshakeProposal::V3(proposal));
+		assert_eq!([v2, v3].map(|code| code.require_stack(&running)), [expected.clone(), expected]);
+	}
+}
 
-	assert_eq!(check([&own, &own]), Ok(()));
-	assert_eq!(check([&own, &other]), refusal_from(&running));
-	assert_eq!(check([&other, &own]), refusal_from(&running));
+fn device() -> PairedSsoPeer {
+	PairedSsoPeer { statement_account_id: SS_PUBLIC, encryption_public_key: [0xee; 32] }
+}
+
+/// The bytes of [`device`] on the wire: the two keys, one after the other.
+fn device_bytes() -> Vec<u8> {
+	[SS_PUBLIC, [0xee; 32]].concat()
 }
 
 #[test]
-fn app_handshake_codec_uses_32_byte_ephemeral_key() {
-	let (_, public) = x25519_keypair(2);
-	let answer =
-		VersionedHandshakeResponse::V2 { encrypted_message: vec![0xde, 0xad], public_key: public };
-	assert_eq!(decode_app_handshake_data(&answer.encode()).unwrap(), answer);
+fn v2_proposal_keeps_its_bytes() {
+	let proposal = VersionedHandshakeProposal::V2(v2::HandshakeProposal {
+		device: device(),
+		metadata: vec![
+			v2::MetadataEntry(v2::MetadataKey::HostName, "Web".to_string()),
+			v2::MetadataEntry(v2::MetadataKey::Custom("seat".to_string()), "3".to_string()),
+			v2::MetadataEntry(v2::MetadataKey::PlatformVersion, "1".to_string()),
+		],
+	});
+	let proposal_bytes = [
+		&[0x01][..],
+		&device_bytes(),
+		// Three entries: HostName "Web", Custom("seat") "3", PlatformVersion "1".
+		&[0x0c, 0x01, 0x0c, b'W', b'e', b'b'],
+		&[0x00, 0x10, b's', b'e', b'a', b't', 0x04, b'3'],
+		&[0x05, 0x04, b'1'],
+	]
+	.concat();
+
+	assert_eq!(proposal.encode(), proposal_bytes);
+}
+
+#[test]
+fn v3_proposal_is_one_key_byte_and_one_string_per_entry() {
+	let proposal = VersionedHandshakeProposal::V3(v3::HandshakeProposal {
+		device: device(),
+		metadata: v3::Metadata(vec![
+			v3::MetadataEntry { key: v3::MetadataKey::HostName, value: "Web".to_string() },
+			v3::MetadataEntry { key: v3::MetadataKey::Stack, value: "dot".to_string() },
+		]),
+	});
+	let bytes = [
+		&[0x02][..],
+		&device_bytes(),
+		&[0x08, 0x00, 0x0c, b'W', b'e', b'b'],
+		&[0x04, 0x0c, b'd', b'o', b't'],
+	]
+	.concat();
+
+	assert_eq!(proposal.encode(), bytes);
+	assert_eq!(decode_pairing_deeplink(&hex::encode(bytes)).unwrap(), proposal);
+}
+
+/// A V3 reader has to take a code written by a newer host that added a key,
+/// or every new key would need a new version.
+#[test]
+fn v3_reader_drops_an_entry_whose_key_it_does_not_know() {
+	let bytes = [
+		&[0x02][..],
+		&device_bytes(),
+		&[0x0c, 0x00, 0x0c, b'W', b'e', b'b'],
+		// Key 0x2a is not a key of this reader.
+		&[0x2a, 0x08, b'h', b'i'],
+		&[0x03, 0x04, b'9'],
+	]
+	.concat();
+
+	assert_eq!(
+		decode_pairing_deeplink(&hex::encode(bytes)).unwrap(),
+		VersionedHandshakeProposal::V3(v3::HandshakeProposal {
+			device: device(),
+			metadata: v3::Metadata(vec![
+				v3::MetadataEntry { key: v3::MetadataKey::HostName, value: "Web".to_string() },
+				v3::MetadataEntry { key: v3::MetadataKey::PlatformVersion, value: "9".to_string() },
+			]),
+		})
+	);
+}
+
+/// A host tells its user to update when the code is newer than it reads, so
+/// the version has to come back as a value, not as a decode failure.
+#[test]
+fn a_version_this_host_does_not_read_is_named_in_the_error() {
+	for (index, expected) in [(0x00, 1), (0x03, 4), (0xff, 256)] {
+		let code = hex::encode([&[index][..], &device_bytes(), &[0x00]].concat());
+		std::assert_matches!(
+			decode_pairing_deeplink(&code),
+			Err(PairingDeeplinkDecodeError::UnsupportedVersion { version }) if version == expected
+		);
+	}
+}
+
+#[test]
+fn v2_proposal_upgrades_to_v3_without_its_icon_and_custom_keys() {
+	let entry = |key, value: &str| v2::MetadataEntry(key, value.to_string());
+	let proposal = VersionedHandshakeProposal::V2(v2::HandshakeProposal {
+		device: device(),
+		metadata: vec![
+			entry(v2::MetadataKey::HostName, "Web"),
+			entry(v2::MetadataKey::HostVersion, "1.2.3"),
+			entry(v2::MetadataKey::HostIcon, "https://example.invalid/icon.png"),
+			entry(v2::MetadataKey::Custom("seat".to_string()), "3"),
+			entry(v2::MetadataKey::PlatformType, "Firefox"),
+			entry(v2::MetadataKey::PlatformVersion, "192"),
+		],
+	});
+	let entry = |key, value: &str| v3::MetadataEntry { key, value: value.to_string() };
+
+	assert_eq!(
+		proposal.into_latest(),
+		v3::HandshakeProposal {
+			device: device(),
+			metadata: v3::Metadata(vec![
+				entry(v3::MetadataKey::HostName, "Web"),
+				entry(v3::MetadataKey::HostVersion, "1.2.3"),
+				entry(v3::MetadataKey::PlatformType, "Firefox"),
+				entry(v3::MetadataKey::PlatformVersion, "192"),
+			]),
+		}
+	);
+}
+
+#[test]
+fn both_reply_versions_carry_the_same_ciphertext_layout() {
+	let body =
+		v2::HandshakeResponse { encrypted_message: vec![0xde, 0xad], public_key: [0x0a; 32] };
+	let replies =
+		[VersionedHandshakeResponse::V2(body.clone()), VersionedHandshakeResponse::V3(body)];
+
+	let bytes = [0x01, 0x02].map(|tag| [&[tag, 0x08, 0xde, 0xad][..], &[0x0a; 32]].concat());
+	assert_eq!(replies.each_ref().map(Encode::encode), bytes);
+	assert_eq!(bytes.map(|bytes| decode_app_handshake_data(&bytes).unwrap()), replies);
 }
 
 #[test]
 fn handshake_x25519_chacha_round_trip_and_authentication() {
 	let (host_secret, host_public) = x25519_keypair(1);
-	let sensitive = response(x25519_keypair(2).1);
-	let VersionedHandshakeResponse::V2 { mut encrypted_message, public_key } =
-		encrypt_v2_handshake_response(host_public, &sensitive).unwrap();
+	let answer = success(x25519_keypair(2).1);
+	let mut sealed = answer.encrypt(host_public).unwrap();
+	let response = VersionedHandshakeResponse::V2(sealed.clone());
 
-	assert_eq!(
-		decrypt_v2_handshake_response(host_secret, public_key, &encrypted_message).unwrap(),
-		sensitive
+	assert_eq!(response.decrypt(host_secret).unwrap(), answer);
+	let last = sealed.encrypted_message.len() - 1;
+	sealed.encrypted_message[last] ^= 1;
+	std::assert_matches!(
+		VersionedHandshakeResponse::V2(sealed).decrypt(host_secret),
+		Err(HandshakeDecryptionError::Decrypt(SealError::Decrypt))
 	);
-	let last = encrypted_message.len() - 1;
-	encrypted_message[last] ^= 1;
-	assert!(decrypt_v2_handshake_response(host_secret, public_key, &encrypted_message).is_err());
+}
+
+#[test]
+fn pairing_hosts_read_one_plaintext_answer_without_an_inner_version_tag() {
+	let (secret, public) = x25519_keypair(1);
+	let answer = v2::HandshakeAnswer::Pending(v2::Status::AllowanceAllocation);
+	let response = answer.encrypt(public).unwrap();
+	let sealed = SealedBox {
+		ephemeral_public: X25519PublicKey(response.public_key),
+		encrypted: response.encrypted_message,
+	};
+	assert_eq!(sealed.open(&X25519PrivateKey::from(secret)).unwrap(), [0x00, 0x00]);
+
+	let trailing = SealedBox::seal(X25519PublicKey(public), &[0x00, 0x00, 0xff]).unwrap();
+	let response = VersionedHandshakeResponse::V3(v2::HandshakeResponse {
+		public_key: trailing.ephemeral_public.0,
+		encrypted_message: trailing.encrypted,
+	});
+	std::assert_matches!(response.decrypt(secret), Err(HandshakeDecryptionError::Decode(_)));
 }
 
 #[test]
 fn rejects_short_handshake_ciphertext_and_small_order_key() {
-	assert!(
-		decrypt_v2_handshake_response([1; 32], x25519_keypair(2).1, &[0; AEAD_NONCE_LEN + 15],)
-			.unwrap_err()
-			.contains("too short")
-	);
-	assert_eq!(
-		shared_secret([1; 32], [0; 32]).err().unwrap(),
-		format!("invalid X25519 public key {}: a low-order point", hex::encode([0; 32]))
+	let reply = VersionedHandshakeResponse::V2(v2::HandshakeResponse {
+		encrypted_message: vec![0; AEAD_NONCE_LEN + 15],
+		public_key: x25519_keypair(2).1,
+	});
+	std::assert_matches!(reply.decrypt([1; 32]), Err(HandshakeDecryptionError::TooShort));
+	let invalid_key = VersionedHandshakeResponse::V3(v2::HandshakeResponse {
+		encrypted_message: vec![0; AEAD_NONCE_LEN + 16],
+		public_key: [0; 32],
+	});
+	std::assert_matches!(
+		invalid_key.decrypt([1; 32]),
+		Err(HandshakeDecryptionError::Decrypt(SealError::LowOrderKey(_)))
 	);
 }
 

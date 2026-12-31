@@ -186,6 +186,28 @@ fn auto_accept_platform_with_closed_ui() -> Arc<CliPlatform> {
 	CliPlatform::new(&test_network(), None, ApprovalPolicy::AutoAccept, Some(handle))
 }
 
+#[tokio::test]
+async fn pairing_records_the_operators_approval_without_a_second_prompt() {
+	use truapi::platform::{PairHostReview, PairedSsoPeer, PairingProposalMetadata};
+
+	let dir = tempdir().unwrap();
+	let log = dir.path().join("approvals.log");
+	let mut platform = auto_accept_platform_with_closed_ui();
+	platform.set_approval_policy(ApprovalPolicy::Prompt);
+	Arc::get_mut(&mut platform).unwrap().approvals_log = Some(log.clone());
+	let review = UserConfirmationReview::PairHost(PairHostReview {
+		peer: PairedSsoPeer { statement_account_id: ALICE, encryption_public_key: BOB },
+		metadata: PairingProposalMetadata::default(),
+	});
+
+	let approved = platform.confirm_user_action(review).await;
+
+	assert_eq!(
+		(approved, std::fs::read_to_string(log).ok()),
+		(Ok(true), Some("approved pair host\n".to_string()))
+	);
+}
+
 /// A vote, a clear and a notice are the user's own decision, so
 /// `--auto-accept` leaves an Honour sheet to a prompt, here declined by the
 /// closed terminal, while it still approves every other confirmation.

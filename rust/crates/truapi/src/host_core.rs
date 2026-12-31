@@ -42,11 +42,10 @@ use crate::{
 	frame::ProtocolMessage,
 	host_logic::root_entropy::RootEntropy,
 	runtime::{
-		AccountHolder, ActionChannel, AnnouncedPairing, AuthorityError,
-		DEFAULT_REMOTE_AUTHORITY_RESPONSE_TIMEOUT, DevicePairingObserver, FundingProviderLink,
-		HostAccounts, HostRole, HostSession, LocalActivation, PairedSsoPeer, PairingError,
-		PairingHost, ProductConnection, ProductRuntimeAdmin, ProductRuntimeHost, ResponderExit,
-		ResumePairingError, RuntimeServices, SigningHost, SsoAccountHolderService,
+		AccountHolder, ActionChannel, AuthorityError, DEFAULT_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
+		FundingProviderLink, HostAccounts, HostRole, HostSession, LocalActivation, PairingHost,
+		ProductConnection, ProductRuntimeAdmin, ProductRuntimeHost, RuntimeServices, SigningHost,
+		SsoAccountHolderService,
 		worker_manager::{self, WorkerChatRooms, WorkerManager, WorkerOpenError},
 	},
 	subscription::HostInitiatedSubscriptionManager,
@@ -61,7 +60,16 @@ use crate::{
 	},
 	installation::InstallationStatus,
 	nft::ReadDeviceTransferError,
+	platform::{PairedHostSlots, PairedSsoPeer},
+	runtime::{
+		DeviceSyncCheckpoint, DeviceSyncError, PairHostError, PairHostOutcome, PairedHost,
+		PairedHostChange, PairingCode, PairingId, ServePairedHostsError, UnpairHostError, Unpaired,
+	},
 };
+#[cfg(not(target_arch = "wasm32"))]
+use core::convert::Infallible;
+#[cfg(not(target_arch = "wasm32"))]
+use futures::stream::BoxStream;
 
 /// Outgoing frame sink owned by a host adapter.
 ///
@@ -1088,15 +1096,14 @@ impl HostRuntime<SigningHost> {
 			.map_err(|err| v01::GenericError { reason: err.to_string() })
 	}
 
-	/// Install the host's [`DevicePairingObserver`], told whenever a device
-	/// finishes pairing with this signing host.
+	/// Install the host's statement slots for paired hosts.
 	///
-	/// Set-once, so the surface that announces a new device cannot change
-	/// hands between two pairings. Returns whether this call installed it.
-	/// Call it before answering any pairing deeplink.
-	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.set_device_pairing_observer"))]
-	pub fn set_device_pairing_observer(&self, observer: Arc<dyn DevicePairingObserver>) -> bool {
-		self.services.install_device_pairing_observer(observer)
+	/// Set-once; returns whether this call installed them. Call it before
+	/// pairing a host.
+	#[cfg(not(target_arch = "wasm32"))]
+	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.set_paired_host_slots"))]
+	pub fn set_paired_host_slots(&self, slots: Arc<dyn PairedHostSlots>) -> bool {
+		self.role.paired_hosts().install_slots(slots)
 	}
 
 	/// Install the core-owned database that durable consumers share.
@@ -1503,68 +1510,90 @@ impl HostRuntime<SigningHost> {
 			.map_err(|err| v01::GenericError { reason: err.to_string() })
 	}
 
-	/// Tell a pairing host that allowance allocation is under way, so it leaves
-	/// its QR screen while the allocation runs.
+	/// Pair with the host behind `deeplink`. Serve it through [`Self::serve_paired_hosts`].
 	///
-	/// Answering needs this host's own statement-store allowance, so register
-	/// the `WalletSso` renewal target before calling.
-	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.notify_pairing_allowance_allocation"))]
-	pub async fn notify_pairing_allowance_allocation(
-		&self,
-		deeplink: &str,
-	) -> Result<AnnouncedPairing, PairingError> {
-		self.role.sso_responder().notify_pairing_allowance_allocation(deeplink).await
+	/// A code that names a different stack fails with [`PairHostError::StackRefused`]
+	/// before anything reaches the peer. The user approves the pairing through
+	/// [`UserConfirmationReview::PairHost`](crate::platform::UserConfirmationReview::PairHost),
+	/// and the host gives it a statement slot through its
+	/// [`PairedHostSlots`].
+	#[cfg(not(target_arch = "wasm32"))]
+	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.pair_host"))]
+	pub async fn pair_host(&self, deeplink: &str) -> Result<PairHostOutcome, PairHostError> {
+		self.pair_host_code(PairingCode::from_deeplink(deeplink)?).await
 	}
 
-	/// Tell a pairing host that pairing failed, so it reports `reason` and
-	/// offers a retry.
+	/// Pair a host whose code the caller read before preparing its wallet.
 	///
-	/// Owed to any host that was sent
-	/// [`Self::notify_pairing_allowance_allocation`]: it has dropped its QR and
-	/// waits without a deadline. Takes that call's handle, so the notice is
-	/// signed by the account that already reached this host even if the signer
-	/// has rotated since.
-	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.notify_pairing_failed"))]
-	pub async fn notify_pairing_failed(
+	/// Checks the code against this runtime's stack before prompting the user.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub async fn pair_host_code(
 		&self,
-		announced: &AnnouncedPairing,
-		reason: String,
-	) -> Result<(), v01::GenericError> {
-		self.role
-			.sso_responder()
-			.notify_pairing_failed(announced, reason)
-			.await
-			.map_err(Into::into)
+		code: PairingCode,
+	) -> Result<PairHostOutcome, PairHostError> {
+		self.role.paired_hosts().pair(code).await
 	}
 
-	/// Answer a pairing host's handshake without entering its long-lived serve loop.
-	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.establish_pairing"))]
-	pub async fn establish_pairing(&self, deeplink: &str) -> Result<(), PairingError> {
-		self.role.sso_responder().establish_pairing(deeplink).await
+	/// End a pairing: tell the paired host, stop serving it and forget it.
+	#[cfg(not(target_arch = "wasm32"))]
+	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.unpair_host"))]
+	pub async fn unpair_host(&self, peer: PairedSsoPeer) -> Result<Unpaired, UnpairHostError> {
+		self.role.paired_hosts().unpair(peer).await
 	}
 
-	/// Resume a previously paired host from its persisted public peer keys.
+	/// The hosts paired with the active wallet, oldest first.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub async fn paired_hosts(&self) -> Result<Vec<PairedHost>, crate::store::DbError> {
+		self.role.paired_hosts().list().await
+	}
+
+	/// Read device sync progress for the pairing that started this session.
 	///
-	/// Only [`ResponderExit::PeerDisconnected`] authorizes removing the durable
-	/// pairing. Retain it after [`ResponderExit::SubscriptionEnded`] or an error.
-	/// After [`ResumePairingError::Interrupted`] the call can be made again;
-	/// after [`ResumePairingError::CannotServe`] it fails the same way until
-	/// the local session changes.
-	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.resume_pairing"))]
-	pub async fn resume_pairing(
+	/// Returns [`DeviceSyncError::NotPaired`] if the active wallet no longer has it.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub async fn device_sync_checkpoint(
 		&self,
-		peer: PairedSsoPeer,
-	) -> Result<ResponderExit, ResumePairingError> {
-		self.role.sso_responder().resume_pairing(peer).await
+		id: PairingId,
+	) -> Result<DeviceSyncCheckpoint, DeviceSyncError> {
+		self.role.paired_hosts().device_sync_checkpoint(id).await
 	}
 
-	/// Notify a paired host that this signing host is ending their SSO session.
-	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.disconnect_paired_host"))]
-	pub async fn disconnect_paired_host(
+	/// Advance through a completed outgoing scan, in milliseconds since the Unix epoch.
+	///
+	/// Earlier times leave progress unchanged. The pairing must still be active.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub async fn advance_device_sync_checkpoint(
 		&self,
-		peer: PairedSsoPeer,
-	) -> Result<(), v01::GenericError> {
-		self.role.sso_responder().disconnect_paired_host(peer).await.map_err(Into::into)
+		id: PairingId,
+		through_ms: u64,
+	) -> Result<(), DeviceSyncError> {
+		self.role.paired_hosts().advance_device_sync_checkpoint(id, through_ms).await
+	}
+
+	/// Remember this pairing's last device sync offer.
+	///
+	/// The pairing must still be active. Outgoing progress is unchanged.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub async fn save_device_sync_offer(
+		&self,
+		id: PairingId,
+		offer_id: String,
+	) -> Result<(), DeviceSyncError> {
+		self.role.paired_hosts().save_device_sync_offer(id, offer_id).await
+	}
+
+	/// Every pairing added or removed from now on.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn observe_paired_hosts(&self) -> BoxStream<'static, PairedHostChange> {
+		self.role.paired_hosts().observe()
+	}
+
+	/// Serve the paired hosts of the active wallet until dropped.
+	///
+	/// Returns only when they cannot be served. Dropping the future stops it.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub async fn serve_paired_hosts(&self) -> Result<Infallible, ServePairedHostsError> {
+		self.role.paired_hosts().serve().await
 	}
 
 	/// Bind an external SSO transport to the wallet matching both of its keys.

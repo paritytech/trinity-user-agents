@@ -13,24 +13,25 @@
 //! <https://github.com/paritytech/triangle-js-sdks/blob/afb26e2c78bf1134886c1248c1bf2b6b4dc1fce9/packages/host-papp/src/sso/auth/scale/handshakeV2.ts>
 
 #[cfg(test)]
-use crate::platform::{HostInfo, PlatformInfo};
-use crate::platform::{PairingHostConfig, Stack};
+use crate::platform::{HostInfo, PlatformInfo, Stack};
+use crate::platform::{PairedSsoPeer, PairingHostConfig};
 use parity_scale_codec::{Decode, Encode};
 use schnorrkel::{ExpansionMode, MiniSecretKey, SignatureError};
 use thiserror::Error;
-use trinity_stack::DEFAULT_LINK_BASE;
 use truapi::latest::X25519PublicKey;
 
 use crate::host_logic::{
 	keyed_hash,
 	session::SsoSessionInfo,
 	x25519_seal::{
-		AEAD_NONCE_LEN, AeadKey, SealError, SealedBox, X25519Keypair, X25519PrivateKey,
-		X25519SharedSecret,
+		AEAD_NONCE_LEN, AeadKey, SealError, X25519Keypair, X25519PrivateKey, X25519SharedSecret,
 	},
 };
 
 const HANDSHAKE_TOPIC_SUFFIX: &[u8] = b"topic";
+
+/// The oldest proposal version [`VersionedHandshakeProposal`] reads.
+const OLDEST_PROPOSAL_VERSION: u16 = 2;
 
 const SESSION_PREFIX: &[u8] = b"session";
 const PIN_SEPARATOR: &[u8] = b"/";
@@ -90,37 +91,35 @@ pub enum PairingDeeplinkDecodeError {
 	/// The proposal decoded successfully but extra bytes remained.
 	#[error("invalid pairing handshake proposal: trailing bytes")]
 	TrailingBytes,
-}
-
-/// Versioned SCALE payload embedded in the pairing deeplink.
-///
-/// Host-spec B.1.1 defines the deeplink as lowercase hex of this SCALE payload:
-/// <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/spec/B-inter-host.md?plain=1#L12-L22>
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-pub enum VersionedHandshakeProposal {
-	/// v2 proposal carrying the host device keys and display metadata.
-	#[codec(index = 1)]
-	V2(v2::Proposal),
-}
-
-/// Versioned encrypted response posted by the wallet to the pairing topic.
-///
-/// Host-spec B.1.4 defines the encrypted answer statement and matching topic:
-/// <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/spec/B-inter-host.md?plain=1#L62-L83>
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-pub enum VersionedHandshakeResponse {
-	/// v2 answer encrypted to the host's advertised X25519 key.
-	#[codec(index = 1)]
-	V2 {
-		/// Nonce-prefixed ChaCha20-Poly1305 ciphertext of a [`v2::EncryptedResponse`].
-		encrypted_message: Vec<u8>,
-		/// Wallet's ephemeral X25519 public key for the ECDH key agreement.
-		public_key: [u8; 32],
+	/// The proposal is written in a version this host does not read. A newer
+	/// one means the host has to update before it can pair.
+	#[error("unsupported pairing handshake version {version}")]
+	UnsupportedVersion {
+		/// The version the proposal is written in.
+		version: u16,
 	},
+}
+
+mod versioned;
+
+pub use versioned::{
+	HandshakeDecryptionError, HandshakeProposal as VersionedHandshakeProposal,
+	HandshakeResponse as VersionedHandshakeResponse,
+};
+
+pub mod latest {
+	//! Canonical payloads for pairing with any supported host.
+
+	pub use super::{
+		v2::{HandshakeAnswer, Status, Success},
+		v3::{Metadata, MetadataEntry, MetadataKey},
+		versioned::latest::{HandshakeProposal, HandshakeResponse},
+	};
 }
 
 /// Host-papp v2 handshake wire types.
 pub mod v2;
+pub mod v3;
 
 /// Encrypted statement-channel envelope shared with the wallet.
 ///
@@ -152,11 +151,20 @@ pub enum SsoStatementData {
 pub fn decode_pairing_deeplink(
 	deeplink: &str,
 ) -> Result<VersionedHandshakeProposal, PairingDeeplinkDecodeError> {
+	use truapi::versioned::Versioned;
+
 	let hex_payload = match deeplink.split_once("?handshake=") {
 		Some((_, hex_payload)) => hex_payload,
 		None => deeplink,
 	};
 	let encoded = hex::decode(hex_payload.trim())?;
+	if let Some(&index) = encoded.first() {
+		let version = u16::from(index) + 1;
+		let latest = u16::from(VersionedHandshakeProposal::LATEST);
+		if !(OLDEST_PROPOSAL_VERSION..=latest).contains(&version) {
+			return Err(PairingDeeplinkDecodeError::UnsupportedVersion { version });
+		}
+	}
 	let mut input = encoded.as_slice();
 	let proposal = VersionedHandshakeProposal::decode(&mut input)?;
 	if !input.is_empty() {
@@ -165,16 +173,16 @@ pub fn decode_pairing_deeplink(
 	Ok(proposal)
 }
 
-/// The custom handshake metadata key that names the pairing host's stack.
+/// The custom V2 handshake metadata key that names the pairing host's stack.
 ///
 /// Its value is the stack's id, [`trinity_stack::Pointer::stack_id`], which
-/// [`VersionedHandshakeProposal::require_stack`] checks. This is a truapi
+/// [`crate::PairingCode::require_stack`] checks. This is a truapi
 /// extension that host-spec does not describe yet.
 pub const STACK_METADATA_KEY: &str = "stack";
 
 /// Why a signing host refuses a handshake over the stack it names.
 #[must_use]
-#[derive(Debug, PartialEq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum PairingStackRefusal {
 	/// The pairing host names another stack, or this host's by another link.
@@ -188,7 +196,7 @@ pub enum PairingStackRefusal {
 		 and scan its new code"
 	)]
 	OtherStack {
-		/// The name of this host's stack, from [`Stack::name`].
+		/// The name of this host's stack, from [`crate::platform::Stack::name`].
 		///
 		/// The error message leaves it out, since it can be empty.
 		name: String,
@@ -203,46 +211,6 @@ pub enum PairingStackRefusal {
 	NoLink,
 }
 
-impl VersionedHandshakeProposal {
-	/// Refuse a handshake that names another stack than `running`.
-	///
-	/// A handshake that names no stack passes. One that names a stack passes
-	/// when every `stack` entry is the [`trinity_stack::Pointer::stack_id`] of
-	/// the pointer `running` was read through.
-	pub fn require_stack(&self, running: &Stack) -> Result<(), PairingStackRefusal> {
-		let Self::V2(proposal) = self;
-		for v2::MetadataEntry(key, stack_id) in &proposal.metadata {
-			if !matches!(key, v2::MetadataKey::Custom(key) if key == STACK_METADATA_KEY) {
-				continue;
-			}
-			let own = running.pointer().ok_or(PairingStackRefusal::NoLink)?;
-			if *stack_id != own.stack_id() {
-				return Err(PairingStackRefusal::OtherStack {
-					name: running.name().to_owned(),
-					link: own.to_link(DEFAULT_LINK_BASE),
-				});
-			}
-		}
-		Ok(())
-	}
-}
-
-/// Encrypt a v2 handshake response for the host that advertised
-/// `host_encryption_public_key`. Inverse of [`decrypt_v2_handshake_response`]:
-/// a fresh ephemeral X25519 key is used per response so each Pending/Success
-/// statement carries an independent ciphertext.
-pub fn encrypt_v2_handshake_response(
-	host_encryption_public_key: [u8; 32],
-	response: &v2::EncryptedResponse,
-) -> Result<VersionedHandshakeResponse, String> {
-	let sealed = SealedBox::seal(X25519PublicKey(host_encryption_public_key), &response.encode())
-		.map_err(|err| format!("failed to encrypt SSO handshake response: {err}"))?;
-	Ok(VersionedHandshakeResponse::V2 {
-		encrypted_message: sealed.encrypted,
-		public_key: sealed.ephemeral_public.0,
-	})
-}
-
 /// Decode wallet-posted pairing handshake data from SCALE bytes.
 pub fn decode_app_handshake_data(blob: &[u8]) -> Result<VersionedHandshakeResponse, String> {
 	let mut input = blob;
@@ -250,27 +218,6 @@ pub fn decode_app_handshake_data(blob: &[u8]) -> Result<VersionedHandshakeRespon
 		Decode::decode(&mut input).map_err(|err| format!("invalid app handshake data: {err}"))?;
 	if !input.is_empty() {
 		return Err("invalid app handshake data: trailing bytes".to_string());
-	}
-	Ok(value)
-}
-
-/// Decrypt a v2 handshake response.
-pub fn decrypt_v2_handshake_response(
-	core_encryption_secret_key: [u8; 32],
-	wallet_ephemeral_public_key: [u8; 32],
-	encrypted_message: &[u8],
-) -> Result<v2::EncryptedResponse, String> {
-	let shared_secret = shared_secret(core_encryption_secret_key, wallet_ephemeral_public_key)?;
-	let plaintext = decrypt_chacha20_poly1305(
-		&shared_secret.aead_key(),
-		encrypted_message,
-		"handshake answer",
-	)?;
-	let mut input = plaintext.as_slice();
-	let value = v2::EncryptedResponse::decode(&mut input)
-		.map_err(|err| format!("invalid SSO V2 handshake response: {err}"))?;
-	if !input.is_empty() {
-		return Err("invalid SSO V2 handshake response: trailing bytes".to_string());
 	}
 	Ok(value)
 }
@@ -544,15 +491,15 @@ pub fn create_pairing_bootstrap_from_identity(
 /// Build the wallet deeplink that carries the v2 handshake proposal.
 ///
 /// The proposal names the host's stack under [`STACK_METADATA_KEY`] when
-/// [`Stack::pointer`] has one.
+/// [`crate::platform::Stack::pointer`] has one.
 pub fn build_pairing_deeplink(
 	scheme: &str,
 	statement_store_public_key: [u8; 32],
 	encryption_public_key: [u8; 32],
 	config: &PairingHostConfig,
 ) -> String {
-	let handshake = VersionedHandshakeProposal::V2(v2::Proposal {
-		device: v2::Device {
+	let handshake = VersionedHandshakeProposal::V2(v2::HandshakeProposal {
+		device: PairedSsoPeer {
 			statement_account_id: statement_store_public_key,
 			encryption_public_key,
 		},

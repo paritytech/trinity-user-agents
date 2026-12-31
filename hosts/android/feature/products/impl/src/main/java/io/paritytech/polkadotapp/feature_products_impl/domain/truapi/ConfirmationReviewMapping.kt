@@ -117,6 +117,9 @@ fun UserConfirmationReview.toConfirmation(): TrUAPIConfirmation = when (this) {
             action = v1.action,
             sheet = v1.sheet,
         )
+
+    is UserConfirmationReview.PairHost ->
+        error("this app pairs hosts without the core's prompt")
 }
 
 private fun ContentReview.toConfirmation() = TrUAPIConfirmation.Content(

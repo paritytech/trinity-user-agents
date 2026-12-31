@@ -31,8 +31,11 @@ mod host_grants;
 mod host_session;
 mod identity;
 mod key_hash;
+mod keyed_locks;
 pub mod login_failure;
 pub mod membership;
+#[cfg(not(target_arch = "wasm32"))]
+mod paired_hosts;
 mod pairing_host;
 mod payment_id;
 pub mod personhood;
@@ -91,6 +94,12 @@ use futures::{FutureExt, StreamExt, pin_mut};
 #[cfg(not(target_arch = "wasm32"))]
 pub use honour::with_honour;
 pub use host_accounts::HostAccounts;
+#[cfg(not(target_arch = "wasm32"))]
+pub use paired_hosts::{
+	DeviceSyncCheckpoint, DeviceSyncError, PairHostError, PairHostOutcome, PairedHost,
+	PairedHostChange, PairedHostRemoval, PairingId, ServePairedHostsError, UnpairHostError,
+	Unpaired, serving_pauses,
+};
 pub use pairing_host::PairingHost;
 use product_accounts::ProductAccounts;
 pub use renderer::{RendererObserver, renderer_access_for};
@@ -98,10 +107,9 @@ pub use served::{NamesProducts, Served, serve};
 pub use services::RuntimeServices;
 pub use signing_host::{LocalActivation, SigningHost};
 pub use sso_account_holder_service::SsoAccountHolderService;
-pub use sso_responder_service::{
-	AnnouncedPairing, DevicePairingObserver, MAX_PAIRING_METADATA_CHARS, PairedSsoPeer,
-	PairingError, PairingProposal, PairingProposalMetadata, ResponderExit, ResumePairingError,
-};
+#[cfg(test)]
+pub use sso_responder_service::prepare_handshake_answer;
+pub use sso_responder_service::{MAX_PAIRING_METADATA_CHARS, PairingCode};
 use versioning::version;
 #[cfg(all(target_arch = "wasm32", feature = "test-host"))]
 pub use vrf::ring_vrf_member;

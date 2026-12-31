@@ -50,7 +50,12 @@ rust/crates/
                          host carries to the user's next phone; its
                          `pgas_claims` module claims PGAS as deferred durable transactions
                          for NFT transfers to depend on, at most one active claim per
-                         destination, each built from the signed-in session;
+                         destination, each built from the signed-in session; its
+                         `paired_hosts` module pairs a signing host with the host behind a
+                         pairing code, keeps its paired hosts per wallet in the same
+                         database, serves their requests and unpairs them, asking the host
+                         for the prompt and for each paired host's statement slot through
+                         `platform::PairedHostSlots`;
                          its `membership` module finds the members-pallet ring that holds
                          a ring-VRF key, in any collection on any chain, and proves through
                          a `RingVrfSigner` that keeps the secret; its `personhood` module

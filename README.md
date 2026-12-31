@@ -295,6 +295,18 @@ The entry module and its same-origin imports can fail startup.
 An exception in a separate page script leaves the worker running.
 The [Android SDK](android/truapi-host/README.md#shared-product-workers) closes
 worker state streams and rejects new worker commands when the runtime closes.
+
+The [pairing API](rust/crates/truapi/src/host_logic/sso/pairing.rs) checks the
+stack before prompting. The wallet supplies a plaintext `HandshakeAnswer`.
+The core selects the proposal's format before encrypting and signing each
+reply. V2 and V3 share an answer format and use different envelope tags.
+
+Native wallets use `pairHost`, `servePairedHosts` and `unpairHost`. The core
+stores confirmed pairings and their sync progress. Apps exchange updates and
+record progress against `PairedHost.pairingId`. Re-pairing after removal starts
+fresh, even with the same keys. See the [iOS](ios/truapi-host/README.md) and
+[Android](android/truapi-host/README.md) guides for callbacks and observation.
+
 A native wallet that runs its own SSO transport opens one SSO service per peer with `openSsoService` and passes it each incoming message; `prepareDisconnectRequest` builds a wallet-initiated disconnect. The core binds each service to the wallet activation that authenticated the peer. The [iOS SDK guide](ios/truapi-host/README.md#sso-session-handling) and the [Android SDK guide](android/truapi-host/README.md#sso-session-handling) give the call sequence.
 See the core's [inter-host SSO design](rust/crates/truapi/RUNTIME.md#inter-host-sso)
 for typed handlers, canonical resource types, and consent bound to the signing session.

@@ -8,10 +8,19 @@ mod offline;
 #[path = "common/state.rs"]
 mod state;
 
+use futures::executor;
 use std::{
 	path::{Path, PathBuf},
 	process::{Command, Stdio},
 };
+
+use truapi::{
+	host_logic::root_entropy::RootEntropy,
+	store::{self, Db},
+};
+
+const MNEMONIC: &str =
+	"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
 fn command() -> Command {
 	offline::offline_host_command()
@@ -28,44 +37,66 @@ fn accounts_json(template: &str) -> String {
 	template.replace("@stack", state::offline_state_directory())
 }
 
+fn attested_account(lite_username: &str) -> String {
+	serde_json::json!({
+		"version": 1,
+		"accounts": [{
+			"name": "auto-1",
+			"network": state::offline_state_directory(),
+			"mnemonic": MNEMONIC,
+			"lite_username": lite_username,
+			"public_key_hex": "0x00",
+			"address": "5GrwvaEF5zXb26Fz9rcQpDWSKfwVwqNxyvE9uZunJMtBEw2s",
+			"created_at_unix": 1,
+			"attested": true
+		}]
+	})
+	.to_string()
+}
+
 /// Writes the account store an earlier release shared between stacks, directly under `v2`, with
 /// an attested account named `lite_username` for the stack [`command`] runs on, and returns what
 /// it wrote. Nothing reads or changes that file.
 fn seed_earlier_shared_store(base_path: &Path, lite_username: &str) -> String {
-	let store = accounts_json(&format!(
-		r#"{{"version":1,"accounts":[{{"name":"auto-1","network":"@stack","mnemonic":"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about","lite_username":"{lite_username}","public_key_hex":"0x00","address":"5GrwvaEF5zXb26Fz9rcQpDWSKfwVwqNxyvE9uZunJMtBEw2s","created_at_unix":1,"attested":true}}]}}"#
-	));
+	let store = attested_account(lite_username);
 	std::fs::create_dir_all(base_path.join("v2")).expect("create the versioned state root");
 	std::fs::write(base_path.join("v2/accounts.json"), &store).expect("seed the earlier store");
 	store
 }
 
-fn seed_two_paired_hosts(base_path: &Path) -> PathBuf {
-	let profile = base_path.join(state_directory()).join("alice_signing_host");
-	std::fs::create_dir_all(&profile).expect("create signing-host profile");
-	std::fs::write(
-		profile.join("paired-hosts.json"),
-		serde_json::to_vec_pretty(&serde_json::json!({
-			"version": 1,
-			"paired_hosts": [
-				{
-					"version": 1,
-					"statement_account_id": vec![1_u8; 32],
-					"encryption_public_key": vec![11_u8; 32],
-					"host_name": "First"
-				},
-				{
-					"version": 1,
-					"statement_account_id": vec![2_u8; 32],
-					"encryption_public_key": vec![22_u8; 32],
-					"host_name": "Second"
-				}
-			]
-		}))
-		.expect("encode paired hosts"),
-	)
-	.expect("seed paired hosts");
-	profile
+fn signing_host(base_path: &Path) -> Command {
+	let mut host = command();
+	host.args(["signing-host", "--frame-listen", "127.0.0.1:0"])
+		.arg("--base-path")
+		.arg(base_path)
+		.stdin(Stdio::null());
+	host
+}
+
+async fn seed_two_paired_hosts(profile: &Path) -> Db {
+	std::fs::create_dir_all(profile).expect("create signing-host profile");
+	let database = Db::open(store::core_db_config(profile)).await.expect("create the database");
+	let wallet = RootEntropy::new([0; 16])
+		.derive_root_keypair()
+		.expect("the mnemonic's root key")
+		.public
+		.to_bytes();
+	database
+		.write(move |transaction| {
+			for (byte, host_name) in [(1_u8, "First"), (2, "Second")] {
+				transaction.execute(
+					r#"
+					INSERT INTO paired_host
+						(wallet, statement_account_id, encryption_public_key, host_name, paired_at)
+					VALUES (?1, ?2, ?3, ?4, ?5)"#,
+					rusqlite::params![wallet, [byte; 32], [byte + 10; 32], host_name, byte],
+				)?;
+			}
+			Ok(())
+		})
+		.await
+		.expect("seed both paired hosts");
+	database
 }
 
 /// State from before `v2` is neither read nor moved, both under the descriptor's namespace,
@@ -172,17 +203,18 @@ fn exec_help_is_plain_and_exits_successfully() {
 	let _ = std::fs::remove_dir_all(base_path);
 
 	assert!(output.status.success());
-	assert!(!String::from_utf8_lossy(&output.stdout).contains("/whoami"));
-	assert!(String::from_utf8_lossy(&output.stdout).contains("/script"));
-	assert!(String::from_utf8_lossy(&output.stdout).contains("/copy"));
-	assert!(String::from_utf8_lossy(&output.stdout).contains("/product"));
-	assert!(String::from_utf8_lossy(&output.stdout).contains("/session"));
-	assert!(String::from_utf8_lossy(&output.stdout).contains("/devices"));
-	assert!(String::from_utf8_lossy(&output.stdout).contains("/devices --remove <id> --force"));
-	assert!(String::from_utf8_lossy(&output.stdout).contains("/approval automatic"));
-	assert!(String::from_utf8_lossy(&output.stdout).contains("/session --clear-all"));
+	let help = String::from_utf8_lossy(&output.stdout);
+	assert!(!help.contains("/whoami"));
+	assert!(help.contains("/script"));
+	assert!(help.contains("/copy"));
+	assert!(help.contains("/product"));
+	assert!(help.contains("/session"));
+	assert!(help.contains("/devices --remove <id>"));
+	assert!(!help.contains("--force"));
+	assert!(help.contains("/approval automatic"));
+	assert!(help.contains("/session --clear-all"));
 	#[cfg(unix)]
-	assert!(String::from_utf8_lossy(&output.stdout).contains("ws+unix:"));
+	assert!(help.contains("ws+unix:"));
 	assert!(!output.stdout.contains(&0x1b));
 	assert!(!output.stderr.contains(&0x1b));
 }
@@ -364,81 +396,73 @@ fn exec_clear_all_removes_every_session_for_the_network() {
 }
 
 #[test]
-fn exec_device_removal_preserves_pairings_when_the_local_session_is_inactive() {
-	let temporary = tempfile::tempdir().expect("create temporary session root");
-	let profile = seed_two_paired_hosts(temporary.path());
-	let pairings_before =
-		std::fs::read(profile.join("paired-hosts.json")).expect("read paired hosts");
+fn an_invalid_code_fails_before_resolving_a_signer_or_removing_previous_pairings() {
+	let temporary = tempfile::tempdir().unwrap();
+	let profile = temporary.path().join(state_directory()).join("signing-host");
+	let database = executor::block_on(seed_two_paired_hosts(&profile));
 
-	let listed = command()
-		.args(["signing-host", "--frame-listen", "127.0.0.1:0"])
-		.arg("--base-path")
-		.arg(temporary.path())
-		.args(["--session", "alice", "exec", "/devices"])
-		.stdin(Stdio::null())
-		.output()
-		.expect("list paired devices");
-	assert!(listed.status.success());
-	let stdout = String::from_utf8_lossy(&listed.stdout);
-	assert!(stdout.contains("Paired devices for session alice"));
-	assert!(stdout.contains(&format!("0x{}  First", hex::encode([1; 32]))));
-	assert!(stdout.contains(&format!("0x{}  Second", hex::encode([2; 32]))));
+	let invalid = "polkadotapp://pair?handshake=zz";
+	let reject = |arguments: &[&str]| {
+		let result = signing_host(temporary.path())
+			.args(arguments)
+			.output()
+			.expect("run with a malformed code");
+		assert_eq!(
+			(
+				result.status.success(),
+				String::from_utf8_lossy(&result.stderr).contains("unreadable pairing code")
+			),
+			(false, true),
+			"{result:?}"
+		);
+	};
+	reject(&["--account", "missing", "--serve", "--deeplink", invalid]);
+	reject(&["--mnemonic", MNEMONIC, "exec", &format!("/pair {invalid}")]);
 
-	let remove_command = format!("/devices --remove 0x{}", hex::encode([1; 32]));
-	let removed = command()
-		.args(["signing-host", "--frame-listen", "127.0.0.1:0"])
-		.arg("--base-path")
-		.arg(temporary.path())
-		.args(["--session", "alice", "exec", &remove_command])
-		.stdin(Stdio::null())
-		.output()
-		.expect("remove paired device");
-	assert_eq!(removed.status.code(), Some(1));
-	assert!(String::from_utf8_lossy(&removed.stderr).contains("no active local session"));
-
-	assert_eq!(
-		std::fs::read(profile.join("paired-hosts.json")).expect("read paired hosts"),
-		pairings_before,
-	);
+	let count: u32 = executor::block_on(database.read(|connection| {
+		Ok(connection.query_row("SELECT COUNT(*) FROM paired_host", [], |row| row.get(0))?)
+	}))
+	.unwrap();
+	assert_eq!(count, 2);
 }
 
+/// Paired hosts are kept for the session's wallet, so a signer that starts without a chain
+/// lists them. One that cannot be told is removed all the same, and the others stay.
 #[test]
-fn exec_force_device_removal_removes_exactly_one_pairing_when_notification_fails() {
+fn exec_device_removal_removes_exactly_one_pairing_when_notification_fails() {
 	let temporary = tempfile::tempdir().expect("create temporary session root");
-	let profile = seed_two_paired_hosts(temporary.path());
+	let profile = temporary.path().join(state_directory()).join("alice.01_signing_host");
+	executor::block_on(seed_two_paired_hosts(&profile));
+	std::fs::write(profile.join("accounts.json"), attested_account("alice.01")).unwrap();
+	let devices = |operation: &str| {
+		let output = signing_host(temporary.path())
+			.args(["--session", "alice.01", "exec", operation])
+			.output()
+			.expect("run a device operation");
+		assert!(output.status.success(), "{operation} failed: {output:?}");
+		output
+	};
+	let first = hex::encode([1_u8; 32]);
+	let second = hex::encode([2_u8; 32]);
 
-	let remove_command = format!("/devices --remove 0x{} --force", hex::encode([1_u8; 32]));
-	let removed = command()
-		.args(["signing-host", "--frame-listen", "127.0.0.1:0"])
-		.arg("--base-path")
-		.arg(temporary.path())
-		.args(["--session", "alice", "exec", &remove_command])
-		.stdin(Stdio::null())
-		.output()
-		.expect("force remove paired device");
+	let listed = devices("/devices");
+	let removed = devices(&format!("/devices --remove 0x{first}"));
+	let remaining = devices("/devices");
 
-	assert!(removed.status.success());
-	let expected =
-		format!("Removed paired device 0x{} from session alice", hex::encode([1_u8; 32]));
-	assert_eq!(String::from_utf8_lossy(&removed.stdout).lines().last(), Some(expected.as_str()));
-	let stderr = String::from_utf8_lossy(&removed.stderr);
-	assert!(stderr.contains("Paired device removed without notification"));
-	assert!(stderr.contains("no active local session"));
-
-	let stored: serde_json::Value = serde_json::from_slice(
-		&std::fs::read(profile.join("paired-hosts.json")).expect("read paired hosts"),
-	)
-	.expect("decode paired hosts");
-	assert_eq!(
-		stored["paired_hosts"],
-		serde_json::json!([
-			{
-				"version": 1,
-				"statement_account_id": vec![2_u8; 32],
-				"encryption_public_key": vec![22_u8; 32],
-				"host_name": "Second"
-			}
-		])
+	let header = "Paired devices for session alice.01";
+	let before = format!("{header}\n0x{first}  First\n0x{second}  Second");
+	let after = format!("{header}\n0x{second}  Second");
+	let message = format!("Removed paired device 0x{first} from session alice.01");
+	assert!(String::from_utf8_lossy(&listed.stdout).trim_end().ends_with(&before), "{listed:?}");
+	assert!(String::from_utf8_lossy(&removed.stdout).trim_end().ends_with(&message), "{removed:?}");
+	assert!(
+		String::from_utf8_lossy(&removed.stderr)
+			.contains("Paired device removed without notification"),
+		"{removed:?}"
+	);
+	assert!(
+		String::from_utf8_lossy(&remaining.stdout).trim_end().ends_with(&after),
+		"{remaining:?}"
 	);
 }
 
@@ -471,23 +495,8 @@ fn existing_local_signer_is_activated_and_cached_at_startup() {
 	let earlier_store = seed_earlier_shared_store(base_path, "earlieralice.01");
 	let state_path = base_path.join(state_directory()).join("signing-host");
 	std::fs::create_dir_all(&state_path).expect("create the default session's state");
-	std::fs::write(
-        state_path.join("accounts.json"),
-        accounts_json(r#"{
-  "version": 1,
-  "accounts": [{
-    "name": "auto-1",
-    "network": "@stack",
-    "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-    "lite_username": "cachedalice.01",
-    "public_key_hex": "0x00",
-    "address": "5GrwvaEF5zXb26Fz9rcQpDWSKfwVwqNxyvE9uZunJMtBEw2s",
-    "created_at_unix": 1,
-    "attested": true
-  }]
-}"#),
-    )
-    .expect("seed local account store");
+	std::fs::write(state_path.join("accounts.json"), attested_account("cachedalice.01"))
+		.expect("seed local account store");
 
 	let output = command()
 		.args(["signing-host", "--frame-listen", "127.0.0.1:0"])

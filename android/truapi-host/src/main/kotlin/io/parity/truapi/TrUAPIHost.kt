@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.onCompletion
 import uniffi.truapi.ChatFeedOutcome
 import uniffi.truapi.ChatFeedUpdate
 import uniffi.truapi.ChatMessageContent
@@ -107,9 +108,18 @@ import uniffi.truapi.WorkerEngine
 import uniffi.truapi.WorkerState
 import uniffi.truapi.WorkerExecution
 import uniffi.truapi.WorkerObserver
-import uniffi.truapi.NativeAnnouncedPairing
+import uniffi.truapi.NativePairedHostObserver
+import uniffi.truapi.DeviceSyncCheckpoint
+import uniffi.truapi.DeviceSyncException
+import uniffi.truapi.PairHostException
+import uniffi.truapi.PairHostOutcome
+import uniffi.truapi.PairedHost
+import uniffi.truapi.PairedHostChange
+import uniffi.truapi.PairedHostSlotException
 import uniffi.truapi.PairedSsoPeer
-import uniffi.truapi.ResponderExit
+import uniffi.truapi.PairingId
+import uniffi.truapi.UnpairHostException
+import uniffi.truapi.Unpaired
 import uniffi.truapi.SsoAccountHolderService
 import uniffi.truapi.ProductRuntimeException
 import uniffi.truapi.HostNavigateToException
@@ -388,17 +398,28 @@ interface HostBridge {
     fun workerCrashing(productId: ProductId, crashes: UInt) {}
 
     /**
-     * A device finished pairing with this signing host.
+     * Give [peer], a host the user approved pairing with, a statement slot.
      *
-     * The core has no chat of its own, so announcing the new device to the
-     * user's existing contacts is the host's to do. At least once per
-     * pairing, and the host keeps its own record of which devices it has
-     * already seen: a resumed pairing reports nothing and the core has no
-     * list to replay. Arrives on the thread answering the handshake, while
-     * the pairing call is still running: marshal the work off rather than
-     * announcing it inline.
+     * Called for every pairing the user approves, also of a host that is
+     * already paired, so allocating twice leaves [peer] one slot. The slot
+     * belongs to the statement account of [peer]: a host that pairs on that
+     * account under another encryption key keeps it, and no release is asked
+     * for the old key. Throw
+     * [PairedHostSlotException.NoFreeSlot] when every slot is taken: pairing
+     * then fails with [PairHostException.NoFreeSlot], which is what the host
+     * shows its device limit for. Runtime-wide, like [durableWorkChanged].
+     * Defaults to a refusal for a host that pairs with no other host.
      */
-    fun devicePaired(device: PairedSsoPeer) {}
+    @Throws(PairedHostSlotException::class)
+    suspend fun allocatePairedHostSlot(peer: PairedSsoPeer): Unit =
+        throw PairedHostSlotException.Failed("this host allocates no statement slots")
+
+    /**
+     * Take back the statement slot of [peer], which is no longer paired.
+     * Runtime-wide, like [durableWorkChanged]. Defaults to doing nothing.
+     */
+    @Throws(HostRejection::class)
+    suspend fun releasePairedHostSlot(peer: PairedSsoPeer) {}
 
     /**
      * Whether the core has durable transactions still awaiting a verdict.
@@ -723,10 +744,11 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
         runCatching { bridge.workerCrashing(productId, crashes) }
     }
 
-    // Infallible across the FFI for the same reason `onCoreLog` is.
-    override fun devicePaired(device: PairedSsoPeer) {
-        runCatching { bridge.devicePaired(device) }
-    }
+    override suspend fun allocatePairedHostSlot(peer: PairedSsoPeer) =
+        withSlotRejection { bridge.allocatePairedHostSlot(peer) }
+
+    override suspend fun releasePairedHostSlot(peer: PairedSsoPeer) =
+        withHostRejection { bridge.releasePairedHostSlot(peer) }
 
     // Infallible across the FFI for the same reason `onCoreLog` is.
     override fun durableWorkChanged(pending: Boolean) {
@@ -849,16 +871,22 @@ private fun hostRejectionReason(error: Throwable): String =
 
 private const val HOST_REJECTION_REASON_MAX_CHARS = 256
 
-private inline fun <T> withHostRejection(operation: () -> T): T =
+private inline fun <reified Failure : Throwable, T> withRejection(
+    wrap: (String) -> Failure,
+    operation: () -> T,
+): T =
     try {
         operation()
-    } catch (rejection: HostRejection) {
-        throw rejection
-    } catch (cancellation: CancellationException) {
-        throw cancellation
     } catch (error: Throwable) {
-        throw HostRejection.Rejected(hostRejectionReason(error)).apply { initCause(error) }
+        if (error is Failure || error is CancellationException) throw error
+        throw wrap(hostRejectionReason(error)).apply { initCause(error) }
     }
+
+private inline fun <T> withHostRejection(operation: () -> T): T =
+    withRejection<HostRejection, T>(HostRejection::Rejected, operation)
+
+private inline fun <T> withSlotRejection(operation: () -> T): T =
+    withRejection<PairedHostSlotException, T>(PairedHostSlotException::Failed, operation)
 
 private inline fun <T> withNavigateRejection(operation: () -> T): T =
     try {
@@ -1576,76 +1604,90 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     }
 
     /**
-     * Tell the pairing host behind [deeplink] that allowance allocation is
-     * under way, so it leaves its QR screen while the allocation runs.
+     * Pair with the host behind [deeplink]. Serve it through [servePairedHosts].
      *
-     * Answering needs this host's own statement-store allowance, so register
-     * the `WalletSso` renewal target first. The peer's own device statement
-     * account is the other target, returned by `Stack.checkPairingDeeplink`
-     * and tracked before [establishPairing] runs. That call does not wait for
-     * the allocation, so finish it first. The returned handle is owed a
-     * [notifyPairingFailed] if pairing then fails: the peer has dropped its QR
-     * and waits without a deadline of its own.
+     * If the code names a stack this runtime cannot pair with, the call
+     * throws [PairHostException.StackRefused] before prompting the user or
+     * sending anything to the peer.
      *
-     * The handle holds the responder statement secret the notice was signed
-     * with, and nothing consumes it, so `destroy()` it once the pairing
-     * settles — on the succeeding path as well as the failing one. Wrapping
-     * the whole pairing in `use { }` covers both.
+     * The core asks the user through [HostBridge.confirmUserAction] with
+     * [UserConfirmationReview.PairHost], then asks
+     * [HostBridge.allocatePairedHostSlot] for the peer's statement slot.
+     * The answer is signed by the wallet's own SSO statement account, which
+     * needs a statement slot of its own before this runs.
+     *
+     * [PairHostException.NoFreeSlot] is what the host shows its device limit
+     * for. After announcing allocation, the core tries to tell the peer
+     * if pairing fails. Cancelling this call before the user approves pairs
+     * nothing. After that the pairing still runs to its end, and
+     * [pairedHostChanges] reports the host if it pairs.
      */
-    suspend fun notifyPairingAllowanceAllocation(deeplink: String): NativeAnnouncedPairing =
-        inner.notifyPairingAllowanceAllocation(deeplink)
+    @Throws(PairHostException::class)
+    suspend fun pairHost(deeplink: String): PairHostOutcome = inner.pairHost(deeplink)
 
     /**
-     * Tell a pairing host that already dropped its QR why pairing stopped.
-     *
-     * Takes the handle from [notifyPairingAllowanceAllocation], so the notice
-     * is signed by the account that already reached that peer even if this
-     * host's signer has rotated since.
+     * End the pairing with [peer]: tell it, stop serving it and forget it.
+     * The host is removed here even when it could not be told, which
+     * [Unpaired.UNNOTIFIED] reports.
      */
-    suspend fun notifyPairingFailed(announced: NativeAnnouncedPairing, reason: String) {
-        inner.notifyPairingFailed(announced, reason)
-    }
+    @Throws(UnpairHostException::class)
+    suspend fun unpairHost(peer: PairedSsoPeer): Unpaired = inner.unpairHost(peer)
+
+    /** The hosts paired with the active wallet, oldest first. */
+    @Throws(NativeCoreDatabaseException::class)
+    suspend fun pairedHosts(): List<PairedHost> = inner.pairedHosts()
 
     /**
-     * Answer a pairing host's handshake deeplink, without serving the session
-     * it opens.
-     *
-     * Two renewal targets come first. This host's `WalletSso` target has to be
-     * allocated, or the answer never reaches the Statement Store. The peer's
-     * device statement account, which `Stack.checkPairingDeeplink` returns,
-     * has to be tracked and allocated, so the peer can write its own session
-     * statements. If the pairing then fails, untrack that account unless the
-     * device was already paired.
-     *
-     * A device that pairs here reaches [HostBridge.devicePaired]. Persist that
-     * peer and serve the session with [resumePairing].
+     * Read progress for the pairing that started this session. Throws
+     * [DeviceSyncException.NotPaired] if it no longer belongs to the active wallet.
      */
-    suspend fun establishPairing(deeplink: String) {
-        inner.establishPairing(deeplink)
-    }
+    @Throws(DeviceSyncException::class)
+    suspend fun deviceSyncCheckpoint(id: PairingId): DeviceSyncCheckpoint = inner.deviceSyncCheckpoint(id)
 
     /**
-     * Serve a paired host's SSO session until it ends.
-     *
-     * Runs for the life of the session, so give it its own coroutine. Only
-     * [ResponderExit.PEER_DISCONNECTED] authorises dropping the stored
-     * pairing; after [ResponderExit.SUBSCRIPTION_ENDED] or a thrown error the
-     * peer is still paired and this can be called again.
+     * Advance through a completed outgoing scan, in milliseconds since the Unix epoch.
+     * A late acknowledgement cannot rewind progress or update a replacement pairing.
      */
-    suspend fun resumePairing(peer: PairedSsoPeer): ResponderExit = inner.resumePairing(peer)
+    @Throws(DeviceSyncException::class)
+    suspend fun advanceDeviceSyncCheckpoint(id: PairingId, throughMs: ULong) =
+        inner.advanceDeviceSyncCheckpoint(id, throughMs)
+
+    /** Record the pairing's last offer independently of outgoing progress. */
+    @Throws(DeviceSyncException::class)
+    suspend fun saveDeviceSyncOffer(id: PairingId, offerId: String) = inner.saveDeviceSyncOffer(id, offerId)
+
+    /** Every pairing added or removed from the moment the flow is collected. */
+    fun pairedHostChanges(): Flow<PairedHostChange> = observedFlow(Channel.UNLIMITED) { observePairedHosts() }
+
+    private fun ProducerScope<PairedHostChange>.observePairedHosts(): NativeSubscription =
+        inner.observePairedHosts(
+            object : NativePairedHostObserver {
+                // Declared infallible by the core, so a throw here would abort the process.
+                override fun onChange(change: PairedHostChange) {
+                    runCatching { trySend(change) }
+                }
+            },
+        )
 
     /**
-     * Tell a paired host this signing host is ending their SSO session.
+     * Serve the paired hosts of the active wallet while the flow is
+     * collected, and emit every pairing added or removed meanwhile.
      *
-     * Submits the disconnect notice and nothing else. The local side is the
-     * caller's: cancel that peer's [resumePairing] coroutine, which otherwise
-     * keeps answering a host this one no longer considers paired, and untrack
-     * its device statement account, which otherwise keeps being renewed every
-     * period. Dropping the stored pairing alone leaves both running.
+     * The flow listens before serving starts, so it emits every change that
+     * serving makes. The core serves on its own statement store connection:
+     * a host that pairs is served from then on, an unpaired one is not, and
+     * one that disconnects is forgotten and its slot released. Serving that
+     * fails is logged and started again after a pause. The failure does not
+     * reach the host.
+     *
+     * The core serves once and stops when any collection ends, so collect
+     * this one at a time. Serving stopped while it forgets a host that
+     * disconnected can leave that host removed with no change emitted and
+     * its slot held.
      */
-    suspend fun disconnectPairedHost(peer: PairedSsoPeer) {
-        inner.disconnectPairedHost(peer)
-    }
+    fun servePairedHosts(): Flow<PairedHostChange> =
+        observedFlow(Channel.UNLIMITED) { observePairedHosts().also { inner.startServingPairedHosts() } }
+            .onCompletion { inner.stopServingPairedHosts() }
 
     /**
      * Bind one paired host to the active wallet, for a host that owns the SSO

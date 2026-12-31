@@ -4,11 +4,12 @@ use super::WalletAccountHolder;
 use crate::{
 	host_logic::{
 		session::SsoSessionInfo,
-		sso::pairing::{establish_responder_session_info, v2},
+		sso::pairing::{establish_responder_session_info, latest},
 	},
+	platform::PairedSsoPeer,
 	runtime::{
 		authority::{AuthorityError, AuthoritySession},
-		sso_responder_service::{PairedSsoPeer, prepare_handshake_answer},
+		sso_responder_service::{PairingCode, prepare_handshake_answer},
 	},
 };
 
@@ -54,10 +55,11 @@ impl WalletAccountHolder {
 	pub fn pairing_answer(
 		&self,
 		session: &AuthoritySession,
-		peer: PairedSsoPeer,
+		code: &PairingCode,
 		device_enc_pub_key: [u8; 32],
 	) -> Result<Vec<u8>, AuthorityError> {
 		self.with_keys(session, |keys| {
+			let peer = code.peer();
 			let (identity, chat_private_key) = keys.responder_identity()?;
 			let transport = establish_responder_session_info(
 				&identity,
@@ -65,7 +67,7 @@ impl WalletAccountHolder {
 				peer.encryption_public_key,
 			)
 			.map_err(|reason| AuthorityError::Unknown { reason })?;
-			let response = v2::EncryptedResponse::Success(Box::new(v2::Success {
+			let answer = latest::HandshakeAnswer::Success(Box::new(latest::Success {
 				identity_account_id: identity.statement_public_key,
 				root_account_id: session.public_key,
 				identity_chat_private_key: chat_private_key,
@@ -73,8 +75,7 @@ impl WalletAccountHolder {
 				device_enc_pub_key,
 				root_entropy_source: keys.root_entropy_source(),
 			}));
-			prepare_handshake_answer(&transport, peer, &response)
-				.map_err(|reason| AuthorityError::Unknown { reason })
+			prepare_handshake_answer(&transport, code, answer)
 		})
 	}
 }

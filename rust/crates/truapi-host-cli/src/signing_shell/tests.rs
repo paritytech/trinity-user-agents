@@ -119,24 +119,11 @@ fn parses_all_operational_commands() {
 	assert_eq!(parse_command("/devices"), Ok(ShellCommand::Devices(DeviceCommand::List)));
 	assert_eq!(
 		parse_command(&format!("/devices --remove 0x{DEVICE_ID}")),
-		Ok(ShellCommand::Devices(DeviceCommand::Remove {
-			statement_account_id: [1; 32],
-			force: false,
-		}))
+		Ok(ShellCommand::Devices(DeviceCommand::Remove { statement_account_id: [1; 32] }))
 	);
 	assert_eq!(
 		parse_command(&format!("/devices --remove 0X{DEVICE_ID}")),
-		Ok(ShellCommand::Devices(DeviceCommand::Remove {
-			statement_account_id: [1; 32],
-			force: false,
-		}))
-	);
-	assert_eq!(
-		parse_command(&format!("/devices --remove 0x{DEVICE_ID} --force")),
-		Ok(ShellCommand::Devices(DeviceCommand::Remove {
-			statement_account_id: [1; 32],
-			force: true,
-		}))
+		Ok(ShellCommand::Devices(DeviceCommand::Remove { statement_account_id: [1; 32] }))
 	);
 	assert_eq!(parse_command("/session"), Ok(ShellCommand::Session(SessionCommand::Current)));
 	assert_eq!(
@@ -191,9 +178,6 @@ fn rejects_bare_and_malformed_commands() {
 	assert!(parse_command("/devices --remove").is_err());
 	assert!(parse_command("/devices --remove not-an-account").is_err());
 	assert!(parse_command(&format!("/devices --remove {DEVICE_ID} extra")).is_err());
-	assert!(parse_command(&format!("/devices --remove --force {DEVICE_ID}")).is_err());
-	assert!(parse_command(&format!("/devices --remove {DEVICE_ID} --force --force")).is_err());
-	assert!(parse_command("/devices --force").is_err());
 	assert!(parse_command("/devices --unknown").is_err());
 	assert_eq!(
 		parse_command("/log noisy"),
@@ -346,17 +330,6 @@ fn device_completion_offers_list_and_remove_operations() {
 				description: "remove one paired device",
 			},
 		]
-	);
-	assert_eq!(
-		completions_for_scope(
-			&format!("/devices --remove {DEVICE_ID} --f"),
-			&[],
-			CommandScope::SigningHost
-		),
-		vec![Completion {
-			value: format!("/devices --remove {DEVICE_ID} --force"),
-			description: "remove locally if notification fails",
-		}]
 	);
 	assert!(completions_for_scope("/devices", &[], CommandScope::PairingHost).is_empty());
 }

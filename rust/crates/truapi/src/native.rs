@@ -38,7 +38,6 @@ mod runtime;
 #[cfg(feature = "script-workers")]
 mod script_worker;
 mod sso;
-mod subscribers;
 mod subscription;
 mod ws_bridge;
 
@@ -76,7 +75,7 @@ pub use product_archive::{ArchiveFile, archive_files};
 pub use product_source::{ProductSource, product_source};
 pub use product_storage::product_storage_key_owner;
 pub use public_profile::NativePublicProfileObserver;
-pub use runtime::{NativeAnnouncedPairing, NativeProductExecution, NativeTrUApiHostRuntime};
+pub use runtime::{NativePairedHostObserver, NativeProductExecution, NativeTrUApiHostRuntime};
 #[cfg(feature = "script-workers")]
 pub use script_worker::run_worker_script;
 pub use sso::SsoRequestOutcome;
@@ -91,7 +90,7 @@ use truapi::latest;
 
 use self::config::ParsedStack;
 use crate::{
-	PairingError, PairingProposal, PrivilegedProductEntry, ProductId, ProductIdError,
+	PrivilegedProductEntry, ProductId, ProductIdError,
 	host_logic::dotns,
 	platform::UserConfirmationReview,
 	stack::Stack,
@@ -222,28 +221,6 @@ impl Stack {
 	/// under this id.
 	pub fn personhood_product_id(&self) -> ProductId {
 		crate::host_logic::product_account::personhood_product_id(self.tld())
-	}
-
-	/// Read what a pairing deeplink offers, refusing one that a runtime on this
-	/// stack cannot answer.
-	///
-	/// A host calls this first. The peer's `statement_account_id` has to be a
-	/// tracked renewal target by the time the session opens, or the peer has no
-	/// allowance for its own session statements, and no other call gives the id
-	/// in time.
-	///
-	/// The core shows no prompt, so the host shows one, naming the peer by its
-	/// [`crate::PairingProposalMetadata`]. That is safe to render but
-	/// unverified: nothing signs it, so it only says what the peer calls itself.
-	///
-	/// Fails with [`PairingError::UndecodableDeeplink`] when the deeplink does
-	/// not decode, and with [`PairingError::StackRefused`] when its handshake
-	/// names a stack this one cannot pair with.
-	pub fn check_pairing_deeplink(
-		&self,
-		deeplink: String,
-	) -> Result<PairingProposal, PairingError> {
-		PairingProposal::answerable_on(&deeplink, self)
 	}
 }
 

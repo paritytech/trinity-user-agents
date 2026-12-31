@@ -1,8 +1,4 @@
 use super::*;
-use std::{
-	sync::{Arc, Barrier, mpsc},
-	time::Duration,
-};
 use tempfile::tempdir;
 
 /// Clears `target` as a host does: the name resolved, its locks taken, then the
@@ -76,191 +72,6 @@ fn account_binding_does_not_require_a_dotns_username() -> Result<()> {
 	assert_eq!(catalog.cached_user_id(&profile)?, None);
 	assert_eq!(catalog.cached_account_name(&profile)?.as_deref(), Some("imported"));
 	Ok(())
-}
-
-#[test]
-fn paired_hosts_are_persisted_in_statement_order_and_preserve_metadata() -> Result<()> {
-	let temporary = tempdir()?;
-	let catalog = SessionCatalog::new(temporary.path().to_path_buf(), "testnet")?;
-	let profile = catalog.ensure_profile("alice")?;
-	catalog.store_signer_binding(&profile, "alice.dot", "imported")?;
-	let session_metadata = fs::read(profile.path.join(SESSION_INFO_FILE))?;
-	let first = paired_host(1, 11, "first");
-	let second = paired_host(2, 22, "second");
-
-	catalog.store_paired_host(&profile, second.clone())?;
-	catalog.store_paired_host(&profile, first.clone())?;
-
-	assert_eq!(catalog.paired_hosts(&profile)?, vec![first, second]);
-	assert_eq!(
-		(catalog.cached_user_id(&profile)?, catalog.cached_account_name(&profile)?,),
-		(Some("alice.dot".to_string()), Some("imported".to_string()))
-	);
-	assert_eq!(fs::read(profile.path.join(SESSION_INFO_FILE))?, session_metadata);
-	let metadata: serde_json::Value =
-		serde_json::from_slice(&fs::read(profile.path.join(PAIRED_HOSTS_FILE))?)?;
-	assert_eq!(metadata["version"], 1);
-	assert_eq!(
-		metadata["paired_hosts"][0],
-		serde_json::json!({
-			"version": 1,
-			"statement_account_id": vec![1_u8; 32],
-			"encryption_public_key": vec![11_u8; 32],
-			"host_name": "first",
-			"host_version": "1.0.0",
-			"host_icon": "https://example.invalid/first.png",
-			"platform_type": "web",
-			"platform_version": "test",
-		})
-	);
-	Ok(())
-}
-
-#[test]
-fn repairing_a_host_updates_its_public_key_without_creating_a_duplicate() -> Result<()> {
-	let temporary = tempdir()?;
-	let catalog = SessionCatalog::new(temporary.path().to_path_buf(), "testnet")?;
-	let profile = catalog.ensure_profile("alice")?;
-	let original = paired_host(1, 11, "original");
-	let replacement = paired_host(1, 33, "replacement");
-	let other = paired_host(2, 22, "other");
-
-	catalog.store_paired_host(&profile, original)?;
-	catalog.store_paired_host(&profile, other.clone())?;
-	catalog.store_paired_host(&profile, replacement.clone())?;
-
-	assert_eq!(catalog.paired_hosts(&profile)?, vec![replacement, other]);
-	Ok(())
-}
-
-#[test]
-fn removing_a_paired_host_is_exact_and_preserves_session_metadata() -> Result<()> {
-	let temporary = tempdir()?;
-	let catalog = SessionCatalog::new(temporary.path().to_path_buf(), "testnet")?;
-	let profile = catalog.ensure_profile("alice")?;
-	catalog.store_signer_binding(&profile, "alice.dot", "imported")?;
-	let session_metadata = fs::read(profile.path.join(SESSION_INFO_FILE))?;
-	let first = paired_host(1, 11, "first");
-	let second = paired_host(2, 22, "second");
-	catalog.store_paired_host(&profile, first)?;
-	catalog.store_paired_host(&profile, second.clone())?;
-
-	assert!(catalog.remove_paired_host(&profile, &[1; 32])?);
-	assert!(!catalog.remove_paired_host(&profile, &[1; 32])?);
-
-	assert_eq!(catalog.paired_hosts(&profile)?, vec![second]);
-	assert_eq!(
-		(catalog.cached_user_id(&profile)?, catalog.cached_account_name(&profile)?,),
-		(Some("alice.dot".to_string()), Some("imported".to_string()))
-	);
-	assert_eq!(fs::read(profile.path.join(SESSION_INFO_FILE))?, session_metadata);
-	Ok(())
-}
-
-#[test]
-fn concurrent_upsert_and_removal_preserve_unrelated_hosts() -> Result<()> {
-	let temporary = tempdir()?;
-	let catalog = SessionCatalog::new(temporary.path().to_path_buf(), "testnet")?;
-	let profile = catalog.ensure_profile("alice")?;
-	let removed = paired_host(1, 11, "removed");
-	let preserved = paired_host(2, 22, "preserved");
-	let inserted = paired_host(3, 33, "inserted");
-	catalog.store_paired_host(&profile, removed)?;
-	catalog.store_paired_host(&profile, preserved.clone())?;
-	let held_lock = PairedHostStoreLock::acquire(&profile.path)?;
-	let ready = Arc::new(Barrier::new(3));
-	let (done_tx, done_rx) = mpsc::channel();
-	let inserted_for_thread = inserted.clone();
-
-	std::thread::scope(|scope| -> Result<()> {
-		let insert_catalog = catalog.clone();
-		let insert_profile = profile.clone();
-		let insert_ready = Arc::clone(&ready);
-		let insert_done = done_tx.clone();
-		scope.spawn(move || {
-			insert_ready.wait();
-			let result = insert_catalog.store_paired_host(&insert_profile, inserted_for_thread);
-			insert_done.send(result).unwrap();
-		});
-
-		let remove_catalog = catalog.clone();
-		let remove_profile = profile.clone();
-		let remove_ready = Arc::clone(&ready);
-		let remove_done = done_tx.clone();
-		scope.spawn(move || {
-			remove_ready.wait();
-			let result = remove_catalog
-				.remove_paired_host(&remove_profile, &[1; 32])
-				.map(|removed| assert!(removed));
-			remove_done.send(result).unwrap();
-		});
-
-		drop(done_tx);
-		ready.wait();
-		assert!(done_rx.recv_timeout(Duration::from_millis(50)).is_err());
-		drop(held_lock);
-		done_rx.recv()??;
-		done_rx.recv()??;
-		Ok(())
-	})?;
-
-	assert_eq!(catalog.paired_hosts(&profile)?, vec![preserved, inserted]);
-	Ok(())
-}
-
-#[test]
-fn legacy_version_one_metadata_starts_with_no_paired_hosts() -> Result<()> {
-	let temporary = tempdir()?;
-	let catalog = SessionCatalog::new(temporary.path().to_path_buf(), "testnet")?;
-	let profile = catalog.ensure_profile("alice")?;
-	let legacy_metadata = br#"{"version":1,"user_id":"alice.dot","account_name":"imported"}"#;
-	fs::write(profile.path.join(SESSION_INFO_FILE), legacy_metadata)?;
-
-	assert_eq!(catalog.paired_hosts(&profile)?, Vec::<PairedHost>::new());
-	catalog.store_paired_host(&profile, paired_host(1, 11, "first"))?;
-
-	assert_eq!(
-		(catalog.cached_user_id(&profile)?, catalog.cached_account_name(&profile)?,),
-		(Some("alice.dot".to_string()), Some("imported".to_string()))
-	);
-	assert_eq!(fs::read(profile.path.join(SESSION_INFO_FILE))?, legacy_metadata);
-	Ok(())
-}
-
-#[test]
-fn unsupported_paired_host_records_are_not_overwritten() -> Result<()> {
-	let temporary = tempdir()?;
-	let catalog = SessionCatalog::new(temporary.path().to_path_buf(), "testnet")?;
-	let profile = catalog.ensure_profile("alice")?;
-	let path = profile.path.join(PAIRED_HOSTS_FILE);
-	let unsupported = serde_json::to_vec_pretty(&serde_json::json!({
-		"version": 1,
-		"paired_hosts": [{
-			"version": 2,
-			"statement_account_id": vec![1_u8; 32],
-			"encryption_public_key": vec![11_u8; 32]
-		}]
-	}))?;
-	fs::write(&path, &unsupported)?;
-
-	assert!(catalog.paired_hosts(&profile).is_err());
-	assert!(catalog.store_paired_host(&profile, paired_host(2, 22, "second")).is_err());
-	assert_eq!(fs::read(path)?, unsupported);
-	Ok(())
-}
-
-fn paired_host(statement_byte: u8, encryption_byte: u8, name: &str) -> PairedHost {
-	PairedHost::new(
-		[statement_byte; 32],
-		[encryption_byte; 32],
-		PairedHostMetadata {
-			host_name: Some(name.to_string()),
-			host_version: Some("1.0.0".to_string()),
-			host_icon: Some(format!("https://example.invalid/{name}.png")),
-			platform_type: Some("web".to_string()),
-			platform_version: Some("test".to_string()),
-		},
-	)
 }
 
 #[test]
@@ -544,21 +355,6 @@ fn default_profile_uses_the_bootstrap_storage_locations() -> Result<()> {
 	assert_eq!(profile.account_base_path, profile.path);
 	assert!(profile.path.ends_with("testnet/signing-host"));
 	assert!(profile.product_storage_dir.ends_with("testnet/signing-host/storage/default"));
-	Ok(())
-}
-
-#[test]
-fn promoting_the_default_profile_preserves_paired_hosts() -> Result<()> {
-	let temporary = tempdir()?;
-	let catalog = SessionCatalog::new(temporary.path().to_path_buf(), "testnet")?;
-	let default_profile = catalog.ensure_profile(DEFAULT_SESSION_NAME)?;
-	let host = paired_host(1, 11, "first");
-	catalog.store_paired_host(&default_profile, host.clone())?;
-
-	let promoted = catalog.promote_to_user(&default_profile, "alice.dot")?;
-
-	assert_eq!(catalog.paired_hosts(&promoted)?, vec![host]);
-	assert!(!default_profile.path.join(PAIRED_HOSTS_FILE).exists());
 	Ok(())
 }
 
@@ -876,7 +672,6 @@ fn session_directories_and_records_are_readable_by_their_owner_only() -> Result<
 	let profile = catalog.ensure_profile("alice")?;
 	catalog.set_current("alice")?;
 	catalog.store_signer_binding(&profile, "alice.dot", "imported")?;
-	catalog.store_paired_host(&profile, paired_host(1, 11, "first"))?;
 
 	let role = base.join("testnet/signing-host");
 	let expected = [
@@ -886,7 +681,6 @@ fn session_directories_and_records_are_readable_by_their_owner_only() -> Result<
 		(profile.path.clone(), 0o700),
 		(role.join(CURRENT_SESSION_FILE), 0o600),
 		(profile.path.join(SESSION_INFO_FILE), 0o600),
-		(profile.path.join(PAIRED_HOSTS_FILE), 0o600),
 	];
 	let actual = expected.iter().map(|(path, _)| (path.clone(), mode(path))).collect::<Vec<_>>();
 	assert_eq!(actual, expected);

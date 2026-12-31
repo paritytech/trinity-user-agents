@@ -461,6 +461,8 @@ cfg_select! {
 
 		#[cfg(not(target_arch = "wasm32"))]
 		pub mod native;
+		#[cfg(not(target_arch = "wasm32"))]
+		mod subscribers;
 
 		#[cfg(target_arch = "wasm32")]
 		pub mod wasm;
@@ -558,19 +560,25 @@ cfg_select! {
 		pub use platform::{
 			BulletinCid, BulletinCidError, CoreStorageKeyDescription,
 			CoreStorageKeyDescriptionError, CoreStorageKeyOwner, HostIdentity, ImageFormat,
-			ImageReference, PairingHostConfig, PermissionAuthorizationRequest,
-			PermissionAuthorizationStatus, Platform, ProductContext, SigningHostConfig,
-			describe_core_storage_key,
+			ImageReference, PairedSsoPeer, PairingHostConfig, PairingProposalMetadata,
+			PermissionAuthorizationRequest, PermissionAuthorizationStatus, Platform,
+			ProductContext, SigningHostConfig, describe_core_storage_key,
 		};
+		#[cfg(not(target_arch = "wasm32"))]
+		pub use platform::{PairedHostSlotError, PairedHostSlots};
 		pub use public_profile::{
 			PROFILE_RECORD_KEY, ProfileAvatar, ProfileRecord, ProfileRecordLocation, PublicProfile,
 			PublicProfileError, PublicProfileResolutionOptions,
 		};
+		#[cfg(not(target_arch = "wasm32"))]
 		pub use runtime::{
-			AnnouncedPairing, DevicePairingObserver, FundingFeed, MAX_PAIRING_METADATA_CHARS,
-			PairedSsoPeer, PairingError, PairingHost, PairingProposal, PairingProposalMetadata,
-			RendererObserver, ResponderExit, ResumePairingError, SigningHost,
-			StatementRenewalTarget, WorkerHold,
+			DeviceSyncCheckpoint, DeviceSyncError, PairHostError, PairHostOutcome, PairedHost,
+			PairedHostChange, PairedHostRemoval, PairingId, ServePairedHostsError, UnpairHostError,
+			Unpaired,
+		};
+		pub use runtime::{
+			FundingFeed, MAX_PAIRING_METADATA_CHARS, PairingCode, PairingHost, RendererObserver,
+			SigningHost, StatementRenewalTarget, WorkerHold,
 			login_failure::reports_exhausted_period,
 			membership, personhood,
 			product_manifest::{encode_cached_root_manifest, worker_manifest_cache_key},

@@ -11,12 +11,10 @@ Before it sends anything, a signing host on this core refuses a handshake that n
 stack when only one host opened it by a link with the key. If its own stack has no link, it refuses every handshake that
 names a stack.
 
-`NativePairingError` is now `PairingError` (`PairingException` in Kotlin). `establishPairing` and
-`notifyPairingAllowanceAllocation` throw its new case, `StackRefused`, with the name and link of the stack to open on
-the pairing host. `Stack.checkPairingDeeplink` replaces `parsePairingDeeplink`: it returns the same proposal after
-checking the stack. Rust hosts call `PairingProposal::answerable_on` instead of `from_deeplink`, and `establish_pairing`
-then `resume_pairing` instead of `respond_to_pairing`. `HostRuntime::establish_pairing` and
-`HostRuntime::notify_pairing_allowance_allocation` fail with `PairingError`.
+`pairHost` reports a stack mismatch as `PairHostError.StackRefused` (`PairHostException.StackRefused` in Kotlin).
+When the hosts use different stacks, the refusal carries the name and link of the stack to open on the pairing host.
+Rust hosts can call `PairingCode::require_stack` before preparing their wallet. The core checks the stack again when
+pairing a decoded code.
 
 `truapi-host signing-host` run from a local descriptor file needs `--stack <link>` to pair with a host that names its
 stack. The CLI draws pairing and `stack link` QR codes with less error correction and stops sending its platform

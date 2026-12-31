@@ -6,22 +6,15 @@
 
 use parity_scale_codec::{Decode, Encode};
 
+use crate::platform::PairedSsoPeer;
+
 /// Handshake proposal sent by the host.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-pub struct Proposal {
+pub struct HandshakeProposal {
 	/// Keys the pairing host advertises for the handshake.
-	pub device: Device,
+	pub device: PairedSsoPeer,
 	/// Display metadata describing the proposing host.
 	pub metadata: Vec<MetadataEntry>,
-}
-
-/// Device keys advertised in the handshake proposal.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-pub struct Device {
-	/// Pairing host's sr25519 statement-store public key; keys the answer topic.
-	pub statement_account_id: [u8; 32],
-	/// Pairing host's raw X25519 key the wallet encrypts the answer to.
-	pub encryption_public_key: [u8; 32],
 }
 
 /// Metadata key/value entry attached to a handshake proposal.
@@ -45,9 +38,21 @@ pub enum MetadataKey {
 	PlatformVersion,
 }
 
-/// Plaintext wallet response after decrypting the pairing statement.
+/// Encrypted answer the wallet posts to the pairing topic.
+///
+/// Host-spec B.1.4 defines the encrypted answer statement and matching topic:
+/// <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/spec/B-inter-host.md?plain=1#L62-L83>
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-pub enum EncryptedResponse {
+pub struct HandshakeResponse {
+	/// Nonce-prefixed ChaCha20-Poly1305 ciphertext of a [`HandshakeAnswer`].
+	pub encrypted_message: Vec<u8>,
+	/// Wallet's ephemeral X25519 public key for the ECDH key agreement.
+	pub public_key: [u8; 32],
+}
+
+/// Plaintext answer to the host's pairing proposal.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum HandshakeAnswer {
 	/// Wallet accepted the proposal but is still preparing the session.
 	Pending(Status),
 	/// Wallet approved pairing and shares the session establishment material.

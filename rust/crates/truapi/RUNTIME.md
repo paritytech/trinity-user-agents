@@ -832,22 +832,20 @@ request channel. The responder reads statements while it serves a request, so a
 a withdrawn request posts no response. See the
 [SSO request cancellation RFC](../../../docs/rfcs/sso-request-cancellation.md).
 
-The pairing handshake tells the signing host which stack the pairing host runs,
-bundled or imported. Its metadata carries the stack's id in a custom `stack`
-entry. The id comes from the link that opened the stack: the key in hex if the
-link has one, otherwise the normalised URL. A stack with no link, such as one
-read from a local descriptor file, adds no entry. Signing hosts that predate the
-entry ignore it.
+A pairing code can name its host's stack. V2 uses a custom `stack` key and
+V3 uses `MetadataKey::Stack`. Both carry the ID from the link that opened
+the stack, its key in hex if it has one, otherwise its normalised URL.
+A stack with no link adds no entry.
 
-The signing host checks the handshake before it sends the pairing host anything,
-and refuses it if any `stack` entry differs from its own stack's id. If its own
-stack has no link, it refuses every handshake that names a stack. See
-[`VersionedHandshakeProposal::require_stack`](src/host_logic/sso/pairing.rs).
+The signing host checks every supplied ID in full before preparing the
+prompt or sending anything. A missing ID is valid. An ID that differs from
+the signing host's, or any ID when the signing host has no link, fails with
+`PairHostError::StackRefused`.
 
 The signing host, usually the phone, decides which stack its paired hosts run,
 so the pairing host has to switch. When the ids differ, the refusal gives the
 name and link of the signing host's stack. The person opens that link on the
-pairing host and scans its new code. This does not work in two cases:
+pairing host and scans its new code. Two cases need special handling.
 
 - The pairing host does not ship the stack and cannot import it. App and browser
   builds never import a stack that names a
@@ -860,60 +858,81 @@ pairing host and scans its new code. This does not work in two cases:
   built-in network. On any other pairing host, the fix is to open the stack on
   the signing host by the link with its key.
 
-A native host reaches the responder through `NativeTrUApiHostRuntime`, and a
-Rust host through the same methods on `HostRuntime<SigningHost>`. The core shows
-no prompt and tracks no accounts for a pairing, so the host does both.
-`truapi-host-cli` is a working example. To pair a device:
+A signing host's paired hosts live in the core.
+[`PairedHosts`](src/runtime/paired_hosts.rs) pairs, serves and unpairs them
+and keeps one row for each wallet and statement account in the `paired_host`
+table of the core database, so it is native only. `HostRuntime::<SigningHost>` exposes it
+as `pair_host`, `unpair_host`, `paired_hosts`, `observe_paired_hosts` and
+`serve_paired_hosts`. `NativeTrUApiHostRuntime` carries the first four to a
+native host, and serves for it between `start_serving_paired_hosts` and
+`stop_serving_paired_hosts`, starting again after a failure.
 
-1. Check the deeplink. A native host opens the runtime's own `BundledStack` with
-   `Stack::open_bundled`, passing the database directory if the stack is
-   imported, and calls `check_pairing_deeplink` on the result. A Rust host calls
-   `PairingProposal::answerable_on`. Both return the `PairingProposal`, or refuse
-   a deeplink this host cannot answer.
-2. Ask the person, naming the peer by the proposal's `metadata`. The core has
-   made it safe to render, but nothing signs it, so a peer can claim any name.
-3. Allocate `WalletSso`, the identity this host signs its answer with: track it
-   with `track_statement_renewal_targets`, then run `renew_statement_allowances`.
-   That call succeeds even when a target gets no slot, so check that its report
-   gives the target as `Registered` or `AlreadyAllocated`. Then call
-   `notify_pairing_allowance_allocation`, so the peer leaves its QR screen while
-   it waits.
-4. Track and allocate the proposal's `peer.statement_account_id` the same way, so
-   the peer can write to the session.
-5. Call `establish_pairing`. It does not wait for the allocation, so finish step
-   4 first.
-6. Persist the peer, then call `resume_pairing` with it to serve the session.
-   When it returns `ResponderExit::PeerDisconnected`, drop the stored peer and
-   untrack its account. After any other result the peer is still paired.
+`pair_host(deeplink)` reads the pairing code. A Rust host that needs to check
+the code before preparing its wallet can use `PairingCode::from_deeplink`,
+[`PairingCode::require_stack`](src/runtime/sso_responder_service.rs) and
+`pair_host_code`. Both pairing entry points check the runtime's stack and
+ask the user through `UserConfirmationReview::PairHost`.
+The core checks that the approving wallet is still active before asking
+the host to allocate a statement slot. The allocator may switch wallets
+to find a slot. The core checks that the wallet that supplied the slot is
+still active before storing the host and answering in the peer's version.
 
-If step 1 refuses the deeplink, nothing has been sent or tracked, so there is
-nothing to undo. If step 3, 4 or 5 fails, call `notify_pairing_failed` if step 3
-returned a handle, and untrack the peer's account if step 4 tracked it, unless
-the device was already paired. If a new peer cannot be persisted in step 6, it
-has already been answered, so end the pairing as described below. The handle from
-step 3 keeps a signing secret, so release it once the pairing succeeds or fails.
+Approved pairings run one at a time on the core's spawner, even if the caller
+stops waiting. The core tries to tell the peer when allocation starts and
+if pairing then fails. A host that pairs again keeps its record. A new
+encryption key on the same statement account replaces the original pairing
+only on success. A failed answer restores the original record and keeps its slot.
+The wallet must be active when it signs. Once the Statement Store accepts
+the answer, changing wallets cannot undo that pairing.
+The responder can serve the host while the answer is in flight. A call to
+`paired_hosts` waits for the result so an app never starts sync with a
+provisional pairing id.
 
-To end a pairing, call `disconnect_paired_host`, which only sends the notice.
-Then cancel that peer's `resume_pairing` task, untrack its account and drop the
-stored peer. Dropping the stored peer alone leaves the task and the account's
-renewal running.
+For device sync, keep the `PairedHost.pairing_id` the session started with.
+`device_sync_checkpoint` reads the last completed outgoing scan time and
+the last offer id. The app calls `advance_device_sync_checkpoint` with the
+end of an empty scan or a scan whose updates were all acknowledged, in
+milliseconds since the Unix epoch. An earlier time leaves progress unchanged.
+`save_device_sync_offer` records the offer independently.
 
-When a device finishes pairing, the signing host reports it to the embedder's
-[`DevicePairingObserver`](src/runtime/sso_responder_service.rs), installed
-once through `HostRuntime::<SigningHost>::set_device_pairing_observer`, and on a native
-host to `HostCallbacks::device_paired`. It carries the `PairedSsoPeer` that
-pairing produced, which is also what `resume_pairing` and
-`disconnect_paired_host` take.
+Both fields live on the pairing row. Updating them emits no pairing change.
+A failed replacement restores the original id and both fields. Removal or
+successful replacement retires the id, even if the same keys pair again.
+All three calls return `DeviceSyncError::NotPaired` for a retired id or
+one outside the active wallet.
 
-The report fires once the handshake answer is on the Statement Store, which is
-the earliest point the peer could read it. It is not proof that the peer did:
-a pairing host races cancellation against the answer arriving and gives up
-after its own deadline, either of which leaves a reported device that never
-connects. The report is at least once per pairing, so a device that pairs
-again is reported again with the same value. Resuming a stored pairing reports
-nothing, so the host owns the record of which devices it has already seen; the
-core keeps no list to replay. The core has no chat of its own, so announcing a
-new device to the user's existing contacts belongs to the embedder.
+The core does not allocate statement slots. The embedder installs a
+[`PairedHostSlots`](src/platform/paired_host_slots.rs) once through
+`HostRuntime::<SigningHost>::set_paired_host_slots`, and a native host answers
+`HostCallbacks::allocate_paired_host_slot` and `release_paired_host_slot`.
+The slot belongs to the peer's statement account: a host that pairs on that
+account under another encryption key keeps it, and no release is asked for the
+old key. The answer is signed by the wallet's own SSO statement account, which needs a
+statement slot of its own before `pair_host` runs: the `WalletSso` renewal
+target, for a host that keeps the core's renewal ledger.
+
+`serve_paired_hosts` follows the active wallet and serves its paired hosts
+until the caller stops it. A peer can disconnect, or the app can call
+`unpair_host` to notify the peer and remove it even if notification fails.
+Once removal starts, the core finishes deleting the record, publishing the
+change and releasing the slot even if the caller stops waiting.
+
+`observe_paired_hosts` reports additions and removals so the app can notify
+contacts. An addition means the Statement Store accepted the answer. Only
+the peer knows whether it read it.
+
+The prompt uses `PairingProposalMetadata`, with each field trimmed, bounded
+and [sanitized for display](src/display_text.rs). Nothing signs this metadata.
+It describes what the peer calls itself.
+
+The wallet supplies a plaintext `pairing::latest::HandshakeAnswer`. The
+[reply conversion](src/runtime/sso_responder_service/handshake.rs) selects
+the proposal's format before encoding and encrypting the answer. The wallet
+signs the statement carrying the `VersionedHandshakeResponse`. The recipient
+verifies the statement and uses the envelope to choose the answer decoder.
+V2 and V3 share a plaintext format and an encrypted body.
+
+`truapi-host-cli` pairs through the same calls.
 
 The `host_logic::sso::messages::v1::RemoteMessage` enum owns the SCALE wire
 contract. Its response variants wrap named result payloads in `Response<P>`,

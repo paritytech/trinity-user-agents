@@ -24,10 +24,14 @@ use truapi::Bytes32;
 
 mod bulletin_cid;
 mod image_reference;
+#[cfg(not(target_arch = "wasm32"))]
+mod paired_host_slots;
 mod product_brand;
 
 pub use bulletin_cid::{BulletinCid, BulletinCidError};
 pub use image_reference::{ImageFormat, ImageReference};
+#[cfg(not(target_arch = "wasm32"))]
+pub use paired_host_slots::{PairedHostSlotError, PairedHostSlots};
 pub use product_brand::ProductBrand;
 
 #[cfg(feature = "mock")]
@@ -2678,6 +2682,49 @@ pub enum ConfirmationBlock {
 	Text(String),
 }
 
+/// Public key material identifying one pairing host's resumable SSO session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct PairedSsoPeer {
+	/// Pairing host's statement-store account id.
+	pub statement_account_id: [u8; 32],
+	/// Pairing host's X25519 public key.
+	pub encryption_public_key: [u8; 32],
+}
+
+/// Peer-supplied description of the host proposing a pairing.
+///
+/// Values are trimmed, stripped of control characters and bidirectional
+/// overrides, and capped at `MAX_PAIRING_METADATA_CHARS` characters.
+/// Missing values and those with no visible characters become `None`.
+///
+/// Sanitized is not verified. Nothing signs this metadata, so a prompt built
+/// from it states what the peer calls itself, never who it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct PairingProposalMetadata {
+	/// Human-readable host name.
+	pub host_name: Option<String>,
+	/// Host software version.
+	pub host_version: Option<String>,
+	/// Platform kind, such as a browser or operating system name.
+	pub platform_type: Option<String>,
+	/// Platform version.
+	pub platform_version: Option<String>,
+	/// Id of the Trinity stack the host runs.
+	pub stack: Option<String>,
+}
+
+/// Review of a host that asks to pair with the wallet.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct PairHostReview {
+	/// Keys of the host asking to pair.
+	pub peer: PairedSsoPeer,
+	/// How the host describes itself. Nothing verifies it.
+	pub metadata: PairingProposalMetadata,
+}
+
 /// Review shown before a user-confirmed core action continues.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
@@ -2718,6 +2765,9 @@ pub enum UserConfirmationReview {
 	/// Content the core rendered.
 	#[codec(index = 14)]
 	Content(ContentReview),
+	/// Pair the wallet with a host that showed a pairing code.
+	#[codec(index = 15)]
+	PairHost(PairHostReview),
 }
 
 /// The products a review names to the user: the caller first when it has one,
@@ -2783,6 +2833,7 @@ impl NamesProducts for UserConfirmationReview {
 					vec![&mut review.requester.product_id, &mut account.dot_ns_identifier]
 				},
 			},
+			Self::PairHost(_) => vec![],
 		}
 	}
 }
@@ -2791,9 +2842,9 @@ impl UserConfirmationReview {
 	/// The product a host names as asking for this confirmation.
 	///
 	/// The first product the review names: the caller when it has one,
-	/// otherwise the product whose account signs. `None` only for a signature
-	/// with the wallet's identity account relayed without a caller, which
-	/// names no product.
+	/// otherwise the product whose account signs. `None` for a signature with
+	/// the wallet's identity account relayed without a caller and for a host
+	/// pairing, which name no product.
 	pub fn asking_product(&self) -> Option<ProductId> {
 		self.clone().products().into_iter().next().cloned()
 	}

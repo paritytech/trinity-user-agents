@@ -1,15 +1,7 @@
 use super::*;
 use crate::{
 	frame::{Payload, ProtocolMessage, request_ids, subscription_ids},
-	host_internal::sso_messages::{
-		RemoteMessage, RemoteMessageData, decode_incoming_sso_request, v1,
-	},
-	host_logic::{
-		root_entropy::RootEntropy,
-		sso::pairing::{PairingBootstrap, establish_sso_session_info},
-		statement_store::SUBMIT_STATEMENT_METHOD,
-		x25519_seal::X25519PrivateKey,
-	},
+	host_logic::root_entropy::RootEntropy,
 	test_support::{StubPlatform, runtime_config, wait_until},
 };
 use futures::FutureExt;
@@ -1871,36 +1863,18 @@ fn dispose_cancels_active_subscriptions() {
 	}
 }
 
-/// A second installer must not take over the announcement between two
-/// pairings.
+/// A slot is released by the allocator that gave it, so a second installer
+/// must not take over between a pairing and its removal.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn the_device_pairing_observer_is_installed_once() {
-	use crate::platform::{HostInfo, PlatformInfo, SigningHostConfig};
+fn the_paired_host_slots_are_installed_once() {
+	let (runtime, platform) = test_signing_runtime();
 
-	struct Inert;
-	impl crate::DevicePairingObserver for Inert {
-		fn device_paired(&self, _device: crate::PairedSsoPeer) {}
-	}
-
-	let config = SigningHostConfig::new(
-		HostInfo {
-			name: "Polkadot Mobile".to_string(),
-			icon: None,
-			version: None,
-			platform: truapi::latest::HostPlatform::Unknown,
-		},
-		PlatformInfo::default(),
-		crate::test_support::dot_test_stack(),
-	)
-	.expect("signing host config is valid");
-	let runtime = HostRuntime::<SigningHost>::new(
-		Arc::new(StubPlatform::default()),
-		config,
-		Spawner::for_test(),
+	assert!(runtime.set_paired_host_slots(platform), "the first installer owns the slots");
+	assert!(
+		!runtime.set_paired_host_slots(crate::test_support::stub_platform()),
+		"the slots cannot change owners"
 	);
-
-	assert!(runtime.set_device_pairing_observer(Arc::new(Inert)));
-	assert!(!runtime.set_device_pairing_observer(Arc::new(Inert)));
 }
 
 /// A signing host runtime over a stub platform, with no core database.
@@ -2251,94 +2225,6 @@ fn core_services_install_the_materials_once() {
 	futures::executor::block_on(runtime.start_core_services());
 
 	assert!(!runtime.services.install_materials(materials(&runtime.services, db)));
-}
-
-#[test]
-fn disconnect_paired_host_submits_one_disconnected_message_to_the_selected_peer() {
-	let platform = Arc::new(StubPlatform {
-		rpc_responses: vec![
-			r#"{"jsonrpc":"2.0","id":"truapi:1","result":{"status":"new"}}"#.to_string(),
-		],
-		..Default::default()
-	});
-	let runtime = activated_signing_runtime(platform.clone());
-	let peer_encryption_secret = [0x42; 32];
-	let peer = PairedSsoPeer {
-		statement_account_id: [0x31; 32],
-		encryption_public_key: X25519PrivateKey::from(peer_encryption_secret).public_key().0,
-	};
-	let entropy = RootEntropy::new([0xab; 32]);
-	let identity = entropy
-		.derive_identity_keypair("testnet")
-		.expect("identity derivation succeeds");
-	let (_, responder_encryption_public_key) = entropy.derive_x25519_keypair(b"sso");
-	let pairing_session = establish_sso_session_info(
-		&PairingBootstrap {
-			deeplink: String::new(),
-			topic: [0; 32],
-			statement_store_public_key: peer.statement_account_id,
-			statement_store_secret: [0; 64],
-			encryption_public_key: peer.encryption_public_key,
-			encryption_secret_key: peer_encryption_secret,
-		},
-		identity.public.to_bytes(),
-		responder_encryption_public_key,
-	)
-	.expect("pairing session derivation succeeds");
-	futures::executor::block_on(runtime.disconnect_paired_host(peer))
-		.expect("disconnect submission succeeds");
-
-	let submits = platform
-		.sent_rpc
-		.lock()
-		.expect("rpc list mutex poisoned")
-		.iter()
-		.filter_map(|request| {
-			let value: serde_json::Value = serde_json::from_str(request).ok()?;
-			(value["method"] == SUBMIT_STATEMENT_METHOD).then_some(value)
-		})
-		.collect::<Vec<_>>();
-	let [submit] = submits.as_slice() else {
-		panic!("expected one disconnect submission, got {submits:?}");
-	};
-	let statement_hex =
-		submit["params"][0].as_str().expect("statement submit carries encoded bytes");
-	let statement = hex::decode(statement_hex.strip_prefix("0x").unwrap_or(statement_hex))
-		.expect("submitted statement is hex");
-	let incoming = decode_incoming_sso_request(&pairing_session, &statement)
-		.expect("selected peer decrypts the statement")
-		.expect("submitted statement is an SSO request");
-	assert_eq!(
-		incoming.messages,
-		vec![RemoteMessage {
-			message_id: incoming.request_id,
-			data: RemoteMessageData::V1(v1::RemoteMessage::Disconnected),
-		}],
-	);
-}
-
-#[test]
-fn disconnect_paired_host_propagates_submission_failure() {
-	let platform = Arc::new(StubPlatform {
-        rpc_responses: vec![
-            r#"{"jsonrpc":"2.0","id":"truapi:1","result":{"reason":"badProof","status":"rejected"}}"#
-                .to_string(),
-        ],
-        ..Default::default()
-    });
-	let runtime = activated_signing_runtime(platform);
-	let peer = PairedSsoPeer {
-		statement_account_id: [0x31; 32],
-		encryption_public_key: X25519PrivateKey::from([0x42; 32]).public_key().0,
-	};
-
-	let error = futures::executor::block_on(runtime.disconnect_paired_host(peer))
-		.expect_err("disconnect submission failure is returned to the caller");
-
-	assert_eq!(
-		error.reason,
-		r#"statement_submit not accepted: {"reason":"badProof","status":"rejected"}"#
-	);
 }
 
 /// Signing-host config carrying `asset_hub`, otherwise the shape every

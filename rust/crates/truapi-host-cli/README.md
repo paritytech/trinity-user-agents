@@ -281,10 +281,9 @@ Commands always start with `/`:
 | `/pair <image-path>` | Decode a pairing QR from a PNG, JPEG, or WebP image (signing host). |
 | `/pair <url>` | Validate and answer a `polkadotapp://pair?...` deeplink (signing host). |
 | `/devices` or `/devices --list` | List every paired device saved for the active signing-host session. |
-| `/devices --remove <statement-account-id>` | Disconnect and remove one paired device by its 32-byte statement account ID. |
-| `/devices --remove <statement-account-id> --force` | Attempt to disconnect one paired device, then remove its local pairing even if notification fails. |
+| `/devices --remove <statement-account-id>` | Disconnect and remove one paired device by its 32-byte statement account ID. Its pairing is removed even if it cannot be told. |
 | `/approval` | Show whether signing-host confirmations are manual or automatic. |
-| `/approval manual` | Prompt for every future signing-host confirmation. |
+| `/approval manual` | Prompt for product actions. Supplying a pairing code already approves the pairing. |
 | `/approval automatic` | Approve every future signing-host confirmation automatically. |
 | `/script` | Edit and run the remembered script, creating a project when needed. |
 | `/script <path>` | Remember and run an existing JS/TS product script through the public frame endpoint. |
@@ -515,14 +514,14 @@ including when that name is already selected but setup is unfinished. Selecting
 an already-connected session keeps its signer and product connections.
 Inspecting with bare `/session` never starts network onboarding.
 
-Each managed session stores all of its paired hosts in `paired-hosts.json`.
-Mutations are serialized through `paired-hosts.json.lock`. `/pair` inserts or
-updates the host selected by its statement account ID only after the encrypted
-handshake response is submitted, and leaves every other responder running.
-Interactive mode and `--serve` restore responders for all saved hosts at
-startup. Transient responder failures and ended subscriptions are retried with
-backoff. A remote `Disconnected` message removes only that peer's saved pairing
-and responder.
+The Rust core keeps each wallet's paired hosts in the session's core database.
+Supplying a code through `/pair` or `--deeplink` approves the pairing. The CLI
+checks the code and its stack before provisioning a signer. Once the device has
+a statement slot, the core saves its keys and answers the handshake. If the
+answer fails, the core forgets the new pairing. Interactive mode and `--serve`
+serve all saved hosts from startup. The core retries transient failures and
+ended subscriptions with backoff. A remote `Disconnected` message removes
+only that peer's saved pairing and responder.
 
 Handled SSO request IDs are stored per signing identity and paired host. The
 signing host records a request before executing it, so restarting or retrying a
@@ -535,16 +534,11 @@ statement lifetime.
 order with available host and platform metadata. Interactive
 `/devices --remove <statement-account-id>` asks for confirmation. The same
 command through `exec` is an explicit one-shot removal and runs without another
-prompt. Removal first submits `Disconnected` to the selected remote host. Only
-after the statement store accepts it does it stop that responder, remove the
-saved pairing, and stop its allowance renewal. A submission failure preserves all
-local pairing state. The other saved pairings and the signing identity are
-unchanged. For recovery when notification cannot be submitted, append
-`--force`. The command still attempts notification first, but warns and
-continues with local cleanup if that attempt fails or times out after 30 seconds.
-Submission does not wait for the remote host to acknowledge receipt. The remote
-host may continue to show stale connected state, but it cannot reach a responder
-on this signing host.
+prompt. The CLI tries to notify the selected host with `Disconnected` and
+waits up to 30 seconds for the statement store to accept the notice. If that
+fails, the CLI warns that the remote host may still appear connected. Either
+way the core removes the pairing, stops serving it and ends its allowance
+renewal. Other pairings and the signing identity are unchanged.
 
 `/session --clear <name>` permanently deletes that session's local signer
 keys, session-local scripts, core/product storage, and permissions. Persistent
@@ -604,22 +598,19 @@ truapi-host signing-host exec '/pair polkadotapp://pair?handshake=...'
 truapi-host signing-host --session alice.01 exec '/devices'
 truapi-host signing-host --session alice.01 exec '/devices --list'
 truapi-host signing-host --session alice.01 exec '/devices --remove 0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
-truapi-host signing-host --session alice.01 exec '/devices --remove 0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --force'
 ```
 
 `exec` does not enable raw mode or emit terminal controls. Command results go
 to stdout, diagnostics go to stderr, and the process exits when the command
-finishes. `/pair` finishes when the paired host disconnects. Until then it
-restarts its responder after a failure instead of exiting, so stop it with
-Ctrl-C or SIGTERM. It exits with an error when the session cannot be served at
-all, for example without an active local session. Starting `signing-host` without `--script` or `exec` while
-either stdin or stdout is not a TTY is an invocation error unless `--serve` is
-used.
-The existing `--script` one-shot mode remains supported. Neither one-shot mode
-restores saved responders. Only a deeplink supplied for that run is answered,
-and a managed session still saves that pairing for a later interactive or
-`--serve` run. By contrast, an explicit startup mnemonic has no managed session,
-so its pairing runs only for the current process and `/devices` is unavailable.
+finishes. `exec '/pair …'` waits for the paired host to disconnect. Stop it
+with Ctrl-C or SIGTERM. Starting `signing-host` without `--script` or `exec`
+while either stdin or stdout is not a TTY requires `--serve`.
+
+When `exec` or `--script` pairs a host, it serves the wallet's other saved
+hosts too, until the command ends. A one-shot command without pairing starts
+no responders. With an explicit startup mnemonic, `/devices` is unavailable.
+The first valid pairing code of a run clears the previous run's pairings for
+that mnemonic before pairing.
 
 ## Writing a product script
 

@@ -67,6 +67,7 @@ from_undeclared_host_error! {
 	crate::latest::HostPaymentTopUpStatusSubscribeError => Unknown,
 	crate::latest::HostNavigateToError => Unknown,
 	crate::latest::HostChatCreateRoomError => Unknown,
+	crate::PairedHostSlotError => Failed,
 }
 
 impl From<v01::GenericError> for HostRejection {

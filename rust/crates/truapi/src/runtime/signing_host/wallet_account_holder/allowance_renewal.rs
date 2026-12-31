@@ -216,15 +216,15 @@ fn decode_entries(
 	Ok(entries)
 }
 
-/// Stable labels identify pruned entries even without an active wallet.
 #[cfg(not(target_arch = "wasm32"))]
-fn target_label(target: &StatementRenewalTarget) -> String {
-	match target {
-		StatementRenewalTarget::ProductStatementAllowance { product_id } => {
-			format!("product:{product_id}")
-		},
-		StatementRenewalTarget::WalletSso => "wallet-sso".to_string(),
-		StatementRenewalTarget::Account { label, .. } => label.clone(),
+impl StatementRenewalTarget {
+	/// The label used in renewal reports even without an active wallet.
+	pub fn label(&self) -> String {
+		match self {
+			Self::ProductStatementAllowance { product_id } => format!("product:{product_id}"),
+			Self::WalletSso => "wallet-sso".to_string(),
+			Self::Account { label, .. } => label.clone(),
+		}
 	}
 }
 
@@ -233,7 +233,7 @@ fn resolve_target(
 	keys: &WalletKeys,
 	target: &StatementRenewalTarget,
 ) -> Result<ResolvedRenewalTarget, StatementRenewalError> {
-	let label = target_label(target);
+	let label = target.label();
 	match target {
 		StatementRenewalTarget::ProductStatementAllowance { product_id } => {
 			let pair = keys.statement_allowance_key(product_id)?;
@@ -420,7 +420,7 @@ impl WalletAccountHolder {
 		self.require_current_session(session)?;
 		let (owned, foreign): (Vec<_>, Vec<_>) =
 			entries.into_iter().partition(|entry| entry.is_owned_by(session.public_key));
-		let pruned: Vec<String> = foreign.iter().map(|entry| target_label(&entry.target)).collect();
+		let pruned: Vec<String> = foreign.iter().map(|entry| entry.target.label()).collect();
 		if !foreign.is_empty() {
 			warn!(dropped = ?pruned, "pruning renewal targets promised by a previous identity");
 			write_entries(self.services.platform.as_ref(), &owned).await?;

@@ -160,29 +160,40 @@ pub fn services_on_asset_hub(
 	platform: Arc<dyn Platform>,
 	asset_hub_chain_genesis_hash: [u8; 32],
 ) -> Arc<RuntimeServices> {
-	let config = crate::platform::SigningHostConfig::new(
+	services_on_stack(
+		platform,
+		crate::test_support::test_stack("dot", [0; 32], [0xbb; 32], asset_hub_chain_genesis_hash),
+		truapi::latest::HostPlatform::Ios,
+	)
+}
+
+/// A signing host's services on the stack and platform it reports to products.
+pub fn services_on_stack(
+	platform: Arc<dyn Platform>,
+	stack: Stack,
+	host_platform: truapi::latest::HostPlatform,
+) -> Arc<RuntimeServices> {
+	RuntimeServices::new(
+		platform,
 		crate::platform::HostInfo {
 			name: "Polkadot Mobile".to_string(),
 			icon: None,
 			version: None,
-			platform: truapi::latest::HostPlatform::Ios,
+			platform: host_platform,
 		},
-		crate::platform::PlatformInfo::default(),
-		crate::test_support::test_stack("dot", [0; 32], [0xbb; 32], asset_hub_chain_genesis_hash),
-	)
-	.expect("signing host config is valid");
-	RuntimeServices::new(
-		platform.clone(),
-		config.host.host_info.clone(),
-		config.stack.clone(),
+		stack,
 		Spawner::for_test(),
 	)
 }
 
 /// A signing host whose wallet is active under [`ENTROPY`].
 pub fn active_signing_host(platform: Arc<StubPlatform>) -> Arc<SigningHost> {
-	let (_services, signing_host) =
-		signing_runtime_on_asset_hub(platform, crate::test_support::UNSERVED_GENESIS);
+	active_signing_host_with(services_on_asset_hub(platform, crate::test_support::UNSERVED_GENESIS))
+}
+
+/// A signing host whose wallet is active under [`ENTROPY`] on these services.
+pub fn active_signing_host_with(services: Arc<RuntimeServices>) -> Arc<SigningHost> {
+	let signing_host = SigningHost::new(services);
 	futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	signing_host

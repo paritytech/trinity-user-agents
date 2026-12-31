@@ -385,28 +385,58 @@ cannot check are the host's to keep: send a render context only for a surface
 the product's manifest `includes`, and publish a renderer action only from the
 current tree of an open render stream.
 
-The runtime answers other devices pairing with it.
-[Inter-host SSO](../../rust/crates/truapi/RUNTIME.md#inter-host-sso) lists the
-steps to pair a device, what to undo when one fails, and how to end a pairing.
-The method names there are the Rust ones, which are camelCase here. In Swift:
+The runtime pairs with other hosts and serves them. `pairHost(deeplink:)`
+reads a pairing code, asks the user through `confirmUserAction(review:)` with
+`.pairHost`, asks the bridge for the peer's statement slot, stores the paired
+host in the core database and answers the handshake. It returns `.paired`,
+`.alreadyPaired` or `.declined`, and throws `PairHostError`: `.NoFreeSlot` is
+the case to show the device limit for, and `.UnsupportedVersion` names a code
+this build does not read. After announcing allocation, the core tries to tell
+the peer if pairing fails. `unpairHost(peer:)` tells the peer, stops serving
+it and removes it, also when the peer could not be told. `pairedHosts()` lists
+the active wallet's hosts and `pairedHostChanges()` reports each one added or
+removed, including a host that ended the session from its side.
 
-- `Stack.openBundled(stack:databaseDirectory:)` opens the stack whose
-  `checkPairingDeeplink(deeplink:)` reads the peer to prompt for.
-- When the `refusal` of a `PairingError.StackRefused` is
-  `.otherStack(name:link:)`, show its `name` and `link`.
-- `notifyPairingAllowanceAllocation(deeplink:)` returns a handle that nothing
-  consumes. Drop the last reference to it once the pairing succeeds or fails.
-- `resumePairing(peer:)` runs for the life of the session, so give it its own
-  task.
+For device sync, keep the `PairedHost.pairingId` the session started with.
+`deviceSyncCheckpoint(id:)` reads both the outgoing scan time and the last
+offer id. Call `saveDeviceSyncOffer(id:offerId:)` for a new offer and
+`advanceDeviceSyncCheckpoint(id:throughMs:)` after an empty scan or once all
+its updates are acknowledged. The scan time is in milliseconds since the
+Unix epoch and can only advance. All three calls throw
+`DeviceSyncError.NotPaired` if that pairing no longer belongs to the active
+wallet. A new pairing starts with both fields unset.
 
-`devicePaired` on the runtime bridge reports a device that finished pairing
-with this signing host, carrying the `PairedSsoPeer` the pairing produced. The
-core has no chat of its own, so announcing the new device to the user's
-existing contacts is the host's to do. It fires at least once per pairing, so
-a device that pairs again reports again; a resumed pairing reports nothing, so
-the host keeps its own record of which devices it has already seen. It arrives
-on the thread answering the handshake, so hand the device off rather than
-announcing it inline. Defaults to a no-op for a host that answers no pairing.
+Before prompting the user or sending anything to the peer, `pairHost` checks
+the stack named in the code, if any. If `PairHostError.StackRefused` carries
+`.otherStack(name:link:)`, show the signing host's stack name and link
+so the user can open it on the pairing host and scan its new code.
+[Inter-host SSO](../../rust/crates/truapi/RUNTIME.md#inter-host-sso) explains
+when the two hosts can pair.
+
+`servePairedHosts()` serves the active wallet's paired hosts on the core's own
+statement store connection until its stream terminates, and yields each host
+added or removed meanwhile. Serving follows pairings, removals and wallet
+changes by itself, and starts again after a failure. The core serves once, so
+hold one of these streams at a time.
+
+The review includes the host name, version, platform and stack the peer put
+in its code. The core trims each `metadata` value, caps it at 512 characters
+and returns `nil` where nothing visible remains. It strips control characters,
+bidirectional overrides, line and paragraph separators, zero-width spaces and
+tag characters that could change how the prompt reads. Nothing signs the
+metadata, so a prompt can say only what the peer calls itself.
+
+Statement slots stay with the host. `allocatePairedHostSlot(peer:)` on the
+runtime bridge gives an approved peer its slot. It is called for every
+approved pairing, also of a host that is already paired, so allocating twice
+has to leave the peer one slot; throw `PairedHostSlotError.NoFreeSlot` when
+none is free. The slot belongs to the peer's statement account: a host that
+pairs on that account under another encryption key keeps it, and no release is
+asked for the old key. `releasePairedHostSlot(peer:)` takes the slot back once
+the peer is unpaired or disconnects. The answer is signed by the wallet's own SSO
+statement account, which needs a statement slot of its own before `pairHost`
+runs. The defaults refuse to allocate and release nothing, for a host that
+pairs with no other host.
 
 `currentInstallation()` on the runtime bridge returns the 32-byte id of the
 current app installation, the one the host registers for recovery. NFT purse

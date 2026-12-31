@@ -1,7 +1,7 @@
 //! Classification of login failures into [`LoginFailureKind`].
 //!
 //! A wallet reports why it refused pairing as prose, over
-//! `EncryptedResponse::Failed` on the inter-host wire, so the core recovers the
+//! `HandshakeAnswer::Failed` on the inter-host wire, so the core recovers the
 //! discriminant here instead of leaving every host to pattern-match the text.
 //!
 //! The wording is the wallet's, not this workspace's: the reason travels from

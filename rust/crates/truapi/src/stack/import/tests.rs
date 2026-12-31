@@ -6,7 +6,7 @@ use truapi::latest::GenericError;
 
 use super::*;
 use crate::{
-	host_logic::sso::pairing::{self, PairingStackRefusal},
+	PairingCode, PairingStackRefusal,
 	stack::{AppIds, POLKADOT_PEOPLE_GENESIS, StackFetchAnswer, StackFetchRequest},
 	test_support::{
 		IMPORTED_STACK_SECRET, MemoryStackRecords, TEST_STACK_PEOPLE, expired, pairing_deeplink_on,
@@ -367,16 +367,12 @@ fn hosts_on_an_imported_stack_pair_by_the_link_it_was_imported_by() {
 	let records = holding(&launchable(TEST_STACK_PEOPLE));
 	let imported = open_from(records, testnet_build()).expect("the stored copy opens").stack();
 	let deeplink = pairing_deeplink_on(imported.clone());
-	let refusal_on = |running: &Stack| {
-		pairing::decode_pairing_deeplink(&deeplink)
-			.expect("a pairing host's own deeplink decodes")
-			.require_stack(running)
-			.err()
-	};
+	let code =
+		PairingCode::from_deeplink(&deeplink).expect("a pairing host's own deeplink decodes");
 
 	assert_eq!(imported.pointer(), Some(&imported_pointer()));
-	assert_eq!(refusal_on(&imported), None);
-	std::assert_matches!(refusal_on(&bundled), Some(PairingStackRefusal::OtherStack { .. }));
+	assert_eq!(code.require_stack(&imported), Ok(()));
+	std::assert_matches!(code.require_stack(&bundled), Err(PairingStackRefusal::OtherStack { .. }));
 }
 
 /// A person picks a stack again after its publisher renewed it or added a

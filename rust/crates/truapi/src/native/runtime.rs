@@ -1,5 +1,6 @@
 mod worker_execution;
 
+use core::{convert::Infallible, ops::ControlFlow, time::Duration};
 use std::sync::{
 	Arc, Mutex, OnceLock, Weak,
 	atomic::{AtomicBool, Ordering},
@@ -15,6 +16,7 @@ use crate::{
 };
 use futures::StreamExt;
 use parity_scale_codec::Encode;
+use tracing::warn;
 use truapi::{Bytes32, latest, v01, versioned::IntoLatest};
 
 use super::{
@@ -25,9 +27,10 @@ use super::{
 	ws_bridge::{BridgeLogger, SharedWsBridge, WsBridgeEndpoint, WsBridgeStartError},
 };
 use crate::{
-	BackgroundTask, HostRuntime, ImageError, ImageReference, LoadedImage, PairedSsoPeer,
-	PairingError, PublicProfileResolutionOptions, ResponderExit, SigningHost, Spawner,
-	WorkerAttempt, WorkerEngine, WorkerManager,
+	BackgroundTask, DeviceSyncCheckpoint, DeviceSyncError, HostRuntime, ImageError, ImageReference,
+	LoadedImage, PairHostError, PairHostOutcome, PairedHost, PairedHostChange, PairedSsoPeer,
+	PairingId, PublicProfileResolutionOptions, ServePairedHostsError, SigningHost, Spawner,
+	UnpairHostError, Unpaired, WorkerAttempt, WorkerEngine, WorkerManager,
 	device_transfer::{CoreDeviceTransferBatch, CoreDeviceTransferEntityKey},
 	durable::RecoveryError,
 	host_internal::{
@@ -39,10 +42,11 @@ use crate::{
 	pocket_cards::{PinnedPocketCard, PocketAddError, PocketCardRemoval, PocketCards},
 	reported_value::ReportedValue,
 	runtime::{
-		AnnouncedPairing, SsoAccountHolderService,
+		SsoAccountHolderService,
 		sso_remote::sso_message_id,
 		worker_manager::{self, WorkerExecutionOpener},
 	},
+	time::{self, RealTimer, Timer},
 };
 
 use super::{
@@ -64,8 +68,44 @@ use super::{
 		ScannerCallbackPlatform, StackCallbackHost, TopUpCallbackPlatform,
 	},
 };
-#[cfg(doc)]
-use crate::platform::Stack;
+
+/// The pause before asking again while another server has the paired hosts.
+const TAKE_OVER_PAUSE: Duration = Duration::from_millis(10);
+
+/// Awaits `serve` again each time it ends, for as long as this is awaited.
+///
+/// Serving that failed is logged and started again after a pause that grows
+/// with each failure. Serving refused because the paired hosts are served
+/// already asks again shortly: on a native runtime that server is the one a
+/// stop has just ended, which lets go at its next await.
+async fn keep_serving_paired_hosts<Serving>(
+	timer: &dyn Timer,
+	mut serve: impl FnMut() -> Serving,
+) -> Infallible
+where
+	Serving: Future<Output = Result<Infallible, ServePairedHostsError>>,
+{
+	let mut pause_after = crate::runtime::serving_pauses();
+	time::retry_on(
+		timer,
+		|| {
+			let started = timer.now();
+			let serving = serve();
+			async move {
+				let Err(error) = serving.await;
+				ControlFlow::Continue((error, timer.now().saturating_sub(started)))
+			}
+		},
+		|(error, served_for)| match error {
+			ServePairedHostsError::AlreadyServing => TAKE_OVER_PAUSE,
+			ServePairedHostsError::Storage(_) => {
+				warn!(%error, "the paired hosts are not served");
+				pause_after(served_for)
+			},
+		},
+	)
+	.await
+}
 
 /// Carries both kinds of core traffic to one host's callbacks.
 ///
@@ -107,6 +147,8 @@ pub struct NativeTrUApiHostRuntime {
 	balance: OnceLock<Arc<BalanceCallbackPlatform>>,
 	/// The Pocket collection, shared with every product execution.
 	pocket: PocketCards,
+	/// Serves the paired hosts while the host wants them served.
+	paired_hosts_serving: Mutex<Option<BackgroundTask>>,
 	/// The stack the runtime runs and the refresh of its descriptor.
 	stack_refresh: StackRefresh,
 	/// The read of the payment asset's facts and the chains' native tokens,
@@ -188,8 +230,8 @@ impl NativeTrUApiHostRuntime {
 			"a freshly built runtime installs its durable work observer once"
 		);
 		assert!(
-			runtime.set_device_pairing_observer(platform.clone()),
-			"a freshly built runtime installs its device pairing observer once"
+			runtime.set_paired_host_slots(platform.clone()),
+			"a freshly built runtime installs its paired host slots once"
 		);
 		assert!(
 			remote_config.install_in(&runtime),
@@ -234,6 +276,7 @@ impl NativeTrUApiHostRuntime {
 			payments: OnceLock::new(),
 			balance: OnceLock::new(),
 			pocket,
+			paired_hosts_serving: Mutex::new(None),
 			stack_refresh,
 			chain_read: OnceLock::new(),
 			database_directory: runtime_config.database_directory,
@@ -322,21 +365,11 @@ impl Drop for NativeTrUApiHostRuntime {
 	}
 }
 
-/// Handle to a pairing this host has told the peer it is working on, taken
-/// back by [`NativeTrUApiHostRuntime::notify_pairing_failed`].
-///
-/// Opaque on purpose. The value carries the responder statement secret the
-/// first notice was signed with, so that the second is signed by the same
-/// account even if this host's signer rotates in between. Exposing it as a
-/// record would put that secret on the FFI surface for no caller that needs
-/// to read it.
-///
-/// Nothing consumes the handle, so it holds that secret for as long as the
-/// host keeps a reference: release it once the pairing settles, on the
-/// succeeding path as well as the failing one.
-#[derive(uniffi::Object)]
-pub struct NativeAnnouncedPairing {
-	inner: AnnouncedPairing,
+/// Observer implemented by a native host to follow its paired hosts.
+#[uniffi::export(foreign)]
+pub trait NativePairedHostObserver: Send + Sync {
+	/// A pairing was added or removed.
+	fn on_change(&self, change: PairedHostChange);
 }
 
 #[uniffi::export]
@@ -781,85 +814,117 @@ impl NativeTrUApiHostRuntime {
 			.map_err(|error| HostRejection::Rejected { reason: error.reason })
 	}
 
-	/// Tell the pairing host behind `deeplink` that allowance allocation is
-	/// under way, so it leaves its QR screen while the allocation runs.
+	/// Pair with the host behind `deeplink`. Serve it through [`Self::start_serving_paired_hosts`].
 	///
-	/// Register the `WalletSso` renewal target first, since the notice needs
-	/// this host's own statement-store allowance. [`Self::establish_pairing`]
-	/// names the other target. It does not wait for the allocation, so finish
-	/// that before calling it.
+	/// If the code names a stack this runtime cannot pair with, the call
+	/// fails with [`PairHostError::StackRefused`] before prompting the user
+	/// or sending anything to the peer.
 	///
-	/// If the pairing then fails, pass the returned handle to
-	/// [`Self::notify_pairing_failed`]: the peer has dropped its QR and waits
-	/// without a deadline of its own. [`PairingError::UndecodableDeeplink`] and
-	/// [`PairingError::StackRefused`] come before anything reaches the peer.
-	pub async fn notify_pairing_allowance_allocation(
+	/// The core asks the user through
+	/// [`HostCallbacks::confirm_user_action`] with
+	/// [`UserConfirmationReview::PairHost`](crate::platform::UserConfirmationReview::PairHost),
+	/// then asks [`HostCallbacks::allocate_paired_host_slot`] for the peer's
+	/// statement slot. The answer is signed by the wallet's own SSO statement
+	/// account, which needs a statement slot of its own before this runs.
+	///
+	/// [`PairHostError::NoFreeSlot`] is what the host shows its device limit
+	/// for. After announcing allocation, the core tries to tell the peer
+	/// if pairing fails. Cancelling this call before the user approves pairs
+	/// nothing. After that the pairing still runs to its end, and
+	/// [`Self::observe_paired_hosts`] reports the host if it pairs.
+	pub async fn pair_host(&self, deeplink: String) -> Result<PairHostOutcome, PairHostError> {
+		self.runtime.pair_host(&deeplink).await
+	}
+
+	/// End the pairing with `peer`: tell it, stop serving it and forget it.
+	///
+	/// The host is removed here even when it could not be told, which
+	/// [`Unpaired::Unnotified`] reports.
+	pub async fn unpair_host(&self, peer: PairedSsoPeer) -> Result<Unpaired, UnpairHostError> {
+		self.runtime.unpair_host(peer).await
+	}
+
+	/// The hosts paired with the active wallet, oldest first.
+	pub async fn paired_hosts(&self) -> Result<Vec<PairedHost>, NativeCoreDatabaseError> {
+		Ok(self.runtime.paired_hosts().await?)
+	}
+
+	/// Read device sync progress for the pairing that started this session.
+	///
+	/// Returns [`DeviceSyncError::NotPaired`] if the active wallet no longer has it.
+	pub async fn device_sync_checkpoint(
 		&self,
-		deeplink: String,
-	) -> Result<Arc<NativeAnnouncedPairing>, PairingError> {
-		self.runtime
-			.notify_pairing_allowance_allocation(&deeplink)
-			.await
-			.map(|inner| Arc::new(NativeAnnouncedPairing { inner }))
+		id: PairingId,
+	) -> Result<DeviceSyncCheckpoint, DeviceSyncError> {
+		self.runtime.device_sync_checkpoint(id).await
 	}
 
-	/// Tell a pairing host that already dropped its QR why pairing stopped.
+	/// Advance through a completed outgoing scan, in milliseconds since the Unix epoch.
 	///
-	/// Takes the handle from [`Self::notify_pairing_allowance_allocation`], so
-	/// the notice is signed by the account that already reached that peer even
-	/// if this host's signer has rotated since.
-	pub async fn notify_pairing_failed(
+	/// Earlier times leave progress unchanged. The pairing must still be active.
+	pub async fn advance_device_sync_checkpoint(
 		&self,
-		announced: Arc<NativeAnnouncedPairing>,
-		reason: String,
-	) -> Result<(), PairingError> {
-		self.runtime
-			.notify_pairing_failed(&announced.inner, reason)
-			.await
-			.map_err(PairingError::from)
+		id: PairingId,
+		through_ms: u64,
+	) -> Result<(), DeviceSyncError> {
+		self.runtime.advance_device_sync_checkpoint(id, through_ms).await
 	}
 
-	/// Answer a pairing host's handshake deeplink, without serving the session
-	/// it opens.
+	/// Remember this pairing's last device sync offer.
 	///
-	/// Two renewal targets come first. This host's `WalletSso` target has to be
-	/// allocated, or the answer never reaches the Statement Store. The peer's
-	/// device statement account, which [`Stack::check_pairing_deeplink`]
-	/// returns, has to be tracked and allocated, so the peer can write its own
-	/// session statements. If the pairing then fails, untrack that account
-	/// unless the device was already paired. [`PairingError`] says what else
-	/// each failure leaves to do.
-	///
-	/// A device that pairs here is reported to
-	/// [`HostCallbacks::device_paired`]. The host persists that peer and serves
-	/// the session with [`Self::resume_pairing`].
-	pub async fn establish_pairing(&self, deeplink: String) -> Result<(), PairingError> {
-		self.runtime.establish_pairing(&deeplink).await
+	/// The pairing must still be active. Outgoing progress is unchanged.
+	pub async fn save_device_sync_offer(
+		&self,
+		id: PairingId,
+		offer_id: String,
+	) -> Result<(), DeviceSyncError> {
+		self.runtime.save_device_sync_offer(id, offer_id).await
 	}
 
-	/// Serve a paired host's SSO session until it ends.
-	///
-	/// Runs for the life of the session, so call it off the host's main
-	/// thread. Only [`ResponderExit::PeerDisconnected`] authorizes dropping
-	/// the stored pairing; after [`ResponderExit::SubscriptionEnded`] or an
-	/// error the peer is still paired and the call can be made again.
-	pub async fn resume_pairing(&self, peer: PairedSsoPeer) -> Result<ResponderExit, PairingError> {
-		self.runtime
-			.resume_pairing(peer)
-			.await
-			.map_err(|error| PairingError::Rejected { reason: error.to_string() })
+	/// Follow the paired hosts: `observer` gets every pairing added or
+	/// removed from now on, until the subscription is cancelled.
+	pub fn observe_paired_hosts(
+		&self,
+		observer: Arc<dyn NativePairedHostObserver>,
+	) -> Arc<NativeSubscription> {
+		let mut changes = self.runtime.observe_paired_hosts();
+		self.spawner.spawn_observation(async move {
+			while let Some(change) = changes.next().await {
+				observer.on_change(change);
+			}
+		})
 	}
 
-	/// Tell a paired host this signing host is ending their SSO session.
+	/// Serve the paired hosts of the active wallet until
+	/// [`Self::stop_serving_paired_hosts`].
 	///
-	/// Submits the disconnect notice and nothing else. The local side is the
-	/// caller's: cancel that peer's [`Self::resume_pairing`] task, which
-	/// otherwise keeps answering a host this one no longer considers paired,
-	/// and untrack its device statement account, which otherwise keeps being
-	/// renewed every period. Dropping the stored pairing alone leaves both
-	/// running.
-	pub async fn disconnect_paired_host(&self, peer: PairedSsoPeer) -> Result<(), PairingError> {
-		self.runtime.disconnect_paired_host(peer).await.map_err(PairingError::from)
+	/// Does nothing while they are served already. The core serves on its own
+	/// statement store connection: a host that pairs is served from then on,
+	/// an unpaired one is not, and one that disconnects is forgotten and its
+	/// slot released. Serving that fails is logged and started again after a
+	/// pause. The failure does not reach the host.
+	pub fn start_serving_paired_hosts(&self) {
+		let runtime = self.runtime.clone();
+		self.paired_hosts_serving
+			.lock()
+			.expect("paired hosts serving mutex poisoned")
+			.get_or_insert_with(|| {
+				self.spawner.create_task(async move {
+					match keep_serving_paired_hosts(&RealTimer, || runtime.serve_paired_hosts())
+						.await {}
+				})
+			});
+	}
+
+	/// Stop serving the paired hosts.
+	///
+	/// Does nothing while they are not served. Returns before serving has
+	/// ended. A removal already in progress finishes releasing its slot.
+	pub fn stop_serving_paired_hosts(&self) {
+		self.paired_hosts_serving
+			.lock()
+			.expect("paired hosts serving mutex poisoned")
+			.take();
 	}
 
 	/// Core-owned logout for the process-wide authentication session.

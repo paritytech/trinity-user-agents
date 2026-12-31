@@ -23,7 +23,7 @@ use truapi::{latest, v01};
 use zeroize::Zeroizing;
 
 use crate::{
-	DevicePairingObserver, PairedSsoPeer, Spawner, WorkerCrashObserver,
+	PairedHostSlotError, PairedHostSlots, PairedSsoPeer, Spawner, WorkerCrashObserver,
 	encrypted_storage::EncryptedStorage,
 	host_internal::bulletin::preimage_key,
 	installation::{InstallationId, InstallationProvider, InstallationStatus},
@@ -163,9 +163,16 @@ impl crate::durable::DurableWorkObserver for CallbackPlatform {
 	}
 }
 
-impl DevicePairingObserver for CallbackPlatform {
-	fn device_paired(&self, device: PairedSsoPeer) {
-		self.callbacks.device_paired(device);
+#[async_trait::async_trait]
+impl PairedHostSlots for CallbackPlatform {
+	async fn allocate(&self, peer: PairedSsoPeer) -> Result<(), PairedHostSlotError> {
+		self.callbacks.allocate_paired_host_slot(peer).await
+	}
+
+	async fn release(&self, peer: PairedSsoPeer) {
+		if let Err(error) = self.callbacks.release_paired_host_slot(peer).await {
+			tracing::warn!(%error, "host did not release a paired host's statement slot");
+		}
 	}
 }
 

@@ -931,6 +931,73 @@ export interface NftPurseDrainReview {
 }
 
 /**
+ * Review of a host that asks to pair with the wallet.
+ */
+export interface PairHostReview {
+  /**
+   * Keys of the host asking to pair.
+   */
+  peer: PairedSsoPeer;
+
+  /**
+   * How the host describes itself. Nothing verifies it.
+   */
+  metadata: PairingProposalMetadata;
+}
+
+/**
+ * Public key material identifying one pairing host's resumable SSO session.
+ */
+export interface PairedSsoPeer {
+  /**
+   * Pairing host's statement-store account id.
+   */
+  statementAccountId: Uint8Array;
+
+  /**
+   * Pairing host's X25519 public key.
+   */
+  encryptionPublicKey: Uint8Array;
+}
+
+/**
+ * Peer-supplied description of the host proposing a pairing.
+ *
+ * Values are trimmed, stripped of control characters and bidirectional
+ * overrides, and capped at `MAX_PAIRING_METADATA_CHARS` characters.
+ * Missing values and those with no visible characters become ``undefined``.
+ *
+ * Sanitized is not verified. Nothing signs this metadata, so a prompt built
+ * from it states what the peer calls itself, never who it is.
+ */
+export interface PairingProposalMetadata {
+  /**
+   * Human-readable host name.
+   */
+  hostName?: string;
+
+  /**
+   * Host software version.
+   */
+  hostVersion?: string;
+
+  /**
+   * Platform kind, such as a browser or operating system name.
+   */
+  platformType?: string;
+
+  /**
+   * Platform version.
+   */
+  platformVersion?: string;
+
+  /**
+   * Id of the Trinity stack the host runs.
+   */
+  stack?: string;
+}
+
+/**
  * Permission request whose authorization status can be inspected or updated
  * by host administration UI.
  */
@@ -1290,7 +1357,11 @@ export type UserConfirmationReview =
   /**
    * Content the core rendered.
    */
-  | { tag: "Content"; value: ContentReview };
+  | { tag: "Content"; value: ContentReview }
+  /**
+   * Pair the wallet with a host that showed a pairing code.
+   */
+  | { tag: "PairHost"; value: PairHostReview };
 
 /**
  * Review shown before a product asks to access another product account.
@@ -1882,6 +1953,49 @@ export const NftPurseDrainReview: S.Codec<NftPurseDrainReview> = S.lazy(
 );
 
 /**
+ * Review of a host that asks to pair with the wallet.
+ */
+export const PairHostReview: S.Codec<PairHostReview> = S.lazy(
+  (): S.Codec<PairHostReview> =>
+    S.Struct({
+      peer: PairedSsoPeer,
+      metadata: PairingProposalMetadata,
+    }) as S.Codec<PairHostReview>,
+);
+
+/**
+ * Public key material identifying one pairing host's resumable SSO session.
+ */
+export const PairedSsoPeer: S.Codec<PairedSsoPeer> = S.lazy(
+  (): S.Codec<PairedSsoPeer> =>
+    S.Struct({
+      statementAccountId: S.Bytes(32),
+      encryptionPublicKey: S.Bytes(32),
+    }) as S.Codec<PairedSsoPeer>,
+);
+
+/**
+ * Peer-supplied description of the host proposing a pairing.
+ *
+ * Values are trimmed, stripped of control characters and bidirectional
+ * overrides, and capped at `MAX_PAIRING_METADATA_CHARS` characters.
+ * Missing values and those with no visible characters become ``undefined``.
+ *
+ * Sanitized is not verified. Nothing signs this metadata, so a prompt built
+ * from it states what the peer calls itself, never who it is.
+ */
+export const PairingProposalMetadata: S.Codec<PairingProposalMetadata> = S.lazy(
+  (): S.Codec<PairingProposalMetadata> =>
+    S.Struct({
+      hostName: S.Option(S.str),
+      hostVersion: S.Option(S.str),
+      platformType: S.Option(S.str),
+      platformVersion: S.Option(S.str),
+      stack: S.Option(S.str),
+    }) as S.Codec<PairingProposalMetadata>,
+);
+
+/**
  * Permission request whose authorization status can be inspected or updated
  * by host administration UI.
  */
@@ -2108,6 +2222,7 @@ export const UserConfirmationReview: S.Codec<UserConfirmationReview> = S.lazy(
       NftPurseDrain: [12, NftPurseDrainReview] as const,
       Honour: [13, HonourReview] as const,
       Content: [14, ContentReview] as const,
+      PairHost: [15, PairHostReview] as const,
     }),
 );
 
@@ -2759,6 +2874,30 @@ export interface Notifications {
    * unknown id still returns `success`.
    */
   cancelNotification?(id: number): Promise<void>;
+}
+
+/**
+ * The statement slots a host gives its paired hosts.
+ *
+ * A paired host posts its requests under one. The slot belongs to its
+ * statement account: a host that pairs on that account under another
+ * encryption key keeps it, and no release is asked for the old key.
+ */
+export interface PairedHostSlots {
+  /**
+   * Give `peer` a statement slot.
+   *
+   * Called for every pairing the user approves, also of a host that is
+   * already paired, so allocating twice leaves `peer` one slot. The core
+   * waits for the answer without a limit, and the pairings that follow
+   * wait with it.
+   */
+  allocate(peer: PairedSsoPeer): Promise<void>;
+
+  /**
+   * Take back the slot of `peer`, which is no longer paired.
+   */
+  release(peer: PairedSsoPeer): Promise<void>;
 }
 
 /**

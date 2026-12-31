@@ -11,25 +11,22 @@ use crate::{
 		attestation::{SigningContexts, build_lite_registration},
 		root_entropy::RootEntropy,
 		sso::pairing::{
-			ResponderIdentity, SsoStatementData, VersionedHandshakeResponse,
+			ResponderIdentity, SsoStatementData, VersionedHandshakeProposal,
 			decode_app_handshake_data, decrypt_session_statement_data,
-			decrypt_v2_handshake_response, encrypt_v2_handshake_response,
-			establish_responder_session_info, generate_pairing_device_identity,
+			establish_responder_session_info, generate_pairing_device_identity, latest, v2, v3,
 		},
 		statement_store::build_signed_statement,
 	},
-	platform::{ProductId, Stack},
+	platform::ProductId,
 	runtime::{signing_host::SigningHost, sso_service::SsoWithdrawals},
 };
+use parity_scale_codec::Encode;
 
 /// The key a host advertises on chain must be the one it serves over
 /// pairing. These derive independently, so a test that asks only one of
 /// them cannot see the two drift apart — which is the failure this pins.
 #[test]
 fn the_advertised_chat_key_is_the_one_the_responder_serves() {
-	const CHAT_ENTROPY: [u8; 16] = [0xAB; 16];
-	const SUFFIX: &str = "paseo";
-
 	let (_, signing_host) = signing_fixture(Arc::new(StubPlatform::default()));
 	let responder = signing_host.sso_responder();
 	let session = responder.wallet.current_session().unwrap();
@@ -38,19 +35,18 @@ fn the_advertised_chat_key_is_the_one_the_responder_serves() {
 		statement_account_id: host.statement_store_public_key,
 		encryption_public_key: host.encryption_public_key,
 	};
-	let answer = responder.wallet.pairing_answer(&session, peer, [0; 32]).unwrap();
+	let code = PairingCode::from_deeplink(&test_support::pairing_deeplink(peer)).unwrap();
+	let answer = responder.wallet.pairing_answer(&session, &code, [0; 32]).unwrap();
 	let verified = decode_verified_statement_data(&answer, session.identity_account_id).unwrap();
-	let VersionedHandshakeResponse::V2 { public_key, encrypted_message } =
-		decode_app_handshake_data(&verified.data).unwrap();
-	let v2::EncryptedResponse::Success(served) =
-		decrypt_v2_handshake_response(host.encryption_secret_key, public_key, &encrypted_message)
-			.unwrap()
+	let response = decode_app_handshake_data(&verified.data).unwrap();
+	let latest::HandshakeAnswer::Success(served) =
+		response.decrypt(host.encryption_secret_key).unwrap()
 	else {
 		panic!("expected pairing success")
 	};
 	let registration = build_lite_registration(
-		&RootEntropy::new(CHAT_ENTROPY),
-		SUFFIX,
+		&RootEntropy::new(ENTROPY),
+		NETWORK_SUFFIX,
 		[0x11; 32],
 		"headless",
 		None,
@@ -66,58 +62,32 @@ fn the_advertised_chat_key_is_the_one_the_responder_serves() {
 	);
 }
 use crate::{
-	Spawner,
 	host_logic::statement_store::{SUBMIT_STATEMENT_METHOD, decode_verified_statement_data},
-	platform::{
-		CreateTransactionReview, HostInfo, LegacySigningAccount, Platform, PlatformInfo,
-		SigningHostConfig,
+	platform::{CreateTransactionReview, LegacySigningAccount},
+	runtime::{
+		HostSession,
+		services::RuntimeServices,
+		tests::{self as runtime_tests, ENTROPY},
 	},
-	runtime::{HostSession, services::RuntimeServices},
-	test_support::{StubPlatform, paired_peer, recorded_rpc_method_count},
+	test_support::{
+		self, PEER_ENCRYPTION_SECRET, StubPlatform, UNSERVED_GENESIS, paired_peer,
+		recorded_rpc_method_count,
+	},
 };
 use std::sync::Arc;
 use truapi::latest as api;
 
-const ENTROPY: [u8; 16] = [0xab; 16];
 /// The fixture's People chain is paseo-next-v2 (see `PEOPLE_METADATA`),
 /// whose runtime carries the `paseo` network suffix.
 const NETWORK_SUFFIX: &str = "paseo";
 
 fn signing_fixture(platform: Arc<StubPlatform>) -> (Arc<RuntimeServices>, Arc<SigningHost>) {
-	let stack = crate::test_support::test_stack(
-		NETWORK_SUFFIX,
-		[0; 32],
-		[0xbb; 32],
-		crate::test_support::UNSERVED_GENESIS,
+	let services = runtime_tests::services_on_stack(
+		platform,
+		test_support::test_stack(NETWORK_SUFFIX, [0; 32], [0xbb; 32], UNSERVED_GENESIS),
+		api::HostPlatform::Unknown,
 	);
-	signing_fixture_on(platform, stack)
-}
-
-fn signing_fixture_on(
-	platform: Arc<StubPlatform>,
-	stack: Stack,
-) -> (Arc<RuntimeServices>, Arc<SigningHost>) {
-	let platform: Arc<dyn Platform> = platform;
-	let config = SigningHostConfig::new(
-		HostInfo {
-			name: "Polkadot Mobile".to_string(),
-			icon: None,
-			version: None,
-			platform: truapi::latest::HostPlatform::Unknown,
-		},
-		PlatformInfo::default(),
-		stack,
-	)
-	.expect("signing host config is valid");
-	let services = RuntimeServices::new(
-		platform.clone(),
-		config.host.host_info.clone(),
-		config.stack.clone(),
-		Spawner::for_test(),
-	);
-	let signing_host = SigningHost::new(services.clone());
-	futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new(ENTROPY)))
-		.expect("activation succeeds");
+	let signing_host = runtime_tests::active_signing_host_with(services.clone());
 	(services, signing_host)
 }
 
@@ -176,216 +146,58 @@ fn advertised_device_key_is_independent_of_the_identity() {
 	assert_ne!(advertised, sso_public);
 }
 
-/// Both handshake notices the signing host sends outside `Success` must be
-/// readable by the host that advertised the keys, or the pairing host is
-/// left on a screen no later message can move it off.
-#[test]
-fn the_pairing_notices_decode_on_the_pairing_host() {
-	// Encrypt to the key a pairing host actually advertises, so each notice
-	// is decrypted with the secret that host kept rather than one the test
-	// chose for both sides.
-	let pairing_identity = generate_pairing_device_identity().unwrap();
-	let peer = PairedSsoPeer {
-		statement_account_id: pairing_identity.statement_store_public_key,
-		encryption_public_key: pairing_identity.encryption_public_key,
-	};
-
-	for response in [
-		v2::EncryptedResponse::Pending(v2::Status::AllowanceAllocation),
-		v2::EncryptedResponse::Failed("no free StatementStore slot".to_string()),
-	] {
-		let VersionedHandshakeResponse::V2 { encrypted_message, public_key } =
-			encrypt_v2_handshake_response(peer.encryption_public_key, &response).unwrap();
-
-		assert_eq!(
-			decrypt_v2_handshake_response(
-				pairing_identity.encryption_secret_key,
-				public_key,
-				&encrypted_message,
-			)
-			.unwrap(),
-			response,
-		);
-	}
+fn pairing_codes() -> [PairingCode; 2] {
+	let device = paired_peer();
+	[
+		test_support::pairing_proposal(device, Vec::new()),
+		VersionedHandshakeProposal::V3(v3::HandshakeProposal {
+			device,
+			metadata: v3::Metadata(Vec::new()),
+		}),
+	]
+	.map(test_support::pairing_code)
 }
 
-fn pairing_deeplink(peer: PairedSsoPeer) -> String {
-	crate::test_support::proposal_deeplink(
-		peer,
-		vec![v2::MetadataEntry(v2::MetadataKey::HostName, "paired host".to_string())],
-	)
-}
-
-#[derive(Default)]
-struct RecordingPairingObserver {
-	paired: std::sync::Mutex<Vec<PairedSsoPeer>>,
-}
-
-impl RecordingPairingObserver {
-	fn paired(&self) -> Vec<PairedSsoPeer> {
-		self.paired.lock().expect("paired device list mutex poisoned").clone()
-	}
-}
-
-impl DevicePairingObserver for RecordingPairingObserver {
-	fn device_paired(&self, device: PairedSsoPeer) {
-		self.paired.lock().expect("paired device list mutex poisoned").push(device);
-	}
-}
-
-/// An observer that records every device `services` pairs from now on.
-fn observe_pairings(services: &RuntimeServices) -> Arc<RecordingPairingObserver> {
-	let observer = Arc::new(RecordingPairingObserver::default());
-	assert!(
-		services.install_device_pairing_observer(observer.clone()),
-		"an observer already installed would take this one's reports"
-	);
-	observer
-}
-
-fn pairing_fixture(submit_status: &'static str) -> (Arc<RuntimeServices>, Arc<SigningHost>) {
-	signing_fixture(Arc::new(StubPlatform {
-		rpc_method_responses: submit_answers(submit_status, 1),
-		..Default::default()
-	}))
-}
-
-/// Without this the host never learns a device paired, so no contact is
-/// told a new device joined.
-#[test]
-fn a_paired_device_is_reported_to_the_host() {
-	let peer = paired_peer();
-	let (services, signing_host) = pairing_fixture("new");
-	let observer = observe_pairings(&services);
-
-	futures::executor::block_on(
-		signing_host.sso_responder().establish_pairing(&pairing_deeplink(peer)),
-	)
-	.expect("the handshake is answered");
-
-	assert_eq!(observer.paired(), vec![peer]);
-}
-
-/// Reporting a handshake the peer never received would have the host
-/// announce a device over a session that does not exist.
-#[test]
-fn a_handshake_that_never_landed_reports_no_device() {
-	let peer = paired_peer();
-	// Neither "new" nor "known", so the submit is rejected.
-	let (services, signing_host) = pairing_fixture("ignored");
-	let observer = observe_pairings(&services);
-
-	let failure = futures::executor::block_on(
-		signing_host.sso_responder().establish_pairing(&pairing_deeplink(peer)),
-	)
-	.expect_err("a rejected handshake submit fails the pairing");
-	// Without this the test would also pass on a failure from earlier,
-	// leaving the rule unexercised.
-	assert!(
-		failure.to_string().contains("statement_submit not accepted"),
-		"pairing failed before the handshake submit: {failure}"
-	);
-
-	assert_eq!(observer.paired(), Vec::new());
-}
-
-/// A signing host on the signed test stack whose statements land, the platform
-/// that records them, and an observer that records every device it pairs.
-fn signed_stack_fixture() -> (Arc<SigningHost>, Arc<StubPlatform>, Arc<RecordingPairingObserver>) {
-	let platform = Arc::new(StubPlatform {
-		rpc_method_responses: submit_answers("new", 2),
-		..Default::default()
-	});
-	let (services, signing_host) =
-		signing_fixture_on(platform.clone(), crate::test_support::signed_test_stack());
-	let observer = observe_pairings(&services);
-	(signing_host, platform, observer)
-}
-
-/// A signing host answering a pairing host on another stack would pair two
-/// hosts reading different chains. It refuses before it sends the pairing host
-/// a notice or an answer, and reports no paired device.
-#[test]
-fn a_pairing_host_on_another_stack_is_refused_before_anything_is_submitted() {
-	let other = crate::test_support::deeplink_naming(&["0x00".to_owned()]);
-	let (signing_host, platform, observer) = signed_stack_fixture();
-	let responder = signing_host.sso_responder();
-
-	let announced =
-		futures::executor::block_on(responder.notify_pairing_allowance_allocation(&other));
-	let answered = futures::executor::block_on(responder.establish_pairing(&other));
-
-	for refused in [announced.map(|_| ()), answered] {
-		std::assert_matches!(
-			refused,
-			Err(PairingError::StackRefused { refusal: PairingStackRefusal::OtherStack { .. } })
-		);
-	}
-	assert_eq!(
-		(observer.paired(), recorded_rpc_method_count(&platform.sent_rpc, SUBMIT_STATEMENT_METHOD)),
-		(Vec::new(), 0)
-	);
-}
-
-/// The same fixture pairs once the handshake names this host's own stack, so
-/// the refusal above comes from the stack check and not from the fixture.
-#[test]
-fn a_pairing_host_on_the_same_stack_is_answered() {
-	let own =
-		crate::test_support::test_stack_pointer(Some(&crate::test_support::TEST_STACK_SECRET));
-	let (signing_host, platform, observer) = signed_stack_fixture();
-	let peer = paired_peer();
-
-	futures::executor::block_on(
-		signing_host
-			.sso_responder()
-			.establish_pairing(&crate::test_support::deeplink_naming(&[own.stack_id()])),
-	)
-	.expect("both hosts run the same stack");
-
-	assert_eq!(
-		(observer.paired(), recorded_rpc_method_count(&platform.sent_rpc, SUBMIT_STATEMENT_METHOD)),
-		(vec![peer], 1)
-	);
-}
-
-#[test]
-fn pairing_without_an_observer_still_answers_the_handshake() {
-	let peer = paired_peer();
-	let (_, signing_host) = pairing_fixture("new");
-
-	futures::executor::block_on(
-		signing_host.sso_responder().establish_pairing(&pairing_deeplink(peer)),
-	)
-	.expect("the handshake is answered without an observer");
-}
-
-/// The pairing host waits on the failure notice with no deadline, so a
-/// wallet change between the two notices must not silence it.
+/// The pairing host waits on the failure notice with no deadline of its own, so a
+/// wallet switch must preserve the signer and the version of the pending notice.
 #[test]
 fn a_pairing_failure_is_sent_after_the_wallet_changes() {
-	let peer = PairedSsoPeer {
-		statement_account_id: [0x31; 32],
-		encryption_public_key: X25519PrivateKey::from([0x42; 32]).public_key().0,
-	};
-	let submitted = || ("statement_submit", r#"{"status":"new"}"#.to_string());
-	let (_services, signing_host) = signing_fixture(Arc::new(StubPlatform {
-		rpc_method_responses: vec![submitted(), submitted()],
-		..Default::default()
-	}));
-	let responder = signing_host.sso_responder();
-	let announced = futures::executor::block_on(
-		responder.notify_pairing_allowance_allocation(&pairing_deeplink(peer)),
-	)
-	.expect("the allocation is announced");
+	for (tag, code) in [0x01, 0x02].into_iter().zip(pairing_codes()) {
+		let platform = Arc::new(StubPlatform {
+			rpc_method_responses: test_support::statement_submissions(&["new"; 2]),
+			..Default::default()
+		});
+		let (_, signing_host) = signing_fixture(platform.clone());
+		let responder = signing_host.sso_responder();
+		let session = responder.wallet.current_session().unwrap();
+		let announced = futures::executor::block_on(
+			responder.notify_pairing_allowance_allocation(&session, &code),
+		)
+		.expect("the allocation is announced");
 
-	futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new([0xCD; 16])))
+		futures::executor::block_on(
+			signing_host.activate_local_session(RootEntropy::new([0xCD; 16])),
+		)
 		.expect("another wallet activates");
 
-	futures::executor::block_on(
-		responder.notify_pairing_failed(&announced, "no free StatementStore slot".to_string()),
-	)
-	.expect("the failure notice is still sent");
+		let reason = "no free StatementStore slot".to_string();
+		futures::executor::block_on(responder.notify_pairing_failed(&announced, reason.clone()))
+			.expect("the failure notice is still sent");
+
+		let notices: Vec<_> = platform
+			.submitted_statements()
+			.into_iter()
+			.map(|statement| {
+				let reply = decode_app_handshake_data(&statement.data).unwrap();
+				let answer = reply.decrypt(PEER_ENCRYPTION_SECRET).unwrap();
+				(statement.signer, statement.data[0], answer)
+			})
+			.collect();
+		let signer = session.identity_account_id.unwrap();
+		let pending = latest::HandshakeAnswer::Pending(latest::Status::AllowanceAllocation);
+		let failed = latest::HandshakeAnswer::Failed(reason);
+		assert_eq!(notices, [(signer, tag, pending), (signer, tag, failed)]);
+	}
 }
 
 /// The peer writes what the pairing prompt calls it. Rendering that as
@@ -393,7 +205,7 @@ fn a_pairing_failure_is_sent_after_the_wallet_changes() {
 #[test]
 fn proposal_metadata_is_sanitized_before_a_host_prompts_with_it() {
 	let long = "n".repeat(MAX_PAIRING_METADATA_CHARS + 10);
-	let deeplink = crate::test_support::proposal_deeplink(
+	let proposal = test_support::pairing_proposal(
 		paired_peer(),
 		vec![
 			// A right-to-left override and line breaks rewrite what the
@@ -403,28 +215,45 @@ fn proposal_metadata_is_sanitized_before_a_host_prompts_with_it() {
 				v2::MetadataKey::HostName,
 				"  Wal\u{200b}let\u{202e}tr\u{2028}ebo\u{e0041}\n  ".to_string(),
 			),
-			v2::MetadataEntry(v2::MetadataKey::HostVersion, long.clone()),
-			v2::MetadataEntry(v2::MetadataKey::HostIcon, "\u{2066}\t \u{2060}".to_string()),
+			v2::MetadataEntry(v2::MetadataKey::HostVersion, long),
+			v2::MetadataEntry(v2::MetadataKey::PlatformType, "\u{2066}\t \u{2060}".to_string()),
 			v2::MetadataEntry(v2::MetadataKey::Custom("seat".to_string()), "3".to_string()),
 		],
 	);
 
 	assert_eq!(
-		PairingProposal::answerable_on(&deeplink, &crate::test_support::dot_test_stack())
-			.expect("a well-formed deeplink decodes")
-			.metadata,
+		test_support::pairing_code(proposal).metadata(),
 		PairingProposalMetadata {
 			host_name: Some("Wallettrebo".to_string()),
 			host_version: Some("n".repeat(MAX_PAIRING_METADATA_CHARS)),
-			// Nothing visible survived, so the host has no icon to show
-			// rather than an empty one.
-			host_icon: None,
-			// Neither key was sent, and a key outside the well-known set
-			// is not one a prompt has a place for.
-			platform_type: None,
-			platform_version: None,
+			..Default::default()
 		}
 	);
+}
+
+/// A pairing host reads the answer in the version it wrote its code in, so
+/// an answer in the newest version would leave a V2 host on its QR screen.
+#[test]
+fn a_pairing_code_is_answered_in_its_own_version() {
+	let (_, signing_host) = signing_fixture(Arc::new(StubPlatform::default()));
+	let responder = signing_host.sso_responder();
+	let session = responder.wallet.current_session().unwrap();
+
+	let device_key = test_support::wallet_device_encryption_public_key();
+	let answered = pairing_codes().map(|code| {
+		let answer = responder.wallet.pairing_answer(&session, &code, device_key).unwrap();
+		let verified =
+			decode_verified_statement_data(&answer, session.identity_account_id).unwrap();
+		let reply = decode_app_handshake_data(&verified.data).unwrap();
+		let latest::HandshakeAnswer::Success(success) =
+			reply.decrypt(PEER_ENCRYPTION_SECRET).unwrap()
+		else {
+			panic!("expected pairing success")
+		};
+		(verified.data[0], success.device_enc_pub_key)
+	});
+
+	assert_eq!(answered, [(0x01, device_key), (0x02, device_key)]);
 }
 
 #[test]
@@ -995,7 +824,7 @@ fn status_read_outside_replay_ledger() {
 		let core_storage = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
 		let platform = Arc::new(StubPlatform {
 			// The ack, then the answer.
-			rpc_method_responses: submit_answers("new", 2),
+			rpc_method_responses: test_support::statement_submissions(&["new"; 2]),
 			local_storage: core_storage.clone(),
 			..StubPlatform::default()
 		});
@@ -1022,18 +851,9 @@ fn published_statement_data(platform: &StubPlatform) -> Vec<SsoStatementData> {
 	let (_, signing_host) = signing_fixture(Arc::new(StubPlatform::default()));
 	let session = paired_session(&signing_host);
 	platform
-		.sent_rpc
-		.lock()
-		.unwrap()
-		.iter()
-		.map(|request| serde_json::from_str::<serde_json::Value>(request).unwrap())
-		.filter(|request| request["method"] == SUBMIT_STATEMENT_METHOD)
-		.map(|request| {
-			let statement_hex = request["params"][0].as_str().unwrap();
-			let statement = hex::decode(statement_hex.trim_start_matches("0x")).unwrap();
-			let verified = decode_verified_statement_data(&statement, None).unwrap();
-			decrypt_session_statement_data(&session, &verified.data).unwrap()
-		})
+		.submitted_statements()
+		.into_iter()
+		.map(|verified| decrypt_session_statement_data(&session, &verified.data).unwrap())
 		.collect()
 }
 
@@ -1043,8 +863,49 @@ fn paired_session(signing_host: &SigningHost) -> SsoSessionInfo {
 	wallet.sso_session(&wallet.current_session().unwrap(), paired_peer()).unwrap()
 }
 
-fn submit_answers(status: &str, count: usize) -> Vec<(&'static str, String)> {
-	vec![(SUBMIT_STATEMENT_METHOD, format!(r#"{{"status":"{status}"}}"#)); count]
+/// A paired host signs its user out on one `Disconnected` message sent under
+/// its own session, which is all it learns of an unpairing.
+#[test]
+fn a_disconnect_notice_is_one_disconnected_message_under_the_peers_session() {
+	let platform = Arc::new(StubPlatform {
+		rpc_method_responses: test_support::statement_submissions(&["new"]),
+		..StubPlatform::default()
+	});
+	let (_, signing_host) = signing_fixture(platform.clone());
+
+	let responder = signing_host.sso_responder();
+	let session = responder.wallet.current_session().unwrap();
+	futures::executor::block_on(responder.disconnect_paired_host(&session, paired_peer()))
+		.expect("the notice is submitted");
+
+	let published = published_statement_data(&platform);
+	let [SsoStatementData::Request { request_id, data }] = published.as_slice() else {
+		panic!("expected one request, got {published:?}")
+	};
+	let notice = RemoteMessage {
+		message_id: request_id.clone(),
+		data: RemoteMessageData::V1(v1::RemoteMessage::Disconnected),
+	};
+	assert_eq!(data, &[notice.encode()]);
+}
+
+/// Unpairing reports a host as not told from this error, so a notice the
+/// statement store refuses must not look sent.
+#[test]
+fn a_refused_disconnect_notice_is_an_error() {
+	let refusal = r#"{"reason":"badProof","status":"rejected"}"#;
+	let platform = Arc::new(StubPlatform {
+		rpc_method_responses: vec![(SUBMIT_STATEMENT_METHOD, refusal.to_string())],
+		..StubPlatform::default()
+	});
+	let (_, signing_host) = signing_fixture(platform);
+
+	let responder = signing_host.sso_responder();
+	let session = responder.wallet.current_session().unwrap();
+	let notice =
+		futures::executor::block_on(responder.disconnect_paired_host(&session, paired_peer()));
+
+	assert_eq!(notice, Err(format!("statement_submit not accepted: {refusal}")));
 }
 
 /// One refused connection must not end the session.
@@ -1053,7 +914,7 @@ fn a_failed_connect_does_not_end_the_session() {
 	let platform = Arc::new(StubPlatform {
 		chain_connect_failures: std::sync::Mutex::new(["Connection reset by peer"].into()),
 		// The ack, then the response.
-		rpc_method_responses: submit_answers("new", 2),
+		rpc_method_responses: test_support::statement_submissions(&["new"; 2]),
 		..StubPlatform::default()
 	});
 
@@ -1094,7 +955,7 @@ fn an_answer_is_sent_until_the_people_chain_takes_it() {
 		chain_connect_failures: std::sync::Mutex::new(
 			vec!["Connection reset by peer"; MAX_RESENDS as usize + 1].into(),
 		),
-		rpc_method_responses: submit_answers("new", 1),
+		rpc_method_responses: test_support::statement_submissions(&["new"]),
 		..StubPlatform::default()
 	});
 	let (services, signing_host) = signing_fixture(platform.clone());
@@ -1119,7 +980,9 @@ fn an_answer_is_sent_until_the_people_chain_takes_it() {
 #[test]
 fn a_rejected_ack_is_not_sent_again() {
 	let platform = Arc::new(StubPlatform {
-		rpc_method_responses: submit_answers("ignored", MAX_RESENDS as usize + 1),
+		rpc_method_responses: test_support::statement_submissions(
+			&["ignored"; MAX_RESENDS as usize + 1],
+		),
 		..StubPlatform::default()
 	});
 
@@ -1137,10 +1000,9 @@ fn a_rejected_ack_is_not_sent_again() {
 fn a_refused_answer_is_published_when_the_request_is_delivered_again() {
 	let platform = Arc::new(StubPlatform {
 		// Ack, refused answer, then the ack and answer for the redelivery.
-		rpc_method_responses: ["new", "ignored", "new", "new"]
-			.into_iter()
-			.flat_map(|status| submit_answers(status, 1))
-			.collect(),
+		rpc_method_responses: test_support::statement_submissions(&[
+			"new", "ignored", "new", "new",
+		]),
 		..StubPlatform::default()
 	});
 
@@ -1168,7 +1030,7 @@ fn a_request_whose_ack_failed_is_answered_when_delivered_again() {
 		..StubPlatform::default()
 	});
 	let reconnected = Arc::new(StubPlatform {
-		rpc_method_responses: submit_answers("new", 2),
+		rpc_method_responses: test_support::statement_submissions(&["new"; 2]),
 		local_storage: core_storage,
 		..StubPlatform::default()
 	});
@@ -1193,7 +1055,7 @@ fn a_replaced_activation_leaves_the_request_to_the_next_loop() {
 	let platform = Arc::new(StubPlatform {
 		// One more than needed, so a loop that acks for a replaced activation
 		// fails the count instead of waiting for an answer.
-		rpc_method_responses: submit_answers("new", 3),
+		rpc_method_responses: test_support::statement_submissions(&["new"; 3]),
 		..StubPlatform::default()
 	});
 	let replay_scope = paired_peer()

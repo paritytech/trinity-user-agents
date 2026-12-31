@@ -32,6 +32,7 @@ mod game;
 mod installation;
 mod materials;
 mod network;
+mod paired_host_slots;
 mod platform;
 mod pocket;
 mod product_config;
@@ -51,13 +52,10 @@ mod update;
 mod username_search;
 
 use std::{
-	collections::HashMap,
 	fmt,
-	future::{Future, ready},
+	future::Future,
 	net::{Ipv4Addr, SocketAddr},
-	ops::ControlFlow,
 	path::{Path, PathBuf},
-	process::ExitStatus,
 	str::FromStr,
 	sync::Arc,
 	time::Duration,
@@ -69,13 +67,15 @@ use clap::{
 	ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
 	parser::ValueSource,
 };
+use futures::StreamExt;
 use subxt::utils::H256;
+use tokio::task::JoinHandle;
 use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
 use truapi::{
-	AnnouncedPairing, CoreRemoteConfig, CoreRemoteConfigRawValue, CoreRemoteConfigTable, DebugSink,
-	HostRuntime, PairedSsoPeer, PairingError, PairingHost, PairingHostConfig, PairingProposal,
-	PairingStackRefusal, ResponderExit, ResumePairingError, SigningHost, SigningHostConfig,
-	Spawner, StatementRenewalTarget, WsDebugSink,
+	CoreRemoteConfig, CoreRemoteConfigRawValue, CoreRemoteConfigTable, DebugSink, HostRuntime,
+	PairHostError, PairHostOutcome, PairedHost, PairedHostChange, PairedHostRemoval,
+	PairedHostSlotError, PairingCode, PairingHost, PairingHostConfig, PairingStackRefusal,
+	SigningHost, SigningHostConfig, Spawner, StatementRenewalTarget, Unpaired, WsDebugSink,
 	chain::{EvmContractCaller, ExtrinsicService},
 	host_logic::{
 		dotns_gateway::{
@@ -85,11 +85,11 @@ use truapi::{
 	},
 	latest::GenericError,
 	platform::{
-		ChatPlatform, ExecutableKind, HostInfo, PermissionStatusHost, PlatformInfo, ProductId,
+		ChatPlatform, ExecutableKind, HostInfo, PairedSsoPeer, PermissionStatusHost, PlatformInfo,
+		ProductId,
 	},
 	statement_allowance as alloc,
 	statement_allowance::ExtrinsicTarget,
-	time::{Backoff, retry},
 };
 
 use crate::{
@@ -100,10 +100,11 @@ use crate::{
 		ALLOW_RESERVED_VALUES_ENV, AllowReservedValues, Network, NetworkSource, STACK_ENV, Stack,
 		StackArg,
 	},
+	paired_host_slots::CliPairedHostSlots,
 	platform::{ApprovalPolicy, CliPlatform, CliStoragePaths},
 	sessions::{
-		CurrentSession, DEFAULT_SESSION_NAME, PairedHost, PairedHostMetadata, PreparedClear,
-		SessionCatalog, SessionClearTarget, SessionProfile,
+		CurrentSession, DEFAULT_SESSION_NAME, PreparedClear, SessionCatalog, SessionClearTarget,
+		SessionProfile,
 	},
 	signing_shell::{
 		ApprovalCommand, DeviceCommand, HELP_TEXT, PAIRING_HELP_TEXT, PairCommand, ProductCommand,
@@ -1447,17 +1448,16 @@ async fn run_signing_host(
 		let status = with_frame_server(runtime_for_frames, product, frame_server, async move {
 			if let Some(deeplink) = initial_deeplink {
 				start_deeplink_responder(&mut session, deeplink).await?;
+			} else {
+				ensure_signer(&mut session).await?;
 			}
-			ensure_signer(&mut session).await?;
-			let status = script_runner::run(
+			script_runner::run(
 				&script_frame_url,
 				&script_product_id,
 				&script,
 				script_runner::ScriptHostRole::SigningHost,
 			)
-			.await?;
-			session.responders.stop_all();
-			Ok::<ExitStatus, anyhow::Error>(status)
+			.await
 		})
 		.await?;
 		let code = status.code().unwrap_or(1);
@@ -1470,24 +1470,23 @@ async fn run_signing_host(
 		let serve_frame_url = frame_url.clone();
 		let auto_accept = args.auto_accept;
 		return with_frame_server(runtime_for_frames, product.clone(), frame_server, async move {
-			ensure_signer(&mut session).await?;
-			restore_paired_responders(&mut session).await;
 			if let Some(deeplink) = serve_deeplink {
 				start_deeplink_responder(&mut session, deeplink).await?;
+			} else {
+				ensure_signer(&mut session).await?;
+				restore_paired_responders(&mut session).await;
 			}
 			terminal_ui::output_event(SystemEvent::ServeReady {
 				url: serve_frame_url,
 				auto_accept,
 			});
-			let code = match dev_command {
-				Some(command) => run_dev_command(command).await?,
+			match dev_command {
+				Some(command) => run_dev_command(command).await,
 				None => {
 					wait_for_shutdown().await;
-					0
+					Ok(0)
 				},
-			};
-			session.responders.stop_all();
-			Ok(code)
+			}
 		})
 		.await
 		.map(|code| std::process::exit(code));
@@ -1502,16 +1501,14 @@ async fn run_signing_host(
 				if let Some(deeplink) = initial_deeplink {
 					start_deeplink_responder(&mut session, deeplink).await?;
 				}
-				let result = execute_non_interactive_command(
+				execute_non_interactive_command(
 					&mut session,
 					&frame_url,
 					&product,
 					command,
 					&log_controller,
 				)
-				.await;
-				session.responders.stop_all();
-				result
+				.await
 			})
 			.await?;
 		if let Some(clear) = pending_clear {
@@ -1554,7 +1551,10 @@ struct SigningHostSession {
 	runtime: Arc<HostRuntime<SigningHost>>,
 	platform: Arc<CliPlatform>,
 	runtime_factory: Arc<frame_server::SwitchableSigningRuntime>,
-	responders: ResponderManager,
+	/// The task serving the runtime's paired hosts, once it has started.
+	serving: Option<JoinHandle<()>>,
+	/// Where the runtime asks for the statement slot of a host it pairs.
+	slots: Arc<CliPairedHostSlots>,
 	signer: Option<SignerAccount>,
 	cached_user_id: Option<String>,
 	last_script: Option<PathBuf>,
@@ -1583,43 +1583,53 @@ enum SessionOperationError {
 	#[display("failed to activate imported session {session_name:?}")]
 	ImportedActivation { session_name: String, source: GenericError },
 	#[display("pairing failed")]
-	Pairing(PairingError),
+	Pairing(PairHostError),
 	#[display("failed to record pairing allowances")]
 	RecordPairingAllowances(GenericError),
 	#[display("allowance renewal failed")]
 	AllowanceRenewal(GenericError),
 }
 
-#[derive(Default)]
-struct ResponderManager {
-	tasks: HashMap<[u8; 32], tokio::task::JoinHandle<()>>,
-}
+const DEVICE_SESSION_REQUIRED: &str =
+	"paired-device management is unavailable when launched with --mnemonic";
 
-impl ResponderManager {
-	fn insert(&mut self, statement_account_id: [u8; 32], task: tokio::task::JoinHandle<()>) {
-		if let Some(previous) = self.tasks.insert(statement_account_id, task) {
-			previous.abort();
+impl SigningHostSession {
+	fn device_session_name(&self) -> Result<&str> {
+		self.profile
+			.as_ref()
+			.map(|profile| profile.name.as_str())
+			.context(DEVICE_SESSION_REQUIRED)
+	}
+
+	async fn paired_device(&self, statement_account_id: &[u8; 32]) -> Result<(&str, PairedHost)> {
+		let name = self.device_session_name()?;
+		let host = self
+			.runtime
+			.paired_hosts()
+			.await?
+			.into_iter()
+			.find(|host| host.peer.statement_account_id == *statement_account_id)
+			.with_context(|| {
+				format!(
+					"paired device 0x{} does not exist in session {name}; use /devices to list paired devices",
+					hex::encode(statement_account_id)
+				)
+			})?;
+		Ok((name, host))
+	}
+
+	fn replace_runtime(&mut self, next: SigningRuntime) {
+		self.stop_serving_paired_hosts();
+		self.runtime_factory.replace(next.runtime.clone());
+		self.runtime = next.runtime;
+		self.platform = next.platform;
+		self.slots = next.slots;
+	}
+
+	fn stop_serving_paired_hosts(&mut self) {
+		if let Some(serving) = self.serving.take() {
+			serving.abort();
 		}
-	}
-
-	fn remove(&mut self, statement_account_id: &[u8; 32]) -> bool {
-		let Some(task) = self.tasks.remove(statement_account_id) else {
-			return false;
-		};
-		task.abort();
-		true
-	}
-
-	fn stop_all(&mut self) {
-		for (_, task) in self.tasks.drain() {
-			task.abort();
-		}
-	}
-}
-
-impl Drop for ResponderManager {
-	fn drop(&mut self) {
-		self.stop_all();
 	}
 }
 
@@ -1748,7 +1758,7 @@ async fn start_signing_host(
 	}
 	let chat = args.execution_kind.chat_host();
 	let pocket = args.execution_kind.pocket_host();
-	let (runtime, platform) = build_signing_runtime(
+	let SigningRuntime { runtime, platform, slots } = build_signing_runtime(
 		&network,
 		&storage_profile,
 		approval,
@@ -1815,7 +1825,8 @@ async fn start_signing_host(
 		runtime,
 		platform,
 		runtime_factory,
-		responders: ResponderManager::default(),
+		serving: None,
+		slots,
 		signer,
 		cached_user_id,
 		last_script,
@@ -1832,6 +1843,14 @@ async fn start_signing_host(
 	})
 }
 
+/// A signing host runtime with what its session keeps beside it.
+struct SigningRuntime {
+	runtime: Arc<HostRuntime<SigningHost>>,
+	platform: Arc<CliPlatform>,
+	/// Where the runtime asks for the statement slot of a host it pairs.
+	slots: Arc<CliPairedHostSlots>,
+}
+
 fn build_signing_runtime(
 	network: &Stack,
 	profile: &SessionProfile,
@@ -1839,7 +1858,7 @@ fn build_signing_runtime(
 	ui: Option<UiHandle>,
 	chat: Option<Arc<chat::CliChatHost>>,
 	pocket: Option<Arc<pocket::CliPocketHost>>,
-) -> Result<(Arc<HostRuntime<SigningHost>>, Arc<CliPlatform>)> {
+) -> Result<SigningRuntime> {
 	let storage_path = profile.path.clone();
 	file_access::create_dir_all(&storage_path, FileAccess::Private)
 		.with_context(|| format!("creating state directory {}", storage_path.display()))?;
@@ -1885,9 +1904,11 @@ fn build_signing_runtime(
 	runtime.set_core_db(core_db);
 	runtime.set_installation_provider(installation);
 	runtime.set_encrypted_storage(cleartext_storage);
+	let slots = Arc::new(CliPairedHostSlots::new(Arc::downgrade(&runtime)));
+	runtime.set_paired_host_slots(slots.clone());
 	futures::executor::block_on(runtime.start_core_services());
 	runtime.start_statement_allowance_renewal();
-	Ok((runtime, platform))
+	Ok(SigningRuntime { runtime, platform, slots })
 }
 
 fn core_db_cleanup_request(storage_path: &Path) -> String {
@@ -1898,13 +1919,13 @@ fn core_db_cleanup_request(storage_path: &Path) -> String {
 	format!(
 		"cannot open the core database {database}. A newer truapi-host may have written it, \
 		 or it is damaged. Run a newer truapi-host, or delete it to start clean; the session \
-		 keeps its accounts and pairings:\n  {cleanup}"
+		 keeps its accounts and its paired devices pair again:\n  {cleanup}"
 	)
 }
 
 impl Drop for SigningHostSession {
 	fn drop(&mut self) {
-		self.responders.stop_all();
+		self.stop_serving_paired_hosts();
 	}
 }
 
@@ -1932,7 +1953,7 @@ fn validate_signing_args(args: &SigningHostArgs) -> Result<()> {
 			let SigningHostAction::Exec { command } = action;
 			matches!(parse_command(command), Ok(ShellCommand::Devices(_)))
 		}) {
-		bail!("paired-device management is unavailable when launched with --mnemonic");
+		bail!(DEVICE_SESSION_REQUIRED);
 	}
 	if account.is_some() && session.is_some() {
 		bail!("--session cannot be combined with --account");
@@ -1997,160 +2018,48 @@ where
 	result
 }
 
-/// The host `deeplink` proposes, refused when its handshake names a stack
-/// that `running`, this host's stack, cannot pair with.
-fn proposed_paired_host(running: &truapi::platform::Stack, deeplink: &str) -> Result<PairedHost> {
-	let proposal = PairingProposal::answerable_on(deeplink, running).map_err(|error| {
-		if matches!(error, PairingError::StackRefused { refusal: PairingStackRefusal::NoLink }) {
-			anyhow::anyhow!("{error}; run it with --stack <link>")
-		} else {
-			anyhow::anyhow!(error)
-		}
-	})?;
-	Ok(PairedHost::new(
-		proposal.peer.statement_account_id,
-		proposal.peer.encryption_public_key,
-		PairedHostMetadata {
-			host_name: proposal.metadata.host_name,
-			host_version: proposal.metadata.host_version,
-			host_icon: proposal.metadata.host_icon,
-			platform_type: proposal.metadata.platform_type,
-			platform_version: proposal.metadata.platform_version,
-		},
-	))
-}
-
-fn paired_sso_peer(host: &PairedHost) -> PairedSsoPeer {
-	PairedSsoPeer {
-		statement_account_id: host.statement_account_id(),
-		encryption_public_key: host.encryption_public_key(),
+/// Serve the session's paired hosts in the background, unless it already
+/// does.
+fn serve_paired_hosts(session: &mut SigningHostSession) -> &mut JoinHandle<()> {
+	if session.serving.as_ref().is_some_and(JoinHandle::is_finished) {
+		session.serving = None;
 	}
-}
-
-fn persist_paired_host(session: &SigningHostSession, host: &PairedHost) -> Result<()> {
-	if let Some(profile) = &session.profile {
-		session.catalog.store_paired_host(profile, host.clone())?;
-	}
-	Ok(())
-}
-
-/// Pauses between restarts of a paired responder, also used when removing a
-/// host that disconnected.
-const RESPONDER_RETRY_PAUSES: Backoff =
-	Backoff::new(Duration::from_secs(1), Duration::from_secs(30));
-
-/// A responder that ran this long before failing restarts after one second
-/// again.
-const RESET_RESTART_PAUSES_AFTER: Duration = Duration::from_secs(30);
-
-/// Serve `host` until it sends `Disconnected`, restarting the responder after
-/// a failure or an ended subscription.
-///
-/// Fails without restarting when the session cannot be served at all, such
-/// as without an active local session.
-async fn supervise_responder(
-	runtime: Arc<HostRuntime<SigningHost>>,
-	host: PairedHost,
-	persisted: Option<(SessionCatalog, SessionProfile)>,
-) -> Result<(), ResumePairingError> {
-	let peer = paired_sso_peer(&host);
-	let mut pauses = RESPONDER_RETRY_PAUSES;
-	retry(
-		|| async {
-			let started = std::time::Instant::now();
-			let event = match runtime.resume_pairing(peer).await {
-				Ok(ResponderExit::PeerDisconnected) => return ControlFlow::Break(Ok(())),
-				Ok(exit @ ResponderExit::SubscriptionEnded) => {
-					SystemEvent::SigningHostExit { outcome: format!("{exit:?}") }
-				},
-				Err(ResumePairingError::Interrupted { reason }) => {
-					SystemEvent::SigningHostError { reason }
-				},
-				Err(error @ ResumePairingError::CannotServe { .. }) => {
-					return ControlFlow::Break(Err(error));
-				},
-			};
-			ControlFlow::Continue((event, started.elapsed()))
-		},
-		|(event, served_for)| {
-			terminal_ui::output_event(event);
-			if served_for > RESET_RESTART_PAUSES_AFTER {
-				pauses.reset();
+	session.serving.get_or_insert_with(|| {
+		let runtime = session.runtime.clone();
+		tokio::spawn(async move {
+			let mut changes = runtime.observe_paired_hosts();
+			let stopped = runtime.serve_paired_hosts();
+			tokio::pin!(stopped);
+			loop {
+				tokio::select! {
+					Err(error) = &mut stopped => {
+						terminal_ui::output_event(SystemEvent::SigningHostError {
+							reason: format!("stopped serving the paired hosts: {error}"),
+						});
+						return;
+					},
+					Some(change) = changes.next() => {
+						if let PairedHostChange::Removed {
+							removal: removal @ PairedHostRemoval::PeerDisconnected,
+							..
+						} = change
+						{
+							terminal_ui::output_event(SystemEvent::SigningHostExit {
+								outcome: format!("{removal:?}"),
+							});
+						}
+					},
+				}
 			}
-			pauses.next_pause()
-		},
-	)
-	.await?;
-	if let Some((catalog, profile)) = &persisted {
-		forget_disconnected_peer(&runtime, peer, catalog, profile, &mut pauses).await;
-	}
-	terminal_ui::output_event(SystemEvent::SigningHostExit {
-		outcome: format!("{:?}", ResponderExit::PeerDisconnected),
-	});
-	Ok(())
-}
-
-/// Remove a disconnected pairing host from the session and stop renewing its
-/// statement allowance.
-async fn forget_disconnected_peer(
-	runtime: &HostRuntime<SigningHost>,
-	peer: PairedSsoPeer,
-	catalog: &SessionCatalog,
-	profile: &SessionProfile,
-	pauses: &mut Backoff,
-) {
-	retry(
-		|| {
-			ready(match catalog.remove_paired_host(profile, &peer.statement_account_id) {
-				Ok(_) => ControlFlow::Break(()),
-				Err(error) => ControlFlow::Continue(error),
-			})
-		},
-		|error| {
-			terminal_ui::output_event(SystemEvent::SigningHostError {
-				reason: format!("failed to remove disconnected paired device: {error}"),
-			});
-			pauses.next_pause()
-		},
-	)
-	.await;
-	if let Err(error) = runtime.untrack_statement_renewal_account(&peer.statement_account_id).await
-	{
-		terminal_ui::output_event(SystemEvent::SigningHostError {
-			reason: format!("failed to stop renewing disconnected paired device: {}", error.reason),
-		});
-	}
-}
-
-/// The catalog and profile that record `session`'s paired hosts, if it has a
-/// profile.
-fn paired_host_catalog(session: &SigningHostSession) -> Option<(SessionCatalog, SessionProfile)> {
-	session.profile.clone().map(|profile| (session.catalog.clone(), profile))
-}
-
-fn start_paired_host_responder(session: &mut SigningHostSession, host: PairedHost) {
-	let statement_account_id = host.statement_account_id();
-	let responder =
-		supervise_responder(session.runtime.clone(), host, paired_host_catalog(session));
-	let task = tokio::spawn(async move {
-		if let Err(error) = responder.await {
-			terminal_ui::output_event(SystemEvent::SigningHostError {
-				reason: format!("stopped serving the paired host: {error}"),
-			});
-		}
-	});
-	session.responders.insert(statement_account_id, task);
-	terminal_ui::output_event(SystemEvent::SigningHostResponderStarted);
+		})
+	})
 }
 
 async fn restore_paired_responders(session: &mut SigningHostSession) {
-	if session.signer.is_none() {
+	if session.signer.is_none() || session.profile.is_none() {
 		return;
 	}
-	let Some(profile) = session.profile.clone() else {
-		return;
-	};
-	let paired_hosts = match session.catalog.paired_hosts(&profile) {
+	let paired_hosts = match session.runtime.paired_hosts().await {
 		Ok(paired_hosts) => paired_hosts,
 		Err(error) => {
 			tracing::warn!(%error, "failed to read saved paired devices");
@@ -2160,11 +2069,8 @@ async fn restore_paired_responders(session: &mut SigningHostSession) {
 	if paired_hosts.is_empty() {
 		return;
 	}
-	let mut renewal_targets = vec![StatementRenewalTarget::WalletSso];
-	renewal_targets.extend(
-		paired_hosts
-			.iter()
-			.map(|host| pairing_device_renewal_target(host.statement_account_id())),
+	let renewal_targets = pairing_renewal_targets(
+		paired_hosts.into_iter().map(|host| host.peer.statement_account_id),
 	);
 	if let Err(error) = session.runtime.track_statement_renewal_targets(renewal_targets).await {
 		tracing::warn!(
@@ -2172,9 +2078,8 @@ async fn restore_paired_responders(session: &mut SigningHostSession) {
 			"failed to restore paired-device allowance renewal"
 		);
 	}
-	for paired_host in paired_hosts {
-		start_paired_host_responder(session, paired_host);
-	}
+	serve_paired_hosts(session);
+	terminal_ui::output_event(SystemEvent::SigningHostResponderStarted);
 }
 
 /// How long the wrapped development command has to exit after termination is
@@ -2446,230 +2351,135 @@ async fn activate_current_signer(
 	Ok(())
 }
 
-/// Register this host's own statement-store allowance, reporting whether it
-/// ended up usable.
-///
-/// Every handshake answer is signed by the `WalletSso` account, so nothing
-/// reaches the pairing host until this lands. Failing is not fatal: the
-/// device-slot pass renews the same target, and can rotate the signer to get
-/// it. It only means there is no way to say anything in the meantime.
-async fn prepare_own_allowance(session: &mut SigningHostSession) -> bool {
-	use truapi::statement_allowance::renewal::TargetRenewalStatus;
-
-	if let Err(error) = ensure_signer(session).await {
-		tracing::warn!(error = %format!("{error:#}"), "no signer to register the wallet allowance under");
-		return false;
+fn pairing_code_for_stack(stack: &truapi::platform::Stack, deeplink: &str) -> Result<PairingCode> {
+	let code = PairingCode::from_deeplink(deeplink)
+		.map_err(|error| SessionOperationError::Pairing(error.into()))?;
+	match code.require_stack(stack) {
+		Ok(()) => Ok(code),
+		Err(error @ PairingStackRefusal::NoLink) => bail!("{error}; run it with --stack <link>"),
+		Err(error @ PairingStackRefusal::OtherStack { .. }) => Err(error.into()),
 	}
-	if let Err(error) = session
+}
+
+/// Validate the code before provisioning an account or clearing a previous
+/// mnemonic session's peers.
+async fn prepare_pairing(session: &mut SigningHostSession, deeplink: &str) -> Result<PairingCode> {
+	let code = pairing_code_for_stack(session.runtime.stack(), deeplink)?;
+	ensure_signer(session).await?;
+	if session.profile.is_none() && session.serving.is_none() {
+		for host in session.runtime.paired_hosts().await? {
+			let _ = session.runtime.unpair_host(host.peer).await?;
+		}
+	}
+	Ok(code)
+}
+
+/// Give `peer` a statement slot, moving an auto-managed session without paired
+/// hosts to a fresh signer while its current one has no slot left.
+async fn allocate_device_slot(session: &mut SigningHostSession, peer: PairedSsoPeer) -> Result<()> {
+	use truapi::PairedHostSlots;
+
+	let mut devices: Vec<_> = session
 		.runtime
-		.track_statement_renewal_targets(vec![StatementRenewalTarget::WalletSso])
-		.await
-	{
-		tracing::warn!(reason = %error.reason, "failed to record the wallet allowance");
-		return false;
+		.paired_hosts()
+		.await?
+		.into_iter()
+		.map(|host| host.peer.statement_account_id)
+		.collect();
+	let paired_count = devices.len();
+	let new_device = !devices.contains(&peer.statement_account_id);
+	if new_device {
+		devices.push(peer.statement_account_id);
 	}
-	let report = match session.runtime.renew_statement_allowances().await {
-		Ok(report) => report,
-		Err(error) => {
-			tracing::warn!(reason = %error.reason, "wallet allowance renewal failed");
-			return false;
-		},
-	};
-	// `renew_statement_allowances` reports per-target failures in its outcomes
-	// rather than as an error, so an exhausted slot reads as success here
-	// unless the outcome itself is checked.
-	report
-		.outcomes
-		.iter()
-		.rev()
-		.find(|outcome| outcome.label == WALLET_SSO_RENEWAL_LABEL)
-		.is_some_and(|outcome| {
-			matches!(
-				outcome.status,
-				TargetRenewalStatus::Registered { .. } |
-					TargetRenewalStatus::AlreadyAllocated { .. }
-			)
-		})
-}
+	devices.sort_unstable();
 
-/// Tell the pairing host that allocation has started, so it stops showing a QR
-/// that has already been scanned.
-async fn announce_allowance_allocation(
-	session: &mut SigningHostSession,
-	deeplink: &str,
-) -> Option<AnnouncedPairing> {
-	if !prepare_own_allowance(session).await {
-		return None;
-	}
-	match session.runtime.notify_pairing_allowance_allocation(deeplink).await {
-		Ok(announced) => Some(announced),
-		Err(error) => {
-			terminal_ui::output_event(SystemEvent::SigningHostError {
-				reason: format!(
-					"failed to announce allowance allocation to the pairing host: {error}"
-				),
-			});
-			None
-		},
-	}
-}
-
-/// Tell a pairing host that already dropped its QR why pairing stopped.
-///
-/// It waits on the handshake topic without a deadline, so staying silent here
-/// leaves it waiting forever. Reported under `announced`, because allocating
-/// the device slot can rotate this host's signer onto an account that never
-/// obtained an allowance and so cannot reach the host at all.
-async fn report_pairing_failure(
-	session: &SigningHostSession,
-	announced: &AnnouncedPairing,
-	error: &anyhow::Error,
-) {
-	let reason = pairing_failure_reason(error).to_string();
-	if let Err(error) = session.runtime.notify_pairing_failed(announced, reason).await {
-		terminal_ui::output_event(SystemEvent::SigningHostError {
-			reason: format!(
-				"failed to tell the pairing host that pairing failed: {}",
-				error.reason
-			),
-		});
-	}
-}
-
-fn pairing_failure_reason(error: &anyhow::Error) -> &'static str {
-	if is_statement_slot_exhaustion(error) {
-		"No free StatementStore slot. Remove a paired device or wait for a new allowance period."
-	} else {
-		"Pairing failed. Check the signing host for details."
-	}
-}
-
-async fn prepare_pairing_response(
-	session: &mut SigningHostSession,
-	candidate: &PairedHost,
-	existing: &[PairedHost],
-) -> Result<()> {
-	let mut attempts = 0usize;
+	let mut rotations = 0;
 	loop {
-		ensure_signer(session).await?;
-		let (auto_managed, account_name) = {
-			let signer = session.signer.as_ref().context("signer has not been resolved")?;
-			(signer.auto_managed, signer.account_name.clone())
+		let Err(error) = renew_pairing_allowances(session, &devices).await else {
+			return Ok(());
 		};
-		match renew_pairing_allowances(session, existing, candidate).await {
-			Ok(()) => return Ok(()),
-			Err(err)
-				if signer_identity_may_rotate(auto_managed, existing.len()) &&
-					is_statement_slot_exhaustion(&err) =>
-			{
-				attempts += 1;
-				if attempts > 8 {
-					return Err(err);
-				}
-				if let Some(name) = &account_name {
-					let period = accounts::current_statement_period()?;
-					let account_base_path = current_account_base_path(session)?;
-					accounts::mark_account_exhausted(
-						&account_base_path,
-						&session.network,
-						name,
-						period,
-					)?;
-					terminal_ui::output_event(SystemEvent::SigningHostAccountExhausted {
-						name: name.clone(),
-						period,
-					});
-				}
-				let account_base_path = current_account_base_path(session)?;
-				let session_name = session
-					.profile
-					.as_ref()
-					.map_or(DEFAULT_SESSION_NAME, |profile| profile.name.as_str());
-				let lite_username_prefix = sessions::lite_username_prefix(session_name);
-				let ResolvedSigner { entropy, account } =
-					accounts::resolve_signer(ResolveSignerConfig {
-						base_path: &account_base_path,
-						network: &session.network,
-						mnemonic: None,
-						account: None,
-						lite_username_prefix,
-						reserved_username: session.reserved_username.clone(),
-					})
-					.await?;
-				session.signer = Some(account);
-				activate_current_signer(session, entropy).await?;
-			},
-			Err(err) if !existing.is_empty() && is_statement_slot_exhaustion(&err) => {
-				return Err(err).context(
-                    "cannot pair another device without replacing an existing pairing; remove a paired device or wait for a new allowance period",
-                );
-			},
-			Err(err) => return Err(err),
+		if new_device {
+			session.slots.release(peer).await;
 		}
+		if !is_statement_slot_exhaustion(&error) {
+			return Err(error);
+		}
+		let signer = session.signer.as_ref().context("signer has not been resolved")?;
+		if !signer_identity_may_rotate(signer.auto_managed, paired_count) || rotations == 8 {
+			if paired_count != 0 {
+				return Err(error).context(
+					"cannot pair another device without replacing an existing pairing; remove a paired device or wait for a new allowance period",
+				);
+			}
+			return Err(error);
+		}
+		rotations += 1;
+		mark_current_account_exhausted(session)?;
+		let account_base_path = current_account_base_path(session)?;
+		let session_name = session
+			.profile
+			.as_ref()
+			.map_or(DEFAULT_SESSION_NAME, |profile| profile.name.as_str());
+		let lite_username_prefix = sessions::lite_username_prefix(session_name);
+		let ResolvedSigner { entropy, account } = accounts::resolve_signer(ResolveSignerConfig {
+			base_path: &account_base_path,
+			network: &session.network,
+			mnemonic: None,
+			account: None,
+			lite_username_prefix,
+			reserved_username: session.reserved_username.clone(),
+		})
+		.await?;
+		session.signer = Some(account);
+		activate_current_signer(session, entropy).await?;
 	}
 }
 
-async fn establish_paired_host(
-	session: &mut SigningHostSession,
-	deeplink: &str,
-) -> Result<PairedHost> {
-	let candidate = proposed_paired_host(session.runtime.stack(), deeplink)?;
-	let existing = session
-		.profile
-		.as_ref()
-		.map(|profile| session.catalog.paired_hosts(profile))
-		.transpose()?
-		.unwrap_or_default();
-	let candidate_is_existing = existing
-		.iter()
-		.any(|host| host.statement_account_id() == candidate.statement_account_id());
-	// Allocating the device slot submits extrinsics and waits for them on
-	// chain. Without this the pairing host stays on its QR screen throughout,
-	// with no sign that the scan registered.
-	let announced = announce_allowance_allocation(session, deeplink).await;
-
-	if let Err(error) = prepare_pairing_response(session, &candidate, &existing).await {
-		if let Some(announced) = &announced {
-			report_pairing_failure(session, announced, &error).await;
-		}
-		discard_new_pairing_candidate(session, &candidate, candidate_is_existing).await;
-		return Err(error);
+/// What the core hears about a statement slot this session could not
+/// allocate. The details stay with the operator.
+fn slot_error(error: &anyhow::Error) -> PairedHostSlotError {
+	if is_statement_slot_exhaustion(error) {
+		PairedHostSlotError::NoFreeSlot
+	} else {
+		PairedHostSlotError::Failed { reason: format!("{error:#}") }
 	}
-
-	let result = async {
-		session
-			.runtime
-			.establish_pairing(deeplink)
-			.await
-			.map_err(SessionOperationError::Pairing)?;
-		persist_paired_host(session, &candidate)
-	}
-	.await;
-	if let Err(error) = result {
-		if let Some(announced) = &announced {
-			report_pairing_failure(session, announced, &error).await;
-		}
-		discard_new_pairing_candidate(session, &candidate, candidate_is_existing).await;
-		return Err(error);
-	}
-	Ok(candidate)
 }
 
-async fn discard_new_pairing_candidate(
-	session: &SigningHostSession,
-	candidate: &PairedHost,
-	candidate_is_existing: bool,
-) {
-	if !candidate_is_existing &&
-		let Err(error) = session
-			.runtime
-			.untrack_statement_renewal_account(&candidate.statement_account_id())
-			.await
-	{
-		tracing::warn!(
-			reason = %error.reason,
-			"failed to discard abandoned pairing allowance renewal"
-		);
+/// Pair through the core, allocating the host's statement slot here when the
+/// core asks for it: allocation can move the session to another signer, which
+/// only the session's own task does.
+///
+/// The core finishes an approved pairing without its caller. A caller that
+/// stops waiting drops the allocations with it, so the core is refused the
+/// slot and tells the pairing host that pairing failed.
+async fn pair_host(session: &mut SigningHostSession, code: PairingCode) -> Result<PairedHost> {
+	// The pending notice needs the wallet allowance. The device pass retries
+	// it and can switch signers when this one has no slot left.
+	if let Err(error) = renew_pairing_allowances(session, &[]).await {
+		tracing::warn!(%error, "wallet allowance renewal failed");
+	}
+
+	let runtime = session.runtime.clone();
+	let mut slot_allocations = session.slots.await_pairing(code.peer());
+	let pairing = runtime.pair_host_code(code);
+	tokio::pin!(pairing);
+	let mut allocation_failure = None;
+	let outcome = loop {
+		tokio::select! {
+			outcome = &mut pairing => break outcome,
+			Some(allocation) = slot_allocations.recv() => {
+				let allocated = allocate_device_slot(session, allocation.peer).await;
+				let _ = allocation.answer.send(allocated.as_ref().copied().map_err(slot_error));
+				allocation_failure = allocated.err();
+			},
+		}
+	};
+	match outcome {
+		Ok(PairHostOutcome::Paired { host } | PairHostOutcome::AlreadyPaired { host }) => Ok(host),
+		Ok(PairHostOutcome::Declined) => bail!("pairing was declined"),
+		Err(error) => {
+			Err(allocation_failure.unwrap_or_else(|| SessionOperationError::Pairing(error).into()))
+		},
 	}
 }
 
@@ -2681,9 +2491,6 @@ fn signer_identity_may_rotate(auto_managed: bool, paired_host_count: usize) -> b
 	auto_managed && paired_host_count == 0
 }
 
-/// Report label `StatementRenewalTarget::WalletSso` renews under.
-const WALLET_SSO_RENEWAL_LABEL: &str = "wallet-sso";
-
 fn pairing_device_renewal_target(statement_account_id: [u8; 32]) -> StatementRenewalTarget {
 	StatementRenewalTarget::Account {
 		account_id: statement_account_id,
@@ -2691,48 +2498,31 @@ fn pairing_device_renewal_target(statement_account_id: [u8; 32]) -> StatementRen
 	}
 }
 
+fn pairing_renewal_targets(devices: impl Iterator<Item = [u8; 32]>) -> Vec<StatementRenewalTarget> {
+	std::iter::once(StatementRenewalTarget::WalletSso)
+		.chain(devices.map(pairing_device_renewal_target))
+		.collect()
+}
+
 async fn renew_pairing_allowances(
 	session: &SigningHostSession,
-	existing: &[PairedHost],
-	candidate: &PairedHost,
+	devices: &[[u8; 32]],
 ) -> Result<()> {
 	use truapi::statement_allowance::renewal::TargetRenewalStatus;
 
-	let candidate_id = candidate.statement_account_id();
-	let candidate_is_existing =
-		existing.iter().any(|host| host.statement_account_id() == candidate_id);
-	let mut required_device_ids =
-		existing.iter().map(PairedHost::statement_account_id).collect::<Vec<_>>();
-	if !candidate_is_existing {
-		required_device_ids.push(candidate_id);
-	}
-	required_device_ids.sort();
-	required_device_ids.dedup();
-
-	let mut targets = vec![StatementRenewalTarget::WalletSso];
-	targets.extend(required_device_ids.iter().copied().map(pairing_device_renewal_target));
+	let targets = pairing_renewal_targets(devices.iter().copied());
+	let labels: Vec<_> = targets.iter().map(StatementRenewalTarget::label).collect();
 	session
 		.runtime
 		.track_statement_renewal_targets(targets)
 		.await
 		.map_err(SessionOperationError::RecordPairingAllowances)?;
-	let report = match session.runtime.renew_statement_allowances().await {
-		Ok(report) => report,
-		Err(error) => {
-			if !candidate_is_existing {
-				let _ = session.runtime.untrack_statement_renewal_account(&candidate_id).await;
-			}
-			bail!("pairing allowance renewal failed: {}", error.reason);
-		},
-	};
-
-	let mut required_labels = vec![WALLET_SSO_RENEWAL_LABEL.to_string()];
-	required_labels.extend(
-		required_device_ids
-			.iter()
-			.map(|account_id| format!("device:0x{}", hex::encode(account_id))),
-	);
-	for label in required_labels {
+	let report = session
+		.runtime
+		.renew_statement_allowances()
+		.await
+		.map_err(SessionOperationError::AllowanceRenewal)?;
+	for label in labels {
 		let status = report
 			.outcomes
 			.iter()
@@ -2744,15 +2534,9 @@ async fn renew_pairing_allowances(
 			TargetRenewalStatus::Registered { .. } |
 			TargetRenewalStatus::AlreadyAllocated { .. } => {},
 			TargetRenewalStatus::Failed { reason } => {
-				if !candidate_is_existing {
-					let _ = session.runtime.untrack_statement_renewal_account(&candidate_id).await;
-				}
 				bail!("pairing allowance renewal for {label} failed: {reason}");
 			},
 			TargetRenewalStatus::SkippedExhausted => {
-				if !candidate_is_existing {
-					let _ = session.runtime.untrack_statement_renewal_account(&candidate_id).await;
-				}
 				bail!("no free StatementStore slot for {label}");
 			},
 		}
@@ -2816,13 +2600,7 @@ async fn run_renew(session: &mut SigningHostSession) -> Result<()> {
 	});
 
 	if report.slots_exhausted {
-		let has_paired_hosts = session
-			.profile
-			.as_ref()
-			.map(|profile| session.catalog.paired_hosts(profile))
-			.transpose()?
-			.is_some_and(|paired_hosts| !paired_hosts.is_empty());
-		if has_paired_hosts {
+		if !session.runtime.paired_hosts().await?.is_empty() {
 			tracing::warn!(
 				"statement-store slots are exhausted; preserving the signer because paired devices depend on its identity"
 			);
@@ -2850,108 +2628,40 @@ fn mark_current_account_exhausted(session: &SigningHostSession) -> Result<()> {
 	Ok(())
 }
 
+/// Pair with the host behind `deeplink` and serve it until it is unpaired.
 async fn respond_to_deeplink(session: &mut SigningHostSession, deeplink: String) -> Result<()> {
-	let host = establish_paired_host(session, &deeplink).await?;
-	supervise_responder(session.runtime.clone(), host, paired_host_catalog(session))
-		.await
-		.map_err(|error| {
-			SessionOperationError::Pairing(PairingError::Rejected { reason: error.to_string() })
-		})?;
-	Ok(())
+	let code = prepare_pairing(session, &deeplink).await?;
+	let mut changes = session.runtime.observe_paired_hosts();
+	let host = pair_host(session, code).await?;
+	let serving = serve_paired_hosts(session);
+	loop {
+		tokio::select! {
+			_ = &mut *serving => bail!("stopped serving the paired host"),
+			change = changes.next() => match change {
+				Some(PairedHostChange::Removed { peer, .. }) if peer == host.peer => return Ok(()),
+				Some(_) => {},
+				None => return Ok(()),
+			},
+		}
+	}
 }
 
 async fn start_deeplink_responder(
 	session: &mut SigningHostSession,
 	deeplink: String,
 ) -> Result<()> {
-	let host = establish_paired_host(session, &deeplink).await?;
-	start_paired_host_responder(session, host);
+	let code = prepare_pairing(session, &deeplink).await?;
+	// The core can still finish pairing when the operator cancels this command.
+	serve_paired_hosts(session);
+	pair_host(session, code).await?;
+	terminal_ui::output_event(SystemEvent::SigningHostResponderStarted);
 	Ok(())
 }
 
-fn find_paired_host(
-	session: &SigningHostSession,
-	statement_account_id: &[u8; 32],
-) -> Result<PairedHost> {
-	let profile = session
-		.profile
-		.as_ref()
-		.context("paired-device management is unavailable when launched with --mnemonic")?;
-	session
-		.catalog
-		.paired_hosts(profile)?
-		.into_iter()
-		.find(|host| host.statement_account_id() == *statement_account_id)
-		.with_context(|| {
-			format!(
-				"paired device 0x{} does not exist in session {}; use /devices to list paired devices",
-				hex::encode(statement_account_id),
-				profile.name
-			)
-		})
-}
-
-struct PairedHostRemoval {
-	paired_host: PairedHost,
-	notification_failure: Option<String>,
-}
-
-/// Submit the disconnect first so ordinary removal never deletes an unnotified
-/// pairing. A later cleanup failure remains retryable even though the peer may
-/// already consider the session closed.
-async fn disconnect_and_remove_paired_host(
-	session: &mut SigningHostSession,
-	statement_account_id: &[u8; 32],
-	force: bool,
-) -> Result<PairedHostRemoval> {
-	let paired_host = find_paired_host(session, statement_account_id)?;
-	let notification = tokio::time::timeout(
-		Duration::from_secs(30),
-		session.runtime.disconnect_paired_host(paired_sso_peer(&paired_host)),
-	)
-	.await
-	.map_err(|_| "disconnect notification submission timed out".to_string())
-	.and_then(|result| result.map_err(|error| error.reason));
-	let notification_failure = match notification {
-		Ok(()) => None,
-		Err(reason) if force => Some(reason),
-		Err(reason) => {
-			bail!("failed to notify paired device before removal: {reason}")
-		},
-	};
-	remove_paired_host_locally(session, statement_account_id).await?;
-	Ok(PairedHostRemoval { paired_host, notification_failure })
-}
-
-fn forced_removal_warning(reason: &str) -> (&'static str, String) {
-	(
-		"Paired device removed without notification",
-		format!(
-			"Notification failed: {reason}. Forced local removal completed. The remote host may still show stale connected state, but it cannot reach a responder on this signing host."
-		),
-	)
-}
-
-async fn remove_paired_host_locally(
-	session: &mut SigningHostSession,
-	statement_account_id: &[u8; 32],
-) -> Result<()> {
-	let profile = session
-		.profile
-		.as_ref()
-		.context("paired-device management is unavailable when launched with --mnemonic")?;
-	session.catalog.remove_paired_host(profile, statement_account_id)?;
-	session.responders.remove(statement_account_id);
-	if let Err(error) =
-		session.runtime.untrack_statement_renewal_account(statement_account_id).await
-	{
-		tracing::warn!(
-			reason = %error.reason,
-			"paired device was removed, but its allowance renewal could not be removed"
-		);
-	}
-	Ok(())
-}
+/// What the operator reads about a paired device that was removed without
+/// hearing of it.
+const UNNOTIFIED_REMOVAL_TITLE: &str = "Paired device removed without notification";
+const UNNOTIFIED_REMOVAL_DETAIL: &str = "The remote host could not be told. It may still show stale connected state, but it cannot reach a responder on this signing host.";
 
 /// What a clear of `target` removes, with a name resolved as session selection
 /// resolves it, and whether that includes the running session, which the host
@@ -3072,7 +2782,7 @@ fn session_list(session: &SigningHostSession) -> Result<String> {
 }
 
 fn paired_device_label(host: &PairedHost) -> String {
-	let metadata = host.metadata();
+	let metadata = &host.metadata;
 	let mut parts = Vec::new();
 	if let Some(name) = &metadata.host_name {
 		parts.push(name.clone());
@@ -3092,49 +2802,33 @@ fn paired_device_label(host: &PairedHost) -> String {
 	if parts.is_empty() { "<unknown device>".to_string() } else { parts.join(" · ") }
 }
 
-fn paired_device_list(session: &SigningHostSession) -> Result<String> {
-	let profile = session
-		.profile
-		.as_ref()
-		.context("paired-device management is unavailable when launched with --mnemonic")?;
-	Ok(format_paired_device_list(&profile.name, session.catalog.paired_hosts(profile)?))
+async fn paired_device_list(session: &SigningHostSession) -> Result<String> {
+	Ok(format_paired_device_list(
+		session.device_session_name()?,
+		session.runtime.paired_hosts().await?,
+	))
 }
 
 fn format_paired_device_list(session_name: &str, mut paired_hosts: Vec<PairedHost>) -> String {
-	paired_hosts.sort_by_key(PairedHost::statement_account_id);
+	paired_hosts.sort_by_key(|host| host.peer.statement_account_id);
 	if paired_hosts.is_empty() {
 		return format!("No paired devices for session {session_name}");
 	}
 	let mut lines = vec![format!("Paired devices for session {session_name}")];
 	lines.extend(paired_hosts.iter().map(|host| {
-		format!("0x{}  {}", hex::encode(host.statement_account_id()), paired_device_label(host))
+		format!("0x{}  {}", hex::encode(host.peer.statement_account_id), paired_device_label(host))
 	}));
 	lines.join("\n")
 }
 
-fn paired_device_remove_confirmation(
-	session: &SigningHostSession,
-	statement_account_id: &[u8; 32],
-	force: bool,
-) -> Result<(String, String)> {
-	let profile = session
-		.profile
-		.as_ref()
-		.context("paired-device management is unavailable when launched with --mnemonic")?;
-	let host = find_paired_host(session, statement_account_id)?;
-	let notification_failure = if force {
-		"If notification fails, local removal still continues. The remote host may show stale connected state, but it cannot reach this responder after removal."
-	} else {
-		"If notification fails, nothing is removed."
-	};
-	Ok((
-		format!("Remove paired device {}", paired_device_label(&host)),
+fn paired_device_remove_confirmation(session_name: &str, host: &PairedHost) -> (String, String) {
+	(
+		format!("Remove paired device {}", paired_device_label(host)),
 		format!(
-			"Statement account 0x{}. This notifies the remote host, then stops its responder and removes its saved pairing from session {}. {notification_failure} Other paired devices and the signing identity are unchanged. The remote host must pair again.",
-			hex::encode(statement_account_id),
-			profile.name
+			"Statement account 0x{}. This notifies the remote host, then stops its responder and removes its saved pairing from session {session_name}. If notification fails, the pairing is removed anyway and the remote host may show stale connected state. Other paired devices and the signing identity are unchanged. The remote host must pair again.",
+			hex::encode(host.peer.statement_account_id)
 		),
-	))
+	)
 }
 
 async fn switch_session(session: &mut SigningHostSession, name: String) -> Result<()> {
@@ -3217,7 +2911,7 @@ async fn activate_session(session: &mut SigningHostSession, name: String) -> Res
 		(provisional_profile, None)
 	};
 	let last_script = session.catalog.last_script(&profile)?;
-	let (runtime, platform) = build_signing_runtime(
+	let next = build_signing_runtime(
 		&session.network,
 		&profile,
 		session.platform.approval_policy(),
@@ -3227,7 +2921,8 @@ async fn activate_session(session: &mut SigningHostSession, name: String) -> Res
 	)?;
 	let available_sessions = session.catalog.list()?;
 
-	if let Err(error) = runtime
+	if let Err(error) = next
+		.runtime
 		.activate_local_session_with_identity(entropy, signer.lite_username.clone())
 		.await
 	{
@@ -3241,10 +2936,7 @@ async fn activate_session(session: &mut SigningHostSession, name: String) -> Res
 		promotion.commit();
 	}
 
-	session.responders.stop_all();
-	session.runtime_factory.replace(runtime.clone());
-	session.runtime = runtime;
-	session.platform = platform;
+	session.replace_runtime(next);
 	session.cached_user_id = signer.lite_username.clone();
 	session.signer = Some(signer);
 	session.last_script = last_script;
@@ -3301,7 +2993,7 @@ async fn import_mnemonic_session(
 
 	let profile = session.catalog.ensure_profile(&session_name)?;
 	let last_script = session.catalog.last_script(&profile)?;
-	let (runtime, platform) = build_signing_runtime(
+	let next = build_signing_runtime(
 		&session.network,
 		&profile,
 		session.platform.approval_policy(),
@@ -3309,7 +3001,7 @@ async fn import_mnemonic_session(
 		session.chat.clone(),
 		session.pocket.clone(),
 	)?;
-	runtime
+	next.runtime
 		.activate_local_session_with_identity(imported.root_entropy()?, username.clone())
 		.await
 		.map_err(|source| SessionOperationError::ImportedActivation {
@@ -3331,10 +3023,7 @@ async fn import_mnemonic_session(
 	session.catalog.set_current(&session_name)?;
 	let available_sessions = session.catalog.list()?;
 
-	session.responders.stop_all();
-	session.runtime_factory.replace(runtime.clone());
-	session.runtime = runtime;
-	session.platform = platform;
+	session.replace_runtime(next);
 	session.cached_user_id = username.clone();
 	session.signer = Some(signer);
 	session.last_script = last_script;
@@ -3637,22 +3326,19 @@ async fn signing_interactive_loop(
 				Ok(sessions) => ui.system(sessions),
 				Err(error) => ui.error(format!("failed to list sessions: {error}")),
 			},
-			ShellCommand::Devices(DeviceCommand::List) => match paired_device_list(session) {
+			ShellCommand::Devices(DeviceCommand::List) => match paired_device_list(session).await {
 				Ok(devices) => ui.system(devices),
 				Err(error) => ui.error(format!("failed to list paired devices: {error}")),
 			},
-			ShellCommand::Devices(DeviceCommand::Remove { statement_account_id, force }) => {
-				let (action, detail) = match paired_device_remove_confirmation(
-					session,
-					&statement_account_id,
-					force,
-				) {
-					Ok(confirmation) => confirmation,
+			ShellCommand::Devices(DeviceCommand::Remove { statement_account_id }) => {
+				let (name, paired_host) = match session.paired_device(&statement_account_id).await {
+					Ok(device) => device,
 					Err(error) => {
 						ui.error(error.to_string());
 						continue;
 					},
 				};
+				let (action, detail) = paired_device_remove_confirmation(name, &paired_host);
 				let handle = ui.handle();
 				let approved = match ui.drive(input.clone(), handle.confirm(action, detail)).await?
 				{
@@ -3663,29 +3349,27 @@ async fn signing_interactive_loop(
 					ui.system("Paired-device removal cancelled");
 					continue;
 				}
-				match ui
-					.drive(
-						input,
-						disconnect_and_remove_paired_host(session, &statement_account_id, force),
-					)
-					.await?
-				{
-					DriveResult::Complete(Ok(removal)) => {
-						if let Some(reason) = removal.notification_failure {
-							let (title, detail) = forced_removal_warning(&reason);
-							ui.warning(title, Some(detail));
+				match ui.drive(input, session.runtime.unpair_host(paired_host.peer)).await? {
+					DriveResult::Complete(Ok(unpaired)) => {
+						if unpaired == Unpaired::Unnotified {
+							ui.warning(
+								UNNOTIFIED_REMOVAL_TITLE,
+								Some(UNNOTIFIED_REMOVAL_DETAIL.to_string()),
+							);
 						}
 						ui.success(
 							"Paired device removed",
 							Some(format!(
 								"{}\nStatement account 0x{}",
-								paired_device_label(&removal.paired_host),
+								paired_device_label(&paired_host),
 								hex::encode(statement_account_id)
 							)),
 						);
 					},
 					DriveResult::Complete(Err(error)) => ui.error(error.to_string()),
-					DriveResult::Cancelled => ui.system("Paired-device removal cancelled"),
+					DriveResult::Cancelled => {
+						ui.system("Stopped waiting for removal. Check /devices for the result.");
+					},
 				}
 			},
 			ShellCommand::Session(SessionCommand::Clear(target)) => {
@@ -3715,7 +3399,7 @@ async fn signing_interactive_loop(
 					},
 				};
 				if active || target == SessionClearTarget::All {
-					session.responders.stop_all();
+					session.stop_serving_paired_hosts();
 					session.runtime_factory.reset_connections();
 					tokio::task::yield_now().await;
 					return Ok(Some(clear));
@@ -3995,25 +3679,20 @@ async fn execute_non_interactive_command(
 			println!("{}", session_list(session)?);
 		},
 		ShellCommand::Devices(DeviceCommand::List) => {
-			println!("{}", paired_device_list(session)?);
+			println!("{}", paired_device_list(session).await?);
 		},
-		ShellCommand::Devices(DeviceCommand::Remove { statement_account_id, force }) => {
-			let profile_name = session
-				.profile
-				.as_ref()
-				.context("paired-device management is unavailable when launched with --mnemonic")?
-				.name
-				.clone();
-			let removal =
-				disconnect_and_remove_paired_host(session, &statement_account_id, force).await?;
-			if let Some(reason) = removal.notification_failure {
-				let (title, detail) = forced_removal_warning(&reason);
-				terminal_ui::output_warning(title, Some(detail));
+		ShellCommand::Devices(DeviceCommand::Remove { statement_account_id }) => {
+			let (name, host) = session.paired_device(&statement_account_id).await?;
+			let unpaired = session.runtime.unpair_host(host.peer).await?;
+			if unpaired == Unpaired::Unnotified {
+				terminal_ui::output_warning(
+					UNNOTIFIED_REMOVAL_TITLE,
+					Some(UNNOTIFIED_REMOVAL_DETAIL.to_string()),
+				);
 			}
 			println!(
-				"Removed paired device 0x{} from session {}",
-				hex::encode(statement_account_id),
-				profile_name
+				"Removed paired device 0x{} from session {name}",
+				hex::encode(statement_account_id)
 			);
 		},
 		ShellCommand::Session(SessionCommand::Switch(name)) => {
@@ -4025,7 +3704,7 @@ async fn execute_non_interactive_command(
 		ShellCommand::Session(SessionCommand::Clear(target)) => {
 			let (target, _) = validate_session_clear(session, &target)?;
 			let clear = session.catalog.prepare_clear(&target)?;
-			session.responders.stop_all();
+			session.stop_serving_paired_hosts();
 			session.runtime_factory.reset_connections();
 			tokio::task::yield_now().await;
 			return Ok(Some(clear));

@@ -14,14 +14,18 @@ use crate::platform::{
 	StackImport, StackImportError, StackRefreshOutcome, StackServices, StackStatus, ThemeHost,
 	UserConfirmation, UserConfirmationReview,
 };
-use futures::stream::{BoxStream, StreamExt};
+use futures::{
+	channel::oneshot,
+	stream::{BoxStream, StreamExt},
+};
 use parity_scale_codec::Encode;
 use trinity_stack::{Descriptor, Pointer};
 use truapi::v01;
 
 use super::ws_bridge::WsBridgeStartError;
 use crate::{
-	CoreRemoteConfig, CoreRemoteConfigRawValue, PairedSsoPeer, PairingError, PairingProposal,
+	CoreRemoteConfig, CoreRemoteConfigRawValue, DeviceSyncError, PairHostError,
+	PairedHostSlotError, PairedHostSlots, PairedSsoPeer, PairingId, UnpairHostError,
 	host_internal::bulletin::preimage_key,
 	installation::{InstallationStatus},
 	reported_value::ReportedValue,
@@ -29,7 +33,7 @@ use crate::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
-	test_support::{AssetMetadata, asset_metadata_key, paired_peer},
+	test_support::{self, AssetMetadata, asset_metadata_key},
 };
 
 use super::{
@@ -48,6 +52,13 @@ use crate::platform::{CreateTransactionReview, LegacySigningAccount};
 use truapi::{Bytes32, v01::LegacyAccountTxPayload};
 
 pub type PreimageFixtureEntries = Vec<(Vec<u8>, Option<Vec<u8>>)>;
+
+/// One call the core made for a paired host's statement slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotCall {
+	Allocate(PairedSsoPeer),
+	Release(PairedSsoPeer),
+}
 
 #[test]
 fn an_unexpected_foreign_error_converts_instead_of_panicking() {
@@ -241,8 +252,8 @@ pub struct EventCallbacks {
 	pub chain_sends: Mutex<Vec<(u32, String)>>,
 	pub chain_send_rejection: Mutex<Option<String>>,
 	pub chain_closes: Mutex<Vec<u32>>,
-	/// Devices reported as paired, in arrival order.
-	pub paired_devices: Mutex<Vec<PairedSsoPeer>>,
+	/// Every paired host slot call, in arrival order.
+	pub slot_calls: Mutex<Vec<SlotCall>>,
 	/// Every `durable_work_changed` report, in order.
 	pub durable_work: Mutex<Vec<bool>>,
 	/// Capability this host reports as refused by the OS, if any.
@@ -260,6 +271,8 @@ pub struct EventCallbacks {
 	pub remote_permission_products: Mutex<Vec<(ProductId, ExecutableKind)>>,
 	/// Counts device permission prompts.
 	pub device_permission_calls: std::sync::atomic::AtomicUsize,
+	/// Hold the next device permission prompt open while other requests run.
+	pub device_permission_reply: Mutex<Option<oneshot::Receiver<PermissionDecision>>>,
 }
 
 impl EventCallbacks {
@@ -317,7 +330,7 @@ impl EventCallbacks {
 			chain_sends: Mutex::new(Vec::new()),
 			chain_send_rejection: Mutex::new(None),
 			chain_closes: Mutex::new(Vec::new()),
-			paired_devices: Mutex::new(Vec::new()),
+			slot_calls: Mutex::new(Vec::new()),
 			durable_work: Mutex::new(Vec::new()),
 			os_refused: None,
 			remote_permission_result: Ok(PermissionDecision::Deny),
@@ -326,6 +339,7 @@ impl EventCallbacks {
 			permission_confirmation_result: PermissionDecision::Deny,
 			remote_permission_calls: std::sync::atomic::AtomicUsize::new(0),
 			device_permission_calls: std::sync::atomic::AtomicUsize::new(0),
+			device_permission_reply: Mutex::new(None),
 			remote_permission_products: Mutex::new(Vec::new()),
 			cover_requests: Mutex::new(Vec::new()),
 			turn_requests: Mutex::new(Vec::new()),
@@ -354,8 +368,23 @@ impl HostCallbacks for EventCallbacks {
 	}
 	fn worker_crashing(&self, _product_id: ProductId, _crashes: u32) {}
 
-	fn device_paired(&self, device: PairedSsoPeer) {
-		self.paired_devices.lock().expect("paired device mutex poisoned").push(device);
+	async fn allocate_paired_host_slot(
+		&self,
+		peer: PairedSsoPeer,
+	) -> Result<(), PairedHostSlotError> {
+		self.slot_calls
+			.lock()
+			.expect("slot call mutex poisoned")
+			.push(SlotCall::Allocate(peer));
+		Ok(())
+	}
+
+	async fn release_paired_host_slot(&self, peer: PairedSsoPeer) -> Result<(), HostRejection> {
+		self.slot_calls
+			.lock()
+			.expect("slot call mutex poisoned")
+			.push(SlotCall::Release(peer));
+		Ok(())
 	}
 
 	fn durable_work_changed(&self, pending: bool) {
@@ -399,7 +428,11 @@ impl HostCallbacks for EventCallbacks {
 		_request: v01::HostDevicePermissionRequest,
 	) -> Result<PermissionDecision, HostRejection> {
 		self.device_permission_calls.fetch_add(1, Ordering::SeqCst);
-		Ok(PermissionDecision::Deny)
+		let reply = self.device_permission_reply.lock().unwrap().take();
+		Ok(match reply {
+			Some(reply) => reply.await.unwrap(),
+			None => PermissionDecision::Deny,
+		})
 	}
 	async fn device_permission_status(
 		&self,
@@ -902,223 +935,85 @@ pub fn native_product_execution(
 	open_app(&host, callbacks, product_id)
 }
 
-/// A deeplink that is not hex at all, and one that is hex but not a
-/// proposal. The two render differently, so asserting on either alone
-/// passes for a decoder that never saw the second kind.
-pub const UNDECODABLE_DEEPLINKS: [(&str, &str); 2] = [
-	("not-a-deeplink", "invalid pairing deeplink hex"),
-	("polkadotapp://pair?handshake=ff", "invalid pairing handshake proposal"),
-];
-
-/// Reads the reason out of any refusal, so a test names the failure it
-/// expected rather than the enum shape.
-pub fn pairing_rejection(failure: PairingError) -> String {
-	match failure {
-		PairingError::UndecodableDeeplink { reason } | PairingError::Rejected { reason } => reason,
-		PairingError::StackRefused { refusal } => refusal.to_string(),
-	}
-}
-
-/// The stack a native host opens to check a pairing deeplink before it prompts.
-fn opened_stack() -> Arc<Stack> {
-	Stack::open_bundled(native_host_runtime_config().stack, None).unwrap()
-}
-
-/// The peer a host must register a renewal target for before it answers,
-/// and the name it prompts with. Without this entry point that account is
-/// unreachable from a native host, the answer goes out with no allowance
-/// behind it, and the prompt can only name the peer by its raw key.
 #[test]
-fn a_pairing_deeplink_yields_the_proposal_it_carries() {
-	use crate::{
-		PairingProposalMetadata,
-		host_logic::sso::pairing::v2::{MetadataEntry, MetadataKey},
-	};
-
-	let deeplink = crate::test_support::proposal_deeplink(
-		paired_peer(),
-		vec![
-			MetadataEntry(MetadataKey::HostName, "Polkadot Desktop Host".to_string()),
-			MetadataEntry(MetadataKey::PlatformType, "macOS".to_string()),
-			MetadataEntry(MetadataKey::Custom("seat".to_string()), "3".to_string()),
-		],
-	);
-
-	assert_eq!(
-		opened_stack()
-			.check_pairing_deeplink(deeplink)
-			.expect("a handshake that names no stack pairs on any stack"),
-		PairingProposal {
-			peer: paired_peer(),
-			metadata: PairingProposalMetadata {
-				host_name: Some("Polkadot Desktop Host".to_string()),
-				platform_type: Some("macOS".to_string()),
-				..PairingProposalMetadata::default()
-			},
-		}
-	);
-}
-
-/// Both deeplink entry points have to reach the core's own decoder. One
-/// wired to nothing would answer the same way for every input.
-///
-/// The variant is what a host branches on: an undecodable deeplink
-/// announced nothing and tracked nothing, so reading it as an ordinary
-/// refusal would have the host untrack a target it never tracked and
-/// notify a peer that never heard from it.
-#[test]
-fn the_deeplink_entry_points_reject_what_they_cannot_decode() {
+fn pairing_distinguishes_an_unreadable_code_from_an_unsupported_version() {
 	let host = native_host_runtime_no_session();
+	let pair = |deeplink: &str| futures::executor::block_on(host.pair_host(deeplink.to_string()));
 
-	for (deeplink, expected) in UNDECODABLE_DEEPLINKS {
-		let answered = futures::executor::block_on(host.establish_pairing(deeplink.to_string()))
-			.expect_err("an undecodable deeplink cannot be answered");
-		let announced = futures::executor::block_on(
-			host.notify_pairing_allowance_allocation(deeplink.to_string()),
-		)
-		.err()
-		.expect("an undecodable deeplink cannot be announced");
-
-		for failure in [answered, announced] {
-			std::assert_matches!(
-				failure,
-				PairingError::UndecodableDeeplink { .. },
-				"{deeplink} was not reported as undecodable: {failure:?}"
-			);
-			let reason = pairing_rejection(failure);
-			assert!(
-				reason.contains(expected),
-				"{deeplink} did not reach the core's decoder: {reason}"
-			);
-		}
-	}
-}
-
-/// Answering a pairing host on another stack pairs two hosts that read
-/// different chains. The refusal is its own variant, so the host can tell the
-/// person to switch the other device. It comes before anything reaches that
-/// device, and the host owes it no notice.
-#[test]
-fn the_deeplink_entry_points_refuse_a_pairing_host_on_another_stack() {
-	let host = native_host_runtime_no_session();
-	let own =
-		crate::test_support::test_stack_pointer(Some(&crate::test_support::TEST_STACK_SECRET));
-	let other =
-		crate::test_support::deeplink_naming(&[
-			crate::test_support::test_stack_pointer(None).stack_id()
-		]);
-
-	let answered = futures::executor::block_on(host.establish_pairing(other.clone()))
-		.expect_err("another stack is refused");
-	let announced = futures::executor::block_on(host.notify_pairing_allowance_allocation(other))
-		.err()
-		.expect("another stack is refused");
-	for failure in [answered, announced] {
-		std::assert_matches!(
-			failure,
-			PairingError::StackRefused { refusal }
-				if refusal == crate::test_support::test_stack_refusal(&own)
-		);
-	}
-
-	// The host's own stack passes the check and fails later, on the missing
-	// session.
-	let answered = futures::executor::block_on(
-		host.establish_pairing(crate::test_support::deeplink_naming(&[own.stack_id()])),
-	)
-	.expect_err("no session means no handshake to answer");
-	std::assert_matches!(answered, PairingError::Rejected { .. });
-}
-
-/// A host checks the deeplink against the stack it opened before it prompts
-/// the person or tracks the peer, so that check has to refuse what the
-/// runtime refuses.
-#[test]
-fn a_bundled_stack_checks_a_pairing_deeplink_as_the_runtime_does() {
-	let stack = opened_stack();
-	let own = stack.pointer().unwrap();
-	let other = crate::test_support::test_stack_pointer(None).stack_id();
-	let check = |stack_ids: &[String]| {
-		stack.check_pairing_deeplink(crate::test_support::deeplink_naming(stack_ids))
-	};
-
-	check(&[own.stack_id()]).expect("both hosts run the same stack");
 	std::assert_matches!(
-		check(&[other]),
-		Err(PairingError::StackRefused { refusal })
-			if refusal == crate::test_support::test_stack_refusal(own)
+		[pair("not-a-deeplink"), pair("polkadotapp://pair?handshake=ff")],
+		[
+			Err(PairHostError::UnreadableCode { .. }),
+			Err(PairHostError::UnsupportedVersion { version: 256 })
+		]
 	);
-	for (deeplink, expected) in UNDECODABLE_DEEPLINKS {
-		std::assert_matches!(
-			stack.check_pairing_deeplink(deeplink.to_string()),
-			Err(PairingError::UndecodableDeeplink { reason }) if reason.contains(expected)
-		);
-	}
 }
 
-/// A deeplink that decodes and then fails is the opposite case: the peer
-/// may have been reached and its renewal target tracked, so the host owes
-/// both an undo. Sharing one variant with the undecodable case would leave
-/// that difference readable only by matching on the reason string.
 #[test]
-fn a_decodable_deeplink_that_fails_is_not_reported_as_undecodable() {
+fn the_stack_is_checked_before_the_wallet_and_no_slots_are_touched_without_one() {
+	let callbacks = Arc::new(EventCallbacks::new());
+	let mut config = native_host_runtime_config();
+	config.local_session_secret = None;
+	config.local_session_lite_username = None;
+	let host = native_host_runtime(callbacks.clone(), config);
+	let running = test_support::test_stack_pointer(Some(&test_support::TEST_STACK_SECRET));
+	let other = test_support::test_stack_pointer(None);
+	let pair = |stack_id| host.pair_host(test_support::deeplink_naming(&[stack_id]));
+
+	futures::executor::block_on(async {
+		assert_eq!(
+			(
+				pair(other.stack_id()).await,
+				pair(running.stack_id()).await,
+				host.unpair_host(test_support::paired_peer()).await,
+				callbacks.slot_calls.lock().unwrap().clone(),
+			),
+			(
+				Err(PairHostError::StackRefused {
+					refusal: test_support::test_stack_refusal(&running)
+				}),
+				Err(PairHostError::NoActiveWallet),
+				Err(UnpairHostError::NoActiveWallet),
+				Vec::new(),
+			)
+		);
+	});
+}
+
+#[test]
+fn device_sync_requires_an_active_wallet() {
 	let host = native_host_runtime_no_session();
-	let deeplink = crate::test_support::proposal_deeplink(paired_peer(), Vec::new());
+	let id = PairingId(1);
 
-	let answered = futures::executor::block_on(host.establish_pairing(deeplink.clone()))
-		.expect_err("no session means no handshake to answer");
-	let announced = futures::executor::block_on(host.notify_pairing_allowance_allocation(deeplink))
-		.err()
-		.expect("no session means no notice to sign");
-
-	for failure in [answered, announced] {
-		std::assert_matches!(
-			failure,
-			PairingError::Rejected { .. },
-			"a decodable deeplink was reported as undecodable: {failure:?}"
+	futures::executor::block_on(async {
+		assert_eq!(
+			(
+				host.device_sync_checkpoint(id).await,
+				host.advance_device_sync_checkpoint(id, 20).await,
+				host.save_device_sync_offer(id, "late".to_string()).await,
+			),
+			(
+				Err(DeviceSyncError::NotPaired),
+				Err(DeviceSyncError::NotPaired),
+				Err(DeviceSyncError::NotPaired),
+			)
 		);
-		let reason = pairing_rejection(failure);
-		assert!(
-			reason.contains("no active local session"),
-			"the core's session check did not reach the host: {reason}"
-		);
-	}
+	});
 }
 
-/// The two peer entry points have to reach the core's signing host. One
-/// wired to nothing would answer without a session to answer from.
+/// The core allocates nothing itself, so a slot request that stops at the
+/// core leaves a paired host with no allowance to post its requests under.
 #[test]
-fn the_peer_entry_points_need_the_core_signing_host() {
-	let host = native_host_runtime_no_session();
-
-	for failure in [
-		pairing_rejection(
-			futures::executor::block_on(host.resume_pairing(paired_peer()))
-				.expect_err("no session means no pairing to serve"),
-		),
-		pairing_rejection(
-			futures::executor::block_on(host.disconnect_paired_host(paired_peer()))
-				.expect_err("no session means no disconnect to sign"),
-		),
-	] {
-		assert!(
-			failure.contains("no active local session"),
-			"the core's session check did not reach the host: {failure}"
-		);
-	}
-}
-
-/// Without this a paired device stops at the core and the host never hears
-/// of it, so no contact is told a new device joined.
-#[test]
-fn a_paired_device_reaches_the_host_callbacks() {
+fn paired_host_slots_reach_the_host_callbacks() {
 	let (callbacks, _events, platform) = event_platform();
+	let peer = test_support::paired_peer();
 
-	crate::DevicePairingObserver::device_paired(&platform, paired_peer());
+	let allocated = futures::executor::block_on(PairedHostSlots::allocate(&platform, peer));
+	futures::executor::block_on(PairedHostSlots::release(&platform, peer));
 
 	assert_eq!(
-		*callbacks.paired_devices.lock().expect("paired device mutex poisoned"),
-		vec![paired_peer()]
+		(allocated, callbacks.slot_calls.lock().expect("slot call mutex poisoned").clone()),
+		(Ok(()), vec![SlotCall::Allocate(peer), SlotCall::Release(peer)])
 	);
 }
 
@@ -3240,158 +3135,7 @@ fn runtime_config_rejects_non_https_host_icon() {
 /// `AlreadyRunning` rather than silently leaking a worker thread.
 #[test]
 fn start_ws_bridge_twice_returns_already_running() {
-	struct Noop;
-	#[async_trait::async_trait]
-	impl HostCallbacks for Noop {
-		async fn confirm_permission(
-			&self,
-			_review: UserConfirmationReview,
-		) -> Result<PermissionDecision, HostRejection> {
-			Ok(PermissionDecision::Deny)
-		}
-
-		fn on_core_log(&self, _marker: String, _detail: String) {}
-
-		fn on_core_event(&self, _marker: String, _attributes: Vec<crate::logging::CoreAttribute>) {}
-		fn worker_crashing(&self, _product_id: ProductId, _crashes: u32) {}
-		fn durable_work_changed(&self, _pending: bool) {}
-		fn device_paired(&self, _device: PairedSsoPeer) {}
-		async fn current_installation(&self) -> Result<Vec<u8>, HostRejection> {
-			Ok(vec![0; 32])
-		}
-		async fn encrypted_storage_read(
-			&self,
-			_key: Vec<u8>,
-		) -> Result<Option<Vec<u8>>, HostRejection> {
-			Ok(None)
-		}
-		async fn encrypted_storage_write(
-			&self,
-			_key: Vec<u8>,
-			_value: Vec<u8>,
-		) -> Result<(), HostRejection> {
-			Ok(())
-		}
-
-		async fn encrypted_storage_delete(&self, _key: Vec<u8>) -> Result<(), HostRejection> {
-			Ok(())
-		}
-		async fn navigate_to(&self, _url: String) -> Result<(), v01::HostNavigateToError> {
-			Ok(())
-		}
-		async fn push_notification(
-			&self,
-			_request: truapi::latest::HostPushNotificationRequest,
-		) -> Result<u32, HostRejection> {
-			Ok(0)
-		}
-		fn cancel_notification(&self, _id: u32) -> Result<(), HostRejection> {
-			Ok(())
-		}
-		async fn device_permission(
-			&self,
-			_product: ProductExecutionConfig,
-			_request: v01::HostDevicePermissionRequest,
-		) -> Result<PermissionDecision, HostRejection> {
-			Ok(PermissionDecision::Deny)
-		}
-		async fn device_permission_status(
-			&self,
-			_request: v01::HostDevicePermissionRequest,
-		) -> Result<DevicePermissionStatus, HostRejection> {
-			Ok(DevicePermissionStatus::NotApplicable)
-		}
-		async fn set_expanded_card_covered(
-			&self,
-			_covered: bool,
-		) -> Result<crate::platform::ExpandedCardCoverOutcome, HostRejection> {
-			Ok(crate::platform::ExpandedCardCoverOutcome::Unsupported)
-		}
-		async fn turn_expanded_card(
-			&self,
-			_side: truapi::latest::PocketCardSide,
-		) -> Result<crate::platform::ExpandedCardTurnOutcome, HostRejection> {
-			Ok(crate::platform::ExpandedCardTurnOutcome::Unsupported)
-		}
-		async fn remote_permission(
-			&self,
-			_product: ProductExecutionConfig,
-			_request: v01::RemotePermission,
-		) -> Result<PermissionDecision, HostRejection> {
-			Ok(PermissionDecision::Deny)
-		}
-		fn auth_state_changed(&self, _state: AuthState) {}
-		fn core_storage(&self) -> Arc<dyn HostCoreStorage> {
-			Arc::new(TestCoreStorage::default())
-		}
-		fn chain_connect(&self, _genesis_hash: Vec<u8>) -> Result<Option<u32>, HostRejection> {
-			Ok(None)
-		}
-		fn chain_send(&self, _connection_id: u32, _request: String) -> Result<(), HostRejection> {
-			Ok(())
-		}
-		fn chain_close(&self, _connection_id: u32) -> Result<(), HostRejection> {
-			Ok(())
-		}
-		async fn confirm_user_action(
-			&self,
-			_review: UserConfirmationReview,
-		) -> Result<bool, HostRejection> {
-			Ok(false)
-		}
-		async fn lookup_preimage(&self, _key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
-			Ok(None)
-		}
-		fn current_theme(&self) -> Result<v01::HostThemeSubscribeItem, HostRejection> {
-			Ok(v01::HostThemeSubscribeItem {
-				name: v01::ThemeName::Default,
-				variant: v01::ThemeVariant::Light,
-			})
-		}
-		fn current_locale(&self) -> Result<v01::HostLocaleSubscribeItem, HostRejection> {
-			Ok(v01::HostLocaleSubscribeItem { language_tag: "en".to_string() })
-		}
-		async fn feature_supported(
-			&self,
-			_request: v01::HostFeatureSupportedRequest,
-		) -> Result<bool, HostRejection> {
-			Ok(false)
-		}
-
-		async fn local_storage_read(
-			&self,
-			_key: String,
-		) -> Result<Option<Vec<u8>>, v01::HostLocalStorageReadError> {
-			Ok(None)
-		}
-		async fn local_storage_write(
-			&self,
-			_key: String,
-			_value: Vec<u8>,
-		) -> Result<(), v01::HostLocalStorageReadError> {
-			Ok(())
-		}
-		async fn local_storage_clear(
-			&self,
-			_key: String,
-		) -> Result<(), v01::HostLocalStorageReadError> {
-			Ok(())
-		}
-		async fn local_storage_keys(
-			&self,
-			_prefix: String,
-		) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
-			Ok(Vec::new())
-		}
-		async fn clear_product_storage(
-			&self,
-			_product_id: ProductId,
-		) -> Result<(), v01::HostLocalStorageReadError> {
-			Ok(())
-		}
-	}
-
-	let execution = native_product_execution(Arc::new(Noop), "dotli.dot");
+	let execution = native_product_execution(Arc::new(EventCallbacks::new()), "dotli.dot");
 	let _first = execution.start_ws_bridge(0).expect("first start must succeed");
 	let err = execution.start_ws_bridge(0).expect_err("second start must error");
 	std::assert_matches!(err, WsBridgeStartError::AlreadyRunning);
@@ -3403,190 +3147,22 @@ fn start_ws_bridge_twice_returns_already_running() {
 /// connection still round-trips while the decision is pending.
 #[test]
 fn pending_permission_decision_does_not_stall_bridge() {
-	use std::sync::atomic::{AtomicBool, Ordering};
-
 	use futures::SinkExt;
 	use parity_scale_codec::Decode;
 	use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 	use crate::frame::{Payload, ProtocolMessage, request_ids};
 
-	/// `device_permission` stays pending until the test sends on
-	/// `release`; every other callback is a trivial success.
-	struct GatedPermissionCallbacks {
-		permission_entered: Arc<AtomicBool>,
-		release: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<()>>,
-	}
-
-	#[async_trait::async_trait]
-	impl HostCallbacks for GatedPermissionCallbacks {
-		async fn confirm_permission(
-			&self,
-			_review: UserConfirmationReview,
-		) -> Result<PermissionDecision, HostRejection> {
-			Ok(PermissionDecision::Deny)
-		}
-
-		fn on_core_log(&self, _marker: String, _detail: String) {}
-
-		fn on_core_event(&self, _marker: String, _attributes: Vec<crate::logging::CoreAttribute>) {}
-		fn worker_crashing(&self, _product_id: ProductId, _crashes: u32) {}
-		fn durable_work_changed(&self, _pending: bool) {}
-		fn device_paired(&self, _device: PairedSsoPeer) {}
-		async fn current_installation(&self) -> Result<Vec<u8>, HostRejection> {
-			Ok(vec![0; 32])
-		}
-		async fn encrypted_storage_read(
-			&self,
-			_key: Vec<u8>,
-		) -> Result<Option<Vec<u8>>, HostRejection> {
-			Ok(None)
-		}
-		async fn encrypted_storage_write(
-			&self,
-			_key: Vec<u8>,
-			_value: Vec<u8>,
-		) -> Result<(), HostRejection> {
-			Ok(())
-		}
-
-		async fn encrypted_storage_delete(&self, _key: Vec<u8>) -> Result<(), HostRejection> {
-			Ok(())
-		}
-		async fn navigate_to(&self, _url: String) -> Result<(), v01::HostNavigateToError> {
-			Ok(())
-		}
-		async fn push_notification(
-			&self,
-			_request: truapi::latest::HostPushNotificationRequest,
-		) -> Result<u32, HostRejection> {
-			Ok(0)
-		}
-		fn cancel_notification(&self, _id: u32) -> Result<(), HostRejection> {
-			Ok(())
-		}
-		async fn device_permission(
-			&self,
-			_product: ProductExecutionConfig,
-			_request: v01::HostDevicePermissionRequest,
-		) -> Result<PermissionDecision, HostRejection> {
-			self.permission_entered.store(true, Ordering::SeqCst);
-			self.release.lock().await.recv().await.expect("release signal");
-			Ok(PermissionDecision::AllowAlways)
-		}
-		async fn device_permission_status(
-			&self,
-			_request: v01::HostDevicePermissionRequest,
-		) -> Result<DevicePermissionStatus, HostRejection> {
-			Ok(DevicePermissionStatus::NotApplicable)
-		}
-		async fn set_expanded_card_covered(
-			&self,
-			_covered: bool,
-		) -> Result<crate::platform::ExpandedCardCoverOutcome, HostRejection> {
-			Ok(crate::platform::ExpandedCardCoverOutcome::Unsupported)
-		}
-		async fn turn_expanded_card(
-			&self,
-			_side: truapi::latest::PocketCardSide,
-		) -> Result<crate::platform::ExpandedCardTurnOutcome, HostRejection> {
-			Ok(crate::platform::ExpandedCardTurnOutcome::Unsupported)
-		}
-		async fn remote_permission(
-			&self,
-			_product: ProductExecutionConfig,
-			_request: v01::RemotePermission,
-		) -> Result<PermissionDecision, HostRejection> {
-			Ok(PermissionDecision::Deny)
-		}
-		fn auth_state_changed(&self, _state: AuthState) {}
-		fn core_storage(&self) -> Arc<dyn HostCoreStorage> {
-			Arc::new(TestCoreStorage::default())
-		}
-		fn chain_connect(&self, _genesis_hash: Vec<u8>) -> Result<Option<u32>, HostRejection> {
-			Ok(None)
-		}
-		fn chain_send(&self, _connection_id: u32, _request: String) -> Result<(), HostRejection> {
-			Ok(())
-		}
-		fn chain_close(&self, _connection_id: u32) -> Result<(), HostRejection> {
-			Ok(())
-		}
-		async fn confirm_user_action(
-			&self,
-			_review: UserConfirmationReview,
-		) -> Result<bool, HostRejection> {
-			Ok(false)
-		}
-		async fn lookup_preimage(&self, _key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
-			Ok(None)
-		}
-		fn current_theme(&self) -> Result<v01::HostThemeSubscribeItem, HostRejection> {
-			Ok(v01::HostThemeSubscribeItem {
-				name: v01::ThemeName::Default,
-				variant: v01::ThemeVariant::Light,
-			})
-		}
-		fn current_locale(&self) -> Result<v01::HostLocaleSubscribeItem, HostRejection> {
-			Ok(v01::HostLocaleSubscribeItem { language_tag: "en".to_string() })
-		}
-		async fn feature_supported(
-			&self,
-			_request: v01::HostFeatureSupportedRequest,
-		) -> Result<bool, HostRejection> {
-			Ok(true)
-		}
-
-		async fn local_storage_read(
-			&self,
-			_key: String,
-		) -> Result<Option<Vec<u8>>, v01::HostLocalStorageReadError> {
-			Ok(None)
-		}
-		async fn local_storage_write(
-			&self,
-			_key: String,
-			_value: Vec<u8>,
-		) -> Result<(), v01::HostLocalStorageReadError> {
-			Ok(())
-		}
-		async fn local_storage_clear(
-			&self,
-			_key: String,
-		) -> Result<(), v01::HostLocalStorageReadError> {
-			Ok(())
-		}
-		async fn local_storage_keys(
-			&self,
-			_prefix: String,
-		) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
-			Ok(Vec::new())
-		}
-		async fn clear_product_storage(
-			&self,
-			_product_id: ProductId,
-		) -> Result<(), v01::HostLocalStorageReadError> {
-			Ok(())
-		}
-	}
-
-	let (release_tx, release_rx) = tokio::sync::mpsc::channel::<()>(1);
-	let permission_entered = Arc::new(AtomicBool::new(false));
-	let execution = native_product_execution(
-		Arc::new(GatedPermissionCallbacks {
-			permission_entered: permission_entered.clone(),
-			release: tokio::sync::Mutex::new(release_rx),
-		}),
-		"dotli.dot",
-	);
+	let (reply, response) = oneshot::channel();
+	let callbacks = Arc::new(EventCallbacks {
+		device_permission_reply: Mutex::new(Some(response)),
+		..EventCallbacks::new()
+	});
+	let execution = native_product_execution(callbacks.clone(), "dotli.dot");
 	let endpoint = execution.start_ws_bridge(0).expect("start bridge");
 	let url = format!("ws://127.0.0.1:{}/?t={}", endpoint.port, endpoint.token);
 
-	let rt = tokio::runtime::Builder::new_current_thread()
-		.enable_all()
-		.build()
-		.expect("test runtime");
-
+	let rt = bridge_test_runtime();
 	let permission_ids =
 		request_ids("permissions_request_device_permission").expect("known request method");
 	let feature_ids = request_ids("system_feature_supported").expect("known request method");
@@ -3610,14 +3186,10 @@ fn pending_permission_decision_does_not_stall_bridge() {
 			.await
 			.expect("send device permission");
 
-		// Wait until the permission callback is blocked on the decision.
-		for _ in 0..1000 {
-			if permission_entered.load(Ordering::SeqCst) {
-				break;
-			}
-			tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-		}
-		assert!(permission_entered.load(Ordering::SeqCst), "permission callback was not invoked");
+		test_support::wait_until(
+			|| callbacks.device_permission_calls.load(Ordering::SeqCst) == 1,
+			"the permission prompt must open before the second request",
+		);
 
 		let feature_value = truapi::versioned::system::HostFeatureSupportedRequest::V1(
 			v01::HostFeatureSupportedRequest::Chain { genesis_hash: vec![0u8; 32] },
@@ -3651,7 +3223,7 @@ fn pending_permission_decision_does_not_stall_bridge() {
 		.await
 		.expect("feature_supported must answer while the permission decision is pending");
 
-		release_tx.send(()).await.expect("release permission callback");
+		reply.send(PermissionDecision::AllowAlways).unwrap();
 		let permission_response = tokio::time::timeout(std::time::Duration::from_secs(10), async {
 			loop {
 				match ws.next().await {
