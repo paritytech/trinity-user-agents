@@ -23,6 +23,7 @@ struct MemoryHost {
 	requested_modules: RefCell<Vec<String>>,
 	frames: RefCell<Vec<Vec<u8>>>,
 	logs: RefCell<Vec<(LogLevel, String)>>,
+	entry_failures: RefCell<Vec<String>>,
 	timers_due_ms: RefCell<BTreeMap<u32, f64>>,
 	now_ms: Cell<f64>,
 	interrupt_after_polls: Cell<Option<u32>>,
@@ -87,6 +88,10 @@ impl GuestHost for MemoryHost {
 
 	fn log(&self, level: LogLevel, message: &str) {
 		self.logs.borrow_mut().push((level, message.to_string()));
+	}
+
+	fn entry_failed(&self, error: &str) {
+		self.entry_failures.borrow_mut().push(error.to_string());
 	}
 
 	fn should_interrupt(&self) -> bool {
@@ -322,6 +327,53 @@ fn an_entry_that_throws_fails_the_start_with_its_error() {
 		"the start must fail with the script's own error, got {failure:?}"
 	);
 	assert_eq!(host.logs.take(), [], "the failed start already carries the error");
+}
+
+/// An entry that throws after a top-level `await` left the rest of the module unrun. The
+/// host hears of it once, and not as a rejection nobody handled.
+#[test]
+fn an_entry_that_throws_after_a_top_level_await_tells_the_host() {
+	let (host, guest) = start(&[(
+		"worker.js",
+		r#"
+		await new Promise((waited) => setTimeout(waited, 10));
+		throw new Error("bad stored state");
+		"#,
+	)]);
+
+	host.advance(&guest, 10.0);
+
+	let failures = host.entry_failures.take();
+	assert!(
+		matches!(failures.as_slice(), [error] if error.contains("bad stored state")),
+		"the host must hear the entry's error once, got {failures:?}"
+	);
+	assert_eq!(host.logs.take(), [], "the host already has the error");
+}
+
+/// An entry may wait at its top level for as long as it likes, and one that then finishes
+/// is a worker like any other.
+#[test]
+fn an_entry_that_finishes_after_a_top_level_await_keeps_running() {
+	let (host, guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			await new Promise((waited) => setTimeout(waited, 10));
+			globalThis.__HOST_API_TRANSPORT__.subscribe((frame) => report(`frame ${frame[0]}`));
+			"#,
+		),
+	]);
+
+	host.advance(&guest, 10.0);
+	guest.deliver_frame(vec![7]);
+
+	assert_eq!(
+		(host.take_reports(), host.entry_failures.take(), host.logs.take()),
+		(vec!["frame 7".to_string()], vec![], vec![])
+	);
 }
 
 #[test]

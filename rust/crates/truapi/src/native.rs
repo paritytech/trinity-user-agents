@@ -35,6 +35,8 @@ mod product_source;
 mod product_storage;
 mod public_profile;
 mod runtime;
+#[cfg(feature = "script-workers")]
+mod script_worker;
 mod sso;
 mod subscribers;
 mod subscription;
@@ -75,6 +77,8 @@ pub use product_source::{ProductSource, product_source};
 pub use product_storage::product_storage_key_owner;
 pub use public_profile::NativePublicProfileObserver;
 pub use runtime::{NativeAnnouncedPairing, NativeProductExecution, NativeTrUApiHostRuntime};
+#[cfg(feature = "script-workers")]
+pub use script_worker::run_worker_script;
 pub use sso::SsoRequestOutcome;
 pub use subscription::NativeSubscription;
 pub use ws_bridge::{WsBridgeEndpoint, WsBridgeStartError};

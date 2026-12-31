@@ -3,7 +3,7 @@
 use core::{
 	cell::{Cell, RefCell},
 	convert::Infallible,
-	sync::atomic::{AtomicBool, Ordering},
+	sync::atomic::Ordering,
 	time::Duration,
 };
 use std::{
@@ -15,7 +15,9 @@ use std::{
 
 use truapi_worker_guest::{Guest, GuestHost, GuestLimits, LogLevel};
 
-use crate::{WorkerHost, WorkerLimits, WorkerScript, WorkerStop, archive::Archive};
+use crate::{
+	WorkerHost, WorkerLimits, WorkerScript, WorkerStop, archive::Archive, script_worker::Signals,
+};
 
 /// Deepest the JavaScript stack may grow before QuickJS throws a `RangeError`.
 const SCRIPT_STACK_BYTES: usize = 1 << 20;
@@ -41,7 +43,7 @@ pub fn run<H: WorkerHost>(
 	limits: &WorkerLimits,
 	host: H,
 	commands: &mpsc::Receiver<Command>,
-	stopping: Arc<AtomicBool>,
+	signals: Arc<Signals>,
 ) {
 	let archive = match Archive::open(&script.root) {
 		Ok(archive) => archive,
@@ -56,8 +58,9 @@ pub fn run<H: WorkerHost>(
 		budget: limits.turn_budget,
 		deadline: Cell::new(None),
 		over_budget: Cell::new(false),
+		entry_failure: RefCell::new(None),
 		too_many_timers: Cell::new(false),
-		stopping,
+		signals,
 	});
 	let Err(reason) = session.clone().serve(script, limits.heap_bytes, commands);
 	session.host.stopped(reason);
@@ -71,8 +74,9 @@ struct Session<H> {
 	budget: Duration,
 	deadline: Cell<Option<Instant>>,
 	over_budget: Cell<bool>,
+	entry_failure: RefCell<Option<String>>,
 	too_many_timers: Cell<bool>,
-	stopping: Arc<AtomicBool>,
+	signals: Arc<Signals>,
 }
 
 impl<H: WorkerHost> Session<H> {
@@ -87,6 +91,7 @@ impl<H: WorkerHost> Session<H> {
 		let started = Guest::start(self.clone(), &limits, &script.entry);
 		self.end_turn()?;
 		let guest = started.map_err(WorkerStop::StartFailed)?;
+		self.host.started();
 
 		loop {
 			self.fire_due_timers(&guest)?;
@@ -130,12 +135,16 @@ impl<H: WorkerHost> Session<H> {
 
 	/// Why the worker must end after the turn that just ran, if it must.
 	fn end_turn(&self) -> Result<(), WorkerStop> {
-		if self.stopping.load(Ordering::Relaxed) {
+		if self.signals.stopping.load(Ordering::Relaxed) {
 			Err(WorkerStop::Stopped)
+		} else if self.signals.queue_full.load(Ordering::Relaxed) {
+			Err(WorkerStop::QueueFull)
 		} else if self.too_many_timers.get() {
 			Err(WorkerStop::TooManyTimers)
 		} else if self.over_budget.get() {
 			Err(WorkerStop::BudgetExceeded)
+		} else if let Some(error) = self.entry_failure.take() {
+			Err(WorkerStop::EntryFailed(error))
 		} else {
 			Ok(())
 		}
@@ -206,8 +215,15 @@ impl<H: WorkerHost> GuestHost for Session<H> {
 		self.host.log(level, &printable_line(message));
 	}
 
+	fn entry_failed(&self, error: &str) {
+		self.entry_failure.replace(Some(error.to_string()));
+	}
+
 	fn should_interrupt(&self) -> bool {
-		if self.stopping.load(Ordering::Relaxed) || self.too_many_timers.get() {
+		if self.signals.stopping.load(Ordering::Relaxed) ||
+			self.signals.queue_full.load(Ordering::Relaxed) ||
+			self.too_many_timers.get()
+		{
 			return true;
 		}
 		let over = self.deadline.get().is_some_and(|deadline| Instant::now() > deadline);

@@ -83,6 +83,8 @@ struct ReplayHost {
 }
 
 impl WorkerHost for ReplayHost {
+	fn started(&self) {}
+
 	fn send_frame(&self, frame: Vec<u8>) {
 		let _ = self.frames.send(frame);
 	}
@@ -110,7 +112,7 @@ fn a_real_client_bundle_answers_a_recorded_conversation_byte_for_byte() {
 			root: Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/replay/worker"),
 			entry: "worker.js".to_string(),
 		},
-		WorkerLimits { heap_bytes: 32 << 20, turn_budget: WAIT },
+		WorkerLimits { heap_bytes: 32 << 20, turn_budget: WAIT, queued_frames: 1024 },
 		ReplayHost { frames, stops },
 	)
 	.expect("start the worker thread");

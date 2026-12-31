@@ -1,17 +1,18 @@
 //! One worker's QuickJS runtime.
 
+use core::fmt;
 use std::rc::Rc;
 
 use rquickjs::{
-	CatchResultExt, CaughtError, Context, Ctx, Module, Promise, Runtime, TypedArray,
-	promise::PromiseState,
+	CatchResultExt, CaughtError, Context, Ctx, Function, Module, Promise, Runtime, TypedArray,
+	Value, function::This, promise::PromiseState,
 };
 
 use crate::{
 	GuestHost, LogLevel,
 	environment::{self, Entrypoints},
 	modules::{self, HostLoader, ModuleResolver},
-	rejections::UnhandledRejections,
+	rejections::{self, UnhandledRejections},
 };
 
 /// What QuickJS enforces on the script from inside.
@@ -36,6 +37,18 @@ pub enum StartError {
 	Entry(String),
 }
 
+impl fmt::Display for StartError {
+	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+		match self {
+			Self::InvalidEntry => {
+				formatter.write_str("the entry is not a path in the worker's folder")
+			},
+			Self::Engine(error) => write!(formatter, "QuickJS could not be set up: {error}"),
+			Self::Entry(error) => write!(formatter, "the entry module failed: {error}"),
+		}
+	}
+}
+
 /// A started worker's JavaScript state and the host it calls.
 pub struct Guest<H> {
 	// Fields drop in declaration order: QuickJS values before the context, and the
@@ -53,8 +66,9 @@ impl<H: GuestHost + 'static> Guest<H> {
 	///
 	/// Returns once the entry and the promise jobs it queued have run, and logs each
 	/// promise they left rejected without a handler, as every later turn does. An entry still
-	/// awaiting at its top level has started. The guest shares `host` with the callbacks
-	/// QuickJS keeps for as long as the guest lives.
+	/// awaiting at its top level has started, and the host hears through
+	/// [`GuestHost::entry_failed`] if it then throws. The guest shares `host` with the
+	/// callbacks QuickJS keeps for as long as the guest lives.
 	pub fn start(host: Rc<H>, limits: &GuestLimits, entry: &str) -> Result<Self, StartError> {
 		let entry =
 			modules::resolve_name("", &format!("/{entry}")).ok_or(StartError::InvalidEntry)?;
@@ -126,7 +140,23 @@ fn evaluate_entry<H: GuestHost + 'static>(
 	run_jobs(ctx, &**host);
 	rejections.forget(ctx, imported.as_value());
 	entry_outcome(ctx, &imported)?;
+	report_later_failure(ctx, host, &imported)
+		.catch(ctx)
+		.map_err(|error| StartError::Engine(error.to_string()))?;
 	Ok(entrypoints)
+}
+
+/// Have `imported` tell `host` if it rejects in a later turn.
+fn report_later_failure<'js, H: GuestHost + 'static>(
+	ctx: &Ctx<'js>,
+	host: &Rc<H>,
+	imported: &Promise<'js>,
+) -> rquickjs::Result<()> {
+	let host = host.clone();
+	let report = Function::new(ctx.clone(), move |reason: Value<'_>| {
+		host.entry_failed(&rejections::thrown(reason).to_string());
+	})?;
+	imported.catch()?.call((This(imported.clone()), report))
 }
 
 /// Run queued promise jobs until none is left or the host says to stop.
