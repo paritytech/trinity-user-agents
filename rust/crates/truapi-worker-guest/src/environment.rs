@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use rquickjs::{Ctx, Exception, Function, Object, Persistent, TypedArray};
 
-use crate::{GuestHost, LogLevel};
+use truapi_worker_abi::{GuestHost, LogLevel};
 
 const ENVIRONMENT: &str = include_str!("environment.js");
 

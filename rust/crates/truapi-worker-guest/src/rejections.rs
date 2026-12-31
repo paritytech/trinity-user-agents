@@ -4,7 +4,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use rquickjs::{CaughtError, Ctx, Exception, Persistent, Runtime, Value};
 
-use crate::{GuestHost, LogLevel};
+use truapi_worker_abi::{GuestHost, LogLevel};
 
 struct Rejection {
 	promise: Persistent<Value<'static>>,

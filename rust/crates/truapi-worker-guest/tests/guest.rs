@@ -12,7 +12,8 @@ use std::{
 };
 
 use rquickjs::{Context, Runtime};
-use truapi_worker_guest::{Guest, GuestHost, GuestLimits, LogLevel, StartError};
+use truapi_worker_abi::{GuestHost, GuestLimits, LogLevel, StartError};
+use truapi_worker_guest::Guest;
 
 /// How long a test waits for a guest that should return. Only a hang runs into it.
 const HANG_GUARD: Duration = Duration::from_secs(60);

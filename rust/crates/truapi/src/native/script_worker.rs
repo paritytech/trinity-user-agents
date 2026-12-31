@@ -90,7 +90,11 @@ fn launch(
 		handling: Handling::default(),
 		execution: execution.clone(),
 	};
-	match ScriptWorker::start(script, limits, host) {
+	#[cfg(feature = "worker-sandbox")]
+	let started = ScriptWorker::start_sandboxed(script, limits, host);
+	#[cfg(not(feature = "worker-sandbox"))]
+	let started = ScriptWorker::start(script, limits, host);
+	match started {
 		Ok(worker) => inbound.attach(worker),
 		Err(error) => {
 			core.dispose();

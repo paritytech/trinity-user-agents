@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 rquickjs.workspace = true
+truapi-worker-abi = { path = "../truapi-worker-abi" }
 
 [lints]
 workspace = true

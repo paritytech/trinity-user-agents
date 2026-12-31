@@ -1,21 +1,27 @@
 //! What a guest asks of the code that runs it.
 
+use derive_more::TryFrom;
+
 /// Severity of a line the worker logged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// Each has the number a wasm guest passes its `log` import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TryFrom)]
+#[try_from(repr)]
+#[repr(u32)]
 pub enum LogLevel {
 	/// `console.debug`.
-	Debug,
+	Debug = 0,
 	/// `console.log` and `console.info`.
-	Info,
+	Info = 1,
 	/// `console.warn`.
-	Warn,
+	Warn = 2,
 	/// `console.error`, and errors the guest caught from the script.
-	Error,
+	Error = 3,
 }
 
 /// Everything a guest uses outside its own JavaScript state.
 ///
-/// A guest calls these from inside [`Guest`](crate::Guest) methods, on the thread that
+/// A guest calls these from inside `Guest` methods, on the thread that
 /// called them.
 pub trait GuestHost {
 	/// Take one frame the worker sent to the core.
@@ -29,7 +35,7 @@ pub trait GuestHost {
 	/// Schedule timer `id` to fire once, `delay_ms` milliseconds from now, replacing any
 	/// earlier schedule for the same id.
 	///
-	/// The host fires it with [`Guest::fire_timer`](crate::Guest::fire_timer).
+	/// The host fires it with `Guest::fire_timer`.
 	fn set_timer(&self, id: u32, delay_ms: f64);
 
 	/// Drop timer `id` so it never fires.
