@@ -126,7 +126,7 @@ Non-release TrUAPI SPA runtimes publish an immutable `globalThis.__trinityHostTe
 the product container starts. It contains the WebView's `hostSessionId` plus the native app version, build, variant,
 platform, OS version and TrUAPI host version, which a product reads so its own diagnostics name the WebView they came from.
 
-The core pairs, serves and unpairs the hosts paired with the wallet. The app hands it the pairing link, shows its question on the sign-in sheet, allocates the paired host's statement slot when the core asks, and holds the core's serving stream while it is interactive.
+The app shows pairing requests on the sign-in sheet and allocates a statement slot for each approved host. While the app is interactive, the core serves paired hosts and the app runs one sync session per supported pairing. After unpairing, the next pairing starts a fresh session even if the device uses the same keys.
 
 This repository ships a **GitHub Actions + Fastlane CI/CD setup** — PR build and
 tests, plus maintainer-gated TestFlight and Firebase App Distribution. Build-time

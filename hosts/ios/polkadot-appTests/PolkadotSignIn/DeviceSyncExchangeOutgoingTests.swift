@@ -8,11 +8,16 @@ extension DeviceSyncExchangeTests {
 
     @Test("Acknowledging a scan never rewinds the checkpoint after a clock change", arguments: [false, true])
     func outgoingCheckpointAdvancesOnlyAfterAck(clockMovedBack: Bool) async {
-        let initialCheckpoint = clockMovedBack ? Date.distantFuture.toChatTimestamp() : nil
+        let initialCheckpoint: UInt64? = clockMovedBack ? 1_700_000_001_875 : nil
         let peerAccountId = Data(repeating: 13, count: 32)
-        var host = PairedHost.desktop(accountId: peerAccountId, pairingId: 13)
-        host.pairedAt = (initialCheckpoint ?? 0) / 1_000
-        let pairedHosts = MockPairedHosts(hosts: [host])
+        let host = PairedHost.desktop(accountId: peerAccountId, pairingId: 13, pairedAt: 1_700_000_001)
+        let older = PairedHost.desktop(accountId: Data(repeating: 12, count: 32))
+        let newer = PairedHost.desktop(
+            accountId: Data(repeating: 14, count: 32),
+            pairingId: 14,
+            pairedAt: 1_700_000_002
+        )
+        let pairedHosts = MockPairedHosts(hosts: [older, host, newer])
         let dataChannel = MockDevicePeerConnectionFlow(startResult: .success(()))
 
         let session = makeSession(
@@ -23,14 +28,13 @@ extension DeviceSyncExchangeTests {
             pairedHosts: pairedHosts
         )
 
-        let startedAt = Date().toChatTimestamp()
         await session.start()
         await dataChannel.sendState(.connected)
         let sentUpdate = await dataChannel.waitForSentUpdate()
-        let sentAt = Date().toChatTimestamp()
 
-        #expect(sentUpdate.timePoint >= startedAt)
-        #expect(sentUpdate.timePoint <= sentAt)
+        let expected = clockMovedBack ? [host, newer] : [older, host, newer]
+        #expect(sentUpdate.entities == [.devices(expected.map(Chat.DeviceSyncWireDevice.init(from:)))])
+        #expect(sentUpdate.timePoint == 1_700_000_000_625)
         #expect(pairedHosts.checkpoints.snapshot.isEmpty)
 
         await dataChannel.emitAck(Chat.DeviceSyncUpdateAck(id: sentUpdate.id))
@@ -51,17 +55,12 @@ extension DeviceSyncExchangeTests {
             pairedHosts: pairedHosts
         )
 
-        let startedAt = Date().toChatTimestamp()
         await session.start()
         await flow.sendState(.connected)
         let calls = await pairedHosts.checkpoints.waitForCount(1)
         await session.close()
 
-        guard case let .advance(17, throughMs) = calls.first else {
-            Issue.record("Expected an advance for the active pairing, got \(calls)")
-            return
-        }
-        #expect(throughMs >= startedAt)
+        #expect(calls == [.advance(17, 1_700_000_000_625)])
         #expect(await flow.sentUpdates.isEmpty)
     }
 
@@ -100,6 +99,7 @@ extension DeviceSyncExchangeTests {
         ])
         let dataChannel = MockDevicePeerConnectionFlow(startResult: .success(()))
         let failureRecorder = DeviceSyncFailureRecorder()
+        let dateProvider = MockDateProvider()
         let sleeper = ManualDeviceSyncSleeper()
 
         let session = makeSession(
@@ -107,6 +107,7 @@ extension DeviceSyncExchangeTests {
             flow: dataChannel,
             failureRecorder: failureRecorder,
             pairedHosts: pairedHosts,
+            dateProvider: dateProvider,
             ackTimeout: .seconds(30),
             sleep: { duration in try await sleeper.sleep(for: duration) }
         )
@@ -115,11 +116,12 @@ extension DeviceSyncExchangeTests {
         await dataChannel.sendState(.connected)
         let sentUpdate = await dataChannel.waitForSentUpdate()
         await sleeper.waitUntilSleeping()
+        await dateProvider.advance(by: 30)
         sleeper.advance()
 
         let updates = await dataChannel.waitForSentUpdateCount(2)
-        #expect(updates.count >= 2)
-        #expect(updates[1].timePoint >= sentUpdate.timePoint)
+        #expect(updates[1].timePoint == sentUpdate.timePoint + 30_000)
+        #expect(updates[1].entities == sentUpdate.entities)
         #expect(pairedHosts.checkpoints.snapshot.isEmpty)
         #expect(await failureRecorder.recordedFailure == nil)
         #expect(await !dataChannel.didClose)
@@ -159,7 +161,7 @@ extension DeviceSyncExchangeTests {
 
         await dataChannel.resumeBlockedSend()
         let updates = await dataChannel.waitForSentUpdateCount(6)
-        #expect(updates.count == 6)
+        #expect(updates.suffix(3).map(\.entities) == updates.prefix(3).map(\.entities))
         #expect(pairedHosts.checkpoints.snapshot.isEmpty)
 
         for update in updates.suffix(3) {

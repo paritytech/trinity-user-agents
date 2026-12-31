@@ -68,23 +68,3 @@ final class MockPairedHosts: PairedHostsProviding {
         return try checkpoint.withLock { try $0.get() }
     }
 }
-
-extension PairedHost {
-    static func desktop(accountId: Data, pairingId: PairingId = 1) -> PairedHost {
-        PairedHost(
-            pairingId: pairingId,
-            peer: PairedSsoPeer(
-                statementAccountId: accountId,
-                encryptionPublicKey: Data(repeating: 4, count: 32)
-            ),
-            metadata: PairingProposalMetadata(
-                hostName: "Polkadot Desktop",
-                hostVersion: nil,
-                platformType: nil,
-                platformVersion: nil,
-                stack: nil
-            ),
-            pairedAt: 0
-        )
-    }
-}

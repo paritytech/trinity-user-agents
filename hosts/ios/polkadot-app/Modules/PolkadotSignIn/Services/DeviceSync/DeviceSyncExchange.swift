@@ -287,26 +287,29 @@ private extension DeviceSyncExchange {
 
     func pushNextUpdate() async {
         let checkpoint = outgoingCheckpoint
-        let changes: DeviceSyncCollectedChanges
+        let timePoint = await dependencies.dateProvider.read().toChatTimestamp()
+        let entities: [Chat.DeviceSyncEntity]
 
         do {
-            changes = try await outgoingChangesCollector.collectEntities(since: checkpoint)
+            entities = try await outgoingChangesCollector.collectEntities(
+                since: checkpoint,
+                pairedHosts: dependencies.pairedHosts
+            )
         } catch {
             await failSession(.collectionFailed(error))
             return
         }
 
-        let timePoint = changes.timePoint
         var sentIds: [UInt32] = []
 
-        guard !changes.entities.isEmpty else {
+        guard !entities.isEmpty else {
             peerLogger.debug("No pending updates to send")
             await advanceOutgoingUpdateTime(to: timePoint)
             return
         }
 
         do {
-            let batches = try behavior.entityChunker.chunk(changes.entities)
+            let batches = try behavior.entityChunker.chunk(entities)
 
             guard !batches.isEmpty else {
                 throw DeviceSyncEntityChunkingError.emptyResult

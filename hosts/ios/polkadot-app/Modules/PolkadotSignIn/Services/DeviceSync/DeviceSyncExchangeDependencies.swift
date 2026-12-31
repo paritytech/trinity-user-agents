@@ -1,4 +1,5 @@
 import Foundation
+import FoundationExt
 import MessageExchangeKit
 import TrUAPIHost
 
@@ -30,6 +31,7 @@ struct DeviceSyncExchangeDependencies {
     let coinageStateApplier: DeviceSyncCoinageStateApplying
     /// `nil` keeps the `device-sync-file` use case off for this exchange.
     var fileTransferFactory: (any DeviceSyncFileTransferMaking)?
+    var dateProvider: any DateProviding = NowDateProvider()
 }
 
 extension DeviceSyncExchangeDependencies {
@@ -56,7 +58,6 @@ extension DeviceSyncExchangeDependencies {
 
     func makeOutgoingChangesCollector() -> DeviceSyncOutgoingChangesCollector {
         DeviceSyncOutgoingChangesCollector(
-            pairedHosts: pairedHosts,
             contactRepositoryFactory: contactRepositoryFactory,
             messageRepositoryFactory: messageRepositoryFactory,
             removedChatRepositoryFactory: removedChatRepositoryFactory,

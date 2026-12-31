@@ -3,13 +3,7 @@ import Foundation
 import MessageExchangeKit
 import Operation_iOS
 
-struct DeviceSyncCollectedChanges {
-    var entities: [Chat.DeviceSyncEntity]
-    var timePoint: UInt64
-}
-
 struct DeviceSyncOutgoingChangesCollector {
-    private let pairedHosts: (any PairedHostsProviding)?
     private let contactRepositoryFactory: ChatContactRepositoryMaking
     private let messageRepositoryFactory: ChatMessageRepositoryMaking
     private let removedChatRepositoryFactory: RemovedChatRepositoryMaking
@@ -17,9 +11,7 @@ struct DeviceSyncOutgoingChangesCollector {
     private let coinageStateCollector: DeviceSyncCoinageStateCollecting
     private let ownSignKeyIds: Set<String>
 
-    /// - Parameter pairedHosts: `nil` for a transfer to a new phone, which pairs its own hosts.
     init(
-        pairedHosts: (any PairedHostsProviding)?,
         contactRepositoryFactory: ChatContactRepositoryMaking,
         messageRepositoryFactory: ChatMessageRepositoryMaking,
         removedChatRepositoryFactory: RemovedChatRepositoryMaking,
@@ -27,7 +19,6 @@ struct DeviceSyncOutgoingChangesCollector {
         coinageStateCollector: DeviceSyncCoinageStateCollecting,
         ownSignKeyIds: Set<String>
     ) {
-        self.pairedHosts = pairedHosts
         self.contactRepositoryFactory = contactRepositoryFactory
         self.messageRepositoryFactory = messageRepositoryFactory
         self.removedChatRepositoryFactory = removedChatRepositoryFactory
@@ -37,32 +28,13 @@ struct DeviceSyncOutgoingChangesCollector {
     }
 
     func collectEntities(
-        since checkpoint: UInt64?
-    ) async throws -> DeviceSyncCollectedChanges {
-        let timePoint = Date().toChatTimestamp()
-        let cutoff = checkpoint.map { Date.fromChatTimestamp($0) }
-        var entities: [Chat.DeviceSyncEntity] = []
-
-        let deviceChanges = try await collectDeviceChanges(after: cutoff)
-        let contactChanges = try await collectContactChanges(after: cutoff)
-        let removedChatChanges = try await collectRemovedChatChanges(after: cutoff)
-        let chatStateChanges = try await chatStateCollector.collect(after: cutoff)
-        let messageChanges = try await collectMessageChanges(since: checkpoint)
-        let seenStateChanges = try await chatStateCollector.collectSeenStates(after: cutoff)
-        let coinageStateChanges = try await coinageStateCollector.collect(after: cutoff)
-
-        entities.append(contentsOf: deviceChanges)
-        entities.append(contentsOf: contactChanges)
-        entities.append(contentsOf: removedChatChanges)
-        entities.append(contentsOf: chatStateChanges)
-        entities.append(contentsOf: messageChanges)
-        entities.append(contentsOf: seenStateChanges)
-        entities.append(contentsOf: coinageStateChanges)
-
-        return DeviceSyncCollectedChanges(
-            entities: entities,
-            timePoint: timePoint
-        )
+        since checkpoint: UInt64?,
+        pairedHosts: any PairedHostsProviding
+    ) async throws -> [Chat.DeviceSyncEntity] {
+        try await collectDeviceChanges(since: checkpoint, pairedHosts: pairedHosts)
+            + collectChatStateEntities(since: checkpoint)
+            + collectMessageChanges(since: checkpoint)
+            + collectTrailingStateEntities(since: checkpoint)
     }
 }
 
@@ -177,12 +149,12 @@ extension DeviceSyncOutgoingChangesCollector: DeviceTransferChangesCollecting {
 }
 
 private extension DeviceSyncOutgoingChangesCollector {
-    func collectDeviceChanges(after cutoff: Date?) async throws -> [Chat.DeviceSyncEntity] {
-        guard let pairedHosts else {
-            return []
-        }
+    func collectDeviceChanges(
+        since checkpoint: UInt64?,
+        pairedHosts: any PairedHostsProviding
+    ) async throws -> [Chat.DeviceSyncEntity] {
         // `pairedAt` has whole seconds: a host paired in the cutoff's own second is sent again rather than lost.
-        let cutoffSeconds = cutoff.map { UInt64($0.timeIntervalSince1970) } ?? 0
+        let cutoffSeconds = (checkpoint ?? 0) / 1_000
         let wireDevices = try await pairedHosts.hosts()
             .filter { $0.pairedAt >= cutoffSeconds }
             .map { Chat.DeviceSyncWireDevice(from: $0) }

@@ -437,7 +437,6 @@ private extension DeviceTransferRunTests {
     ) -> DeviceTransferSenderClient {
         let facade = sender.facade
         let collector = DeviceSyncOutgoingChangesCollector(
-            pairedHosts: nil,
             contactRepositoryFactory: ChatContactRepositoryFactory(storageFacade: facade),
             messageRepositoryFactory: ChatMessageRepositoryFactory(storageFacade: facade),
             removedChatRepositoryFactory: RemovedChatRepositoryFactory(storageFacade: facade),

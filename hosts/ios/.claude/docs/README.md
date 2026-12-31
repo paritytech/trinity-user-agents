@@ -18,6 +18,7 @@
 | Message compaction, compacted batches, expansion | architecture/message-compaction.md                       |
 | Tab bar, bottom bar visibility, tab safe area, Docklet, tuck, edge glow, auto-hide | architecture/tab-bar-container.md                          |
 | SSO, paired hosts, pairing, linked devices     | architecture/sso.md                                        |
+| Device sync, peer lifecycle, WebRTC reconnect  | architecture/device-sync.md                                |
 | Products, WebView, JS bridge, HostApi          | architecture/host-api-products.md                          |
 | Product loading, archive cache, refresh, update notice, worker reload | architecture/product-loading.md |
 | Remote Config values, core Remote Config store, debug Remote Config screen | architecture/host-api-products.md (rule 9) |

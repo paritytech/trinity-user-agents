@@ -310,20 +310,19 @@ private extension DeviceSyncPeerEngineTests {
             .init(outgoingUpdateTime: nil, lastSyncOfferId: "persisted-offer")
         )),
         sleep: @escaping DeviceSyncSleep = { _ in }
-    ) -> DeviceSyncPeerEngine {
-        let delegate = sessionDelegate ?? DeviceSyncPeerSessionDelegate(peerLogger: MockLogger())
-        let contextFactory = DeviceSyncPeerEngineContextFactory(
+    ) -> DeviceSyncPeerEngineContext {
+        let dependencies = DeviceSyncPeerEngineDependencies(
             componentFactory: recorder,
-            sessionDelegate: delegate,
+            sessionDelegate: sessionDelegate ?? DeviceSyncPeerSessionDelegate(peerLogger: MockLogger()),
             pairedHosts: pairedHosts,
             pairingId: 7,
             restartDelayPolicy: DeviceSyncRestartDelayPolicy(),
             peerLogger: MockLogger(),
             sleep: sleep
         )
-        return DeviceSyncPeerEngine(
+        return DeviceSyncPeerEngineContext(
             peerStatementAccountId: Data(repeating: peerByte, count: 32),
-            contextFactory: contextFactory
+            dependencies: dependencies
         )
     }
 }

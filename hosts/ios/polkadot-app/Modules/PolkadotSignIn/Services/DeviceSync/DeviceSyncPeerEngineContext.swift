@@ -5,7 +5,7 @@ import StructuredConcurrency
 import SubstrateSdk
 import TrUAPIHost
 
-actor DeviceSyncPeerEngineContext {
+actor DeviceSyncPeerEngineContext: DeviceSyncPeerEngining {
     private struct ReplacementRequest {
         let session: DeviceSyncSignalingSession
         let resetSession: Bool
@@ -20,13 +20,7 @@ actor DeviceSyncPeerEngineContext {
     private static let connectTimeout: Duration = .seconds(45)
 
     private let peerStatementAccountId: Data
-    private let componentFactory: any DeviceSyncPeerComponentMaking
-    private let sessionDelegate: any DeviceSyncPeerSessionDelegating
-    private let pairedHosts: any PairedHostsProviding
-    private let pairingId: PairingId
-    private let restartDelayPolicy: DeviceSyncRestartDelayPolicy
-    private let peerLogger: LoggerProtocol
-    private let sleep: DeviceSyncSleep
+    private let dependencies: DeviceSyncPeerEngineDependencies
 
     private var signalingSession: DeviceSyncSignalingSession?
     private var currentFlow: (any DevicePeerConnectionFlowing)?
@@ -38,28 +32,13 @@ actor DeviceSyncPeerEngineContext {
     private var restartAttempt = 0
     private var isDisposed = false
 
-    init(
-        peerStatementAccountId: Data,
-        componentFactory: any DeviceSyncPeerComponentMaking,
-        sessionDelegate: any DeviceSyncPeerSessionDelegating,
-        pairedHosts: any PairedHostsProviding,
-        pairingId: PairingId,
-        restartDelayPolicy: DeviceSyncRestartDelayPolicy,
-        peerLogger: LoggerProtocol,
-        sleep: @escaping DeviceSyncSleep
-    ) {
+    init(peerStatementAccountId: Data, dependencies: DeviceSyncPeerEngineDependencies) {
         self.peerStatementAccountId = peerStatementAccountId
-        self.componentFactory = componentFactory
-        self.sessionDelegate = sessionDelegate
-        self.pairedHosts = pairedHosts
-        self.pairingId = pairingId
-        self.restartDelayPolicy = restartDelayPolicy
-        self.peerLogger = peerLogger
-        self.sleep = sleep
+        self.dependencies = dependencies
     }
 
     deinit {
-        peerLogger.debug("Deinit")
+        dependencies.peerLogger.debug("Deinit")
         lifecycleTask?.cancel()
         currentFlowTask?.cancel()
         replacementTask?.cancel()
@@ -73,7 +52,7 @@ actor DeviceSyncPeerEngineContext {
     func dispose() async {
         guard !isDisposed else { return }
         isDisposed = true
-        sessionDelegate.finishIncomingEnvelopes()
+        dependencies.sessionDelegate.finishIncomingEnvelopes()
 
         let lifecycleTask = lifecycleTask
         let replacementTask = replacementTask
@@ -101,24 +80,24 @@ private extension DeviceSyncPeerEngineContext {
                 return
             } catch {
                 restartAttempt += 1
-                let delay = restartDelayPolicy.delay(forAttempt: restartAttempt)
-                peerLogger.error(
+                let delay = dependencies.restartDelayPolicy.delay(forAttempt: restartAttempt)
+                dependencies.peerLogger.error(
                     "Device sync signaling session failed for \(peerStatementAccountId.toHex()): \(error); " +
                         "retrying in \(delay)"
                 )
                 await closeCurrentConnection()
                 await signalingSession?.close()
                 signalingSession = nil
-                do { try await sleep(delay) } catch { return }
+                do { try await dependencies.sleep(delay) } catch { return }
             }
         }
     }
 
     func runSignalingSessionLifecycle() async throws {
-        let delegate = AnyPeerSessionDelegate<Data>(sessionDelegate)
-        let session = try await componentFactory.makeSignalingSession(
+        let delegate = AnyPeerSessionDelegate<Data>(dependencies.sessionDelegate)
+        let session = try await dependencies.componentFactory.makeSignalingSession(
             delegate: delegate,
-            offerIdHandler: { [pairedHosts, pairingId] offerId in
+            offerIdHandler: { [pairedHosts = dependencies.pairedHosts, pairingId = dependencies.pairingId] offerId in
                 try await pairedHosts.saveDeviceSyncOffer(id: pairingId, offerId: offerId)
             }
         )
@@ -136,7 +115,7 @@ private extension DeviceSyncPeerEngineContext {
     // Setup failures retry before this single-use stream is consumed. Once consumption starts,
     // the lifecycle is intentionally non-throwing and can only finish through teardown.
     func consumeIncomingEnvelopes(session: DeviceSyncSignalingSession) async {
-        for await batch in sessionDelegate.incomingEnvelopes {
+        for await batch in dependencies.sessionDelegate.incomingEnvelopes {
             guard !Task.isCancelled, !isDisposed else { return }
             await handleIncoming(batch, session: session)
         }
@@ -147,7 +126,7 @@ private extension DeviceSyncPeerEngineContext {
         session: DeviceSyncSignalingSession
     ) async {
         if let reconnection = await session.reconnection(in: batch) {
-            peerLogger.debug("Device sync reconnect accepted for offer \(reconnection.offerId)")
+            dependencies.peerLogger.debug("Device sync reconnect accepted for offer \(reconnection.offerId)")
             await replaceConnection(session: session, resetSession: true, replacing: currentConnectionId)
             guard !isDisposed else { return }
             await session.handleIncomingEnvelopes(reconnection.following)
@@ -161,7 +140,7 @@ private extension DeviceSyncPeerEngineContext {
         session: DeviceSyncSignalingSession,
         resetSession: Bool
     ) async throws {
-        let checkpoint = try await pairedHosts.deviceSyncCheckpoint(id: pairingId)
+        let checkpoint = try await dependencies.pairedHosts.deviceSyncCheckpoint(id: dependencies.pairingId)
         try Task.checkCancellation()
         if let offerId = await session.currentReconnectOfferId() ?? checkpoint.lastSyncOfferId {
             await session.sendReconnected(offerId: offerId)
@@ -169,14 +148,14 @@ private extension DeviceSyncPeerEngineContext {
         if resetSession { await session.resetForReconnection() }
 
         let connectionId = UUID()
-        let flow = componentFactory.makeConnectionFlow(session: session)
+        let flow = dependencies.componentFactory.makeConnectionFlow(session: session)
         let exchange: any DeviceSyncExchanging
 
         do {
-            exchange = try await componentFactory.makeExchange(
+            exchange = try await dependencies.componentFactory.makeExchange(
                 peer: .init(
                     statementAccountId: peerStatementAccountId,
-                    pairingId: pairingId,
+                    pairingId: dependencies.pairingId,
                     initialCheckpoint: checkpoint.outgoingUpdateTime
                 ),
                 flow: flow,
@@ -222,10 +201,10 @@ private extension DeviceSyncPeerEngineContext {
 
     func handleFailure(_ failure: DeviceSyncConnectionFailure, connectionId: UUID) {
         guard currentConnectionId == connectionId, !isDisposed else {
-            peerLogger.debug("Ignoring stale device sync failure: \(failure)")
+            dependencies.peerLogger.debug("Ignoring stale device sync failure: \(failure)")
             return
         }
-        peerLogger.error("Device sync connection failed: \(failure)")
+        dependencies.peerLogger.error("Device sync connection failed: \(failure)")
         scheduleRetry(replacing: connectionId)
     }
 
@@ -234,7 +213,7 @@ private extension DeviceSyncPeerEngineContext {
         guard let request = replacementRequest(replacing: connectionId) else { return }
         enqueueReplacement(
             request,
-            timing: .delayed(restartDelayPolicy.delay(forAttempt: restartAttempt))
+            timing: .delayed(dependencies.restartDelayPolicy.delay(forAttempt: restartAttempt))
         )
     }
 
@@ -265,7 +244,7 @@ private extension DeviceSyncPeerEngineContext {
             guard let self, !Task.isCancelled else { return }
 
             if case let .delayed(delay) = timing {
-                do { try await sleep(delay) } catch { return }
+                do { try await dependencies.sleep(delay) } catch { return }
             }
 
             guard !Task.isCancelled else { return }
@@ -296,7 +275,7 @@ private extension DeviceSyncPeerEngineContext {
         } catch is CancellationError {
             return
         } catch {
-            peerLogger.error("Failed to create device sync connection: \(error)")
+            dependencies.peerLogger.error("Failed to create device sync connection: \(error)")
             // This replaces and cancels the currently executing replacementTask.
             // Keep it as the final action so this task can finish and unblock
             // the successor waiting for its value.

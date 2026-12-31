@@ -8,6 +8,26 @@ import TrUAPIHost
 
 private let ownSignKeyId = try! WalletDerivationPath.main(in: TestStacks.paseoNextV2())
 
+extension PairedHost {
+    static func desktop(accountId: Data, pairingId: PairingId = 1, pairedAt: UInt64 = 0) -> PairedHost {
+        PairedHost(
+            pairingId: pairingId,
+            peer: PairedSsoPeer(
+                statementAccountId: accountId,
+                encryptionPublicKey: Data(repeating: 4, count: 32)
+            ),
+            metadata: PairingProposalMetadata(
+                hostName: "Polkadot Desktop",
+                hostVersion: nil,
+                platformType: nil,
+                platformVersion: nil,
+                stack: nil
+            ),
+            pairedAt: pairedAt
+        )
+    }
+}
+
 extension DeviceSyncExchangeTests {
     func makeSession(
         peerAccountId: Data,
@@ -20,13 +40,14 @@ extension DeviceSyncExchangeTests {
         contactRepositoryFactory: ChatContactRepositoryMaking = MockChatContactRepositoryFactory(),
         messageRepositoryFactory: ChatMessageRepositoryMaking = MockChatMessageRepositoryFactory(),
         removedChatRepositoryFactory: RemovedChatRepositoryMaking = MockRemovedChatRepositoryFactory(),
-        storageFacade: UserDataStorageTestFacade = UserDataStorageTestFacade(),
+        dateProvider: MockDateProvider = MockDateProvider(now: Date(timeIntervalSince1970: 1_700_000_000.625)),
         ackTimeout: Duration = .seconds(3_600),
         sleep: @escaping DeviceSyncSleep = liveDeviceSyncSleep,
         entityChunker: DeviceSyncEntityChunker = .init(),
         fileTransferFactory: (any DeviceSyncFileTransferMaking)? = nil
     ) -> DeviceSyncExchange {
-        DeviceSyncExchange(
+        let storageFacade = UserDataStorageTestFacade()
+        return DeviceSyncExchange(
             peer: .init(
                 statementAccountId: peerAccountId,
                 pairingId: pairingId,
@@ -55,7 +76,8 @@ extension DeviceSyncExchangeTests {
                 chatStateApplier: EmptyChatStateApplier(),
                 coinageStateCollector: EmptyCoinageStateCollector(),
                 coinageStateApplier: EmptyCoinageStateApplier(),
-                fileTransferFactory: fileTransferFactory
+                fileTransferFactory: fileTransferFactory,
+                dateProvider: dateProvider
             ),
             peerLogger: MockLogger(),
             behavior: .init(

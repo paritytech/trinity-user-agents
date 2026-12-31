@@ -28,7 +28,7 @@ struct DeviceSyncServiceConfiguration {
 actor DeviceSyncService {
     typealias PeerEngineFactory = (
         Data,
-        any DeviceSyncPeerEngineContextMaking
+        DeviceSyncPeerEngineDependencies
     ) -> any DeviceSyncPeerEngining
 
     private let ownStatementAccountId: Data
@@ -62,12 +62,7 @@ actor DeviceSyncService {
         restartDelayPolicy: DeviceSyncRestartDelayPolicy = DeviceSyncRestartDelayPolicy(),
         fileTransferFactory: (any DeviceSyncFileTransferMaking)? = nil,
         logger: LoggerProtocol = Logger.shared,
-        peerEngineFactory: @escaping PeerEngineFactory = { peerAccountId, contextFactory in
-            DeviceSyncPeerEngine(
-                peerStatementAccountId: peerAccountId,
-                contextFactory: contextFactory
-            )
-        }
+        peerEngineFactory: @escaping PeerEngineFactory = DeviceSyncPeerEngineContext.init
     ) {
         self.ownStatementAccountId = ownStatementAccountId
         self.pairedHosts = pairedHosts
@@ -198,17 +193,15 @@ private extension DeviceSyncService {
             tag: "DeviceSync:\(peerAccountId.toHex().prefix(8))",
             logger: logger
         )
-        let componentFactory = makeComponentFactory(for: host.peer, peerLogger: peerLogger)
-        let sessionDelegate = DeviceSyncPeerSessionDelegate(peerLogger: peerLogger)
-        let contextFactory = DeviceSyncPeerEngineContextFactory(
-            componentFactory: componentFactory,
-            sessionDelegate: sessionDelegate,
+        let dependencies = DeviceSyncPeerEngineDependencies(
+            componentFactory: makeComponentFactory(for: host.peer, peerLogger: peerLogger),
+            sessionDelegate: DeviceSyncPeerSessionDelegate(peerLogger: peerLogger),
             pairedHosts: pairedHosts,
             pairingId: host.pairingId,
             restartDelayPolicy: restartDelayPolicy,
             peerLogger: peerLogger
         )
-        let engine = peerEngineFactory(peerAccountId, contextFactory)
+        let engine = peerEngineFactory(peerAccountId, dependencies)
 
         peerEngines[peerAccountId] = (host.pairingId, engine)
         peerLogger.debug("Starting peer engine")
