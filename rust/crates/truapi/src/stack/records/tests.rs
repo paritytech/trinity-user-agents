@@ -133,7 +133,12 @@ fn a_lower_unsigned_sequence_replaces_a_higher_one() {
 	let descriptor = trinity_stack::open(&first, &pointer)
 		.expect("an unsigned copy opens")
 		.descriptor;
-	let rules = CopyRules::pinned_to(pointer, &descriptor, ReservedValuesPolicy::default());
+	let rules = CopyRules::pinned_to(
+		pointer,
+		&descriptor,
+		ReservedValuesPolicy::default(),
+		AppIds::default(),
+	);
 	let (_, _, newer) = unsigned(6);
 
 	assert!(

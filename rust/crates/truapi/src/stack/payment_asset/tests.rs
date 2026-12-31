@@ -3,7 +3,10 @@ use std::collections::BTreeMap;
 use trinity_stack::Asset;
 
 use super::*;
-use crate::test_support::{TEST_STACK_PEOPLE, published_test_descriptor};
+use crate::{
+	stack::AppIds,
+	test_support::{TEST_STACK_PEOPLE, published_test_descriptor},
+};
 
 /// The test stack's descriptor, paying in asset 50000413 of Asset Hub's
 /// `Assets` pallet once `edit` has changed it.
@@ -28,7 +31,8 @@ fn payment_asset(
 	chain_ids: &BTreeMap<String, String>,
 	asset_ids: &BTreeMap<String, u32>,
 ) -> Option<PaymentAsset> {
-	let chains = HostChain::of_stack("other", descriptor, chain_ids);
+	let app_ids = AppIds::try_new(chain_ids.clone(), BTreeMap::new()).expect("ids are distinct");
+	let chains = HostChain::of_stack("other", descriptor, &app_ids);
 	PaymentAsset::of_stack(descriptor, &chains, "People", asset_ids)
 }
 
