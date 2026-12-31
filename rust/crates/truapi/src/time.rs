@@ -64,6 +64,18 @@ pub(crate) async fn within<T>(limit: Duration, future: impl Future<Output = T>) 
 	}
 }
 
+/// `future`'s output, or `None` once `limit` passed first on `timer`.
+pub async fn bounded<T>(
+	timer: &dyn Timer,
+	limit: Duration,
+	future: impl Future<Output = T>,
+) -> Option<T> {
+	match futures::future::select(core::pin::pin!(future), timer.sleep(limit)).await {
+		Either::Left((output, _)) => Some(output),
+		Either::Right(_) => None,
+	}
+}
+
 #[cfg(test)]
 mod manual;
 #[cfg(test)]

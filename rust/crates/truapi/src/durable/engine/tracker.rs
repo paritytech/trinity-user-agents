@@ -5,11 +5,7 @@
 use core::{ops::ControlFlow, time::Duration};
 use std::sync::Arc;
 
-use futures::{
-	StreamExt,
-	future::{Either, select},
-	stream::BoxStream,
-};
+use futures::{StreamExt, stream::BoxStream};
 use subxt::{tx::ValidationResult, utils::H256};
 use tracing::{debug, warn};
 
@@ -20,11 +16,15 @@ use crate::{
 		dao,
 		model::{DurableTxId, DurableTxStatus, Verdict, VerdictFailureKind, VerdictStatus},
 	},
+	time::bounded,
 };
 
 /// A watch that hears nothing for this long hands the transaction to
 /// recovery, long before its era can end.
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a submission waits for its validation.
+const VALIDATION_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// One attempt of a transaction, as a watch follows it.
 #[derive(Clone, Copy)]
@@ -80,11 +80,12 @@ impl DurableTxEngine {
 
 	/// Whether the node may be sent `extrinsic`. A refusal fails the
 	/// transaction at once: nothing can ever include these bytes. A
-	/// validation that could not run lets it through, as Android does,
-	/// because the bytes are held nowhere else.
+	/// validation that could not run in time lets it through, as Android
+	/// does, because the bytes are held nowhere else.
 	async fn admitted(&self, attempt: Attempt, extrinsic: &EncodedExtrinsic) -> bool {
-		let validation = self.validator.validate(attempt.genesis, extrinsic).await;
-		let Ok(ValidationResult::Invalid(reason)) = validation else {
+		let validation = self.validator.validate(attempt.genesis, extrinsic);
+		let validation = bounded(&*self.timer, VALIDATION_TIMEOUT, validation).await;
+		let Some(Ok(ValidationResult::Invalid(reason))) = validation else {
 			return true;
 		};
 		debug!(id = attempt.id().0, ?reason, "durable transaction refused before submission");
@@ -109,13 +110,11 @@ impl DurableTxEngine {
 		attempt: Attempt,
 		events: &mut BoxStream<'static, WatchEvent>,
 	) -> Option<WatchEvent> {
-		match select(events.next(), self.timer.sleep(SILENCE_TIMEOUT)).await {
-			Either::Left((event, _)) => event,
-			Either::Right(_) => {
-				warn!(id = attempt.id().0, "durable submission watch fell silent");
-				None
-			},
-		}
+		let event = bounded(&*self.timer, SILENCE_TIMEOUT, events.next()).await;
+		event.unwrap_or_else(|| {
+			warn!(id = attempt.id().0, "durable submission watch fell silent");
+			None
+		})
 	}
 
 	/// Acts on one event by itself, so a report the node drops leaves no

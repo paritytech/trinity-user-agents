@@ -11,11 +11,11 @@ use subxt::{
 use super::ExtrinsicService;
 use crate::{
 	chain::{
-		BlockBackend, ExtrinsicBuildError, HashAndNumber, MortalExtrinsic, Node, method_count,
-		serve,
+		BlockBackend, ChainHeads, ExtrinsicBuildError, HashAndNumber, MortalExtrinsic, Node,
+		WatchedHead, method_count, serve,
 	},
 	host_internal::extrinsic::{Sr25519Signer, tests::split_v4},
-	test_support::ScriptedProvider,
+	test_support::{ScriptedProvider, notification_sender, wait_until},
 };
 
 const GENESIS: H256 = H256([0xab; 32]);
@@ -93,17 +93,25 @@ fn a_caller_nonce_skips_the_pool_read() {
 	assert_eq!(method_count(&provider, "system_accountNextIndex"), 0);
 }
 
-/// Each build reads the finalized head afresh, so a retry never reuses a
-/// birth block that has aged.
+/// Each build is born at the finalized head the follow hub reports then, so
+/// a retry never reuses a birth block that has aged.
 #[test]
-fn every_build_reads_a_fresh_birth() {
-	let (service, provider) = service_over(Node::new(FINALIZED, 8));
+fn every_build_is_born_at_the_newest_finalized_head() {
+	let (node, provider, chain) = serve(Node::new(FINALIZED, 8));
+	let service = ExtrinsicService::over_chain(chain.clone());
 	let signer = test_signer();
 
-	build_remark(&service, &signer, Some(0)).unwrap();
-	build_remark(&service, &signer, Some(0)).unwrap();
+	let first = build_remark(&service, &signer, Some(0)).unwrap();
+	for frame in node.lock().unwrap().head_frames(WatchedHead::Finalized, FINALIZED + 1) {
+		notification_sender(&provider).unbounded_send(frame).unwrap();
+	}
+	let finalized = || block_on(chain.finalized_block(GENESIS)).unwrap().number;
+	wait_until(|| finalized() == FINALIZED + 1, "the hub reports the new finalized head");
+	let second = build_remark(&service, &signer, Some(0)).unwrap();
 
-	assert_eq!(method_count(&provider, "chain_getFinalizedHead"), 2);
+	let births = [first, second].map(|built| built.mortality.birth().number);
+	assert_eq!(births, [FINALIZED, FINALIZED + 1]);
+	assert_eq!(method_count(&provider, "chain_getFinalizedHead"), 0);
 }
 
 /// A cached runtime fixes the birth of every build on its chain, so a batch
