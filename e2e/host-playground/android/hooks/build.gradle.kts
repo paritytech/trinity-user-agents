@@ -18,6 +18,8 @@ dependencies {
     implementation(project(":common"))
     implementation(project(":feature:app-update:api"))
     implementation(project(":feature:backup:impl"))
+    implementation(project(":feature:device-sync:api"))
+    implementation(project(":feature:device-sync:impl"))
     implementation(project(":feature:settings:api"))
     implementation(project(":feature:usernames:api"))
 }

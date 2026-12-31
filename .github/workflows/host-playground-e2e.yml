@@ -70,10 +70,13 @@ jobs:
   android:
     name: Android emulator
     if: inputs.platform == '' || inputs.platform == 'android'
-    # On the job, so each platform and each nightly has a group of its own.
+    # One group for every Android run, since each run activates its install as the shared account's active
+    # installation and two at once would take it from each other. Nothing cancels and every run waits its
+    # turn, so a pull request push never stops or replaces a nightly.
     concurrency:
-      group: host-playground-e2e-android-${{ inputs.release_tag || github.event.pull_request.number || github.ref }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+      group: host-playground-e2e-android
+      cancel-in-progress: false
+      queue: max
     # In a nightly the results go to its prerelease, so a red run must not fail the night.
     continue-on-error: ${{ inputs.release_tag != '' }}
     runs-on: ubuntu-latest
