@@ -85,7 +85,7 @@ Polkadot descriptor its apps ship. Each part is either checked against the chain
 | -------------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | genesis hashes and the light-sync checkpoint | the chain specs in polkadot-sdk                            | pinned by the build; later checkpoints verified from it                                    |
 | bootnodes, RPC, eth-rpc and IPFS endpoints   | open lists that any provider meeting the criteria may join | untrusted: chain reads go through the light client, and content is checked against its CID |
-| DUB                                          | PCF                                                        | the attester's allowance on People                                                         |
+| DUB                                          | PCF                                                        | People, which refuses an attester without an allowance                                     |
 | `assets`, `contracts`, `dotns`, `coinage`    | PCF                                                        | pinned by the build                                                                        |
 | the choice among the above                   | the publisher, such as PCF for its apps                    | the signature on the descriptor                                                            |
 
@@ -102,12 +102,13 @@ that interface is the core team's choice. Its decision about a fetched descripto
 
 - A host starts from the last descriptor it verified, or from the bundled copy, so a stack never waits on its
   descriptor's server.
-- A host does not use a chain or service whose check gives a wrong answer: a genesis hash that differs from the chain or
-  its light spec, a TLD that differs from the People chain's `NetworkSuffix.NetworkSuffix`, or a DUB whose attester
-  holds no `PeopleLite::AttestationAllowance` entry on People. After a wipe the DUB check may fail until the DUB is
-  attested again.
+- A host does not use a chain whose check gives a wrong answer: a genesis hash that differs from the chain or its light
+  spec, or a TLD that differs from the People chain's `NetworkSuffix.NetworkSuffix`.
+- A host does not check whether the DUB's attester has a `PeopleLite::AttestationAllowance` on People. While it has
+  none, as after a wipe, the DUB holds new username claims and retries them. A host that refused the DUB would keep
+  claims out of that queue.
 - A chain or service that cannot be reached yet is unavailable, not wrong. The rest of the stack keeps working, and the
-  host checks the missing part once it connects. A stack is refused only for a wrong answer, never for an unreachable
+  host checks a missing chain once it connects. A stack is refused only for a wrong answer, never for an unreachable
   one.
 - A wrong answer, as after a wipe, makes the host fetch the descriptor again before it refuses the stack.
 - A host refreshes the descriptor while it runs and keeps the newer one. A failed fetch only delays a change. A refresh
