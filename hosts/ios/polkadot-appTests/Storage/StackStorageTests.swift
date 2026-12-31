@@ -24,12 +24,10 @@ struct StackStorageTests {
     /// The app has to recognise every stack's keys, for instance to erase a lost wallet's username on all of them.
     @Test("the app takes the core's name of an imported stack off a key, and the bundled stack has no name")
     func coreStorageName() throws {
-        var stack = try TrUAPIBundledStack.load()
-        #expect(try stack.storageName() == nil)
+        let bundled = try TrUAPIBundledStack.load()
+        #expect(try bundled.storage() == .bundled)
 
-        stack.imported = "polkadotapp://stack?url=https%3A%2F%2Fstack.example%2Ftrinity-stack.json"
-        let name = try #require(try stack.storageName())
-        let imported = StackStorage(name: name)
+        let imported = try bundled.importing(makeStackLink()).storage()
 
         #expect(imported.key("username.v3") != "username.v3")
         #expect(StackStorage.unscoped(imported.key("username.v3")) == "username.v3")

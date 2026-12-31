@@ -53,6 +53,46 @@ struct TrUAPIBundledStackTests {
         #expect(facts[mainAsset.chainId]?.paymentAsset.map { UInt64($0.assetId) } == mainAsset.assetId)
     }
 
+    @Test("the app runs the picked stack once it opens in that stack's own directory")
+    func pickedStack() throws {
+        let bundled = try TrUAPIBundledStack.load()
+        let link = makeStackLink()
+        let storage = try bundled.importing(link).storage()
+        defer { try? FileManager.default.removeItem(at: storage.applicationSupportDirectory) }
+
+        var launched: [String?] = []
+        let running = TrUAPIBundledStack.stackToRun(
+            importedFrom: link,
+            in: bundled,
+            launchServices: { stack, directory in
+                launched = [stack.imported, directory]
+                return try bundled.launchServices(databaseDirectory: nil)
+            },
+            logger: StubLogger()
+        )
+
+        #expect(running.imported == link)
+        #expect(try launched == [link, TrUAPIHostRuntimeProvider.coreDatabaseDirectory(stack: storage)])
+    }
+
+    /// Without the fallback, a picked stack whose stored copy is gone or too old would stop every launch.
+    @Test("the app runs its own stack when the picked one does not open", arguments: [
+        makeStackLink(),
+        "not a stack link"
+    ])
+    func pickedStackThatDoesNotOpen(link: String) throws {
+        let bundled = try TrUAPIBundledStack.load()
+        defer {
+            if let storage = try? bundled.importing(link).storage() {
+                try? FileManager.default.removeItem(at: storage.applicationSupportDirectory)
+            }
+        }
+
+        let running = TrUAPIBundledStack.stackToRun(importedFrom: link, in: bundled, logger: StubLogger())
+
+        #expect(running.imported == nil)
+    }
+
     /// The app looks its chains up by role. A role that the stack spells otherwise would leave the app without that
     /// chain.
     @Test("the bundled stack has every chain the app looks up")

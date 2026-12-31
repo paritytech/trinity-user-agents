@@ -122,6 +122,17 @@ final class DebugSettingsViewLayout: UIView {
         view.text = "People genesis hash: \(people?.genesisHash.toHex() ?? "unknown")"
     }
 
+    let stackLabel: Label = .create { (view: Label) in
+        view.typography = .bodyMedium
+        view.textColor = .fgSecondary
+        view.lineBreakMode = .byTruncatingMiddle
+    }
+
+    let bundledStackButton: RoundedButton = .create { button in
+        button.applyMainStyle()
+        button.imageWithTitleView?.title = "Run This Build's Stack"
+    }
+
     let truapiHostVersionLabel: Label = .create { (view: Label) in
         view.typography = .bodyMedium
         view.textColor = .fgSecondary
@@ -170,6 +181,8 @@ final class DebugSettingsViewLayout: UIView {
 
         var rows: [UIView] = [
             chainLabel,
+            stackLabel,
+            bundledStackButton,
             truapiHostVersionLabel,
             clearBackupButton,
             clearReferralButton,

@@ -1,3 +1,4 @@
+import Foundation
 import TrUAPIHost
 
 /// Shows the state of the stack the core runs, as the core's tracker decides from each status.
@@ -64,10 +65,27 @@ private extension StackNoticePresenter {
     func present() {
         guard isRunning, let notice else { return }
 
-        wireframe.show(notice) { [weak self] in
+        wireframe.show(notice.message) { [weak self] in
             guard let self else { return }
 
             apply(tracker.close(notice: notice))
+        }
+    }
+}
+
+private extension StackNotice {
+    var message: LocalizedStringResource {
+        switch self {
+        case .expired:
+            .Stack.noticeExpired
+        case .restartRequired:
+            .Stack.noticeRestartRequired
+        case let .chainsOutOfService(chains):
+            .Stack.noticeChainsOutOfService(chains: chains.formatted(.list(type: .and)))
+        case .misconfigured:
+            .Stack.noticeMisconfigured
+        case .stale:
+            .Stack.noticeStale
         }
     }
 }

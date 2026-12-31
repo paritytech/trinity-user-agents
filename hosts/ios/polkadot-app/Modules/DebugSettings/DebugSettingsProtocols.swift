@@ -7,6 +7,7 @@ protocol DebugSettingsViewProtocol: ControllerBackedProtocol {
     func didReceive(hasJWTToken: Bool)
     func didReceive(strategyDebugEnabled: Bool)
     func didReceive(hostPlacementEnabled: Bool)
+    func didReceive(stackPick: StackPick)
 }
 
 @MainActor
@@ -30,6 +31,7 @@ protocol DebugSettingsPresenterProtocol: AnyObject {
     func showPocketFacePreview()
     func showPocketCards()
     func resetTips()
+    func pickBundledStack()
 }
 
 protocol DebugSettingsInteractorInputProtocol: AnyObject {
@@ -43,6 +45,7 @@ protocol DebugSettingsInteractorInputProtocol: AnyObject {
     func toggleHostPlacement()
     func restartApp()
     func resetTips()
+    func pickBundledStack()
 }
 
 @MainActor
@@ -52,6 +55,7 @@ protocol DebugSettingsInteractorOutputProtocol: AnyObject {
     func didReceive(hasJWTToken: Bool)
     func didReceive(strategyDebugEnabled: Bool)
     func didReceive(hostPlacementEnabled: Bool)
+    func didReceive(stackPick: StackPick)
 }
 
 @MainActor

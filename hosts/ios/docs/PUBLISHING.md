@@ -230,7 +230,8 @@ build ships beside its copy of the stack. If the core downloads a newer copy of
 the stack with a different payment asset, that file doesn't describe the new
 asset. The app then keeps the old one until the core has read the new one from
 the chain. The address prefix always comes from the file, and is 42 when the file
-gives none.
+gives none. An imported stack has no such file, so its import reads these values
+from the chains the app needs.
 
 **Chain ids.** A chain's id is its role in the stack, such as `People`, `AssetHub`, `Bulletin` or
 `Relay`, the same in every environment. `AppConfig.Chains` (`polkadot-app/AppConfig/AppConfig+Chains.swift`)
@@ -260,6 +261,12 @@ is passed. Parity's is `stacks/release.build.json`, and a fork passes its own. T
 builds, so a copy that expired after the last refresh fails the run. When the installed `truapi-host` cannot check a
 build config or chain facts, or is too old to know one of the config's fields, the pipeline warns and builds without
 that check. A fork's pipeline needs the same step with its own two files.
+
+Debug, DevCI, Nightly and Safetynet builds can also run a stack they don't ship, if their build config sets `imports`.
+The person scans the stack's QR code in the app, confirms, and opens the app again. Opening the link itself also works
+if the build registers the link's scheme. If a link is opened before onboarding is finished, the app asks about it once
+the main screen opens. "Run This Build's Stack" in the debug menu switches back. A Release build ignores stack links
+even if its build config sets `imports`.
 
 The build also ships `chain-facts/<name>.json` from the config's directory, where `<name>` is the stack's name in the
 config. A fork writes that file for its own stack with

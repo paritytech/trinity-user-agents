@@ -26,8 +26,8 @@ protocol TrUAPIHostRuntimeProviding: AnyObject, Sendable, ProductWorkerReloading
     func shutdownProductWorkers()
 }
 
-/// Builds one ``TrUAPIHostRuntime`` from host identity + the stack the build
-/// bundles + the local session secret, activates the local session once, and
+/// Builds one ``TrUAPIHostRuntime`` from host identity + the stack the app
+/// runs + the local session secret, activates the local session once, and
 /// caches it. Built off the main thread by ``setup()``, or on first use
 /// before that, so startup is not blocked.
 final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Sendable {
@@ -245,8 +245,8 @@ extension TrUAPIHostRuntimeProvider {
     }
 
     /// Assemble the immutable host-wide config. Every chain fact the core uses
-    /// comes from the stack ``TrUAPIBundledStack`` bundles: the copy this build
-    /// ships, or a newer one the core fetched and stored.
+    /// comes from the stack ``TrUAPIBundledStack`` loaded: the copy this build
+    /// ships, or one the core fetched and stored.
     static func makeRuntimeConfig(
         session: LocalSession,
         databaseDirectory: String,
@@ -282,8 +282,15 @@ extension TrUAPIHostRuntimeProvider {
         stack: StackStorage = .current,
         fileManager: FileManager = .default
     ) throws -> String {
-        var directory = stack.applicationSupportDirectory
-            .appendingPathComponent(coreDatabaseDirectoryName, isDirectory: true)
+        try coreDatabaseDirectory(in: stack.applicationSupportDirectory, fileManager: fileManager)
+    }
+
+    /// The same for a stack whose files are in `stackDirectory`.
+    static func coreDatabaseDirectory(
+        in stackDirectory: URL,
+        fileManager: FileManager = .default
+    ) throws -> String {
+        var directory = stackDirectory.appendingPathComponent(coreDatabaseDirectoryName, isDirectory: true)
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true

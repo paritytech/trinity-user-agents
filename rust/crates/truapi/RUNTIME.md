@@ -450,6 +450,13 @@ If the newer copy has one of these problems too, the error is about that copy.
 If the core got no newer copy it accepts, the error is about the stored one, even
 when the server could not be reached or gave a copy on another TLD.
 
+A signed stack stays the same stack when its publisher moves its descriptor to
+another URL. A native host asks `BundledStack::is_at` whether a link names the
+stack it runs, at the URL it has. If the link gives another URL, the host imports
+the stack from it and asks the person before it keeps the new link. That import
+too uses the stored copy when the core can run it, so it does not show that
+anything answers at the new URL.
+
 An expired copy is fetched again on each try. The `renewal` in `Expired` says
 whether another try can work:
 

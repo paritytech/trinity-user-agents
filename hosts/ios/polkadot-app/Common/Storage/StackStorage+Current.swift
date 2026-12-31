@@ -1,14 +1,28 @@
 import Foundation
 import Products
 import SubstrateSdkExt
+import TrUAPIHost
 import WebKit
+
+extension BundledStack {
+    /// The stack `link` names, in the same build.
+    func importing(_ link: String) -> BundledStack {
+        var stack = self
+        stack.imported = link
+        return stack
+    }
+
+    func storage() throws -> StackStorage {
+        try StackStorage(name: storageName())
+    }
+}
 
 extension StackStorage {
     /// The storage of the stack this process runs. It comes from the same value the core starts on, so the app never
     /// runs one stack on another's data. Fixed until the next launch.
     static let current: StackStorage = {
         do {
-            return try StackStorage(name: TrUAPIBundledStack.loaded.get().storageName())
+            return try TrUAPIBundledStack.loaded.get().storage()
         } catch {
             preconditionFailure("The Trinity stack has no readable storage name: \(error)")
         }

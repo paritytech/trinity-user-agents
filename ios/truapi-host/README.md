@@ -121,8 +121,9 @@ one the wallet's reserved identities derive under. An invalid stack makes
 
 The app calls `BundledStack.importStack(databaseDirectory:fetcher:)` before an
 imported stack's first run, with a `NativeStackFetcher` that gets the stack's
-descriptor. The call returns what to show in the confirmation prompt, or throws a
-`StackImportError` that says why the import failed.
+descriptor, such as this package's `StackHTTPClient`. The call returns what to
+show in the confirmation prompt, or throws a `StackImportError` that says why the
+import failed.
 
 `BundledStack.storageName()` gives the name of the stack's own directory.
 [RUNTIME.md](../../rust/crates/truapi/RUNTIME.md#importing-a-stack) says which

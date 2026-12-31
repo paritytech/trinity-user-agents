@@ -28,7 +28,7 @@ struct StackNoticePresenterTests {
         presenter.didReceive(status: makeStackStatus(stale: true))
         presenter.didReceive(status: makeStackStatus(restartRequired: true))
 
-        #expect(wireframe.events == [.shown(.stale), .hidden, .shown(.restartRequired)])
+        #expect(wireframe.events == [.shown(.Stack.noticeStale), .hidden, .shown(.Stack.noticeRestartRequired)])
     }
 
     /// Every coordinator of the run shares the presenter. One that stops hides the banner, nothing shows until the
@@ -40,10 +40,10 @@ struct StackNoticePresenterTests {
         presenter.throttle()
         presenter.didReceive(status: makeStackStatus(restartRequired: true))
         presenter.didBecomeActive()
-        #expect(wireframe.events == [.shown(.stale), .hidden])
+        #expect(wireframe.events == [.shown(.Stack.noticeStale), .hidden])
 
         presenter.setup()
-        #expect(wireframe.events == [.shown(.stale), .hidden, .shown(.restartRequired)])
+        #expect(wireframe.events == [.shown(.Stack.noticeStale), .hidden, .shown(.Stack.noticeRestartRequired)])
     }
 
     /// The core reports a status only when it changes, so the notice comes back each time the app becomes active,
@@ -56,6 +56,6 @@ struct StackNoticePresenterTests {
         wireframe.simulateClose()
         presenter.didBecomeActive()
 
-        #expect(wireframe.events == [.shown(.stale), .shown(.stale), .hidden])
+        #expect(wireframe.events == [.shown(.Stack.noticeStale), .shown(.Stack.noticeStale), .hidden])
     }
 }

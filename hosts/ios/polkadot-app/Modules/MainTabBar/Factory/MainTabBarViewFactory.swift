@@ -151,6 +151,7 @@ enum MainTabBarViewFactory {
         )
     }
 
+    @MainActor
     private static func createURLHandler(
         polkadotSignInService: PolkadotSignInService,
         storageFacade: StorageFacadeProtocol,
@@ -168,6 +169,13 @@ enum MainTabBarViewFactory {
             let signInHandler: [URLHandlingServiceProtocol] = [polkadotSignInService]
         #else
             let signInHandler: [URLHandlingServiceProtocol] = []
+        #endif
+
+        #if TESTNET_FEATURE
+            let stackImport = StackImportModuleFactory.createPresenter()
+            let stackHandler: [URLHandlingServiceProtocol] = [StackOpenService { stackImport.open(link: $0) }]
+        #else
+            let stackHandler: [URLHandlingServiceProtocol] = []
         #endif
 
         let dimHandlers: [URLHandlingServiceProtocol] = []
@@ -200,7 +208,7 @@ enum MainTabBarViewFactory {
             logger: Logger.shared
         )
 
-        return URLHandlingService(children: signInHandler + [
+        return URLHandlingService(children: signInHandler + stackHandler + [
             chatService
         ] + dimHandlers + [
             payDeeplink

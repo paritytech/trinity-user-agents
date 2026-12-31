@@ -91,6 +91,12 @@ final class DebugSettingsViewController: UIViewController, ViewHolder {
             for: .touchUpInside
         )
 
+        rootView.bundledStackButton.addTarget(
+            self,
+            action: #selector(actionPickBundledStack),
+            for: .touchUpInside
+        )
+
         rootView.resetTipsButton.addTarget(
             self,
             action: #selector(actionResetTips),
@@ -177,6 +183,10 @@ final class DebugSettingsViewController: UIViewController, ViewHolder {
         presenter.showFeatureFlags()
     }
 
+    @objc func actionPickBundledStack() {
+        presenter.pickBundledStack()
+    }
+
     @objc func actionResetTips() {
         presenter.resetTips()
     }
@@ -230,5 +240,15 @@ extension DebugSettingsViewController: DebugSettingsViewProtocol {
 
     func didReceive(hostPlacementEnabled: Bool) {
         rootView.hostPlacedSwitch.isOn = hostPlacementEnabled
+    }
+
+    func didReceive(stackPick: StackPick) {
+        rootView.stackLabel.text =
+            switch stackPick {
+            case .bundled: "Stack: this build's own"
+            case let .running(name): "Stack: \(name) (imported)"
+            case let .notOpened(name): "Stack: this build's own, \(name) did not open"
+            }
+        rootView.setupButtonEnabled(rootView.bundledStackButton, isEnabled: stackPick != .bundled)
     }
 }

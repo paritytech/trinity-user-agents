@@ -163,6 +163,29 @@ impl BundledStack {
 		Ok(pointer.map(|pointer| stack::stack_storage_name(&pointer.stack_id())))
 	}
 
+	/// Whether `link` names this stack, at the URL the core has for it.
+	///
+	/// `false` for a signed stack that `link` gives another URL. "Importing a
+	/// stack again" in `RUNTIME.md` says what a host does with such a link. The
+	/// build's own stack always keeps the URL in the build config, so any link
+	/// that names it gives `true`.
+	///
+	/// Fails with `Invalid` when the build config is refused, or when `link` or
+	/// the imported link is not a stack link.
+	pub fn is_at(&self, link: String) -> Result<bool, NativeRuntimeConfigError> {
+		let config = BuildConfig::parse(&self.config)?;
+		let running = config.other_stack_pointer(self.imported.as_deref())?;
+		let linked = config.other_stack_pointer(Some(&link))?;
+		Ok(match (running, linked) {
+			(Some(running), Some(linked)) => {
+				let moved = running.key().is_some() && running.url() != linked.url();
+				running.same_stack(&linked) && !moved
+			},
+			(None, None) => true,
+			(Some(_), None) | (None, Some(_)) => false,
+		})
+	}
+
 	/// Imports the stack [`Self::imported`] links to, before its first run.
 	///
 	/// Stores the descriptor in the core database in `database_directory`, with

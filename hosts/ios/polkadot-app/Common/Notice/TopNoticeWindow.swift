@@ -9,6 +9,9 @@ final class TopNoticeWindow: UIWindow {
         static let top: CGFloat = 24
     }
 
+    nonisolated static let defaultLevel: UIWindow.Level = .alert - 1
+    nonisolated static let aboveDefaultLevel: UIWindow.Level = .alert - 0.5
+
     private let hostingController: UIHostingController<AnyView> = {
         let controller = UIHostingController(rootView: AnyView(EmptyView()))
         controller.sizingOptions = [.intrinsicContentSize]
@@ -18,7 +21,7 @@ final class TopNoticeWindow: UIWindow {
     override init(windowScene: UIWindowScene) {
         super.init(windowScene: windowScene)
 
-        windowLevel = .alert - 1
+        windowLevel = Self.defaultLevel
         rootViewController = UIViewController()
         rootViewController?.view.backgroundColor = .clear
         backgroundColor = .clear

@@ -5643,6 +5643,38 @@ fn a_signed_stack_keeps_its_data_under_its_key() {
 	assert_eq!(stack.storage_name(), Ok(Some(crate::platform::stack_storage_name(&stack_id))));
 }
 
+/// A host that took a moved stack's new link for the one it has would go on
+/// asking the old URL. An unsigned stack is its URL, however the link spells it,
+/// and the build's own stack stays at the URL in the build config.
+#[test]
+fn a_stack_is_at_the_url_of_its_link() {
+	let bundled_secret = Some(&crate::test_support::TEST_STACK_SECRET);
+	let secret = Some(&crate::test_support::IMPORTED_STACK_SECRET);
+	let link_at = |url, secret| {
+		crate::test_support::test_stack_pointer_at(url, secret)
+			.to_link(trinity_stack::DEFAULT_LINK_BASE)
+	};
+	let old = "https://old.test.invalid/stack.json";
+	let new = "https://new.test.invalid/stack.json";
+	let old_in_other_words = "https://old.test.invalid/stack%2Ejson#top";
+	let bundled = importing_stack(true, None);
+	let signed = importing_stack(true, Some(link_at(old, secret)));
+	let unsigned = importing_stack(true, Some(link_at(old, None)));
+
+	for (stack, link, is_at) in [
+		(&signed, link_at(old, secret), true),
+		(&signed, link_at(new, secret), false),
+		(&signed, link_at(old, None), false),
+		(&signed, link_at(old, bundled_secret), false),
+		(&unsigned, link_at(old_in_other_words, None), true),
+		(&unsigned, link_at(new, None), false),
+		(&bundled, link_at(new, bundled_secret), true),
+		(&bundled, link_at(new, secret), false),
+	] {
+		assert_eq!(stack.is_at(link.clone()), Ok(is_at), "{:?} at {link}", stack.imported);
+	}
+}
+
 /// An app opens its wallet and pays only with the stack's payment asset. An
 /// imported stack names its own, and the app keeps it under the id its build
 /// config gives.
