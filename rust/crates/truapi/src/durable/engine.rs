@@ -32,6 +32,7 @@ use crate::{
 };
 use executor::SubmissionExecutor;
 
+pub use executor::MAX_REBUILD_COOLDOWN;
 pub use recovery::RecoveryError;
 pub use registration::{
 	DeferredSubmission, DurableRequest, DurableSubmission, EmptyRequest, RegistrationError,
