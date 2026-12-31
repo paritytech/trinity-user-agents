@@ -10,7 +10,7 @@ import kotlin.time.Instant
 /**
  * Snapshot of every seq in the current period across all available collections, each
  * collection's seqs marked as [StatementStoreSlot.Free] or [StatementStoreSlot.Taken].
- * Returned by [StatementStoreSlotAllocator.allocationsFor].
+ * Returned by [StatementStoreSlotAllocator.allocations].
  */
 @JvmInline
 value class StatementStoreSlots(val perCollection: List<StatementSlotsForCollection>)

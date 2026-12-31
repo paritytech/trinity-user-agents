@@ -8,6 +8,7 @@ android {
 
 dependencies {
     api(project(":common"))
+    api(project(":bindings:truapi-host"))
 
     implementation(libs.hilt.android)
 }

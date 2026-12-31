@@ -2,16 +2,21 @@ package io.paritytech.polkadotapp.feature_device_sync_impl.domain.engine
 
 import io.novasama.substrate_sdk_android.extensions.toHexString
 import io.paritytech.polkadotapp.common.data.storage.DatabaseWriteLock
+import io.paritytech.polkadotapp.common.data.time.TimeProvider
 import io.paritytech.polkadotapp.common.domain.model.AccountId
+import io.paritytech.polkadotapp.common.utils.RetryDelayStrategy
 import io.paritytech.polkadotapp.common.utils.childScope
 import io.paritytech.polkadotapp.common.utils.compareTo
 import io.paritytech.polkadotapp.common.utils.flowOf
+import io.paritytech.polkadotapp.common.utils.retryUntilSuccess
+import io.paritytech.polkadotapp.feature_device_sync_impl.data.mappers.toTimePointInstant
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.signaling.SessionSyncSignalingTransport
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.signaling.SyncPeerChannelSignaling
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.storage.SyncUpdateIdProvider
+import io.paritytech.polkadotapp.feature_device_sync_impl.domain.engine.ChatStateEntityCollector.Companion.NOTHING_SYNCED_CHECKPOINT
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.fileTransfer.SyncFileTransfer
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.session.OwnDeviceSession
-import io.paritytech.polkadotapp.feature_sso_api.domain.OwnDevicesJournal
+import io.paritytech.polkadotapp.feature_sso_api.domain.PairedHosts
 import io.paritytech.polkadotapp.tools_media_connection_api.domain.PeerChannel
 import io.paritytech.polkadotapp.tools_media_connection_api.domain.PeerChannelFactory
 import io.paritytech.polkadotapp.tools_media_connection_api.domain.PeerConnectionLogger
@@ -20,7 +25,7 @@ import io.paritytech.polkadotapp.tools_media_connection_api.domain.models.isTerm
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -29,11 +34,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 
 /**
  * Drives one inter-own-device WebRTC connection: (re)establishes the data channel, handles
@@ -41,34 +48,39 @@ import kotlin.time.Duration.Companion.seconds
  * protocol. Lex-smaller `statementAccountId` initiates.
  */
 class DeviceSyncEngine(
-    private val ourStatementAccountId: AccountId,
     private val session: OwnDeviceSession,
     private val peerChannelFactory: PeerChannelFactory,
-    private val ownDevicesJournal: OwnDevicesJournal,
+    private val pairedHosts: PairedHosts,
     private val updateIdProvider: SyncUpdateIdProvider,
     private val collectors: List<SyncEntityCollector>,
     private val applier: SyncEntityApplier,
     private val localSyncTrigger: LocalSyncTrigger,
     private val fileTransferFactory: SyncFileTransfer.Factory,
     private val databaseWriteLock: DatabaseWriteLock,
+    timeProvider: TimeProvider,
     private val scope: CoroutineScope,
 ) {
     private companion object {
         private val CONNECT_TIMEOUT = 30.seconds
         private val RECONNECT_BACKOFF = 5.seconds
+        private val CHECKPOINT_RETRY = RetryDelayStrategy { RECONNECT_BACKOFF }
     }
 
-    private val peerStatementAccountId = session.peer.statementAccountId
+    private val ourStatementAccountId = session.ourStatementAccountId
+    private val peerStatementAccountId = session.statementAccountId
+    private val pairingId = session.host.pairingId
 
     private val runner = DeviceSyncRunner(
-        peerStatementAccountId = peerStatementAccountId,
-        peerLogId = session.peer.id,
-        ownDevicesJournal = ownDevicesJournal,
+        peerLogId = session.identifier,
+        advanceCheckpoint = { through ->
+            retryUntilSuccess(CHECKPOINT_RETRY) { pairedHosts.advanceDeviceSyncCheckpoint(pairingId, through) }
+        },
         updateIdProvider = updateIdProvider,
         collectors = collectors,
         applier = applier,
         localSyncTrigger = localSyncTrigger,
         databaseWriteLock = databaseWriteLock,
+        timeProvider = timeProvider,
     )
 
     @Volatile
@@ -76,22 +88,24 @@ class DeviceSyncEngine(
 
     fun start() {
         if (started) {
-            Timber.w("DeviceSyncEngine: start() called more than once for peer ${session.peer.id}")
+            Timber.w("DeviceSyncEngine: start() called more than once for peer ${session.identifier}")
             return
         }
         started = true
         scope.launch { connectionLoop() }
     }
 
-    fun dispose() {
-        scope.cancel()
+    suspend fun dispose() {
+        scope.coroutineContext.job.cancelAndJoin()
     }
 
     private suspend fun connectionLoop() {
         val signaling = SyncPeerChannelSignaling(
             transport = SessionSyncSignalingTransport(session.communicationSession),
             scope = scope,
-            onOfferIdDetermined = { ownDevicesJournal.saveLastSyncOfferId(peerStatementAccountId, it) },
+            onOfferIdDetermined = { offerId ->
+                retryUntilSuccess(CHECKPOINT_RETRY) { pairedHosts.saveDeviceSyncOffer(pairingId, offerId) }
+            },
         )
         while (currentCoroutineContext().isActive) {
             try {
@@ -99,11 +113,11 @@ class DeviceSyncEngine(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Timber.e(e, "DeviceSyncEngine: connection attempt to ${session.peer.id} failed")
+                Timber.e(e, "DeviceSyncEngine: connection attempt to ${session.identifier} failed")
             }
             if (currentCoroutineContext().isActive) {
                 delay(RECONNECT_BACKOFF)
-                Timber.i("DeviceSyncEngine: reconnecting to ${session.peer.id}")
+                Timber.i("DeviceSyncEngine: reconnecting to ${session.identifier}")
             }
         }
     }
@@ -112,9 +126,11 @@ class DeviceSyncEngine(
         val isInitiator = isInitiator(ourStatementAccountId, peerStatementAccountId)
         val sessionId = pairSessionId(ourStatementAccountId, peerStatementAccountId)
 
-        Timber.i("DeviceSyncEngine: connecting peer=${session.peer.id} initiator=$isInitiator sessionId=$sessionId")
+        Timber.i("DeviceSyncEngine: connecting peer=${session.identifier} initiator=$isInitiator sessionId=$sessionId")
 
-        sendReconnectIfResuming(signaling)
+        val checkpoint = retryUntilSuccess(CHECKPOINT_RETRY) { pairedHosts.deviceSyncCheckpoint(pairingId) }
+        checkpoint.lastSyncOfferId?.let(signaling::sendReconnected)
+        val syncedThrough = checkpoint.outgoingUpdateTime?.toTimePointInstant() ?: NOTHING_SYNCED_CHECKPOINT
 
         val channel = peerChannelFactory.createSingleConnection(
             signaling = signaling,
@@ -128,7 +144,7 @@ class DeviceSyncEngine(
         try {
             // Run the sync until the channel drops OR the peer asks us to reconnect — whichever first.
             raceUntilFirst(
-                { runConnection(channel) },
+                { runConnection(channel, syncedThrough) },
                 { onPeerReconnectRequest(signaling) },
             )
         } finally {
@@ -136,36 +152,29 @@ class DeviceSyncEngine(
         }
     }
 
-    // If we are resuming a prior attempt, ask the peer to drop the connection it may still hold for us.
-    private suspend fun sendReconnectIfResuming(signaling: SyncPeerChannelSignaling) {
-        val lastOfferId = ownDevicesJournal.getLastSyncOfferId(peerStatementAccountId) ?: return
-        Timber.i("DeviceSyncEngine: sending reconnected(offerId=$lastOfferId) to ${session.peer.id}")
-        signaling.sendReconnected(lastOfferId)
-    }
-
     // Wait for the channel to open (within timeout), then run the sync protocol until it drops.
-    private suspend fun runConnection(channel: PeerChannel) {
+    private suspend fun runConnection(channel: PeerChannel, syncedThrough: Instant) {
         when (channel.awaitOpenOutcome()) {
             OpenOutcome.OPENED -> {
-                Timber.i("DeviceSyncEngine: data channel up with ${session.peer.id}")
-                val fileTransfer = fileTransferFactory.create(channel.dataTransport, session.peer.id)
+                Timber.i("DeviceSyncEngine: data channel up with ${session.identifier}")
+                val fileTransfer = fileTransferFactory.create(channel.dataTransport, session.identifier)
                 raceUntilFirst(
-                    { runner.run(channel) },
+                    { runner.run(channel, syncedThrough) },
                     { fileTransfer.run() },
                 )
             }
 
             OpenOutcome.TERMINAL ->
-                Timber.w("DeviceSyncEngine: ${session.peer.id} went terminal before opening — reconnecting")
+                Timber.w("DeviceSyncEngine: ${session.identifier} went terminal before opening — reconnecting")
 
             OpenOutcome.TIMED_OUT ->
-                Timber.w("DeviceSyncEngine: ${session.peer.id} did not open within $CONNECT_TIMEOUT — reconnecting")
+                Timber.w("DeviceSyncEngine: ${session.identifier} did not open within $CONNECT_TIMEOUT — reconnecting")
         }
     }
 
     private suspend fun onPeerReconnectRequest(signaling: SyncPeerChannelSignaling) {
         signaling.awaitReconnectRequest()
-        Timber.i("DeviceSyncEngine: peer ${session.peer.id} asked to reconnect — rebuilding")
+        Timber.i("DeviceSyncEngine: peer ${session.identifier} asked to reconnect — rebuilding")
     }
 
     private suspend fun PeerChannel.awaitOpenOutcome(): OpenOutcome {

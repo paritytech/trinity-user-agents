@@ -36,8 +36,6 @@ import io.paritytech.polkadotapp.database.dao.RecyclerVoucherDao
 import io.paritytech.polkadotapp.database.dao.RemovedChatDao
 import io.paritytech.polkadotapp.database.dao.RingVrfKeyRegistrationDao
 import io.paritytech.polkadotapp.database.dao.ScheduledProductNotificationDao
-import io.paritytech.polkadotapp.database.dao.SsoHandledRequestDao
-import io.paritytech.polkadotapp.database.dao.SsoSessionDao
 import io.paritytech.polkadotapp.database.dao.StatementStoreSlotAllocationDao
 import io.paritytech.polkadotapp.database.migrations.ChatMessageContentMigration
 import javax.inject.Singleton
@@ -117,15 +115,6 @@ class DbModule {
     @Provides
     @Singleton
     fun provideChatBotStateDao(appDatabase: AppDatabase) = appDatabase.chatBotStateDao()
-
-    @Provides
-    @Singleton
-    fun provideSsoSessionDao(appDatabase: AppDatabase): SsoSessionDao = appDatabase.ssoSessionDao()
-
-    @Provides
-    @Singleton
-    fun provideSsoHandledRequestDao(appDatabase: AppDatabase): SsoHandledRequestDao =
-        appDatabase.ssoHandledRequestDao()
 
     @Provides
     @Singleton

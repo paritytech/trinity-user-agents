@@ -3,7 +3,7 @@
 > **What this doc is:** rules and seams for off-chain peer messaging via the substrate statement-store pallet.
 > **What this doc is NOT:** an explainer of crypto primitives. Read `feature/statement-store/**` for that.
 
-Shared off-chain message bus used by SSO pairing and chat. End-to-end encrypted, sender-authenticated, slot-allocated.
+Shared off-chain message bus used by chat and device sync. End-to-end encrypted, sender-authenticated, slot-allocated.
 
 ---
 
@@ -30,13 +30,13 @@ Shared off-chain message bus used by SSO pairing and chat. End-to-end encrypted,
 5. **`major`** — Wire payloads are `@Serializable` + `BinaryScale`. No JSON, no hand-rolled binary.
 6. **`major`** — Each feature wraps payloads in a feature envelope (`SignalingEnvelope` shape) — never publish raw inner types. Forward-compatibility comes from the envelope.
 7. **`major`** — `maxStatementSize` is picked deliberately per feature and validated against worst-case message size. No statement fragmentation across multiple statements.
-8. **`major`** — One-shot statements (no session, like SSO handshake) sign via `StatementStoreMessageProver` and submit via `submitStatement` / `submitStatementOnce`.
+8. **`major`** — One-shot statements (no session, like a chat request) sign via `StatementStoreMessageProver` and submit via `submitStatement` / `submitStatementOnce`.
 
 ## Seams
 
 | Seam | What it does | When to extend it |
 |---|---|---|
-| `StatementStoreService` | submit / fetch / subscribe | Never extend directly; use `CommunicationSession` for bidirectional, or one-shot prover for handshakes |
+| `StatementStoreService` | submit / fetch / subscribe | Never extend directly; use `CommunicationSession` for bidirectional, or one-shot prover for statements outside a session |
 | `CommunicationSessionCreator` | Builds a session for a `(local, remote)` pair | New bidirectional flow |
 | `SharedSecretDerivationDomain` | Per-feature key isolation | Each new feature adds a value |
 | `StatementStoreMessageProver.Factory` | Per-signing-context provers | New signing context (e.g. a non-`MetaAccount` signer) |
@@ -64,7 +64,6 @@ Shared off-chain message bus used by SSO pairing and chat. End-to-end encrypted,
 
 ## Canonical examples
 
-- One-shot statement (no session): SSO `SsoHandshakeRepository.submitHandshakeAnswer`.
 - Bidirectional session: `SyncPeerChannelSignaling` (`feature/device-sync`) driving a `CommunicationSession`.
 - Topic discovery + encrypted payload: `ChatRequestTransport.submitChatRequest` (three topics: day-keyed, full, session-specific).
 - Slot management: `RealStatementStoreSlotAllocator.allocate` with LRU eviction.

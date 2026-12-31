@@ -18,6 +18,7 @@ import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocato
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlot
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlotAllocationError
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlotHolder
+import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlotTag
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlots
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.repository.StatementStoreSlotAllocationRepository
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.repository.StatementStoreSlotRepository
@@ -28,6 +29,7 @@ import io.paritytech.polkadotapp.feature_transactions.api.data.ExtrinsicService
 import io.paritytech.polkadotapp.feature_transactions.api.domain.model.TransactionOrigin
 import io.paritytech.polkadotapp.test_shared.any
 import io.paritytech.polkadotapp.test_shared.anyUInt
+import io.paritytech.polkadotapp.test_shared.assertSuccess
 import io.paritytech.polkadotapp.test_shared.eq
 import io.paritytech.polkadotapp.test_shared.eqUInt
 import io.paritytech.polkadotapp.test_shared.whenever
@@ -333,11 +335,12 @@ class RealStatementStoreSlotAllocatorTest {
     }
 
     @Test
-    fun `deallocateAllSlots drops every local row of the target without touching the chain`() = runBlocking<Unit> {
-        val result = allocator.deallocateAllSlots(target)
+    fun `deallocateAllSlots drops only the tagged rows of the target without touching the chain`() = runBlocking<Unit> {
+        val tag = StatementStoreSlotTag("owner")
+        val result = allocator.deallocateAllSlots(target, tag)
 
         assertSuccess(result)
-        verify(allocationRepository, times(1)).deleteAllForAccount(eq(chainId), eq(target))
+        verify(allocationRepository, times(1)).deleteAllForAccount(chainId, target, tag)
         verifyNoExtrinsicSubmitted()
     }
 
@@ -489,10 +492,6 @@ class RealStatementStoreSlotAllocatorTest {
     }
 
     // -- assertion / verification helpers --
-
-    private fun assertSuccess(result: Result<*>) {
-        assertTrue("expected Result.success but was ${result.exceptionOrNull()}", result.isSuccess)
-    }
 
     private fun assertNoAllocationAvailable(result: Result<Unit>) {
         assertTrue(result.isFailure)

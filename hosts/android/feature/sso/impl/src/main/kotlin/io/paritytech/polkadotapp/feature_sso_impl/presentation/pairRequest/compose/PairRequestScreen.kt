@@ -21,7 +21,6 @@ import io.paritytech.polkadotapp.design.components.button.default.PolkadotTextBu
 import io.paritytech.polkadotapp.design.components.progress.LoadingScreenState
 import io.paritytech.polkadotapp.design.components.text.NovaText
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
-import io.paritytech.polkadotapp.feature_sso_impl.presentation.pairRequest.ConnectingStep
 import io.paritytech.polkadotapp.feature_sso_impl.presentation.pairRequest.PairRequestContract
 import io.paritytech.polkadotapp.feature_sso_impl.presentation.pairRequest.PairRequestDeviceUiModel
 import io.paritytech.polkadotapp.feature_sso_impl.presentation.pairRequest.PairRequestUiState
@@ -68,7 +67,6 @@ private fun PairRequestScreenInternal(
 
                     is PairRequestUiState.Connecting -> ConnectingContent(
                         device = uiState.device,
-                        step = uiState.step,
                         stallReport = stallReport,
                         onCancelClicked = onRejectClicked
                     )
@@ -149,8 +147,7 @@ private fun PairRequestConnectingPreview() {
                         name = "Polkadot Desktop",
                         hostVersion = "0.2.13",
                         platformType = "MacBook Pro 16",
-                    ),
-                    step = ConnectingStep.REGISTERING,
+                    )
                 )
             ),
             stallReport = {},

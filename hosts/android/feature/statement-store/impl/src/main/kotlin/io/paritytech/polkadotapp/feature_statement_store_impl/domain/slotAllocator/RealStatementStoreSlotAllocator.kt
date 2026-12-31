@@ -81,8 +81,8 @@ class RealStatementStoreSlotAllocator @Inject constructor(
             .mapErrorNotInstance<_, StatementStoreSlotAllocationError> { StatementStoreSlotAllocationError.Unknown(it) }
     }
 
-    override suspend fun deallocateAllSlots(target: AccountId): Result<Unit> = runCatching {
-        allocationRepository.deleteAllForAccount(knownChains.people, target)
+    override suspend fun deallocateAllSlots(target: AccountId, tag: StatementStoreSlotTag): Result<Unit> = runCancellableCatching {
+        allocationRepository.deleteAllForAccount(knownChains.people, target, tag)
         Timber.i("deallocateAllSlots: dropped local slot rows for target")
     }
         .onFailure { Timber.e(it, "deallocateAllSlots failed") }
@@ -99,7 +99,7 @@ class RealStatementStoreSlotAllocator @Inject constructor(
         allocationRepository.accountsWithTag(knownChains.people, tag)
     }
 
-    override suspend fun allocationsFor(target: AccountId): Result<StatementStoreSlots> = contextResolver.resolve()
+    override suspend fun allocations(): Result<StatementStoreSlots> = contextResolver.resolve()
         .flatMap { slotLoader.loadSlots(it) }
 
     override suspend fun scheduleSlotRenewals(): Result<Unit> = runCatching {

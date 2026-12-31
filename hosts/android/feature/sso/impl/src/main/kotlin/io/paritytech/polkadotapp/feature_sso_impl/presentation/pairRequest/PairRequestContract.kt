@@ -22,16 +22,11 @@ data class PairRequestDeviceUiModel(
     val platformType: String?,
 )
 
-enum class ConnectingStep { VERIFYING, REGISTERING, SYNCING }
-
 @Immutable
 sealed interface PairRequestUiState {
     data class Confirmation(val device: PairRequestDeviceUiModel) : PairRequestUiState
 
-    data class Connecting(
-        val device: PairRequestDeviceUiModel,
-        val step: ConnectingStep,
-    ) : PairRequestUiState
+    data class Connecting(val device: PairRequestDeviceUiModel) : PairRequestUiState
 
     data class LimitReached(val totalSlots: Int) : PairRequestUiState
 }

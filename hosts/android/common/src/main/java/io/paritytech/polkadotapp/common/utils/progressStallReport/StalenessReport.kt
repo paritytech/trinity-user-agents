@@ -129,8 +129,8 @@ class StalenessReport(
  * `context(StalenessReportCollector)` against the report the screen is already displaying:
  *
  * ```
- * fun onApproveClicked() = launchWithDiagnostics(stalenessReport) {
- *     interactor.approveHandshake(offer).collect { ... }
+ * fun pair() = launchWithDiagnostics(stalenessReport) {
+ *     interactor.pair(deeplink, ::awaitApproval)
  * }
  * ```
  */

@@ -71,6 +71,6 @@ class InactiveChatSlotReleaser @Inject constructor(
         if (inactive.isEmpty()) return Result.success(Unit)
 
         Timber.i("inactiveChatSlots: releasing ${inactive.size} slot(s) of chats that are no longer active")
-        return inactive.map { slotAllocator.deallocateAllSlots(it) }.flattenResult().coerceToUnit()
+        return inactive.map { slotAllocator.deallocateAllSlots(it, CHAT_SIGNER_SLOT_TAG) }.flattenResult().coerceToUnit()
     }
 }

@@ -13,7 +13,9 @@ import io.mockk.verify
 import io.parity.truapi.LightClient
 import io.paritytech.polkadotapp.common.BuildConfig
 import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
+import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessReportCollector
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WorkerCrashes
+import io.paritytech.polkadotapp.test_shared.pairedDesktop
 import io.paritytech.polkadotapp.test_shared.testDispatchers
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,8 +39,10 @@ import uniffi.truapi.HostCallbacks
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.NativeRuntimeConfigException
 import uniffi.truapi.NativeTrUApiHostRuntime
+import uniffi.truapi.PairHostReview
 import uniffi.truapi.ProductId
 import uniffi.truapi.Stack
+import uniffi.truapi.UserConfirmationReview
 import java.io.File
 import java.util.Base64
 
@@ -147,6 +151,23 @@ class TrUAPIHostRuntimeProviderTest {
         assertEquals(signer, asked.captured.requesterProductId)
     }
 
+    @Test
+    fun `only the active sheet can approve its own pairing`() = runTest {
+        val pendingPairing = PendingHostPairing()
+        provider(confirmationLauncher = mockk(), pendingPairing = pendingPairing).runtime().getOrThrow()
+        val desktop = pairedDesktop()
+        val review = PairHostReview(desktop.peer, desktop.metadata)
+
+        val asked = mutableListOf<PairHostReview>()
+        val sheet = PendingHostPairing.Pairing({ asked += it; true }, StalenessReportCollector.NoOp)
+
+        val prompt = UserConfirmationReview.PairHost(review)
+        val approved = pendingPairing.during(sheet) { callbacks.captured.confirmUserAction(prompt) }
+        val afterClosing = callbacks.captured.confirmUserAction(prompt)
+
+        assertEquals(listOf(true, false) to listOf(review), listOf(approved, afterClosing) to asked)
+    }
+
     private fun BundledStack.tld(): String {
         val envelope = Json.parseToJsonElement(descriptor.decodeToString()).jsonObject
         val payload = Base64.getDecoder().decode(envelope.getValue("payload").jsonPrimitive.content)
@@ -155,6 +176,7 @@ class TrUAPIHostRuntimeProviderTest {
 
     private fun TestScope.provider(
         confirmationLauncher: TrUAPIConfirmationLauncher = mockk(relaxed = true),
+        pendingPairing: PendingHostPairing = PendingHostPairing(),
         remoteConfigStore: CoreRemoteConfigStore = mockk(),
         remoteConfigService: RemoteConfigService = mockk(relaxUnitFun = true),
     ) = TrUAPIHostRuntimeProvider(
@@ -165,6 +187,8 @@ class TrUAPIHostRuntimeProviderTest {
         accountRepository = mockk { every { walletAccountFlow() } returns emptyFlow() },
         encryptedPreferences = mockk(relaxed = true),
         confirmationLauncher = confirmationLauncher,
+        pendingPairing = pendingPairing,
+        pairedHostSlots = mockk(),
         appLifecycleObserver = mockk { every { subscribe() } returns emptyFlow() },
         networkStateService = mockk { every { defaultNetwork } returns MutableStateFlow(null) },
         contactsBridge = mockk { every { observeContacts() } returns emptyFlow() },

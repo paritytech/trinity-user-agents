@@ -12,6 +12,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.truapi.CoreRemoteConfigStore
+import uniffi.truapi.DeviceSyncException
 import uniffi.truapi.NativeRuntimeConfigException
 
 /**
@@ -22,6 +23,7 @@ import uniffi.truapi.NativeRuntimeConfigException
 @RunWith(AndroidJUnit4::class)
 class CoreDatabaseTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val remoteConfig = CoreRemoteConfigStore.open(storage = null)
     private val directory = context.noBackupFilesDir.resolve("truapi-test-${UUID.randomUUID()}")
 
     @After
@@ -32,26 +34,38 @@ class CoreDatabaseTest {
     @Test
     fun theCoreDatabaseOpensInTheConfiguredDirectory() {
         directory.mkdirs()
-        val remoteConfig = CoreRemoteConfigStore.open(storage = null)
-        val runtime = TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath), remoteConfig, NoWorkers)
-
-        val status = runtime.use { runBlocking { it.coreDatabaseStatus() } }
+        val status = open().use { runBlocking { it.coreDatabaseStatus() } }
 
         val file = File(directory, "core.sqlite3")
-        assertEquals(file.canonicalPath to 23u, status.path to status.schemaVersion)
+        assertEquals(file.canonicalPath to 26u, status.path to status.schemaVersion)
         assertTrue("SQLite ${status.sqliteVersion} is not 3.x", status.sqliteVersion.startsWith("3."))
         assertTrue("database file was not created", file.exists())
     }
 
     @Test
-    fun aFailedOpenCanRetryWithTheSameRemoteConfigStore() {
-        val remoteConfig = CoreRemoteConfigStore.open(storage = null)
+    fun syncProgressCannotBeReadOrWrittenWithoutAnActivePairing() {
+        directory.mkdirs()
+        open().use { runtime ->
+            val notPaired = DeviceSyncException.NotPaired::class.java
+            assertThrows(notPaired) { runBlocking { runtime.deviceSyncCheckpoint(1L) } }
+            assertThrows(notPaired) { runBlocking { runtime.advanceDeviceSyncCheckpoint(1L, 123uL) } }
+            assertThrows(notPaired) { runBlocking { runtime.saveDeviceSyncOffer(1L, "offer") } }
+        }
+    }
 
-        fun open() = TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath), remoteConfig, NoWorkers)
+    @Test
+    fun aFailedOpenCanRetryWithTheSameRemoteConfigStore() {
         assertThrows(NativeRuntimeConfigException.DatabaseUnavailable::class.java) { open() }
 
         directory.mkdirs()
         val status = open().use { runBlocking { it.coreDatabaseStatus() } }
         assertEquals(File(directory, "core.sqlite3").canonicalPath, status.path)
     }
+
+    private fun open() = TrUAPIHostRuntime(
+        InertHostBridge(context),
+        instrumentedRuntimeConfig(directory.absolutePath),
+        remoteConfig,
+        NoWorkers,
+    )
 }

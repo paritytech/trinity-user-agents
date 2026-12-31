@@ -3,23 +3,26 @@ package io.paritytech.polkadotapp.feature_sso_impl.presentation.pairRequest
 import androidx.lifecycle.SavedStateHandle
 import dagger.hilt.android.lifecycle.HiltViewModel
 import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
+import io.paritytech.polkadotapp.common.presentation.loading.dataOrNull
+import io.paritytech.polkadotapp.common.presentation.notification.AppNotification
+import io.paritytech.polkadotapp.common.presentation.notification.AppNotificationText
 import io.paritytech.polkadotapp.common.presentation.notification.AppNotifier
-import io.paritytech.polkadotapp.common.presentation.notification.error
-import io.paritytech.polkadotapp.common.presentation.notification.success
-import io.paritytech.polkadotapp.common.presentation.resources.ContextManager
 import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
 import io.paritytech.polkadotapp.common.utils.findInCauseChain
 import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessReport
 import io.paritytech.polkadotapp.common.utils.progressStallReport.launchWithDiagnostics
+import io.paritytech.polkadotapp.common.utils.withLoading
 import io.paritytech.polkadotapp.feature_chain_resources_api.domain.slotAllocator.NoFreeStmtStoreSlotsException
-import io.paritytech.polkadotapp.feature_sso_api.domain.model.HandshakeOffer
 import io.paritytech.polkadotapp.feature_sso_impl.SsoRouter
 import io.paritytech.polkadotapp.feature_sso_impl.domain.pairRequest.PairRequestInteractor
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.job
+import uniffi.truapi.PairHostOutcome
+import uniffi.truapi.PairHostReview
 import javax.inject.Inject
 import io.paritytech.polkadotapp.common.R as RCommon
 
@@ -29,73 +32,55 @@ class PairRequestViewModel @Inject constructor(
     private val router: SsoRouter,
     private val interactor: PairRequestInteractor,
     private val appNotifier: AppNotifier,
-    private val contextManager: ContextManager,
 ) : BaseViewModel(), PairRequestContract {
     private val payload: PairRequestPayload = savedStateHandle.getPayload()
-    private val offer: HandshakeOffer = payload.toDomain()
 
     override val stalenessReport = StalenessReport(this)
 
-    private val phase = MutableStateFlow<Phase>(Phase.Confirm)
+    private val approval = CompletableDeferred<Unit>(coroutineContext.job)
 
-    override val state: StateFlow<LoadingState<PairRequestUiState>> = phase
-        .map<Phase, LoadingState<PairRequestUiState>> { currentPhase ->
-            val device = buildDeviceUiModel()
-            val uiState = when (currentPhase) {
-                Phase.Confirm -> PairRequestUiState.Confirmation(device)
-                is Phase.Connecting -> PairRequestUiState.Connecting(device, currentPhase.step)
-                is Phase.LimitReached -> PairRequestUiState.LimitReached(currentPhase.totalSlots)
+    override val state: StateFlow<LoadingState<PairRequestUiState>> = channelFlow<Result<PairRequestUiState>> {
+        launchWithDiagnostics(stalenessReport) {
+            interactor.pair(payload.deeplink) { review ->
+                val device = review.toDeviceUiModel()
+                send(Result.success(PairRequestUiState.Confirmation(device)))
+                approval.await()
+                send(Result.success(PairRequestUiState.Connecting(device)))
+                true
             }
-            LoadingState.Loaded(uiState)
+                .onSuccess(::onPairingEnded)
+                .onFailure { send(it.toUiState()) }
         }
+    }
+        .withLoading("PairRequest")
         .stateIn(this, SharingStarted.Eagerly, LoadingState.Loading)
 
     override fun onApproveClicked() {
-        if (phase.value !is Phase.Confirm) return
-
-        launchWithDiagnostics(stalenessReport) {
-            phase.value = Phase.Connecting(ConnectingStep.VERIFYING)
-
-            interactor.approveHandshake(offer).collect { progress ->
-                when (progress) {
-                    DeviceOnboardingProgress.Verifying -> phase.value = Phase.Connecting(ConnectingStep.VERIFYING)
-                    DeviceOnboardingProgress.Registering -> phase.value = Phase.Connecting(ConnectingStep.REGISTERING)
-                    DeviceOnboardingProgress.Syncing -> phase.value = Phase.Connecting(ConnectingStep.SYNCING)
-                    DeviceOnboardingProgress.Done -> {
-                        appNotifier.success(contextManager.applicationContext.getString(RCommon.string.device_connected_notification))
-                        router.back()
-                    }
-                    is DeviceOnboardingProgress.Failed -> handleApproveFailure(progress.error)
-                }
-            }
-        }
+        if (state.value.dataOrNull is PairRequestUiState.Confirmation) approval.complete(Unit)
     }
 
     override fun onRejectClicked() {
         router.back()
     }
 
-    private fun handleApproveFailure(throwable: Throwable) {
-        val limitException = throwable.findInCauseChain<NoFreeStmtStoreSlotsException>()
-        if (limitException != null) {
-            phase.value = Phase.LimitReached(limitException.totalSlots)
-        } else {
-            phase.value = Phase.Confirm
-            appNotifier.error(contextManager.applicationContext.getString(RCommon.string.generic_error_notification))
+    private fun onPairingEnded(outcome: PairHostOutcome) {
+        if (outcome !is PairHostOutcome.Declined) {
+            appNotifier.notify(AppNotification.Success(AppNotificationText.Resource(RCommon.string.device_connected_notification)))
         }
+        router.back()
     }
 
-    private fun buildDeviceUiModel(): PairRequestDeviceUiModel {
+    private fun Throwable.toUiState(): Result<PairRequestUiState> {
+        val limit = findInCauseChain<NoFreeStmtStoreSlotsException>() ?: return Result.failure(this)
+
+        return Result.success(PairRequestUiState.LimitReached(limit.totalSlots))
+    }
+
+    private fun PairHostReview.toDeviceUiModel(): PairRequestDeviceUiModel {
         return PairRequestDeviceUiModel(
-            name = offer.metadata.hostName.orEmpty(),
-            hostVersion = offer.metadata.hostVersion,
-            platformType = offer.metadata.platformType,
+            name = metadata.hostName.orEmpty(),
+            hostVersion = metadata.hostVersion,
+            platformType = metadata.platformType,
         )
-    }
-
-    private sealed interface Phase {
-        data object Confirm : Phase
-        data class Connecting(val step: ConnectingStep) : Phase
-        data class LimitReached(val totalSlots: Int) : Phase
     }
 }

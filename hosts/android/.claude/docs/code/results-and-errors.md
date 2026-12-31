@@ -40,9 +40,8 @@ Every fallible domain or data operation returns `Result<T>`. The caller decides 
 ### Chain via `flatMap`
 
 ```kotlin
-suspend fun approveHandshake(offer: HandshakeOffer, metadata: HostMetadata): Result<Unit> =
-    ssoHandshakeUseCase.respondToHandshake(offer)
-        .flatMap { saveSession(offer, metadata) }
+override suspend fun allocations(): Result<StatementStoreSlots> =
+    contextResolver.resolve().flatMap { context -> slotLoader.loadSlots(context) }
 ```
 
 ### Wrap a side-effect with `mapCatching`
@@ -64,10 +63,15 @@ suspend fun usernameFor(accountId: AccountId): Result<String> =
 ### Flow of Results → `withLoading`
 
 ```kotlin
-override val state = combine(metadataFlow, approving) { metadata, approving ->
-    metadata.map { PairRequestUiState(it.name, approving = approving) }
+val state = combine(
+    interactor.observeStatus(),
+    canCheckPasskeyOnRequest,
+    isCheckingPasskey,
+    interactor.observeBackupProgress(),
+) { status, canCheckPasskey, isChecking, progress ->
+    status.map { toUiState(it, canCheckPasskey, isChecking, progress) }
 }
-    .withLoading("PairRequest")
+    .withLoading("BackupStatus")
     .stateIn(this, SharingStarted.Eagerly, LoadingState.Loading)
 ```
 

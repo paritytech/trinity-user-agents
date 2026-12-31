@@ -23,15 +23,7 @@ class RealAccountDerivationUseCase @Inject constructor(
         return deriveKeypair(derivationPath).map { it.publicKey.toDataByteArray() }
     }
 
-    override suspend fun deriveRootAccount(): Result<EncodedPublicKey> {
-        return deriveKeypairInternal(derivationPath = null).map { it.publicKey.toDataByteArray() }
-    }
-
     override suspend fun deriveKeypair(derivationPath: String): Result<Keypair> {
-        return deriveKeypairInternal(derivationPath)
-    }
-
-    private suspend fun deriveKeypairInternal(derivationPath: String?): Result<Keypair> {
         return withContext(coroutineDispatchers.computation) {
             runCatching {
                 val account = accountRepository.getWalletAccount()

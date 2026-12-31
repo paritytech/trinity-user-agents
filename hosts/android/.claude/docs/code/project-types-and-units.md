@@ -22,13 +22,13 @@ Don't expose time as `timeMillis: Long`, `durationSeconds: Int`, or any other un
 
 ```kotlin
 // ✗
-data class HandshakeOffer(
+data class DownloadRequest(
     val createdAtMillis: Long,
     val timeoutSeconds: Int,
 )
 
 // ✓
-data class HandshakeOffer(
+data class DownloadRequest(
     val createdAt: Instant,
     val timeout: Duration,
 )

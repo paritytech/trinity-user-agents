@@ -41,6 +41,7 @@ dependencies {
     implementation(project(":feature:transactions:api"))
     implementation(project(":feature:statement-store:api"))
     implementation(project(":feature:scan:api"))
+    implementation(project(":feature:sso:api"))
     implementation(project(":feature:usernames:api"))
     implementation(project(":feature:dotns:api"))
     implementation(project(":feature:coinage:api"))

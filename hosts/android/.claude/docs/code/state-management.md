@@ -8,44 +8,9 @@ This single discipline kills the majority of "go-to code" — chasing where a va
 
 ## The canonical ViewModel
 
-`feature/sso/impl/.../presentation/pairRequest/PairRequestViewModel.kt` is the reference shape. Mentally template every new VM on this.
+[`BackupStatusViewModel`](../../../feature/settings/impl/src/main/kotlin/io/paritytech/polkadotapp/feature_settings_impl/presentation/backup/status/BackupStatusViewModel.kt) combines backup status and progress with passkey availability and whether a passkey check is running. The screen collects one `StateFlow`.
 
-```kotlin
-@HiltViewModel
-class PairRequestViewModel @Inject constructor(
-    private val interactor: PairRequestInteractor,
-    @Assisted private val payload: PairRequestPayload,
-) : BaseViewModel(), PairRequestContract {
-
-    // ── Mutable internal state (user-driven only) ──────────────
-    private val approving = MutableStateFlow(false)
-
-    // ── Source flows ────────────────────────────────────────────
-    private val hostMetadataFlow = flowOf { interactor.fetchHostMetadata(payload.url) }   // Flow<Result<HostMetadata>>
-
-    // ── Derived UI state ────────────────────────────────────────
-    override val state: StateFlow<LoadingState<PairRequestUiState>> =
-        combine(hostMetadataFlow, approving) { metadataResult, isApproving ->
-            metadataResult.map { metadata ->
-                PairRequestUiState(
-                    hostName = metadata.name,
-                    hostIconUrl = metadata.icon,
-                    approving = isApproving,
-                )
-            }
-        }
-            .withLoading("PairRequest")
-            .stateIn(this, SharingStarted.Eagerly, LoadingState.Loading)
-
-    // ── Action handlers ─────────────────────────────────────────
-    override fun onApproveClicked() = launchUnit {
-        approving.value = true
-        interactor.approveHandshake(payload.toDomain(), getHostMetadata())
-            .onSuccess { router.back() }
-            .onFailure { approving.value = false; showError(it) }
-    }
-}
-```
+[`PairRequestViewModel`](../../../feature/sso/impl/src/main/kotlin/io/paritytech/polkadotapp/feature_sso_impl/presentation/pairRequest/PairRequestViewModel.kt) uses `channelFlow` because the core asks for confirmation from a separate coroutine. Closing the sheet before the user approves cancels the wait. Once the user approves, the core finishes pairing even if the sheet closes.
 
 Layout principle: **mutable inputs → source flows → derived flows → exposed state**, top to bottom. Side-effect handlers (action methods) at the bottom.
 
@@ -114,14 +79,17 @@ Default to a single `StateFlow<LoadingState<XxxUiState>>` for a screen. Construc
 
 ```kotlin
 // ✓
-override val state = combine(metaFlow, approving) { meta, isApproving ->
-    meta.map { PairRequestUiState(it.name, approving = isApproving) }
-}.withLoading("Tag").stateIn(this, SharingStarted.Eagerly, LoadingState.Loading)
+override val state = combine(device.filterNotNull(), removal) { host, removal ->
+    host.toUiState(removal)
+}
+    .withLoading("DeviceDetails")
+    .stateIn(this, SharingStarted.Eagerly, LoadingState.Loading)
 
-// ✗ — copy-patching loses the "construct once" invariant
-override val state = MutableStateFlow(PairRequestUiState())
-private fun loadMeta() = launchUnit { ... state.value = state.value.copy(hostName = it.name) ... }
-private fun setApproving(b: Boolean) { state.value = state.value.copy(approving = b) }
+// ✗
+private val details = MutableStateFlow(initialDetails)
+private fun showConfirmation() {
+    details.value = details.value.copy(isRemoveConfirmationVisible = true)
+}
 ```
 
 **Granular states** (multiple exposed `StateFlow`s) are allowed when:
@@ -311,7 +279,7 @@ See `code/di-and-lifecycle.md § AppInitializer — the only allowed startup-sid
 For "show snackbar / open dialog / navigate once / play a one-shot animation" — events that should fire exactly once and not survive recomposition:
 
 - Prefer a `MutableSharedFlow<Event>()` (default constructor — `replay = 0`, no extra buffer) exposed via the Contract as `SharedFlow<Event>`. Emit from a `viewModelScope.launch { _events.emit(...) }`. Project examples: `ScanQrViewModel.invalidCodeEvent`, `RecoverMnemonicViewModel.invalidMnemonicEvents`, `ScanAddressQrViewModel.invalidAddressEvent`.
-- For "must-not-drop" events (e.g. awaitable actions), expose a `Channel<Event>.receiveAsFlow()` instead. Project example: `SsoSessionsListViewModel.deleteConfirmation`.
+- When an event needs to wait for a collector, expose a `Channel<Event>` through `receiveAsFlow()`. See `SendPaymentViewModel.messageEvents`.
 - **`major`** — The screen consumes one-shot events with `Flow<T>.collectAsEffect { context, event -> ... }` from `design/utils/Flows.kt`, **not** a hand-rolled `LaunchedEffect(Unit) { flow.collect { … } }`. The extension wraps `repeatOnLifecycle(STARTED)` so the collector pauses when the screen is backgrounded; hand-rolled versions leak events to a backgrounded screen. (`StateFlow` state is a separate concern — that still uses `collectAsStateWithLifecycle`.)
 
 Don't reach into `Activity` from the VM; always go through a channel/flow + screen handler.

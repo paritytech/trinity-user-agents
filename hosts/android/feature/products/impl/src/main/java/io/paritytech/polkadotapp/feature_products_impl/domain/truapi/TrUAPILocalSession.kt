@@ -15,10 +15,9 @@ class TrUAPILocalSession(
 /**
  * Resolves the wallet-local signing session the Rust core runs on.
  *
- * Until SSO pairing moves into the core (truapi#334) the core has no session of
- * its own, and without one it can hold no keys — so every account and signing
- * call fails regardless of what the user approves. iOS activates the same local
- * session, which is why signing works there.
+ * Without a session the core holds no keys, so every account and signing call
+ * fails regardless of what the user approves. iOS activates the same local
+ * session.
  *
  * The secret is raw BIP-39 entropy because the core derives the session's root
  * and identity keypairs from it directly; handing it anything derived would give

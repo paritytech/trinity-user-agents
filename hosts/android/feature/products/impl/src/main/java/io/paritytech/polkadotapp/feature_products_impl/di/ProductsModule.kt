@@ -24,14 +24,12 @@ import io.paritytech.polkadotapp.feature_device_sync_api.di.ActiveInstallationOn
 import io.paritytech.polkadotapp.feature_dotns_api.presentation.DotNsServingHostResolver
 import io.paritytech.polkadotapp.feature_products_api.domain.browser.DevServerAddresses
 import io.paritytech.polkadotapp.feature_products_api.domain.browser.ProductSessionController
-import io.paritytech.polkadotapp.feature_products_api.domain.deriveEntropy.DeriveEntropyUseCase
 import io.paritytech.polkadotapp.feature_products_api.domain.funding.HostFunding
 import io.paritytech.polkadotapp.feature_products_api.domain.operation.ProductOperationsCounter
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardCoverOnOpen
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCollection
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketFaceSource
 import io.paritytech.polkadotapp.feature_products_api.domain.product.ProductContentWarmUp
-import io.paritytech.polkadotapp.feature_products_api.domain.sso.PairedHostCore
 import io.paritytech.polkadotapp.feature_products_api.presentation.SpaBrowserFragmentClass
 import io.paritytech.polkadotapp.feature_products_api.presentation.deeplink.ProductDeepLinkGate
 import io.paritytech.polkadotapp.feature_products_api.presentation.spaHost.SpaHost
@@ -60,7 +58,6 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.bot.menu.RealProdu
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.message.ProductMessageRenderObserver
 import io.paritytech.polkadotapp.feature_products_impl.domain.browser.DevServers
 import io.paritytech.polkadotapp.feature_products_impl.domain.browser.RealProductSessionController
-import io.paritytech.polkadotapp.feature_products_impl.domain.deriveEntropy.RealDeriveEntropyUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.exploreProducts.ExploreProductsService
 import io.paritytech.polkadotapp.feature_products_impl.domain.exploreProducts.RealExploreProductsService
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.CountryDetector
@@ -128,7 +125,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.EncryptedHo
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIFundingCore
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostFunding
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIOurDeviceKeypairProvider
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIPairedHostCore
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIPairedHosts
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIProductOperationsCounter
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIStack
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUAPIPocketFaceStreams
@@ -147,6 +144,7 @@ import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotMa
 import io.paritytech.polkadotapp.feature_products_impl.presentation.spaBrowser.SpaBrowserFragment
 import io.paritytech.polkadotapp.feature_products_impl.presentation.spaHost.TrUAPISpaHost
 import io.paritytech.polkadotapp.feature_scan_api.domain.ScanContentParser
+import io.paritytech.polkadotapp.feature_sso_api.domain.PairedHosts
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.OurDeviceKeypairProvider
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -357,7 +355,7 @@ internal interface ProductsModule {
     fun bindHostFunding(impl: TrUAPIHostFunding): HostFunding
 
     @Binds
-    fun bindPairedHostCore(impl: TrUAPIPairedHostCore): PairedHostCore
+    fun bindPairedHosts(impl: TrUAPIPairedHosts): PairedHosts
 
     @Binds
     fun bindFundingSessionScreens(impl: FundingSessionPresenter): FundingSessionScreens
@@ -386,9 +384,6 @@ internal interface ProductsModule {
     @Binds
     @Singleton
     fun bindProductNotificationScheduler(impl: RealProductNotificationScheduler): ProductNotificationScheduler
-
-    @Binds
-    fun bindDeriveEntropyUseCase(impl: RealDeriveEntropyUseCase): DeriveEntropyUseCase
 
     @Binds
     fun bindExecuteTopUpUseCase(impl: RealExecuteTopUpUseCase): ExecuteTopUpUseCase

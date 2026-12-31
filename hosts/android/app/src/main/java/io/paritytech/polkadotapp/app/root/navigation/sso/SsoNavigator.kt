@@ -12,6 +12,8 @@ class SsoNavigator @Inject constructor(
     navigationHolder: NavigationHolder
 ) : BaseNavigator(navigationHolder), SsoRouter {
     override fun openPairRequest(payload: PairRequestPayload) {
+        if (isCurrentDestination(R.id.pairRequestBottomSheet)) return
+
         performNavigation(
             actionId = R.id.action_global_to_pairRequestBottomSheet,
             args = payload.toPayloadBundle()

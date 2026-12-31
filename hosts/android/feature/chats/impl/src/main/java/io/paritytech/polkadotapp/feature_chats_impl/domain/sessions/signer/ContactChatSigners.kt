@@ -62,7 +62,7 @@ class RealContactChatSigners @Inject constructor(
         val forgotten = forget(contactAccountId) ?: return Result.success(Unit)
         if (forgotten.kind != ChatSignerKind.PRIVATE) return Result.success(Unit)
 
-        return slotAllocator.deallocateAllSlots(forgotten.keypair.publicKey.toDataByteArray())
+        return slotAllocator.deallocateAllSlots(forgotten.keypair.publicKey.toDataByteArray(), CHAT_SIGNER_SLOT_TAG)
     }
 
     private suspend fun awaitActiveChat(contactAccountId: AccountId) {

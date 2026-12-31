@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -46,6 +47,7 @@ import uniffi.truapi.HostLocalStorageReadException
 import uniffi.truapi.HostNavigateToException
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.InstallationStatus
+import uniffi.truapi.PairedSsoPeer
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.ProductId
@@ -85,6 +87,8 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     private val remoteConfigService: RemoteConfigService,
     private val webViewWorkerHost: Provider<WebViewWorkerHost>,
     private val workerCrashes: WorkerCrashes,
+    private val pendingPairing: PendingHostPairing,
+    private val pairedHostSlots: TrUAPIPairedHostSlots,
     dispatchers: CoroutineDispatchers,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.computation)
@@ -96,6 +100,11 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
 
     /** Core-owned session state. Nothing consumes it yet; see [HostBridge.authStateChanged]. */
     val sessionState: StateFlow<AuthState> = authState.asStateFlow()
+
+    private val followedWalletSwitches = MutableStateFlow(0)
+
+    /** Counts the wallet switches the core's session has followed. What the core holds for the wallet differs after each. */
+    val walletSwitches: StateFlow<Int> = followedWalletSwitches.asStateFlow()
 
     // Resolved once when the runtime boots: the core asks for chains on its
     // dispatcher thread, where a suspending registry lookup is not allowed.
@@ -200,6 +209,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
                 .collect {
                     localSessionSource.resolve()
                         .mapCatching { session -> runtime.activateLocalSession(session.secret, session.liteUsername) }
+                        .onSuccess { followedWalletSwitches.update { it + 1 } }
                         .logFailure("TrUAPI local session could not follow the wallet switch")
                 }
         }
@@ -273,8 +283,14 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         ): PermissionDecision =
             PermissionDecision.DENY
 
-        override suspend fun confirmUserAction(review: UserConfirmationReview): Boolean =
-            confirmationLauncher.decide(review)
+        override suspend fun confirmUserAction(review: UserConfirmationReview): Boolean = when (review) {
+            is UserConfirmationReview.PairHost -> pendingPairing.confirm(review.v1)
+            else -> confirmationLauncher.decide(review)
+        }
+
+        override suspend fun allocatePairedHostSlot(peer: PairedSsoPeer) = pairedHostSlots.allocate(peer)
+
+        override suspend fun releasePairedHostSlot(peer: PairedSsoPeer) = pairedHostSlots.release(peer)
 
         override suspend fun featureSupported(request: HostFeatureSupportedRequest): Boolean =
             when (request) {

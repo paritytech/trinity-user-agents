@@ -42,7 +42,7 @@ import io.paritytech.polkadotapp.feature_device_sync_api.presentation.DeviceTran
 import io.paritytech.polkadotapp.feature_products_impl.domain.exploreProducts.ExploreProductsService
 import io.paritytech.polkadotapp.feature_products_impl.presentation.workerCrash.WorkerCrashNotifier
 import io.paritytech.polkadotapp.feature_splash_api.presentation.SplashPassedObserver
-import io.paritytech.polkadotapp.feature_sso_impl.domain.SsoService
+import io.paritytech.polkadotapp.feature_sso_impl.domain.PairedHostsCoordinator
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlotAllocator
 import io.paritytech.polkadotapp.feature_usernames_api.domain.usecase.ObserveAccountOnboardingStatusUseCase
 import io.paritytech.polkadotapp.tools_jwt_auth_impl.domain.warmUp.JwtAuthWarmUpService
@@ -53,7 +53,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
@@ -70,7 +69,7 @@ class RootViewModel @Inject constructor(
     private val coinageServiceStarter: CoinageServiceStarter,
     private val externalPaymentWorkerStarter: ExternalPaymentWorkerStarter,
     private val statementStoreSlotAllocator: StatementStoreSlotAllocator,
-    private val ssoService: SsoService,
+    private val pairedHostsCoordinator: PairedHostsCoordinator,
     private val chatRequestServiceCoordinator: ChatRequestServiceCoordinator,
     private val exploreProductsService: ExploreProductsService,
     private val jwtAuthWarmUpService: JwtAuthWarmUpService,
@@ -141,7 +140,7 @@ class RootViewModel @Inject constructor(
             launch { checkDevReset() }
             launch { workerCrashNotifier.showNotices() }
         }
-        watchSsoEvents(servicesScope)
+        servePairedHosts(servicesScope)
         launch { leaveWhenThisPhoneIsReplaced() }
         launch { openTransferRequests() }
     }
@@ -264,9 +263,9 @@ class RootViewModel @Inject constructor(
         result.onFailure { showPresentationError(it.asMediaShareError().toPresentationError()) }
     }
 
-    private fun watchSsoEvents(scope: CoroutineScope) {
+    private fun servePairedHosts(scope: CoroutineScope) {
         if (FeatureOption.LINKED_DEVICES.isEnabled) {
-            ssoService.watchSsoEvents().launchIn(scope)
+            scope.launch { pairedHostsCoordinator.run() }
         }
     }
 }

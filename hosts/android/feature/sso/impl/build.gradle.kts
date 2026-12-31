@@ -3,7 +3,6 @@ plugins {
     id("polkadotapp.android.compose")
     id("polkadotapp.android.hilt")
     alias(libs.plugins.kotlin.parcelize)
-    alias(libs.plugins.kotlin.serialization)
 }
 
 android {
@@ -16,13 +15,11 @@ dependencies {
     implementation(libs.androidx.fragment.ktx)
 
     implementation(project(":design"))
-    implementation(project(":database"))
 
     implementation(project(":feature:sso:api"))
     implementation(project(":feature:scan:api"))
     implementation(project(":feature:account:api"))
     implementation(project(":feature:statement-store:api"))
-    implementation(project(":feature:products:api"))
     implementation(project(":feature:chats:api"))
     implementation(project(":feature:chain-resources:api"))
 

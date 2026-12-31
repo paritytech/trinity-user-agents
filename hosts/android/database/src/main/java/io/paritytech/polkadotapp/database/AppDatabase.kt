@@ -50,8 +50,6 @@ import io.paritytech.polkadotapp.database.dao.RemovedChatDao
 import io.paritytech.polkadotapp.database.dao.RingVrfKeyRegistrationDao
 import io.paritytech.polkadotapp.database.dao.ScheduledProductNotificationDao
 import io.paritytech.polkadotapp.database.dao.SendRecipientDao
-import io.paritytech.polkadotapp.database.dao.SsoHandledRequestDao
-import io.paritytech.polkadotapp.database.dao.SsoSessionDao
 import io.paritytech.polkadotapp.database.dao.StatementStoreSlotAllocationDao
 import io.paritytech.polkadotapp.database.dao.StorageDao
 import io.paritytech.polkadotapp.database.migrations.ChatMessageContentMigration
@@ -94,6 +92,7 @@ import io.paritytech.polkadotapp.database.migrations.Migration73To74Spec
 import io.paritytech.polkadotapp.database.migrations.Migration77To78Spec
 import io.paritytech.polkadotapp.database.migrations.Migration79To80Spec
 import io.paritytech.polkadotapp.database.migrations.Migration82To83Spec
+import io.paritytech.polkadotapp.database.migrations.Migration83To84
 import io.paritytech.polkadotapp.database.model.BrowserTabLocal
 import io.paritytech.polkadotapp.database.model.ChatAcceptanceLocal
 import io.paritytech.polkadotapp.database.model.ChatBotStateLocal
@@ -134,9 +133,6 @@ import io.paritytech.polkadotapp.database.model.RemovedChatLocal
 import io.paritytech.polkadotapp.database.model.RingVrfKeyRegistrationLocal
 import io.paritytech.polkadotapp.database.model.ScheduledProductNotificationLocal
 import io.paritytech.polkadotapp.database.model.SendRecipientLocal
-import io.paritytech.polkadotapp.database.model.SsoHandledRequestLocal
-import io.paritytech.polkadotapp.database.model.SsoSessionLocal
-import io.paritytech.polkadotapp.database.model.SsoSessionMetadataLocal
 import io.paritytech.polkadotapp.database.model.StatementStoreSlotAllocationLocal
 import io.paritytech.polkadotapp.database.model.StorageEntryLocal
 import io.paritytech.polkadotapp.database.model.chain.ChainAssetLocal
@@ -147,7 +143,7 @@ import io.paritytech.polkadotapp.database.model.chain.ChainNodeLocal
 import io.paritytech.polkadotapp.database.model.chain.ChainRuntimeInfoLocal
 
 @Database(
-    version = 83,
+    version = 84,
     entities = [
         ProductFundingOperationLocal::class,
         ChainLocal::class,
@@ -167,8 +163,6 @@ import io.paritytech.polkadotapp.database.model.chain.ChainRuntimeInfoLocal
         ChatMessageProcessingLocal::class,
         ChatMessageReactionLocal::class,
         ChatBotStateLocal::class,
-        SsoSessionLocal::class,
-        SsoSessionMetadataLocal::class,
         MessageRevisionLocal::class,
         MessageNotificationSentLocal::class,
         ProductLocal::class,
@@ -185,7 +179,6 @@ import io.paritytech.polkadotapp.database.model.chain.ChainRuntimeInfoLocal
         StatementStoreSlotAllocationLocal::class,
         ScheduledProductNotificationLocal::class,
         RemovedChatLocal::class,
-        SsoHandledRequestLocal::class,
         ProcessedChatMessageLocal::class,
         ChatDraftLocal::class,
         BrowserTabLocal::class,
@@ -364,6 +357,7 @@ abstract class AppDatabase : RoomDatabase() {
                 Migration63To64(),
                 Migration65To66(),
                 Migration68To69(),
+                Migration83To84(),
                 *chatMessageContentMigrations.toTypedArray() // 25 -> 26, 31 -> 32, 37 -> 38, 44 -> 45
             )
         }
@@ -394,8 +388,6 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun messageReactionsDao(): ChatMessageReactionDao
 
     abstract fun chatBotStateDao(): ChatBotStateDao
-
-    abstract fun ssoSessionDao(): SsoSessionDao
 
     abstract fun messageRevisionDao(): MessageRevisionDao
 
@@ -434,8 +426,6 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun scheduledProductNotificationDao(): ScheduledProductNotificationDao
 
     abstract fun removedChatDao(): RemovedChatDao
-
-    abstract fun ssoHandledRequestDao(): SsoHandledRequestDao
 
     abstract fun chatDraftDao(): ChatDraftDao
 
