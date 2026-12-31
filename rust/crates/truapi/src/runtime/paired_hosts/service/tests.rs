@@ -109,10 +109,7 @@ impl Fixture {
 			during_release: Mutex::new(None),
 			sent_rpc: platform.sent_rpc.clone(),
 		});
-		assert!(
-			signing_host.paired_hosts().install_slots(slots.clone()),
-			"the slots install once"
-		);
+		assert!(signing_host.paired_hosts().install_slots(slots.clone()), "the slots install once");
 		Self { platform, signing_host, slots, peer: test_support::paired_peer() }
 	}
 
@@ -132,6 +129,17 @@ impl Fixture {
 		self.signing_host.paired_hosts()
 	}
 
+	fn rekeyed_peer(&self) -> PairedSsoPeer {
+		PairedSsoPeer { encryption_public_key: OTHER_PEER.encryption_public_key, ..self.peer }
+	}
+
+	async fn activate_wallet(&self, entropy: [u8; 16]) {
+		self.signing_host
+			.activate_local_session(RootEntropy::new(entropy))
+			.await
+			.unwrap();
+	}
+
 	fn hold_answer(&self) -> oneshot::Sender<()> {
 		let (send_answer, answer_held) = oneshot::channel();
 		let answer_gate = self.platform.rpc_method_responses_gate.clone();
@@ -141,7 +149,8 @@ impl Fixture {
 	}
 
 	fn code(&self) -> PairingCode {
-		let deeplink = test_support::pairing_deeplink_with(self.peer, self.hosts().services.stack().clone());
+		let deeplink =
+			test_support::pairing_deeplink_with(self.peer, self.hosts().services.stack().clone());
 		PairingCode::from_deeplink(&deeplink).unwrap()
 	}
 
@@ -340,11 +349,7 @@ fn an_approved_pairing_holds_the_next_off_until_it_ends() {
 		test_support::finish(SCRIPT_LIMIT, fixture.hosts().pair(fixture.code())).is_err();
 
 	assert_eq!(
-		(
-			unanswered,
-			held_off_while_allocating.try_recv(),
-			held_off_while_taking_back.try_recv()
-		),
+		(unanswered, held_off_while_allocating.try_recv(), held_off_while_taking_back.try_recv()),
 		(true, Ok(Some(true)), Ok(Some(true)))
 	);
 }
@@ -369,7 +374,9 @@ fn a_code_checked_on_another_stack_is_refused_before_the_prompt() {
 		),
 		(
 			Err(PairHostError::StackRefused {
-				refusal: test_support::test_stack_refusal(fixture.hosts().services.stack().pointer().unwrap()),
+				refusal: test_support::test_stack_refusal(
+					fixture.hosts().services.stack().pointer().unwrap()
+				),
 			}),
 			Vec::new(),
 			Vec::new(),
@@ -383,7 +390,8 @@ fn a_code_checked_on_another_stack_is_refused_before_the_prompt() {
 /// learn nothing, and nothing is held for it.
 #[test]
 fn a_declined_host_hears_nothing() {
-	let fixture = Fixture::new(StubPlatform { pair_host_declined: true, ..Default::default() }, None);
+	let fixture =
+		Fixture::new(StubPlatform { pair_host_declined: true, ..Default::default() }, None);
 
 	assert_eq!(
 		(fixture.pair(), fixture.handshake_answers(), fixture.slot_calls(), fixture.paired()),
@@ -432,10 +440,7 @@ fn rescanning_a_code_answers_again_without_resetting_the_record_or_sync() {
 #[test]
 fn a_host_that_pairs_under_a_new_key_takes_the_place_of_the_old_one() {
 	let fixture = Fixture::accepting(&["new", "new", "new", "new"]);
-	let rekeyed = PairedSsoPeer {
-		encryption_public_key: OTHER_PEER.encryption_public_key,
-		..fixture.peer
-	};
+	let rekeyed = fixture.rekeyed_peer();
 	let mut changes = fixture.hosts().observe();
 	let (events, mut serving) = mpsc::unbounded();
 
@@ -587,10 +592,7 @@ fn a_host_is_stored_for_the_wallet_its_slot_was_found_under() {
 
 	fixture.pair().expect("the host pairs");
 	let under_the_other_wallet = fixture.paired();
-	futures::executor::block_on(
-		fixture.signing_host.activate_local_session(RootEntropy::new(ENTROPY)),
-	)
-	.expect("the first wallet activates");
+	futures::executor::block_on(fixture.activate_wallet(ENTROPY));
 
 	assert_eq!((under_the_other_wallet, fixture.paired()), (vec![fixture.peer], Vec::new()));
 }
@@ -610,7 +612,7 @@ fn a_wallet_activated_after_slot_allocation_cannot_inherit_the_pairing() {
 		let pairing = hosts.allocate_and_answer(&db, fixture.slots.as_ref(), &session, &code);
 		let switch = async {
 			allocated_slot.await.unwrap();
-			fixture.signing_host.activate_local_session(RootEntropy::new(OTHER_ENTROPY)).await.unwrap();
+			fixture.activate_wallet(OTHER_ENTROPY).await;
 			drop(reader);
 		};
 		futures::join!(pairing, switch).0
@@ -618,7 +620,12 @@ fn a_wallet_activated_after_slot_allocation_cannot_inherit_the_pairing() {
 
 	assert_eq!(
 		(result, fixture.paired(), fixture.handshake_answers(), fixture.slot_calls().last()),
-		(Err(PairHostError::NoActiveWallet), Vec::new(), Vec::new(), Some(&SlotCall::Release(fixture.peer)))
+		(
+			Err(PairHostError::NoActiveWallet),
+			Vec::new(),
+			Vec::new(),
+			Some(&SlotCall::Release(fixture.peer))
+		)
 	);
 }
 
@@ -636,7 +643,7 @@ fn reactivating_the_wallet_cannot_retract_an_accepted_answer() {
 			|| recorded_rpc_method_count(&fixture.platform.sent_rpc, SUBMIT_STATEMENT_METHOD) == 2,
 			"the wallet must have submitted its signed answer",
 		);
-		fixture.signing_host.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
+		fixture.activate_wallet(ENTROPY).await;
 		accept.send(()).unwrap();
 		pairing.await
 	});
@@ -652,10 +659,9 @@ fn reactivating_the_wallet_cannot_retract_an_accepted_answer() {
 fn losing_the_wallet_during_allocation_releases_only_a_new_slot() {
 	let peer = test_support::paired_peer();
 	let allocate = SlotCall::Allocate { peer, statements_submitted: 1 };
-	for (already_paired, expected) in [
-		(false, vec![allocate.clone(), SlotCall::Release(peer)]),
-		(true, vec![allocate]),
-	] {
+	for (already_paired, expected) in
+		[(false, vec![allocate.clone(), SlotCall::Release(peer)]), (true, vec![allocate])]
+	{
 		let fixture = Fixture::accepting(&["new", "new"]);
 		if already_paired {
 			futures::executor::block_on(fixture.store_host(ENTROPY, peer, 10));
@@ -692,11 +698,10 @@ fn a_host_that_cannot_be_told_is_still_unpaired() {
 fn a_host_is_unpaired_only_by_both_of_its_keys() {
 	let fixture = Fixture::accepting(&["new", "new"]);
 	fixture.pair().expect("the host pairs");
-	let under_another_key = PairedSsoPeer { encryption_public_key: OTHER_PEER.encryption_public_key, ..fixture.peer };
 
 	assert_eq!(
 		(
-			fixture.unpair(under_another_key),
+			fixture.unpair(fixture.rekeyed_peer()),
 			recorded_rpc_method_count(&fixture.platform.sent_rpc, SUBMIT_STATEMENT_METHOD),
 			fixture.paired(),
 		),
@@ -724,7 +729,10 @@ fn a_wallet_sees_only_its_own_hosts() {
 /// A mobile dispatcher can resume a waiting call on the thread releasing its lock.
 #[test]
 fn mobile_list_and_unpair_calls_can_resume_inline() {
-	use std::{task::{Context, Wake, Waker}, thread};
+	use std::{
+		task::{Context, Wake, Waker},
+		thread,
+	};
 
 	struct Observer(Mutex<BoxFuture<'static, ()>>);
 
@@ -840,7 +848,11 @@ fn unpairing_notifies_the_host_stops_serving_and_frees_the_slot() {
 		)
 	);
 	assert_eq!(
-		(fixture.platform.submitted_statements().len(), fixture.paired(), fixture.slot_calls().last()),
+		(
+			fixture.platform.submitted_statements().len(),
+			fixture.paired(),
+			fixture.slot_calls().last()
+		),
 		(3, Vec::new(), Some(&SlotCall::Release(peer)))
 	);
 }
@@ -933,10 +945,13 @@ fn removing_the_host_finishes_even_if_the_caller_or_server_stops() {
 		futures::executor::block_on(fixture.store_host(ENTROPY, peer, 10));
 		let (finish, held) = oneshot::channel::<()>();
 		let (released, done) = oneshot::channel();
-		*fixture.slots.during_release.lock().unwrap() = Some(async move {
-			held.await.unwrap();
-			released.send(()).unwrap();
-		}.boxed());
+		*fixture.slots.during_release.lock().unwrap() = Some(
+			async move {
+				held.await.unwrap();
+				released.send(()).unwrap();
+			}
+			.boxed(),
+		);
 		let mut changes = fixture.hosts().observe();
 
 		let removed = match removal {
@@ -947,7 +962,10 @@ fn removing_the_host_finishes_even_if_the_caller_or_server_stops() {
 				let mut unpair = Box::pin(fixture.hosts().unpair(peer));
 				test_support::wait_until(
 					|| {
-						assert!(unpair.as_mut().now_or_never().is_none(), "the notice is still pending");
+						assert!(
+							unpair.as_mut().now_or_never().is_none(),
+							"the notice is still pending"
+						);
 						gate.lock().unwrap().is_none()
 					},
 					"the wallet must have submitted the disconnect",
@@ -966,7 +984,11 @@ fn removing_the_host_finishes_even_if_the_caller_or_server_stops() {
 
 		assert_eq!(
 			(removed, fixture.paired(), fixture.slot_calls()),
-			(Some(PairedHostChange::Removed { peer, removal }), Vec::new(), vec![SlotCall::Release(peer)])
+			(
+				Some(PairedHostChange::Removed { peer, removal }),
+				Vec::new(),
+				vec![SlotCall::Release(peer)]
+			)
 		);
 	}
 }
@@ -1032,11 +1054,7 @@ fn a_wallet_change_serves_its_hosts_again_under_the_new_wallet() {
 
 	let served = while_serving(&fixture, reporting_server(events, None), async {
 		let before = serving.next().await;
-		fixture
-			.signing_host
-			.activate_local_session(RootEntropy::new(OTHER_ENTROPY))
-			.await
-			.expect("another wallet activates");
+		fixture.activate_wallet(OTHER_ENTROPY).await;
 		// The new wallet's second host starts last, so everything the change
 		// did to the shared host is reported before it.
 		let after = serving
@@ -1078,11 +1096,7 @@ fn a_queued_approval_cannot_pair_another_wallet() {
 		let mut pairing = core::pin::pin!(fixture.hosts().pair(fixture.code()));
 		assert!(futures::poll!(&mut pairing).is_pending(), "the approved code must wait its turn");
 		assert_eq!(fixture.platform.pair_host_reviews.lock().unwrap().len(), 1);
-		fixture
-			.signing_host
-			.activate_local_session(RootEntropy::new(OTHER_ENTROPY))
-			.await
-			.unwrap();
+		fixture.activate_wallet(OTHER_ENTROPY).await;
 		drop(queue);
 		pairing.await
 	});
@@ -1095,9 +1109,8 @@ fn a_queued_approval_cannot_pair_another_wallet() {
 #[test]
 fn an_unanswered_replacement_keeps_the_original_host_and_its_slot() {
 	let fixture = Fixture::accepting(&["new", "ignored", "new"]);
-	let previous = PairedSsoPeer { encryption_public_key: OTHER_PEER.encryption_public_key, ..fixture.peer };
 	let hosts = fixture.hosts();
-	let original = futures::executor::block_on(fixture.store_synced_host(previous));
+	let original = futures::executor::block_on(fixture.store_synced_host(fixture.rekeyed_peer()));
 	let mut changes = hosts.observe();
 
 	let send_answer = fixture.hold_answer();
@@ -1147,11 +1160,7 @@ fn a_disconnect_cannot_be_signed_by_the_next_wallet() {
 			futures::poll!(&mut unpair).is_pending(),
 			"unpair must wait for the pending allocation"
 		);
-		fixture
-			.signing_host
-			.activate_local_session(RootEntropy::new(OTHER_ENTROPY))
-			.await
-			.unwrap();
+		fixture.activate_wallet(OTHER_ENTROPY).await;
 		drop(slot);
 		unpair.await
 	});
@@ -1169,11 +1178,7 @@ fn a_fresh_activation_of_the_same_wallet_needs_a_fresh_responder() {
 
 	let served = while_serving(&fixture, reporting_server(events, None), async {
 		let started = serving.next().await;
-		fixture
-			.signing_host
-			.activate_local_session(RootEntropy::new(ENTROPY))
-			.await
-			.unwrap();
+		fixture.activate_wallet(ENTROPY).await;
 		[started, serving.next().await, serving.next().await]
 	});
 
