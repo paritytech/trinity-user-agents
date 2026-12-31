@@ -1,6 +1,6 @@
 [package]
 name = "truapi"
-version = "0.34.0"
+version = "0.35.0"
 edition.workspace = true
 license.workspace = true
 description = "TrUAPI trait and type definitions, and the runtime hosts embed"
@@ -89,6 +89,7 @@ runtime = [
     "dep:imagesize",
     "dep:mime_guess",
     "dep:emojis",
+    "dep:icu_properties",
 ]
 wasm-signing-host = ["runtime"]
 # Test-host-only shortcuts a shipping host must not carry, such as answering
@@ -154,6 +155,7 @@ imagesize = { workspace = true, features = ["gif", "jpeg", "png", "webp"], optio
 # Unicode emoji sequence data: a v2 reaction is one emoji, and both spellings of
 # an emoji, such as a bare U+2764 and U+2764 U+FE0F, are the same reaction.
 emojis = { workspace = true, optional = true }
+icu_properties = { workspace = true, features = ["compiled_data"], optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 uniffi = { workspace = true }

@@ -42,11 +42,11 @@ use crate::{
 	frame::ProtocolMessage,
 	host_logic::root_entropy::RootEntropy,
 	runtime::{
-		AccountHolder, ActionChannel, AuthorityError, DEFAULT_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
-		DevicePairingObserver, FundingProviderLink, HostAccounts, HostRole, HostSession,
-		LocalActivation, PairedSsoPeer, PairingHost, ProductConnection, ProductRuntimeAdmin,
-		ProductRuntimeHost, ResponderExit, ResumePairingError, RuntimeServices, SigningHost,
-		SsoAccountHolderService,
+		AccountHolder, ActionChannel, AnnouncedPairing, AuthorityError,
+		DEFAULT_REMOTE_AUTHORITY_RESPONSE_TIMEOUT, DevicePairingObserver, FundingProviderLink,
+		HostAccounts, HostRole, HostSession, LocalActivation, PairedSsoPeer, PairingError,
+		PairingHost, ProductConnection, ProductRuntimeAdmin, ProductRuntimeHost, ResponderExit,
+		ResumePairingError, RuntimeServices, SigningHost, SsoAccountHolderService,
 		worker_manager::{self, WorkerChatRooms, WorkerManager, WorkerOpenError},
 	},
 	subscription::HostInitiatedSubscriptionManager,
@@ -1503,16 +1503,6 @@ impl HostRuntime<SigningHost> {
 			.map_err(|err| v01::GenericError { reason: err.to_string() })
 	}
 
-	/// Answer a pairing host's handshake deeplink and serve the resulting SSO
-	/// session until it ends.
-	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.respond_to_pairing"))]
-	pub async fn respond_to_pairing(
-		&self,
-		deeplink: &str,
-	) -> Result<ResponderExit, v01::GenericError> {
-		self.role.sso_responder().respond_to_pairing(deeplink).await.map_err(Into::into)
-	}
-
 	/// Tell a pairing host that allowance allocation is under way, so it leaves
 	/// its QR screen while the allocation runs.
 	///
@@ -1522,12 +1512,8 @@ impl HostRuntime<SigningHost> {
 	pub async fn notify_pairing_allowance_allocation(
 		&self,
 		deeplink: &str,
-	) -> Result<crate::runtime::AnnouncedPairing, v01::GenericError> {
-		self.role
-			.sso_responder()
-			.notify_pairing_allowance_allocation(deeplink)
-			.await
-			.map_err(Into::into)
+	) -> Result<AnnouncedPairing, PairingError> {
+		self.role.sso_responder().notify_pairing_allowance_allocation(deeplink).await
 	}
 
 	/// Tell a pairing host that pairing failed, so it reports `reason` and
@@ -1541,7 +1527,7 @@ impl HostRuntime<SigningHost> {
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.notify_pairing_failed"))]
 	pub async fn notify_pairing_failed(
 		&self,
-		announced: &crate::runtime::AnnouncedPairing,
+		announced: &AnnouncedPairing,
 		reason: String,
 	) -> Result<(), v01::GenericError> {
 		self.role
@@ -1553,8 +1539,8 @@ impl HostRuntime<SigningHost> {
 
 	/// Answer a pairing host's handshake without entering its long-lived serve loop.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.establish_pairing"))]
-	pub async fn establish_pairing(&self, deeplink: &str) -> Result<(), v01::GenericError> {
-		self.role.sso_responder().establish_pairing(deeplink).await.map_err(Into::into)
+	pub async fn establish_pairing(&self, deeplink: &str) -> Result<(), PairingError> {
+		self.role.sso_responder().establish_pairing(deeplink).await
 	}
 
 	/// Resume a previously paired host from its persisted public peer keys.

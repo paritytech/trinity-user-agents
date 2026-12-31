@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use trinity_stack::Descriptor;
 
+use super::AppIds;
 use crate::chain_runtime::encode_hex;
 
 /// A chain of the stack a host runs, as the host's own features keep it.
@@ -11,11 +12,13 @@ use crate::chain_runtime::encode_hex;
 #[cfg_attr(test, derive(Debug))]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct HostChain {
+	/// What identifies the chain's stack: the link's key, or its URL for an
+	/// unsigned stack.
+	pub stack_id: String,
 	/// The chain's role in the descriptor, such as `People`.
 	pub role: String,
-	/// The id the host keeps the chain under. It is the id
-	/// the build config's `chainIds` gives the chain's role, such as
-	/// `release-people`, or else `<stack id>/<role>`.
+	/// The id the host keeps the chain under, such as `release-people`, as
+	/// [`AppIds::chain_id`] gives it.
 	pub chain_id: String,
 	/// The chain's genesis hash.
 	pub genesis_hash: [u8; 32],
@@ -31,20 +34,17 @@ pub struct HostChain {
 
 impl HostChain {
 	/// The chains `descriptor` names, in its order, for the stack `stack_id`,
-	/// with the ids `chain_ids` gives by role.
-	pub fn of_stack(
-		stack_id: &str,
-		descriptor: &Descriptor,
-		chain_ids: &BTreeMap<String, String>,
-	) -> Vec<Self> {
+	/// with the ids `app_ids` gives by role.
+	pub fn of_stack(stack_id: &str, descriptor: &Descriptor, app_ids: &AppIds) -> Vec<Self> {
 		descriptor
 			.chains
 			.iter()
 			.map(|chain| {
 				let genesis_hash = chain.genesis();
 				Self {
+					stack_id: stack_id.to_owned(),
 					role: chain.role.clone(),
-					chain_id: Self::chain_id_of(stack_id, &chain.role, chain_ids),
+					chain_id: app_ids.chain_id(stack_id, &chain.role),
 					genesis_hash,
 					rpc: chain.rpc.clone(),
 					cache_key: format!(
@@ -57,13 +57,6 @@ impl HostChain {
 			.collect()
 	}
 
-	/// Whether this is a chain of the stack `stack_id`, which its
-	/// [`Self::cache_key`] starts with.
-	#[cfg(not(target_arch = "wasm32"))]
-	pub fn is_of_stack(&self, stack_id: &str) -> bool {
-		self.cache_key.strip_prefix(stack_id).is_some_and(|rest| rest.starts_with(':'))
-	}
-
 	/// Whether a host that launched with `launched` can keep it while this is
 	/// how the stack names the chain: it did not restart, and the stack still
 	/// lists one of the endpoints the host launched with.
@@ -72,12 +65,6 @@ impl HostChain {
 		self.chain_id == launched.chain_id &&
 			self.cache_key == launched.cache_key &&
 			self.rpc.iter().any(|endpoint| launched.rpc.contains(endpoint))
-	}
-
-	/// The id the chain in `role` of the stack `stack_id` is kept under, with
-	/// the ids `chain_ids` gives by role, as [`Self::chain_id`] says.
-	pub fn chain_id_of(stack_id: &str, role: &str, chain_ids: &BTreeMap<String, String>) -> String {
-		chain_ids.get(role).cloned().unwrap_or_else(|| format!("{stack_id}/{role}"))
 	}
 }
 

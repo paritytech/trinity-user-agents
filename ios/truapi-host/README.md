@@ -94,8 +94,9 @@ manifest PR to keep `main` current. SPM pins the resolved revision in the app's
 `Package.resolved`; update it with File > Packages > Update in Xcode or
 `xcodebuild -resolvePackageDependencies` after the tag is published.
 
-`HostRuntimeConfig.stack` is required. It is the Trinity stack the build runs,
-as a `BundledStack` of two byte arrays, each a file the build ships as is:
+`HostRuntimeConfig.stack` is required. It is the Trinity stack the app runs,
+as a `BundledStack` of two byte arrays, each a file the build ships as is, and
+an optional link:
 
 - `config` is the build config, a `*.build.json` file. It names the stack's
   link, the build's policy on reserved values and the ids the app keeps the
@@ -107,12 +108,27 @@ as a `BundledStack` of two byte arrays, each a file the build ships as is:
   served. When the config's link carries a key, the core verifies the copy
   under it. Only a config that does not allow reserved values may name an
   unsigned stack.
+- `imported` is the link of a stack the person imported, or `nil` to run the
+  bundled stack. Only a build whose config sets `imports` runs another stack.
 
 The core takes every chain it uses from the descriptor, and answers products'
 chain info queries from its `chains` and `network`. The descriptor's TLD is the
 one the wallet's reserved identities derive under. An invalid stack makes
 `TrUAPIHostRuntime(bridge:runtimeConfig:remoteConfig:workerEngine:)` throw
-`NativeRuntimeConfigError.Invalid(reason:)`.
+`NativeRuntimeConfigError.Invalid(reason:)`. With `imported` set it throws
+`NotImported` when there is no stored copy of that stack the core can run, and
+`ImportsNotAccepted` when the build does not accept imports.
+
+The app calls `BundledStack.importStack(databaseDirectory:fetcher:)` before an
+imported stack's first run. The call fetches the stack's descriptor through a
+`NativeStackFetcher`, saves it in that stack's database directory and returns
+what to show in the confirmation prompt. If the import fails, the
+`StackImportError` says why.
+
+`BundledStack.storageName()` gives the directory's name. The app creates it
+before the import, and deletes it when the person declines a stack they never
+confirmed. [RUNTIME.md](../../rust/crates/truapi/RUNTIME.md#imported-stacks) has
+the import rules.
 
 `HostRuntimeConfig.installationStatus` is required. It says whether this phone is the user's active installation. Only the
 active phone can use NFT purses. Pass the status the app last saved, or `.unknown` if it saved none. Report each change with
@@ -369,44 +385,19 @@ cannot check are the host's to keep: send a render context only for a surface
 the product's manifest `includes`, and publish a renderer action only from the
 current tree of an open render stream.
 
-The runtime answers other devices pairing with it:
-`notifyPairingAllowanceAllocation(deeplink:)` and
-`notifyPairingFailed(announced:reason:)` are the two notices a peer gets before
-the answer, `establishPairing(deeplink:)` is the answer,
-`resumePairing(peer:)` serves the session for its whole life and belongs in its
-own task, and `disconnectPairedHost(peer:)` ends it. Only
-`.peerDisconnected` from `resumePairing` authorises dropping the stored
-pairing. The host persists the peer between answering and serving, which is why
-those are separate calls.
+The runtime answers other devices pairing with it.
+[Inter-host SSO](../../rust/crates/truapi/RUNTIME.md#inter-host-sso) lists the
+steps to pair a device, what to undo when one fails, and how to end a pairing.
+The method names there are the Rust ones, which are camelCase here. In Swift:
 
-Two steps around them are the host's. `establishPairing` signs its answer with
-this host's own SSO statement identity, so `.walletSso` has to be allocated
-before it runs, and the peer's device statement account has to be tracked
-alongside it for the peer to author into the session:
-`parsePairingDeeplink(deeplink:)` reads that account out of the deeplink before
-any notice goes out, and a pairing that then fails untracks it again unless the
-device was already paired. `disconnectPairedHost` submits the notice and nothing more, so ending
-a pairing also means cancelling that peer's `resumePairing` task and untracking
-its renewal account; dropping the stored pairing alone leaves both running.
-
-Which undo a failure owes is the thrown case, not the message: `.rejected`
-means the peer may already have been reached and its target tracked, while
-`.undecodableDeeplink` is refused before either happens and leaves nothing to
-undo.
-
-The core prompts for nothing along the way, so asking the user is the host's
-too. `parsePairingDeeplink` returns the peer's `metadata` alongside it for that
-prompt: the host name, version, icon and platform the peer put in its QR,
-trimmed and stripped of the control characters and bidirectional overrides that
-would otherwise rewrite the prompt's own text around them, capped at 512
-characters, and `nil` where nothing renderable was sent. Safe to render is not
-verified: nothing signs that metadata, so a prompt built from it says what the
-peer calls itself, never who it is.
-
-The handle `notifyPairingAllowanceAllocation` returns holds the responder
-statement secret its notice was signed with, and nothing consumes it, so drop
-the last reference once the pairing settles rather than holding it for the life
-of the session.
+- `Stack.openBundled(stack:databaseDirectory:)` opens the stack whose
+  `checkPairingDeeplink(deeplink:)` reads the peer to prompt for.
+- When the `refusal` of a `PairingError.StackRefused` is
+  `.otherStack(name:link:)`, show its `name` and `link`.
+- `notifyPairingAllowanceAllocation(deeplink:)` returns a handle that nothing
+  consumes. Drop the last reference to it once the pairing succeeds or fails.
+- `resumePairing(peer:)` runs for the life of the session, so give it its own
+  task.
 
 `devicePaired` on the runtime bridge reports a device that finished pairing
 with this signing host, carrying the `PairedSsoPeer` the pairing produced. The
