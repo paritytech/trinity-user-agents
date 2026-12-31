@@ -66,8 +66,8 @@ class DeviceSyncEngineTest {
     }
 
     private fun TestScope.engine() = DeviceSyncEngine(
-        ourStatementAccountId = ByteArray(32).intoAccountId(),
         session = mockk {
+            every { ourStatementAccountId } returns ByteArray(32).intoAccountId()
             every { host.pairingId } returns 17L
             every { statementAccountId } returns ByteArray(32) { 1 }.intoAccountId()
             every { identifier } returns "desktop"

@@ -12,6 +12,7 @@ import uniffi.truapi.PairedHost
 /** Inter-own-device transport for one paired device. [dispose] cancels everything. */
 class OwnDeviceSession(
     val host: PairedHost,
+    val ourStatementAccountId: AccountId,
     val communicationSession: CommunicationSession,
     private val scope: CoroutineScope,
 ) : Identifiable {

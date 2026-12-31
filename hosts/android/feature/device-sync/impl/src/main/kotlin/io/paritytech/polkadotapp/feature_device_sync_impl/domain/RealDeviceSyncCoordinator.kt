@@ -1,6 +1,5 @@
 package io.paritytech.polkadotapp.feature_device_sync_impl.domain
 
-import io.paritytech.polkadotapp.chains.multiNetwork.ChainRegistry
 import io.paritytech.polkadotapp.common.data.storage.DatabaseWriteLock
 import io.paritytech.polkadotapp.common.data.time.TimeProvider
 import io.paritytech.polkadotapp.common.utils.CollectionDiffer
@@ -8,8 +7,6 @@ import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.childScope
 import io.paritytech.polkadotapp.common.utils.diffed
 import io.paritytech.polkadotapp.common.utils.mapListNotNull
-import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
-import io.paritytech.polkadotapp.feature_account_api.data.repository.getWalletAccountIdIn
 import io.paritytech.polkadotapp.feature_device_sync_api.domain.DeviceSyncCoordinator
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.storage.SyncUpdateIdProvider
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.engine.DeviceSyncEngine
@@ -34,8 +31,6 @@ import javax.inject.Singleton
 class RealDeviceSyncCoordinator @Inject constructor(
     private val devicesSessionManager: DevicesSessionManager,
     private val peerChannelFactory: PeerChannelFactory,
-    private val accountRepository: AccountRepository,
-    private val chainRegistry: ChainRegistry,
     private val pairedHosts: PairedHosts,
     private val syncUpdateIdProvider: SyncUpdateIdProvider,
     private val collectors: List<@JvmSuppressWildcards SyncEntityCollector>,
@@ -68,15 +63,10 @@ class RealDeviceSyncCoordinator @Inject constructor(
             Timber.d("Device ${session.host.metadata.hostName}-${session.identifier} stopped sync")
         }
 
-        if (diff.added.isEmpty()) return
-
-        val ourStatementAccountId = accountRepository.getWalletAccountIdIn(chainRegistry.peopleChain())
-
         diff.added.forEach { session ->
             Timber.d("Device ${session.host.metadata.hostName}-${session.identifier} started sync")
             val engineScope = childScope(supervised = true)
             val engine = DeviceSyncEngine(
-                ourStatementAccountId = ourStatementAccountId,
                 session = session,
                 peerChannelFactory = peerChannelFactory,
                 pairedHosts = pairedHosts,

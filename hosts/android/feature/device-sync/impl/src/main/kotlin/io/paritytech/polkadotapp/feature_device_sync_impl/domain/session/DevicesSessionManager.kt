@@ -1,7 +1,6 @@
 package io.paritytech.polkadotapp.feature_device_sync_impl.domain.session
 
 import io.paritytech.polkadotapp.chains.multiNetwork.ChainRegistry
-import io.paritytech.polkadotapp.common.data.memory.SingleValueCache
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.InformationSize.Companion.kilobytes
 import io.paritytech.polkadotapp.common.utils.childScope
@@ -30,10 +29,10 @@ import javax.inject.Singleton
 
 @Singleton
 class DevicesSessionManager @Inject constructor(
-    sessionCreatorFactory: CommunicationSessionCreator.Factory,
+    private val sessionCreatorFactory: CommunicationSessionCreator.Factory,
     private val communicationEncryptionFactory: CommunicationEncryption.Factory,
-    accountRepository: AccountRepository,
-    chainRegistry: ChainRegistry,
+    private val accountRepository: AccountRepository,
+    private val chainRegistry: ChainRegistry,
     private val pairedHosts: PairedHosts,
     dispatchers: CoroutineDispatchers,
 ) : CoroutineScope {
@@ -44,13 +43,6 @@ class DevicesSessionManager @Inject constructor(
     override val coroutineContext = dispatchers.io + SupervisorJob()
 
     private val sessionsFlow = MutableStateFlow<Map<PairingId, OwnDeviceSession>>(emptyMap())
-
-    private val localSession = SingleValueCache {
-        val wallet = accountRepository.getWalletAccount()
-        val account = SessionAccount.Local(accountId = wallet.accountIdIn(chainRegistry.peopleChain()), pin = null)
-        val creator = sessionCreatorFactory.create(wallet, StatementStoreActivityReporting.NotReported)
-        creator to account
-    }
 
     fun startSubscriptions() {
         pairedHosts.observe()
@@ -72,7 +64,9 @@ class DevicesSessionManager @Inject constructor(
     }
 
     private suspend fun createSession(host: PairedHost) = runCancellableCatching {
-        val (sessionCreator, localAccount) = localSession()
+        val wallet = accountRepository.getWalletAccount()
+        val localAccount = SessionAccount.Local(accountId = wallet.accountIdIn(chainRegistry.peopleChain()), pin = null)
+        val sessionCreator = sessionCreatorFactory.create(wallet, StatementStoreActivityReporting.NotReported)
         val peerPublicKey = host.peer.publicKey
 
         val encryption = communicationEncryptionFactory.createWithDeviceKeypair(peerPublicKey)
@@ -92,6 +86,11 @@ class DevicesSessionManager @Inject constructor(
             maxStatementSize = MAX_STATEMENT_SIZE,
         )
 
-        OwnDeviceSession(host = host, communicationSession = communicationSession, scope = scope)
+        OwnDeviceSession(
+            host = host,
+            ourStatementAccountId = localAccount.accountId,
+            communicationSession = communicationSession,
+            scope = scope,
+        )
     }.logFailure("DevicesSessionManager: failed to create session for device ${host.deviceId}")
 }
