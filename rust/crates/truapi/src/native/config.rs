@@ -6,7 +6,9 @@ use std::{
 
 use trinity_stack::Pointer;
 
-use super::{callbacks::NativeStackFetcher, platform::StackFetcherHost};
+use super::{
+	callbacks::NativeStackFetcher, executor::shared_native_executor, platform::StackFetcherHost,
+};
 use crate::{
 	installation::InstallationStatus,
 	platform::{
@@ -14,7 +16,7 @@ use crate::{
 		ProductContext, ProductId, RuntimeConfigValidationError, StackError, StackImport,
 		StackImportError, StackRefresh, StackServices,
 	},
-	stack::{self, BundledChainFacts, ChainFacts},
+	stack::{self, ChainFacts, StackChainFacts},
 	store::{Db, DbError, core_db_config},
 	time::{RealTimer, SystemClock},
 };
@@ -115,10 +117,10 @@ impl BundledStack {
 	/// Blocks while it opens the database.
 	///
 	/// Fails with `Invalid` when the build config, the link or the stack's copy
-	/// is refused or a service the host needs is missing. An imported stack can
-	/// also fail with `ImportsNotAccepted` or `NotImported`, or with
-	/// `DatabaseUnavailable` when it has no `database_directory` or its database
-	/// cannot be read.
+	/// is refused or a service the host needs is missing, or for an imported
+	/// stack the payment asset. An imported stack can also fail with
+	/// `ImportsNotAccepted` or `NotImported`, or with `DatabaseUnavailable` when
+	/// it has no `database_directory` or its database cannot be read.
 	pub fn launch_services(
 		&self,
 		database_directory: Option<String>,
@@ -184,10 +186,14 @@ impl BundledStack {
 
 	/// Imports the stack [`Self::imported`] links to, before its first run.
 	///
-	/// Stores the descriptor in the core database in `database_directory` and
-	/// returns what the host shows the person. [`BuildConfig::import`] says when
-	/// it fetches the descriptor through `fetcher` and when it refuses the
-	/// stack. A link to the build's own stack, or no link, returns
+	/// Stores the descriptor in the core database in `database_directory`, with
+	/// what the chains an app needs say of themselves for
+	/// [`StackServices::chain_facts`], and returns what the host shows the
+	/// person. [`BuildConfig::import_with_chain_facts`] says when it fetches
+	/// the descriptor through `fetcher` and when it refuses the stack.
+	/// "Reading the chains during a native import" in `RUNTIME.md` says which
+	/// chains it reads and when, and how long it waits for them. The core dials
+	/// them itself. A link to the build's own stack, or no link, returns
 	/// [`StackImport::Bundled`] and touches nothing.
 	///
 	/// The host creates `database_directory` first, under the name
@@ -205,9 +211,13 @@ impl BundledStack {
 		let core_db = open_core_db_in(Path::new(&database_directory))
 			.await
 			.map_err(|error| StackImportError::StorageUnavailable { reason: error.to_string() })?;
-		let prompt = config
-			.import(&self.descriptor, pointer, &core_db, &StackFetcherHost { fetcher })
-			.await?;
+		let spawner = shared_native_executor()
+			.map_err(|error| StackImportError::Unreachable { reason: error.to_string() })?
+			.spawner();
+		let fetcher = StackFetcherHost { fetcher };
+		let import =
+			config.import_with_chain_facts(&self.descriptor, pointer, &core_db, &fetcher, spawner);
+		let prompt = import.await?;
 		Ok(StackImport::Imported { prompt })
 	}
 }
@@ -247,11 +257,14 @@ impl StackServices {
 	/// The core reads these facts from the chains and stores them in
 	/// `database_directory`. `bundled`, the file `truapi-host stack chain-facts`
 	/// wrote for this build's config, gives the address prefixes and whatever
-	/// the core has not stored. Facts from before a chain restarted from genesis
-	/// or its stack started a new generation count as not stored. A chain that
-	/// neither covers has no entry.
-	/// [`NativeStackCallbacks::chain_facts_changed`] tells the host when the
-	/// result changes.
+	/// the core has not stored. An imported stack takes nothing from that file:
+	/// [`BundledStack::import_stack`] stored the same facts for the chains an
+	/// app needs, so any other chain has no address prefix. Facts the core read
+	/// from before a chain restarted from genesis or its stack started a new
+	/// generation count as not stored. A chain that none of these covers has no
+	/// entry.
+	/// [`NativeStackCallbacks::chain_facts_changed`] tells the host when a
+	/// running core changes the result.
 	///
 	/// Blocks while it opens and reads the database. If it cannot, or there is
 	/// no `database_directory`, every fact comes from `bundled`. The call then
@@ -267,12 +280,11 @@ impl StackServices {
 		bundled: Option<Vec<u8>>,
 	) -> Result<HashMap<String, ChainFacts>, NativeRuntimeConfigError> {
 		let bundled =
-			bundled
-				.map(|file| BundledChainFacts::parse(&file))
-				.transpose()
-				.map_err(|error| NativeRuntimeConfigError::Invalid {
+			bundled.map(|file| StackChainFacts::parse(&file)).transpose().map_err(|error| {
+				NativeRuntimeConfigError::Invalid {
 					reason: format!("the bundled chain facts: {error}"),
-				})?;
+				}
+			})?;
 		let read = |directory: String| {
 			let directory = Path::new(&directory);
 			let db = open_core_db(directory)?;
@@ -363,7 +375,7 @@ pub struct NativeResolvedHostRuntimeConfig {
 pub enum NativeRuntimeConfigError {
 	/// A configuration field is invalid, or the stack's copy is refused. An
 	/// imported stack's stored copy is refused when it names a reserved value or
-	/// lacks a service the host needs.
+	/// lacks a service or payment asset the host needs.
 	#[error("{reason}")]
 	Invalid {
 		/// Which field was refused, and why.

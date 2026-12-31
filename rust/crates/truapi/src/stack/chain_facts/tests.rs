@@ -12,6 +12,14 @@ fn read_pusd() -> PaymentAssetFacts {
 	PaymentAssetFacts { pallet_index: 50, token: fixtures::token("pUSD", 6) }
 }
 
+/// Keeps `symbol` in `db` as the token the core read from the Asset Hub of
+/// `services`.
+fn keep_token(db: &Db, services: &StackServices, symbol: &str) {
+	let properties = serde_json::json!({ "tokenSymbol": symbol, "tokenDecimals": 10 });
+	let token = NativeToken::from_properties(&properties);
+	block_on(NativeToken::store(db, &services.chains[0], token)).expect("the token is kept");
+}
+
 /// The facts file of a build on Paseo Next, older than what the chains say.
 fn bundled_file() -> Vec<u8> {
 	let facts = serde_json::json!({
@@ -47,11 +55,8 @@ fn the_chains_are_described_once_the_running_chains_were_read() {
 		block_on(services.stored_chain_facts(&db)).expect("the database reads")
 	};
 	let before_any_read = facts(&services);
-	let dot = serde_json::json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 });
 	let issued = IssuedPaymentAsset::of(&services).expect("the services name a payment asset");
-	let token_kept =
-		NativeToken::store(&db, &services.chains[0], NativeToken::from_properties(&dot));
-	block_on(token_kept).expect("the token is kept");
+	keep_token(&db, &services, "DOT");
 	block_on(issued.store_facts(&db, Some(read_pusd()))).expect("the facts are kept");
 
 	let asset_hub = ChainFacts {
@@ -83,11 +88,8 @@ fn the_chains_are_described_once_the_running_chains_were_read() {
 fn bundled_facts_stand_in_only_for_what_was_not_read() {
 	let db = open_memory_core_db();
 	let services = fixtures::nightly("0xkey:first");
-	let bundled = BundledChainFacts::parse(&bundled_file()).expect("a facts file");
-	let pas = serde_json::json!({ "tokenSymbol": "PAS", "tokenDecimals": 10 });
-	let token_kept =
-		NativeToken::store(&db, &services.chains[0], NativeToken::from_properties(&pas));
-	block_on(token_kept).expect("the token is kept");
+	let bundled = StackChainFacts::parse(&bundled_file()).expect("a facts file");
+	keep_token(&db, &services, "PAS");
 	let issued = IssuedPaymentAsset::of(&services).expect("the services name a payment asset");
 	block_on(issued.store_facts(&db, Some(read_pusd()))).expect("the facts are kept");
 
@@ -108,6 +110,44 @@ fn bundled_facts_stand_in_only_for_what_was_not_read() {
 		HashMap::from([
 			("nightly-ah".to_owned(), asset_hub),
 			("nightly-people".to_owned(), people),
+		])
+	);
+}
+
+/// A running core read a chain last, so what it read is newest. The file a build
+/// ships comes next, and what an import read fills in the rest.
+#[test]
+fn a_fact_comes_from_the_core_then_the_build_then_the_import() {
+	let db = open_memory_core_db();
+	let services = fixtures::nightly("0xkey:first");
+	let file = |chains: serde_json::Value| {
+		let file = serde_json::json!({ "stack": "0xkey", "chains": chains });
+		StackChainFacts::parse(file.to_string().as_bytes()).expect("a facts file")
+	};
+	let token = |symbol: &str| serde_json::json!({ "symbol": symbol, "decimals": 10 });
+	let bundled = file(serde_json::json!({
+		"AssetHub": { "nativeToken": token("BUILD"), "addressPrefix": 1 },
+		"People": { "nativeToken": token("BUILD") },
+	}));
+	let imported = file(serde_json::json!({
+		"AssetHub": { "nativeToken": token("IMPORT"), "addressPrefix": 2 },
+		"People": { "nativeToken": token("IMPORT"), "addressPrefix": 2 },
+	}));
+	block_on(imported.store(&db)).expect("the facts are kept");
+	keep_token(&db, &services, "CORE");
+
+	let facts = block_on(services.known_chain_facts(&db, Some(&bundled)));
+
+	let chain = |symbol: &str, address_prefix: u16| ChainFacts {
+		native_token: Some(fixtures::token(symbol, 10)),
+		address_prefix: Some(address_prefix),
+		payment_asset: None,
+	};
+	assert_eq!(
+		facts.expect("the database reads"),
+		HashMap::from([
+			("nightly-ah".to_owned(), chain("CORE", 1)),
+			("nightly-people".to_owned(), chain("BUILD", 2)),
 		])
 	);
 }
@@ -154,4 +194,49 @@ fn without_a_database_the_facts_are_the_bundled_ones_or_a_failure() {
 			"the host has to learn that the database is what it lacks: {failure:?}"
 		);
 	}
+}
+
+/// An imported stack has no file from the build, and its testnet restarts like
+/// any other. The facts its import stored then stand in as a shipped file would:
+/// they outlive the restart, what the core has read since comes first, and no
+/// other stack gets them.
+#[test]
+fn an_imports_facts_stand_in_as_a_shipped_file_does() {
+	let db = open_memory_core_db();
+	for stack in ["0xanother", "0xkey"] {
+		let mut file: serde_json::Value =
+			serde_json::from_slice(&bundled_file()).expect("a JSON file");
+		file["stack"] = stack.into();
+		let imported: StackChainFacts = serde_json::from_value(file).expect("a facts file");
+		block_on(imported.store(&db)).expect("the facts are kept");
+	}
+	let running = fixtures::nightly("0xkey:restarted");
+	keep_token(&db, &running, "PAS");
+	let facts = |services: StackServices| {
+		block_on(services.known_chain_facts(&db, None)).expect("the database reads")
+	};
+
+	let asset_hub = ChainFacts {
+		native_token: Some(fixtures::token("PAS", 10)),
+		address_prefix: Some(0),
+		payment_asset: None,
+	};
+	let people = ChainFacts {
+		native_token: None,
+		address_prefix: Some(42),
+		payment_asset: Some(HeldAsset {
+			token: fixtures::token("OLD", 12),
+			..fixtures::held_pusd()
+		}),
+	};
+	assert_eq!(
+		[facts(running), facts(fixtures::nightly("0xother:first"))],
+		[
+			HashMap::from([
+				("nightly-ah".to_owned(), asset_hub),
+				("nightly-people".to_owned(), people),
+			]),
+			HashMap::new(),
+		]
+	);
 }

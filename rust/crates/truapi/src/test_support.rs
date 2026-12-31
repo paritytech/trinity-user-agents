@@ -624,6 +624,15 @@ pub fn with_host_services(mut descriptor: serde_json::Value) -> serde_json::Valu
 	descriptor
 }
 
+/// `descriptor` naming asset `id` of Asset Hub's `Assets` pallet as the one
+/// payments are made in.
+pub fn paying_in(mut descriptor: serde_json::Value, id: u32) -> serde_json::Value {
+	descriptor["assets"] = serde_json::json!([
+		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": id },
+	]);
+	descriptor
+}
+
 /// `descriptor` moved to the `testnet` TLD.
 pub fn on_testnet(mut descriptor: serde_json::Value) -> serde_json::Value {
 	descriptor["tld"] = "testnet".into();
@@ -639,10 +648,7 @@ pub fn expired(mut descriptor: serde_json::Value) -> serde_json::Value {
 /// `descriptor` without its Bulletin chain. It still passes the descriptor
 /// rules, but the core cannot run it.
 pub fn without_bulletin(mut descriptor: serde_json::Value) -> serde_json::Value {
-	descriptor["chains"]
-		.as_array_mut()
-		.expect("chains is an array")
-		.retain(|chain| chain["role"] != "Bulletin");
+	test_chains(&mut descriptor).retain(|chain| chain["role"] != "Bulletin");
 	descriptor
 }
 
@@ -703,17 +709,30 @@ pub fn refused_for_pinned(field: &str) -> Option<crate::platform::StackRefreshOu
 	})
 }
 
+/// The `chains` entries of `descriptor`.
+pub fn test_chains(descriptor: &mut serde_json::Value) -> &mut Vec<serde_json::Value> {
+	descriptor["chains"].as_array_mut().expect("chains is an array")
+}
+
 /// The `chains` entry of `descriptor` with this role.
 pub fn test_chain<'a>(
 	descriptor: &'a mut serde_json::Value,
 	role: &str,
 ) -> &'a mut serde_json::Value {
-	descriptor["chains"]
-		.as_array_mut()
-		.expect("chains is an array")
+	test_chains(descriptor)
 		.iter_mut()
 		.find(|chain| chain["role"] == role)
 		.expect("the test descriptor has the role")
+}
+
+/// A listener on a free port of this machine for a test to answer as a node,
+/// and the node's URL. Connections wait while the test answers none, and are
+/// refused once the listener is dropped.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn local_node() -> (std::net::TcpListener, String) {
+	let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+	let url = format!("ws://{}", listener.local_addr().expect("a bound address"));
+	(listener, url)
 }
 
 /// A `lightSpec` entry whose digest is 32 bytes of `digest`.
@@ -737,10 +756,7 @@ pub fn reserved_test_descriptor(sequence: u32) -> serde_json::Value {
 	test_chain(&mut descriptor, "Relay")["lightSpec"] = test_light_spec(0x5a);
 	let mut collectives = test_descriptor_chain("Collectives", [0xc0; 32], Some(1001));
 	collectives["lightSpec"] = test_light_spec(0xc5);
-	descriptor["chains"]
-		.as_array_mut()
-		.expect("chains is an array")
-		.insert(0, collectives);
+	test_chains(&mut descriptor).insert(0, collectives);
 	descriptor["assets"] = serde_json::json!([
 		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 1984 },
 		{ "role": "fee", "chain": "AssetHub", "pallet": "Assets", "id": 1337 },

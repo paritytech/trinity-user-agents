@@ -5,7 +5,7 @@ use serde_json::json;
 use super::*;
 use crate::{
 	stack::{AppIds, ReservedValuesPolicy, Stack, StackError},
-	test_support::{TEST_STACK_ID, TEST_STACK_PEOPLE, published_test_descriptor},
+	test_support::{TEST_STACK_ID, TEST_STACK_PEOPLE, paying_in, published_test_descriptor},
 };
 
 fn address(byte: u8) -> String {
@@ -152,14 +152,7 @@ fn a_service_neither_copy_names_fails_naming_it() {
 /// copy, as it does the Coinage instance.
 #[test]
 fn the_payment_asset_is_paid_in_on_the_chain_that_runs_coinage() {
-	let mut stored = held(
-		|descriptor| {
-			descriptor["assets"] = json!([
-				{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 7 },
-			]);
-		},
-		&bundled(),
-	);
+	let mut stored = held(|descriptor| *descriptor = paying_in(descriptor.take(), 7), &bundled());
 	stored.app_ids = AppIds::try_new(BTreeMap::new(), BTreeMap::from([("People".to_owned(), 1)]))
 		.expect("no chain ids to share");
 

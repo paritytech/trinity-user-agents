@@ -61,10 +61,9 @@ throws `NotImported` when there is no stored copy of that stack the core can run
 and `ImportsNotAccepted` when the build does not accept imports.
 
 The app calls `BundledStack.importStack(databaseDirectory, fetcher)` before an
-imported stack's first run. The call fetches the stack's descriptor through a
-`NativeStackFetcher`, saves it in that stack's database directory and returns
-what to show in the confirmation prompt. If the import fails, the
-`StackImportException` says why.
+imported stack's first run, with a `NativeStackFetcher` that gets the stack's
+descriptor. The call returns what to show in the confirmation prompt, or throws a
+`StackImportException` that says why the import failed.
 
 `BundledStack.storageName()` gives the directory's name. The app creates it
 before the import, and deletes it when the person declines a stack they never

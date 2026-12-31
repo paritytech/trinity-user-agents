@@ -236,9 +236,10 @@ impl StackRefresh {
 	///
 	/// An import stored that copy, and nothing is fetched before the stack
 	/// starts. On native the refresh refuses a newer copy that lacks a service
-	/// the host's own features need. `reserved_values` and `app_ids` are the
-	/// build's, and the stack runs under [`ReservedValuesPolicy::for_imports`]
-	/// and [`AppIds::for_imports`] of them.
+	/// or payment asset the host's own features need. `reserved_values` and
+	/// `app_ids` are the build's, and the stack runs under
+	/// [`ReservedValuesPolicy::for_imports`] and [`AppIds::for_imports`] of
+	/// them.
 	///
 	/// Fails with [`StackError::RecordUnreadable`] or
 	/// [`StackError::NotImported`], and as [`Self::import`] does for a stored
@@ -297,7 +298,7 @@ impl StackRefresh {
 	/// Call it before [`Self::start`].
 	///
 	/// Fails with [`StackError::MissingService`] when the running copy lacks a
-	/// service the host needs.
+	/// service the host needs, or for an imported stack the payment asset.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn hold_host_to(&self, launch_services: StackServices) -> Result<(), StackError> {
 		self.shared.source().hold_host_to(launch_services)
@@ -341,7 +342,8 @@ impl StackRefresh {
 	/// The [`StackServices`] of the copy the core runs.
 	///
 	/// Fails with [`StackError::MissingService`] when that copy lacks a
-	/// service or contract the host needs.
+	/// service or contract the host needs, or for an imported stack the payment
+	/// asset.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn launch_services(&self) -> Result<StackServices, StackError> {
 		self.shared.source().launch_services()
@@ -702,7 +704,7 @@ pub async fn store_record(
 }
 
 /// `write`'s outcome, or a failure once [`STORE_TIMEOUT`] passes without one.
-async fn within_store_timeout(
+pub async fn within_store_timeout(
 	write: impl Future<Output = Result<(), GenericError>>,
 	timer: &dyn Timer,
 ) -> Result<(), GenericError> {

@@ -784,7 +784,7 @@ so `make dev` leaves the board empty with no error.
 
 ## How it works
 
-A product calls `@parity/truapi`, which encodes each call as a SCALE frame and sends it to the Rust core. In a browser, `@parity/truapi-host` runs the core as WASM in a Worker and passes it the frames over a `MessagePort`. The iOS and Android apps open a localhost WebSocket bridge in the core for the product's WebView to connect to, and implement the core's platform callbacks through UniFFI. The `truapi-host` CLI links the core and takes frames over a WebSocket. Each host supplies the core's chain connections: dotli and the CLI through `truapi-provider`, the phone apps through their own WebSocket clients.
+A product calls `@parity/truapi`, which encodes each call as a SCALE frame and sends it to the Rust core. In a browser, `@parity/truapi-host` runs the core as WASM in a Worker and passes it the frames over a `MessagePort`. The iOS and Android apps open a localhost WebSocket bridge in the core for the product's WebView to connect to, and implement the core's platform callbacks through UniFFI. The `truapi-host` CLI links the core and takes frames over a WebSocket. Each host supplies the core's chain connections: dotli and the CLI through `truapi-provider`, the phone apps through their own WebSocket clients. When a phone app imports a stack, the core reads the chains the app needs through `truapi-provider`.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/truapi-architecture-dark.svg">

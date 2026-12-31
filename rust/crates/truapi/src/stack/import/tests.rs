@@ -6,8 +6,10 @@ use truapi::latest::GenericError;
 
 use super::*;
 use crate::{
+	chain_runtime::RuntimeFailure,
 	host_logic::sso::pairing::{self, PairingStackRefusal},
 	stack::{AppIds, POLKADOT_PEOPLE_GENESIS, StackFetchAnswer, StackFetchRequest},
+	store::open_memory_core_db,
 	test_support::{
 		IMPORTED_STACK_SECRET, MemoryStackRecords, TEST_STACK_PEOPLE, expired, pairing_deeplink_on,
 		published_test_descriptor, published_test_descriptor_at, reserved_test_descriptor,
@@ -127,22 +129,27 @@ fn the_prompt_shows_the_name_without_what_could_reorder_the_prompt() {
 }
 
 /// A host may show why an import failed. The link's author wrote the chain role
-/// a refusal names and the address a redirect leads to, so neither may reorder
-/// or take over what the host shows around it.
+/// a refusal names and the address a redirect leads to, and a chain's node wrote
+/// the error it answered with. None of them may reorder or take over what the
+/// host shows around it.
 #[test]
 fn a_failed_import_shows_no_text_that_could_reorder_the_message() {
-	let written_by_the_author = format!("\u{202e}kcats\n{}", "n".repeat(MAX_REASON_CHARS));
+	let written_elsewhere = format!("\u{202e}kcats\n{}", "n".repeat(MAX_REASON_CHARS));
 	let shown = |before: &str| {
 		let whole = format!("{before}kcats{}", "n".repeat(MAX_REASON_CHARS));
 		whole.chars().take(MAX_REASON_CHARS).collect::<String>()
 	};
-	let bad_role = trinity_stack::Error::ParaId(format!("missing on {written_by_the_author}"));
+	let bad_role = trinity_stack::Error::ParaId(format!("missing on {written_elsewhere}"));
 
 	assert_eq!(
 		[
 			StackImportError::from(StackError::Descriptor(bad_role)),
 			StackImportError::from(StackError::Unreachable {
-				reason: format!("HTTP 302 to {written_by_the_author}"),
+				reason: format!("HTTP 302 to {written_elsewhere}"),
+			}),
+			StackImportError::from(ChainFactsReadError::Chain {
+				role: "People".to_owned(),
+				failure: RuntimeFailure::host_failure("read", written_elsewhere),
 			}),
 		],
 		[
@@ -151,6 +158,9 @@ fn a_failed_import_shows_no_text_that_could_reorder_the_message() {
 			},
 			StackImportError::Unreachable {
 				reason: shown("stack descriptor could not be fetched: HTTP 302 to "),
+			},
+			StackImportError::Unreachable {
+				reason: shown("the People chain cannot be read: read: "),
 			},
 		]
 	);
@@ -539,4 +549,31 @@ fn a_build_that_reserves_a_tld_no_stack_can_have_opens_no_imported_stack() {
 		open_stored(build, &launchable(TEST_STACK_PEOPLE)),
 		Err(StackError::UnsupportedReservedTld { tld: "li".to_owned() })
 	);
+}
+
+/// A person waits on an import, and a database that is stuck never answers, so
+/// the import has to end by itself there too.
+#[test]
+fn an_import_gives_up_on_a_database_that_does_not_store_the_facts() {
+	let db = open_memory_core_db();
+	let (release, released) = std::sync::mpsc::channel::<()>();
+	let stuck = db.write(move |_| {
+		// Fails once the test drops the sender, which ends the write.
+		let _ = released.recv();
+		Ok(())
+	});
+	assert!(Box::pin(stuck).as_mut().now_or_never().is_none(), "the write waits for the test");
+	let facts = StackChainFacts::parse(br#"{ "stack": "0xkey", "chains": {} }"#)
+		.expect("a facts file parses");
+	let timer = ManualTimer::default();
+	let mut store = Box::pin(store_facts(&facts, &db, &timer));
+
+	assert_eq!(store.as_mut().now_or_never(), None);
+	timer.advance(refresh::STORE_TIMEOUT);
+
+	assert_eq!(
+		store.now_or_never(),
+		Some(Err(StackImportError::NotStored { reason: "not stored within 30s".to_owned() }))
+	);
+	drop(release);
 }

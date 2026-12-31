@@ -340,7 +340,8 @@ A host imports a stack before its first run:
 
 1. Call `BundledStack::import_stack` on native, or `importStack` in the browser
    bundle. The core fetches the descriptor through the host, checks it and
-   stores it in that stack's own storage.
+   stores it in that stack's own storage. A native import also
+   [reads the chains the app needs](#reading-the-chains-during-a-native-import).
 2. Show the prompt the import returns and ask the person to confirm.
 3. If they confirm, remember that they did. Importing the stack again gives the
    same prompt, and the host asks again.
@@ -357,8 +358,15 @@ before it switches.
 
 A refused import stores no record. `StackImportError` says why the import
 failed, and in the browser the error's `kind` does. Any text it quotes from the
-link, the descriptor or the server is filtered like the prompt's `name`, so a
-host can show it.
+link, the descriptor, the server or a chain's node is filtered like the prompt's
+`name`, so a host can show it.
+
+On native the descriptor also has to name every service the app needs and, when
+the build config sets `paymentAssetIds`, a payment asset the app can use, as
+[`PaymentAsset::of_stack`](src/stack/payment_asset.rs) finds it. The app's wallet
+does not work without one. A build's own stack still starts without a payment
+asset, and `truapi-host stack verify --config` checks that the copy a build ships
+has one.
 
 The host keeps the prompt's `name` with the link so it can show the stack later.
 A native or browser host reads a running stack's name from
@@ -368,16 +376,66 @@ A native or browser host reads a running stack's name from
 A host pairs on an imported stack under the link it was imported by, as
 [Inter-host SSO](#inter-host-sso) describes.
 
+##### Reading the chains during a native import
+
+An app needs its chains' tokens and address prefixes, and the payment asset's
+details, the first time it starts on a stack. No build ships them for an
+imported stack, so a native import reads them from the chains and stores them
+for `StackServices::chain_facts`.
+
+It reads only the chains an app cannot run without: Asset Hub, People, Bulletin,
+and those that issue and hold the payment asset, if the stack has one. The
+others, such as the relay, can be down. A running core reads their tokens later,
+but not their address prefixes.
+
+The stack's RPC nodes see the device's address before the person confirms the
+prompt. A descriptor can name `ws` nodes on private addresses, and a node can
+redirect the device to any address.
+
+The core tries a chain's nodes in a random order until it can read one. If it
+can read none, it tries them again after a second, up to three times in all. If
+a chain still cannot be read, the import stores nothing and fails with:
+
+- `Unreachable`, if no node could be read or 60 seconds passed. Trying again
+  later may work.
+- `Refused`, if every node of a chain answered and none fits the descriptor. It
+  gave another genesis hash than the descriptor names, or it should issue the
+  payment asset and has none the core can use. The core does not try those nodes
+  again.
+
+If the import used the stored descriptor, it fetches the descriptor again before
+it fails. If the server gives another one, the core reads the chains once more,
+for up to 60 seconds again.
+
+The descriptor is stored last, so an interrupted first import never leaves a
+stack without its facts.
+
+Importing the same stack again normally uses the stored facts and does not
+contact the chains. The import reads the chains again only if:
+
+- it had to fetch the descriptor, for example because the stored copy expired
+- the facts of a chain or of the payment asset are missing, for example because
+  a refresh changed the payment asset
+
+A descriptor refresh does not read the chains. If it changes the payment asset,
+the app has no facts for the new asset until a running core has read them.
+
+A token or payment asset that a running core has read is used in place of the
+stored one. The address prefixes stay as the import read them.
+
 ##### Importing a stack again
 
 An import uses the stored copy without a fetch when the core can run it. If that
-copy expired or, on native, lacks a service the app needs, the core fetches the
-descriptor again. A newer copy without these problems replaces the stored one.
-Otherwise the stored copy stays and the import fails.
+copy expired or, on native, lacks a service or payment asset the app needs, the
+core fetches the descriptor again. A newer copy without these problems replaces
+the stored one, on native once the core has again read the chains the app needs.
+Otherwise the stored copy stays and the import fails. A native import also fetches
+the descriptor again when it
+[cannot read the stored copy's chains](#reading-the-chains-during-a-native-import).
 
-If the newer copy is also expired or lacks a service, the error is about that
-copy. If the core got no newer copy it accepts, the error is about the stored
-one, even when the server could not be reached or gave a copy on another TLD.
+If the newer copy has one of these problems too, the error is about that copy.
+If the core got no newer copy it accepts, the error is about the stored one, even
+when the server could not be reached or gave a copy on another TLD.
 
 An expired copy is fetched again on each try. The `renewal` in `Expired` says
 whether another try can work:
@@ -407,8 +465,8 @@ start fails, the error tells the host what to do:
 - `DatabaseUnavailable`: the stored copy could not be read, which does not say
   whether the stack was imported.
 - `Invalid` from `launch_services`, for instance after an app update that needs
-  a service the stored copy lacks: import the stack again to fetch a newer copy,
-  or run the bundled stack.
+  a service or payment asset the stored copy lacks: import the stack again to
+  fetch a newer copy, or run the bundled stack.
 
 An imported stack may not name a reserved value, even in a build whose own stack
 may. The config's `chainIds` name the bundled stack's chains, so an imported
@@ -459,8 +517,8 @@ its `sequence`. After a refused or failed fetch, `last_refresh` reports that
 fetch even if writing the record fails.
 
 For a stack a native host imported, the refresh also refuses a descriptor that
-lacks a service the app needs, as the import does. An imported stack has no
-bundled copy to take that service from, so the next start would fail.
+lacks a service or payment asset the app needs, as the import does. An imported
+stack has no bundled copy to fill the gap, so the next start would fail.
 
 On a stack whose build allows it reserved values the core pins more of the
 bundled copy, as `ReservedValuesPolicy` in [`src/stack.rs`](src/stack.rs)
@@ -495,13 +553,12 @@ one comes from. `StackServices::chain_facts` gives what the core last read from
 those chains, each one's native token and the payment asset
 ([`src/stack/chain_facts.rs`](src/stack/chain_facts.rs)). What it has not read
 comes from the file a build can ship beside its copy of the stack
-([`src/stack/bundled_chain_facts.rs`](src/stack/bundled_chain_facts.rs)), which
-is also the only source of each chain's address prefix. An imported stack takes
-nothing from that file, so its facts have no address prefixes, and no tokens or
-payment asset until the core has read them. The core reads the tokens and the
+([`src/stack/stack_chain_facts.rs`](src/stack/stack_chain_facts.rs)), which
+also gives each chain's address prefix. An imported stack takes nothing from
+that file, and its [import](#reading-the-chains-during-a-native-import) stored
+the same facts for the chains the app needs. The core reads the tokens and the
 payment asset once per runtime, after the host installs its stack callbacks, and
-calls `NativeStackCallbacks::chain_facts_changed` when a read changes those
-facts.
+calls `NativeStackCallbacks::chain_facts_changed` when a read changes those facts.
 `stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
 names the chains whose cached data the host drops, and `BundledStack::chain_id`
 gives the id of a role's chain before the host reads its launch services.

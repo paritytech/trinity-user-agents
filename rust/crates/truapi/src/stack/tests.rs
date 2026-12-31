@@ -1,6 +1,6 @@
 use super::*;
 use crate::test_support::{
-	sign_test_descriptor, test_descriptor, test_descriptor_chain, test_stack_pointer,
+	sign_test_descriptor, test_chains, test_descriptor, test_descriptor_chain, test_stack_pointer,
 };
 
 const POLKADOT_PEOPLE: [u8; 32] = [
@@ -26,10 +26,11 @@ fn reserving_extras() -> ReservedValuesPolicy {
 /// never reads.
 fn with_an_unread_role(genesis_hash: [u8; 32]) -> serde_json::Value {
 	let mut descriptor = test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
-	descriptor["chains"]
-		.as_array_mut()
-		.expect("chains is an array")
-		.push(test_descriptor_chain("Collectives", genesis_hash, Some(1001)));
+	test_chains(&mut descriptor).push(test_descriptor_chain(
+		"Collectives",
+		genesis_hash,
+		Some(1001),
+	));
 	descriptor
 }
 
@@ -129,10 +130,7 @@ fn a_copy_signed_by_another_key_is_refused() {
 fn a_stack_without_asset_hub_people_or_bulletin_is_refused() {
 	let without = |role: &str| {
 		let mut descriptor = test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
-		descriptor["chains"]
-			.as_array_mut()
-			.expect("chains is an array")
-			.retain(|chain| chain["role"] != role);
+		test_chains(&mut descriptor).retain(|chain| chain["role"] != role);
 		bundled(&descriptor, &ReservedValuesPolicy::default())
 	};
 
