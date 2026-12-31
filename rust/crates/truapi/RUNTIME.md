@@ -874,14 +874,16 @@ the code before preparing its wallet can use `PairingCode::from_deeplink`,
 ask the user through `UserConfirmationReview::PairHost`.
 The core checks that the approving wallet is still active before asking
 the host to allocate a statement slot. The allocator may switch wallets
-to find a slot. The core stores the host for the wallet that supplies it
-and answers the handshake in the version the peer sent.
+to find a slot. The core checks that the wallet that supplied the slot is
+still active before storing the host and answering in the peer's version.
 
 Approved pairings run one at a time on the core's spawner, even if the caller
 stops waiting. The core tries to tell the peer when allocation starts and
 if pairing then fails. A host that pairs again keeps its record. A new
 encryption key on the same statement account replaces the original pairing
 only on success. A failed answer restores the original record and keeps its slot.
+The wallet must be active when it signs. Once the Statement Store accepts
+the answer, changing wallets cannot undo that pairing.
 The responder can serve the host while the answer is in flight. A call to
 `paired_hosts` waits for the result so an app never starts sync with a
 provisional pairing id.
@@ -909,15 +911,15 @@ old key. The answer is signed by the wallet's own SSO statement account, which n
 statement slot of its own before `pair_host` runs: the `WalletSso` renewal
 target, for a host that keeps the core's renewal ledger.
 
-`serve_paired_hosts` serves every paired host of the active wallet for as long
-as its future is awaited: a host that pairs is served from then on, an
-unpaired one is not, one that disconnects is forgotten and its slot released,
-and after a wallet change the new wallet's hosts are served. `unpair_host`
-tells the peer, removes it and releases its slot, also when the peer could not
-be told. `observe_paired_hosts` reports each pairing added or removed, which
-is what an embedder announces to the user's contacts, since the core has no
-chat of its own. An added host has its answer on the Statement Store, which is
-not proof that the peer read it.
+`serve_paired_hosts` follows the active wallet and serves its paired hosts
+until the caller stops it. A peer can disconnect, or the app can call
+`unpair_host` to notify the peer and remove it even if notification fails.
+Once removal starts, the core finishes deleting the record, publishing the
+change and releasing the slot even if the caller stops waiting.
+
+`observe_paired_hosts` reports additions and removals so the app can notify
+contacts. An addition means the Statement Store accepted the answer. Only
+the peer knows whether it read it.
 
 The prompt uses `PairingProposalMetadata`, with each field trimmed, bounded
 and [sanitized for display](src/display_text.rs). Nothing signs this metadata.

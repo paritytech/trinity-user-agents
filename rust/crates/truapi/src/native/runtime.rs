@@ -920,9 +920,7 @@ impl NativeTrUApiHostRuntime {
 	/// Stop serving the paired hosts.
 	///
 	/// Does nothing while they are not served. Returns before serving has
-	/// ended, which it does at its next await. Serving stopped while it
-	/// forgets a host that disconnected can leave that host removed with no
-	/// change published and its slot held.
+	/// ended. A removal already in progress finishes releasing its slot.
 	pub fn stop_serving_paired_hosts(&self) {
 		self.paired_hosts_serving.lock().expect("paired hosts serving mutex poisoned").take();
 	}

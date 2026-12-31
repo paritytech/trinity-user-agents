@@ -67,10 +67,10 @@ fn pairing_deeplink_carries_raw_x25519_key() {
 	let deeplink = build_pairing_deeplink("polkadotapp", SS_PUBLIC, public, &runtime_config());
 	assert!(deeplink.starts_with("polkadotapp://pair?handshake=01"));
 
-	let proposal = decode_pairing_deeplink(&deeplink).unwrap().into_latest();
-	assert_eq!(proposal.device.statement_account_id, SS_PUBLIC);
-	assert_eq!(proposal.device.encryption_public_key, public);
-	assert_eq!(proposal.device.encryption_public_key.len(), 32);
+	assert_eq!(
+		PairingCode::from_deeplink(&deeplink).unwrap().peer(),
+		PairedSsoPeer { statement_account_id: SS_PUBLIC, encryption_public_key: public }
+	);
 }
 
 #[test]
@@ -309,16 +309,6 @@ fn every_stack_a_handshake_names_has_to_match() {
 	}
 }
 
-#[test]
-fn app_handshake_codec_uses_32_byte_ephemeral_key() {
-	let (_, public) = x25519_keypair(2);
-	let answer = VersionedHandshakeResponse::V2(v2::HandshakeResponse {
-		encrypted_message: vec![0xde, 0xad],
-		public_key: public,
-	});
-	assert_eq!(decode_app_handshake_data(&answer.encode()).unwrap(), answer);
-}
-
 fn device() -> PairedSsoPeer {
 	PairedSsoPeer { statement_account_id: SS_PUBLIC, encryption_public_key: [0xee; 32] }
 }
@@ -405,18 +395,13 @@ fn v3_reader_drops_an_entry_whose_key_it_does_not_know() {
 /// the version has to come back as a value, not as a decode failure.
 #[test]
 fn a_version_this_host_does_not_read_is_named_in_the_error() {
-	let unsupported = |index: u8| {
+	for (index, expected) in [(0x00, 1), (0x03, 4), (0xff, 256)] {
 		let code = hex::encode([&[index][..], &device_bytes(), &[0x00]].concat());
-		match decode_pairing_deeplink(&code) {
-			Err(PairingDeeplinkDecodeError::UnsupportedVersion { version }) => Some(version),
-			Ok(_) | Err(_) => None,
-		}
-	};
-
-	assert_eq!(
-		(unsupported(0x00), unsupported(0x01), unsupported(0x02), unsupported(0x03)),
-		(Some(1), None, None, Some(4))
-	);
+		std::assert_matches!(
+			decode_pairing_deeplink(&code),
+			Err(PairingDeeplinkDecodeError::UnsupportedVersion { version }) if version == expected
+		);
+	}
 }
 
 #[test]
@@ -456,10 +441,9 @@ fn both_reply_versions_carry_the_same_ciphertext_layout() {
 	let replies =
 		[VersionedHandshakeResponse::V2(body.clone()), VersionedHandshakeResponse::V3(body)];
 
-	assert_eq!(
-		replies.map(|reply| reply.encode()),
-		[0x01, 0x02].map(|tag| [&[tag, 0x08, 0xde, 0xad][..], &[0x0a; 32]].concat())
-	);
+	let bytes = [0x01, 0x02].map(|tag| [&[tag, 0x08, 0xde, 0xad][..], &[0x0a; 32]].concat());
+	assert_eq!(replies.each_ref().map(Encode::encode), bytes);
+	assert_eq!(bytes.map(|bytes| decode_app_handshake_data(&bytes).unwrap()), replies);
 }
 
 #[test]
@@ -472,7 +456,10 @@ fn handshake_x25519_chacha_round_trip_and_authentication() {
 	assert_eq!(response.decrypt(host_secret).unwrap(), answer);
 	let last = sealed.encrypted_message.len() - 1;
 	sealed.encrypted_message[last] ^= 1;
-	assert!(VersionedHandshakeResponse::V2(sealed).decrypt(host_secret).is_err());
+	std::assert_matches!(
+		VersionedHandshakeResponse::V2(sealed).decrypt(host_secret),
+		Err(HandshakeDecryptionError::Decrypt(SealError::Decrypt))
+	);
 }
 
 #[test]
