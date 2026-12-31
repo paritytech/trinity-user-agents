@@ -36,6 +36,9 @@ final class StackImportInteractorTests {
         #expect(try interactor.confirm())
         #expect(settings.string(for: .importedStackLink) == link)
         #expect(try settings.stackPick(running: bundled.importing(link)) == .running(name: "Fork"))
+        // The screens name the stack only once the app runs it.
+        #expect(try settings.stackPick(running: bundled).runningName == nil)
+        #expect(try settings.stackPick(running: bundled.importing(link)).runningName == "Fork")
         // Where the next launch opens the stack's stored copy.
         #expect(try StubStackImporter.hasFile(in: TrUAPIHostRuntimeProvider.coreDatabaseDirectory(stack: storage)))
         #expect(try !interactor.confirm())

@@ -203,7 +203,7 @@ The Apps slot (with Browse) or the Network slot (without Browse) opens the shelf
 - The top row holds a connection status icon and a settings icon. Neither is a tab. Connection status opens as a page sheet. Settings opens as a modal navigation stack. Both close the shelf first. `MainTabBarWireframe` builds that stack through the injected `TabFactoryProtocol`. Opening device details while the Settings stack is the topmost presented controller pushes onto it.
 - The grid holds one cell per open product. Tapping a cell mounts that product and closes the shelf. A long press opens a context menu with Close. The cell's Close accessibility action does the same.
 
-Without Browse, the shelf holds only the chain status rows. `setChainStatus` feeds them from `MainTabBarViewController.showChainStatus`, and `ConnectionStatusPanelView(rows:)` draws them. It has no settings icon, no product cells and no grid. The Network slot toggles it, and it does not open the connection status sheet.
+Without Browse, the shelf holds only the chain status rows. `setChainStatus` feeds them from `MainTabBarViewController.showChainStatus`, and `ConnectionStatusPanelView(rows:stackName:)` draws them. It has no settings icon, no product cells and no grid. The Network slot toggles it, and it does not open the connection status sheet.
 
 ## Panels
 
@@ -381,6 +381,8 @@ Adopters: `WalletMainViewController` and `ThemeSelectionHostingController` (Sett
 ## Top Status Strip
 
 A fixed-height strip sits at the top of the container. It shows one ring per connection row. Each ring's accessibility label is the chain title and its state. No chain name is drawn. The strip has no tap handling, does not fold, and does not hide.
+
+While the app runs an imported Trinity stack, `StatusBarTitleButton` shows the stack's name after every title, as in "Pocket · Fork". A name that does not fit is cut short there. `ConnectionStatusPanelView` shows it in full under its heading. Both take the name from `TrUAPIBundledStack.pick` through their view factories.
 
 - `installStatusBar()` sets `additionalSafeAreaInsets.top` to the strip height once, in `viewDidLoad`. Every mounted navigation controller passes that inset to the screens it pushes, so a pushed screen's top safe area already includes the strip.
 - The strip paints no fill. The container's background shows behind the system status bar and the strip.

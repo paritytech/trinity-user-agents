@@ -138,6 +138,7 @@ private extension SPAViewFactory {
                 logger: Logger.shared,
                 hostProvider: hostProvider
             )
+            controller.stackName = TrUAPIBundledStack.pick.runningName
             controller.modalPresentationStyle = configuration.presentation == .fullScreen ? .fullScreen : .pageSheet
             return controller
         case .pushed,

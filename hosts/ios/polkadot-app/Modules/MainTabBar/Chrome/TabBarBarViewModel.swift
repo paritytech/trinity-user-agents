@@ -36,6 +36,8 @@ final class TabBarBarViewModel {
     var shelfChips: [TabBarShelfChip] = []
     #if !FEATURE_PRODUCTS
         var chainStatusRows: [ChainConnectionStatusViewModel] = []
+        /// The imported stack the app runs. Set once, by the tab bar controller.
+        var stackName: String?
     #endif
     var mountedChipId: UUID?
     @ObservationIgnored var onShelfChipTapped: ((UUID) -> Void)?

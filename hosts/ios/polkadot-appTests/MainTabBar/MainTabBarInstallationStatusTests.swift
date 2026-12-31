@@ -12,7 +12,8 @@ struct MainTabBarInstallationStatusTests {
             interactor: IdleTabBarInteractor(),
             wireframe: wireframe,
             chipViewModelFactory: SPATabChipViewModelFactory(flowStateProvider: SPAFlowStateProvider()),
-            fundingActivity: FundingActivityCenter(service: FundingService(logger: MockLogger()), logger: MockLogger())
+            fundingActivity: FundingActivityCenter(service: FundingService(logger: MockLogger()), logger: MockLogger()),
+            stackName: nil
         )
         let newPhone = polkadot_app.ActiveInstallation(
             installationId: Data(repeating: 0x02, count: 32),

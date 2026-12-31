@@ -29,7 +29,7 @@ struct TabBarBarView: View {
                 #if FEATURE_PRODUCTS
                     TabBarShelfView(model: model, pillProductId: pillProductId)
                 #else
-                    ConnectionStatusPanelView(rows: model.chainStatusRows)
+                    ConnectionStatusPanelView(rows: model.chainStatusRows, stackName: model.stackName)
                 #endif
             }
         )

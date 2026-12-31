@@ -17,19 +17,21 @@ final class MainTabBarPresenter {
 
     private let chipViewModelFactory: SPATabChipViewModelFactory
     private let fundingActivity: FundingActivityCenterProtocol
-    private let connectionStatusViewModel = ConnectionStatusSheetViewModel()
+    private let connectionStatusViewModel: ConnectionStatusSheetViewModel
     private var hasLeftReplacedInstallation = false
 
     init(
         interactor: MainTabBarInteractorInputProtocol,
         wireframe: MainTabBarWireframeProtocol,
         chipViewModelFactory: SPATabChipViewModelFactory,
-        fundingActivity: FundingActivityCenterProtocol
+        fundingActivity: FundingActivityCenterProtocol,
+        stackName: String?
     ) {
         self.interactor = interactor
         self.wireframe = wireframe
         self.chipViewModelFactory = chipViewModelFactory
         self.fundingActivity = fundingActivity
+        connectionStatusViewModel = ConnectionStatusSheetViewModel(stackName: stackName)
     }
 }
 
