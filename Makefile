@@ -3,7 +3,7 @@
 # Run `make help` for the list of targets.
 
 .DEFAULT_GOAL := help
-.PHONY: help setup build codegen test check fmt fmt-check check-generated clean playground wasm wasm-crypto-test uniffi uniffi-kotlin android-check provider-android-check ios-sim-build ios-sim-run android-jni android-publish-local dotli-link dev dev-cli dev-bootstrap debugger dev-link-check e2e-dotli e2e-cli-diagnosis e2e-cli-backends e2e-signing-cli e2e-pairing-cli e2e-chat-cli e2e-pocket-cli e2e-cross-product e2e-preimage-submit-prompt e2e-trusted-device-permission e2e-chain-head-failure-cause e2e-follow-after-transport-cut e2e-tx-during-outage e2e-cli-update e2e-host-playground-android e2e-host-playground-ios headless install cli-runner cli-dist matrix explorer xcframework android-chat-playground-run e2e-funding-cli
+.PHONY: help setup build codegen test check fmt fmt-check check-generated clean playground wasm worker-module wasm-crypto-test uniffi uniffi-kotlin android-check provider-android-check ios-sim-build ios-sim-run android-jni android-publish-local dotli-link dev dev-cli dev-bootstrap debugger dev-link-check e2e-dotli e2e-cli-diagnosis e2e-cli-backends e2e-signing-cli e2e-pairing-cli e2e-chat-cli e2e-pocket-cli e2e-cross-product e2e-preimage-submit-prompt e2e-trusted-device-permission e2e-chain-head-failure-cause e2e-follow-after-transport-cut e2e-tx-during-outage e2e-cli-update e2e-host-playground-android e2e-host-playground-ios headless install cli-runner cli-dist matrix explorer xcframework android-chat-playground-run e2e-funding-cli
 
 CARGO ?= cargo
 # The dated nightly CI runs; see nightly-toolchain.
@@ -162,10 +162,16 @@ PROVIDER_CDYLIB := $(UNIFFI_CDYLIB_DIR)/libtruapi_provider.so
 endif
 
 UNIFFI_SWIFT_TMP := target/uniffi-swift-out
+
+# Extra truapi features for the native host builds below, such as
+# TRUAPI_FEATURES=script-workers. The bindings and the library they bind must be
+# built with the same features.
+TRUAPI_FEATURES ?=
+TRUAPI_FEATURE_FLAGS := $(if $(TRUAPI_FEATURES),--features $(TRUAPI_FEATURES),)
 PROVIDER_SWIFT_TMP := target/uniffi-provider-swift-out
 
 uniffi: check-generated ## Generate Swift bindings from the truapi cdylib into target/uniffi-swift-out (consumed by ios/truapi-host/scripts/rebuild.sh).
-	$(CARGO) build -p truapi --profile codegen
+	$(CARGO) build -p truapi --profile codegen $(TRUAPI_FEATURE_FLAGS)
 	$(PRUNE_CODEGEN_INCREMENTAL)
 	rm -rf $(UNIFFI_SWIFT_TMP)
 	mkdir -p $(UNIFFI_SWIFT_TMP)
@@ -229,10 +235,55 @@ android-chat-playground-run: ## Run the TrUAPI Playground Chat diagnosis in a he
 	}
 	TRUAPI_ANDROID_E2E_APK="$(TRUAPI_ANDROID_E2E_APK)" node scripts/launch-android-chat-playground.mjs
 
+WORKER_MODULE_WASM := target/wasm32-wasip1/worker-module/truapi_worker_module.wasm
+WORKER_MODULE_OUT := rust/crates/truapi-worker/generated
+WORKER_MODULE_NEW := target/worker-module-generated
+# The WABT release every build translates with, so all of them compile the same C.
+# scripts/install-wabt.sh holds the checksums of that release.
+WABT_VERSION := 1.0.42
+WABT_DOWNLOADS := target/wabt
+# Where WABT is installed. Its wasm2c and the runtime sources its output needs must be
+# of one version, so both come from here. Unset, it is the installed WABT when that is
+# the pinned version, and otherwise a download of the pinned release.
+WABT_PREFIX ?= $(if $(filter $(WABT_VERSION),$(shell wasm2c --version 2>/dev/null)),$(patsubst %/bin/wasm2c,%,$(shell command -v wasm2c)),$(WABT_DOWNLOADS)/wabt-$(WABT_VERSION))
+
+$(WABT_DOWNLOADS)/wabt-$(WABT_VERSION)/bin/wasm2c:
+	sh scripts/install-wabt.sh $(WABT_VERSION) $(WABT_DOWNLOADS)
+
+# The WASI SDK release whose clang and C library compile QuickJS for the module.
+# scripts/install-wasi-sdk.sh holds the checksums of that release.
+WASI_SDK_VERSION := 24.0
+WASI_SDK_DOWNLOADS := $(CURDIR)/target/wasi-sdk
+# Where the WASI SDK is installed. Unset, it is a download of the pinned release.
+# rquickjs-sys compiles with the SDK this names, and without it downloads one it does
+# not check.
+WASI_SDK ?= $(WASI_SDK_DOWNLOADS)/wasi-sdk-$(WASI_SDK_VERSION)
+
+$(WASI_SDK_DOWNLOADS)/wasi-sdk-$(WASI_SDK_VERSION)/bin/clang:
+	sh scripts/install-wasi-sdk.sh $(WASI_SDK_VERSION) $(WASI_SDK_DOWNLOADS)
+
+# The output is replaced only when it differs, so a rerun that changes nothing does not
+# make cargo compile the translation again.
+worker-module: $(WABT_PREFIX)/bin/wasm2c $(WASI_SDK)/bin/clang ## Build the worker guest as a wasm module and translate it to C for truapi-worker's sandboxed engine.
+	@test "$$($(WABT_PREFIX)/bin/wasm2c --version)" = "$(WABT_VERSION)" || { \
+		echo "wasm2c is $$($(WABT_PREFIX)/bin/wasm2c --version), and this repository translates with $(WABT_VERSION)"; exit 1; }
+	rustup target add wasm32-wasip1
+	WASI_SDK="$(abspath $(WASI_SDK))" $(CARGO) build -p truapi-worker-module --target wasm32-wasip1 --profile worker-module
+	rm -rf $(WORKER_MODULE_NEW)
+	mkdir -p $(WORKER_MODULE_NEW)
+	$(WABT_PREFIX)/bin/wasm2c $(WORKER_MODULE_WASM) --module-name=guest -o $(WORKER_MODULE_NEW)/guest.c
+	cp $(WABT_PREFIX)/share/wabt/wasm2c/wasm-rt-*.c $(WABT_PREFIX)/share/wabt/wasm2c/wasm-rt-*.h \
+		$(WABT_PREFIX)/share/wabt/wasm2c/wasm-rt-*.inc $(WABT_PREFIX)/include/wasm-rt*.h $(WORKER_MODULE_NEW)/
+	@if diff -rq $(WORKER_MODULE_NEW) $(WORKER_MODULE_OUT) >/dev/null 2>&1; then \
+		rm -rf $(WORKER_MODULE_NEW); \
+	else \
+		rm -rf $(WORKER_MODULE_OUT) && mv $(WORKER_MODULE_NEW) $(WORKER_MODULE_OUT); \
+	fi
+
 UNIFFI_KOTLIN_OUT := android/truapi-host/src/main/kotlin/generated
 
 uniffi-kotlin: check-generated ## Regenerate Kotlin UniFFI bindings from the truapi cdylib.
-	$(CARGO) build -p truapi --profile codegen
+	$(CARGO) build -p truapi --profile codegen $(TRUAPI_FEATURE_FLAGS)
 	$(PRUNE_CODEGEN_INCREMENTAL)
 	rm -rf $(UNIFFI_KOTLIN_OUT)
 	mkdir -p $(UNIFFI_KOTLIN_OUT)
@@ -250,7 +301,7 @@ android-jni: check-generated ## Cross-compile libtruapi.so for Android ABIs into
 	@command -v cargo-ndk >/dev/null || { echo "cargo-ndk not found: cargo install cargo-ndk"; exit 1; }
 	$(CARGO) ndk $(foreach abi,$(ANDROID_ABIS),-t $(abi)) \
 		-o $(ANDROID_JNILIBS) \
-		build --release -p truapi
+		build --release -p truapi $(TRUAPI_FEATURE_FLAGS)
 	# cargo-ndk also copies dependency cdylib intermediates (hash-suffixed,
 	# statically linked into libtruapi.so already); keep only ours.
 	find $(ANDROID_JNILIBS) -name '*.so' ! -name 'libtruapi.so' -delete
@@ -523,7 +574,7 @@ XCFRAMEWORK_CARGO_FLAGS := $(if $(filter release,$(XCFRAMEWORK_PROFILE)),--relea
 xcframework: uniffi ## Build truapi_server.xcframework for iOS device + simulator (SIM_ONLY=1 for simulator only).
 	rustup target add $(XCFRAMEWORK_TARGETS)
 	IPHONEOS_DEPLOYMENT_TARGET=$(IOS_DEPLOYMENT_TARGET) $(CARGO) build -p truapi \
-		$(XCFRAMEWORK_CARGO_FLAGS) \
+		$(XCFRAMEWORK_CARGO_FLAGS) $(TRUAPI_FEATURE_FLAGS) \
 		$(XCFRAMEWORK_TARGETS:%=--target %)
 	rm -rf $(XCFRAMEWORK_OUT) $(XCFRAMEWORK_HEADERS)
 	mkdir -p $(XCFRAMEWORK_HEADERS)

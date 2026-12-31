@@ -151,10 +151,20 @@ rust/crates/
   truapi/                Rust traits, versioned envelopes, latest payload re-exports, and the
                          host runtime (feature `runtime`): dispatcher, typed SCALE logic,
                          chain signing, WASM surface, host syscall traits
+                         and, behind `script-workers`, running a product worker as a
+                         script through truapi-worker when a host's engine asks for it
+                         (in its wasm sandbox on iOS and Android, and elsewhere with
+                         `worker-sandbox`)
   truapi-codegen/        rustdoc JSON to TypeScript client + Rust dispatcher
   truapi-macros/         TrUAPI wire annotations and inter-host SSO proc macros
   truapi-provider/       Network provider backends (WebSocket RPC or smoldot light-client) and chain-access traits
   truapi-verifiable/     Ring-VRF operations over `verifiable`; a lazily loaded WASM module in the browser
+  truapi-worker/         Runs a product worker's ES modules in QuickJS on a thread of its own,
+                         with QuickJS as a wasm module translated to C on iOS and Android,
+                         and elsewhere with its `sandbox` feature
+  truapi-worker-abi/     What a worker guest and the code that runs it agree on; links no QuickJS
+  truapi-worker-guest/   QuickJS and the worker's JavaScript environment, which use their host through one interface
+  truapi-worker-module/  truapi-worker-guest as a WebAssembly module, built by `make worker-module`
   trinity-stack/         Trinity stack descriptors: parse, verify, sign, links, reader state,
                          refresh policy, the known stacks' links; conformance vectors and
                          JSON Schema
@@ -203,6 +213,12 @@ scripts/battery.sh         Run the generated battery against both headless CLI h
                            plus the Pocket phase a Worker execution serves
 scripts/cli-backends-e2e.ts
                            Run the CLI on both chain backends and compare what each serves
+scripts/worker-replay-fixtures.ts
+                           Write the worker bundle that truapi-worker's replay test runs and
+                           the conversation with it, recorded in Polkadot Desktop's sandbox
+scripts/install-wabt.sh    Download the pinned WABT release that `make worker-module` translates with
+scripts/install-wasi-sdk.sh
+                           Download the pinned WASI SDK release that `make worker-module` compiles QuickJS with
 scripts/bundle-size.mjs    Measure the JS and WASM the truapi-* packages ship, against a baseline
 scripts/ci-gates.py        Evaluate .github/hosts.json, what each host is built from, into the
                            ci.yml change gates
@@ -240,6 +256,11 @@ dependency. The UniFFI bindings and the container bundle are gitignored build
 outputs; `scripts/rebuild.sh` regenerates them along with the xcframework
 (`make xcframework` + `make uniffi`); see
 [`ios/truapi-host/README.md`](ios/truapi-host/README.md).
+`make uniffi`, `uniffi-kotlin`, `xcframework` and `android-jni` build the core with
+its default features. Pass `TRUAPI_FEATURES=script-workers` to add `runWorkerScript`,
+and pass it to the bindings and to the library they bind alike. With it, a build for
+iOS or Android runs the worker's script in the wasm sandbox and needs
+`make worker-module` first.
 The container publishes `window.__HOST_API_TRANSPORT__`, a frame channel over its
 host connection. Each product's SDK builds its own client over it.
 The [container permission boundary](js/container/README.md) documents the protected
