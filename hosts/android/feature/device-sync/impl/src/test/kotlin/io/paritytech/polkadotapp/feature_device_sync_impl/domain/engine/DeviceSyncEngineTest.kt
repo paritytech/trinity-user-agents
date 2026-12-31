@@ -8,7 +8,9 @@ import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.Bina
 import io.paritytech.polkadotapp.common.domain.model.intoAccountId
 import io.paritytech.polkadotapp.common.utils.childScope
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.signaling.SyncSignalingEnvelope
+import io.paritytech.polkadotapp.feature_device_sync_impl.domain.session.OwnDeviceSession
 import io.paritytech.polkadotapp.feature_sso_api.domain.PairedHosts
+import io.paritytech.polkadotapp.test_shared.pairedDesktop
 import io.paritytech.polkadotapp.tools_media_connection_api.domain.PeerChannelFactory
 import io.paritytech.polkadotapp.tools_media_connection_api.domain.signaling.SignalingMessage
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -66,16 +68,15 @@ class DeviceSyncEngineTest {
     }
 
     private fun TestScope.engine() = DeviceSyncEngine(
-        session = mockk {
-            every { ourStatementAccountId } returns ByteArray(32).intoAccountId()
-            every { host.pairingId } returns 17L
-            every { statementAccountId } returns ByteArray(32) { 1 }.intoAccountId()
-            every { identifier } returns "desktop"
-            every { communicationSession } returns mockk {
+        session = OwnDeviceSession(
+            host = pairedDesktop().copy(pairingId = 17L),
+            ourStatementAccountId = ByteArray(32).intoAccountId(),
+            communicationSession = mockk {
                 every { subscribeEvents() } returns emptyFlow()
                 every { sendMessage(capture(sent)) } returns Unit
-            }
-        },
+            },
+            scope = backgroundScope,
+        ),
         peerChannelFactory = channels,
         pairedHosts = pairedHosts,
         updateIdProvider = mockk(),

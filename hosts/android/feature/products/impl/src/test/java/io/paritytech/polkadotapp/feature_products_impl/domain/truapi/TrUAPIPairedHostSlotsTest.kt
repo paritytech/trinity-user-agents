@@ -15,6 +15,8 @@ import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocato
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlotAllocator
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlotHolder
 import io.paritytech.polkadotapp.test_shared.any
+import io.paritytech.polkadotapp.test_shared.assertFailureOf
+import io.paritytech.polkadotapp.test_shared.pairedDesktop
 import io.paritytech.polkadotapp.test_shared.whenever
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -22,10 +24,9 @@ import org.junit.Test
 import org.mockito.Mockito
 import org.mockito.Mockito.verify
 import uniffi.truapi.PairedHostSlotException
-import uniffi.truapi.PairedSsoPeer
 
 class TrUAPIPairedHostSlotsTest {
-    private val peer = PairedSsoPeer(ByteArray(32) { 1 }, ByteArray(32) { 2 })
+    private val peer = pairedDesktop().peer
     private val account = peer.statementAccountId.intoAccountId()
 
     // mockk cannot stub a function that takes a context parameter.
@@ -43,10 +44,6 @@ class TrUAPIPairedHostSlotsTest {
     private val knownChains = KnownChains(people = "people", assetHub = "assetHub", bulletIn = "bulletin")
     private val slots = TrUAPIPairedHostSlots(allocator, PendingHostPairing(), connections, knownChains)
 
-    /**
-     * A host unpaired earlier in the period is still in the chain's slot table, so only a slot this allocation
-     * records is renewed in the next one.
-     */
     @Test
     fun `a host with no slot gets one of its own at the priority of the user's own devices`() = runTest {
         withSlotOnRecordFor(emptySet())
@@ -57,10 +54,6 @@ class TrUAPIPairedHostSlotsTest {
         verifyAllocated(OnExistingAllocationStrategy.INCREASE)
     }
 
-    /**
-     * The core asks on every pairing, and a second slot for one host would take a device off the wallet's limit.
-     * The slot on record may be from an earlier period, which the allocator renews before it looks for the host.
-     */
     @Test
     fun `a host with a slot on record keeps that one and is given no second`() = runTest {
         withSlotOnRecordFor(setOf(account))
@@ -71,10 +64,6 @@ class TrUAPIPairedHostSlotsTest {
         verifyAllocated(OnExistingAllocationStrategy.IGNORE)
     }
 
-    /**
-     * The core finishes an approved pairing after its sheet has closed, when no screen keeps the chain connected
-     * that the slot is allocated on.
-     */
     @Test
     fun `the people chain is connected while the slot is allocated and let go after`() = runTest {
         withSlotOnRecordFor(emptySet())
@@ -90,31 +79,28 @@ class TrUAPIPairedHostSlotsTest {
         assertEquals(setOf("people") to emptySet<ChainId>(), connectedWhileAllocating to connected)
     }
 
-    /** The core tells the pairing host why pairing failed, and the app shows its device limit, from this one answer. */
     @Test
     fun `a full slot table is reported as no free slot`() = runTest {
         withSlotOnRecordFor(emptySet())
         val tableFull = StatementStoreSlotAllocationError.NoAllocationAvailable(IllegalStateException("table full"))
         withAllocationEnding(Result.failure(tableFull))
 
-        val failure = runCatching { slots.allocate(peer) }.exceptionOrNull()
+        val result = runCatching { slots.allocate(peer) }
 
-        assertEquals(PairedHostSlotException.NoFreeSlot::class, failure?.let { it::class })
+        assertFailureOf<PairedHostSlotException.NoFreeSlot>(result)
     }
 
-    /** The device limit screen tells the user to remove a device, which frees nothing when the chain is unreachable. */
     @Test
     fun `any other allocation failure is not reported as a full slot table`() = runTest {
         withSlotOnRecordFor(emptySet())
         val unreachable = StatementStoreSlotAllocationError.Unknown(IllegalStateException("chain unreachable"))
         withAllocationEnding(Result.failure(unreachable))
 
-        val failure = runCatching { slots.allocate(peer) }.exceptionOrNull()
+        val result = runCatching { slots.allocate(peer) }
 
-        assertEquals(PairedHostSlotException.Failed::class, failure?.let { it::class })
+        assertFailureOf<PairedHostSlotException.Failed>(result)
     }
 
-    /** A slot left on record is renewed every period and keeps counting against the wallet's device limit. */
     @Test
     fun `a removed host gives its slots back`() = runTest {
         whenever(allocator.deallocateAllSlots(account, PAIRED_HOST_SLOT_TAG)).thenReturn(Result.success(Unit))

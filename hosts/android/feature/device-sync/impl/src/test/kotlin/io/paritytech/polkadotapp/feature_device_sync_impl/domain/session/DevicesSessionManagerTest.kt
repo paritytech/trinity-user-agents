@@ -9,6 +9,7 @@ import io.paritytech.polkadotapp.common.utils.CollectionDiffer
 import io.paritytech.polkadotapp.common.utils.diffed
 import io.paritytech.polkadotapp.feature_account_api.domain.model.MetaAccount
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.CommunicationSessionCreator
+import io.paritytech.polkadotapp.test_shared.pairedDesktop
 import io.paritytech.polkadotapp.test_shared.testDispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
@@ -20,18 +21,10 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import uniffi.truapi.PairedHost
-import uniffi.truapi.PairedSsoPeer
-import uniffi.truapi.PairingProposalMetadata
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DevicesSessionManagerTest {
-    private val desktop = PairedHost(
-        pairingId = 1L,
-        peer = PairedSsoPeer(ByteArray(32) { 1 }, ByteArray(32) { 2 }),
-        metadata = PairingProposalMetadata("Polkadot Desktop", null, null, null, null),
-        pairedAt = 1_700_000_000uL,
-    )
+    private val desktop = pairedDesktop()
     private val hosts = MutableStateFlow(listOf(desktop))
 
     private var currentWallet = wallet(3)

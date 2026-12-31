@@ -15,6 +15,7 @@ import io.paritytech.polkadotapp.common.BuildConfig
 import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
 import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessReportCollector
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WorkerCrashes
+import io.paritytech.polkadotapp.test_shared.pairedDesktop
 import io.paritytech.polkadotapp.test_shared.testDispatchers
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,8 +40,6 @@ import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.NativeRuntimeConfigException
 import uniffi.truapi.NativeTrUApiHostRuntime
 import uniffi.truapi.PairHostReview
-import uniffi.truapi.PairedSsoPeer
-import uniffi.truapi.PairingProposalMetadata
 import uniffi.truapi.ProductId
 import uniffi.truapi.Stack
 import uniffi.truapi.UserConfirmationReview
@@ -156,10 +155,8 @@ class TrUAPIHostRuntimeProviderTest {
     fun `only the active sheet can approve its own pairing`() = runTest {
         val pendingPairing = PendingHostPairing()
         provider(confirmationLauncher = mockk(), pendingPairing = pendingPairing).runtime().getOrThrow()
-        val review = PairHostReview(
-            peer = PairedSsoPeer(ByteArray(32) { 1 }, ByteArray(32) { 2 }),
-            metadata = PairingProposalMetadata(null, null, null, null, null),
-        )
+        val desktop = pairedDesktop()
+        val review = PairHostReview(desktop.peer, desktop.metadata)
 
         val asked = mutableListOf<PairHostReview>()
         val sheet = PendingHostPairing.Pairing({ asked += it; true }, StalenessReportCollector.NoOp)

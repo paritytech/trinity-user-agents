@@ -29,6 +29,7 @@ import io.paritytech.polkadotapp.feature_transactions.api.data.ExtrinsicService
 import io.paritytech.polkadotapp.feature_transactions.api.domain.model.TransactionOrigin
 import io.paritytech.polkadotapp.test_shared.any
 import io.paritytech.polkadotapp.test_shared.anyUInt
+import io.paritytech.polkadotapp.test_shared.assertSuccess
 import io.paritytech.polkadotapp.test_shared.eq
 import io.paritytech.polkadotapp.test_shared.eqUInt
 import io.paritytech.polkadotapp.test_shared.whenever
@@ -491,10 +492,6 @@ class RealStatementStoreSlotAllocatorTest {
     }
 
     // -- assertion / verification helpers --
-
-    private fun assertSuccess(result: Result<*>) {
-        assertTrue("expected Result.success but was ${result.exceptionOrNull()}", result.isSuccess)
-    }
 
     private fun assertNoAllocationAvailable(result: Result<Unit>) {
         assertTrue(result.isFailure)
