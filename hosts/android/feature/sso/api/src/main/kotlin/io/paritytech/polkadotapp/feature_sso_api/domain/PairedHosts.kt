@@ -1,6 +1,5 @@
 package io.paritytech.polkadotapp.feature_sso_api.domain
 
-import io.novasama.substrate_sdk_android.extensions.toHexString
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.domain.model.X25519PublicKey
 import io.paritytech.polkadotapp.common.domain.model.intoAccountId
@@ -48,9 +47,9 @@ interface PairedHosts {
     suspend fun saveDeviceSyncOffer(id: PairingId, offerId: String): Result<Unit>
 }
 
-/** Names a device by its two public keys in navigation arguments and logs. */
+/** A details screen must not follow a new pairing of the same keys. */
 val PairedHost.deviceId: String
-    get() = peer.statementAccountId.toHexString() + peer.encryptionPublicKey.toHexString()
+    get() = pairingId.toString()
 
 val PairedSsoPeer.accountId: AccountId
     get() = statementAccountId.intoAccountId()
