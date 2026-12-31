@@ -18,7 +18,7 @@ use super::{
 #[cfg(not(target_arch = "wasm32"))]
 use super::{ChainFactsReadError, PaymentAsset, StackChainFacts, StackServices};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::{Spawner, store::Db};
+use crate::{Spawner, store::Db, time::Backoff};
 use crate::{
 	display_text,
 	time::{RealTimer, SystemClock, Timer},
@@ -33,6 +33,11 @@ const MAX_REASON_CHARS: usize = 512;
 /// Hub, People and Bulletin takes 30 s.
 #[cfg(not(target_arch = "wasm32"))]
 const CHAIN_READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The pauses before an import asks a chain's nodes again. They are short
+/// because a person waits.
+#[cfg(not(target_arch = "wasm32"))]
+const CHAIN_READ_PAUSES: Backoff = Backoff::new(Duration::from_secs(1), Duration::from_secs(1));
 
 /// What a host shows a person before it first runs a stack they imported.
 ///
@@ -275,7 +280,12 @@ impl FoundStack {
 		if self.fetched.is_none() && stored.is_some_and(|facts| facts.cover(&services)) {
 			return Ok(None);
 		}
-		let read = StackChainFacts::read_from_nodes(services, CHAIN_READ_TIMEOUT, spawner);
+		let read = StackChainFacts::read_from_nodes(
+			services,
+			CHAIN_READ_TIMEOUT,
+			CHAIN_READ_PAUSES,
+			spawner,
+		);
 		Ok(Some(read.await?))
 	}
 
@@ -400,7 +410,7 @@ impl BuildConfig {
 		let stored = refresh::read_record(records, &stack_id, timer).await?;
 		let open = |record: Option<&[u8]>| {
 			let now = refresh::unix_now(&SystemClock);
-			StackSource::import(&pointer, record, &policy, self.app_ids(), now)
+			StackSource::import(&pointer, record, &policy, self.payment_asset_ids(), now)
 		};
 		let (source, fetched) = match open(stored.as_deref())? {
 			Some(source) if fetch == Fetch::IfNeeded && refuse_unoffered(&source).is_ok() => {
@@ -417,7 +427,7 @@ impl BuildConfig {
 				let (source, first) = refresh::fetch_first_copy(
 					pointer.clone(),
 					policy.clone(),
-					self.app_ids().clone(),
+					self.payment_asset_ids().clone(),
 					fetcher,
 					timer,
 					&SystemClock,
@@ -450,7 +460,7 @@ impl BuildConfig {
 			self.pointer().clone(),
 			bundled,
 			self.reserved_values().clone(),
-			self.app_ids().clone(),
+			self.payment_asset_ids().clone(),
 			records,
 			Arc::new(RealTimer),
 			Box::new(SystemClock),
@@ -471,7 +481,7 @@ impl BuildConfig {
 		StackRefresh::open_imported(
 			pointer,
 			self.reserved_values().clone(),
-			self.app_ids().clone(),
+			self.payment_asset_ids().clone(),
 			records,
 			Arc::new(RealTimer),
 			Box::new(SystemClock),
@@ -504,9 +514,8 @@ fn services_on_needed_chains(source: &StackSource) -> Result<StackServices, Stac
 	let mut services = source.launch_services()?;
 	let run = source.stack().run();
 	services.chains.retain(|chain| {
-		let is_paid_over = |asset: &PaymentAsset| {
-			asset.chain_id == chain.chain_id || asset.issuer_chain_id == chain.chain_id
-		};
+		let is_paid_over =
+			|asset: &PaymentAsset| asset.chain == chain.role || asset.issuer_chain == chain.role;
 		run.has_chain(chain.genesis_hash) ||
 			services.payment_asset.as_ref().is_some_and(is_paid_over)
 	});

@@ -73,10 +73,7 @@ fn the_chains_are_described_once_the_running_chains_were_read() {
 		[before_any_read, facts(&services), facts(&fixtures::nightly("restarted"))],
 		[
 			HashMap::new(),
-			HashMap::from([
-				("nightly-ah".to_owned(), asset_hub),
-				("nightly-people".to_owned(), people),
-			]),
+			HashMap::from([("AssetHub".to_owned(), asset_hub), ("People".to_owned(), people)]),
 			HashMap::new(),
 		]
 	);
@@ -107,10 +104,7 @@ fn bundled_facts_stand_in_only_for_what_was_not_read() {
 	};
 	assert_eq!(
 		facts.expect("the database reads"),
-		HashMap::from([
-			("nightly-ah".to_owned(), asset_hub),
-			("nightly-people".to_owned(), people),
-		])
+		HashMap::from([("AssetHub".to_owned(), asset_hub), ("People".to_owned(), people)])
 	);
 }
 
@@ -146,8 +140,8 @@ fn a_fact_comes_from_the_core_then_the_build_then_the_import() {
 	assert_eq!(
 		facts.expect("the database reads"),
 		HashMap::from([
-			("nightly-ah".to_owned(), chain("CORE", 1)),
-			("nightly-people".to_owned(), chain("BUILD", 2)),
+			("AssetHub".to_owned(), chain("CORE", 1)),
+			("People".to_owned(), chain("BUILD", 2)),
 		])
 	);
 }
@@ -174,10 +168,7 @@ fn without_a_database_the_facts_are_the_bundled_ones_or_a_failure() {
 			address_prefix: Some(42),
 			payment_asset: Some(HeldAsset { token: old(), ..fixtures::held_pusd() }),
 		};
-		Some(HashMap::from([
-			("nightly-ah".to_owned(), asset_hub),
-			("nightly-people".to_owned(), people),
-		]))
+		Some(HashMap::from([("AssetHub".to_owned(), asset_hub), ("People".to_owned(), people)]))
 	};
 	assert_eq!(
 		[unopened(), None].map(|directory| services.chain_facts(directory, bundled()).ok()),
@@ -232,10 +223,7 @@ fn an_imports_facts_stand_in_as_a_shipped_file_does() {
 	assert_eq!(
 		[facts(running), facts(fixtures::nightly("0xother:first"))],
 		[
-			HashMap::from([
-				("nightly-ah".to_owned(), asset_hub),
-				("nightly-people".to_owned(), people),
-			]),
+			HashMap::from([("AssetHub".to_owned(), asset_hub), ("People".to_owned(), people),]),
 			HashMap::new(),
 		]
 	);

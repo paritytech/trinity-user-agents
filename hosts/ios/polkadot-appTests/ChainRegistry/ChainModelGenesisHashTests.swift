@@ -31,7 +31,7 @@ struct ChainModelGenesisHashTests {
     @Test("returns the stored genesis hash when present")
     func returnsStoredGenesisWhenPresent() throws {
         let storedHex = try Data.randomOrError(of: 32).toHex()
-        let chain = makeChain(chainId: "release-people", storedGenesis: storedHex)
+        let chain = makeChain(chainId: "People", storedGenesis: storedHex)
 
         #expect(chain.explicitGenesisHash == storedHex)
         #expect(chain.genesisHash == storedHex)
@@ -39,7 +39,7 @@ struct ChainModelGenesisHashTests {
 
     @Test("falls back to chainId when no stored genesis hash")
     func fallsBackToChainIdWhenMissing() {
-        let chain = makeChain(chainId: "release-people", storedGenesis: nil)
+        let chain = makeChain(chainId: "People", storedGenesis: nil)
 
         #expect(chain.explicitGenesisHash == nil)
         #expect(chain.genesisHash == chain.chainId)

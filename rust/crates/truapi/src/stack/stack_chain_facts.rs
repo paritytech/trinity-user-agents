@@ -26,15 +26,12 @@ use crate::{
 	chain_runtime::{ChainRuntime, GenesisCheck, GenesisHashes, HostChainProvider, RuntimeFailure},
 	ss58::AddressPrefix,
 	store::{Db, DbError},
-	time::{self, RealTimer, Timer},
+	time::{self, Backoff, RealTimer, Timer},
 };
 
 /// How many times [`StackChainFacts::read_from_nodes`] asks the nodes of a
 /// chain that does not answer.
 const ROUNDS: usize = 3;
-
-/// The pause before the nodes of a chain are asked again.
-const ROUND_PAUSE: Duration = Duration::from_secs(1);
 
 /// What a stack's chains say of themselves, as a host build ships it for its
 /// own stack and as an import stores it for the stack it imports.
@@ -143,9 +140,9 @@ impl StackChainFacts {
 	/// Asks the nodes of each chain in a random order, so the hosts on a stack
 	/// spread over them. A chain whose node fails is read from its next one,
 	/// while the others keep what they have. When all of its nodes failed, they
-	/// are asked again after a second, up to three times in all. Dropping the
-	/// future stops the read, but a connection that is being opened can outlast
-	/// it.
+	/// are asked again after the next of `pauses`, up to three times in all.
+	/// Dropping the future stops the read, but a connection that is being opened
+	/// can outlast it.
 	///
 	/// Fails if a chain or the payment asset cannot be read, or not within
 	/// `limit`. The failure is permanent only when every node gave a permanent
@@ -160,6 +157,7 @@ impl StackChainFacts {
 	pub async fn read_from_nodes(
 		mut services: StackServices,
 		limit: Duration,
+		pauses: Backoff,
 		spawner: Spawner,
 	) -> Result<Self, ChainFactsReadError> {
 		use futures::FutureExt;
@@ -177,7 +175,7 @@ impl StackChainFacts {
 			let provider = Arc::new(HostChainProvider::new(Arc::new(provider)));
 			ChainRuntime::new(provider, connections.clone())
 		};
-		let read = async move { Self::read(&services, limit, &RealTimer, connect).await };
+		let read = async move { Self::read(&services, limit, pauses, &RealTimer, connect).await };
 		// Dialing needs a Tokio runtime, and a native host polls from outside one.
 		let (task, facts) = read.remote_handle();
 		spawner.spawn(task);
@@ -189,12 +187,13 @@ impl StackChainFacts {
 	async fn read(
 		services: &StackServices,
 		limit: Duration,
+		pauses: Backoff,
 		timer: &dyn Timer,
 		connect: impl Fn(&HostChain, usize) -> ChainRuntime,
 	) -> Result<Self, ChainFactsReadError> {
-		let (issued, connect) = (&IssuedPaymentAsset::of(services), &connect);
+		let (issued, pauses, connect) = (&IssuedPaymentAsset::of(services), &pauses, &connect);
 		let reads = services.chains.iter().map(|chain| async move {
-			let read = read_with_retries(chain, issued.as_ref(), timer, connect);
+			let read = read_with_retries(chain, issued.as_ref(), pauses.clone(), timer, connect);
 			let timed_out =
 				|| ChainFactsReadError::TimedOut { role: chain.role.clone(), waited: limit };
 			let read = time::within(limit, read).await.ok_or_else(timed_out)??;
@@ -256,8 +255,7 @@ impl StackChainFacts {
 		self.describes(services) && services.chains.iter().all(has_facts)
 	}
 
-	/// What these facts say of the chains of `services`, by
-	/// [`HostChain::chain_id`](super::HostChain::chain_id).
+	/// What these facts say of the chains of `services`, by role.
 	///
 	/// The chains of another stack have none, and a payment asset that
 	/// `services` does not name is left out.
@@ -266,13 +264,11 @@ impl StackChainFacts {
 			.chains
 			.iter()
 			.filter(|chain| chain.stack_id == self.stack)
-			.filter_map(|chain| {
-				Some((chain.chain_id.clone(), self.chains.get(&chain.role)?.facts()))
-			})
+			.filter_map(|chain| Some((chain.role.clone(), self.chains.get(&chain.role)?.facts())))
 			.collect();
 		if let Some(asset) = &services.payment_asset &&
 			let Some(bundled) = self.payment_asset.as_ref().filter(|bundled| bundled.is(asset)) &&
-			let Some(chain) = facts.get_mut(&asset.chain_id)
+			let Some(chain) = facts.get_mut(&asset.chain)
 		{
 			chain.payment_asset = Some(bundled.facts.held_asset(asset));
 		}
@@ -301,14 +297,16 @@ struct ChainRead {
 
 /// What `chain` says of itself, and of the asset `issued` when it issues it.
 ///
-/// Asks the nodes `connect` gives for the chain, up to [`ROUNDS`] times.
+/// Asks the nodes `connect` gives for the chain, up to [`ROUNDS`] times, with
+/// `pauses` in between.
 async fn read_with_retries(
 	chain: &HostChain,
 	issued: Option<&IssuedPaymentAsset>,
+	mut pauses: Backoff,
 	timer: &dyn Timer,
 	connect: impl Fn(&HostChain, usize) -> ChainRuntime,
 ) -> Result<ChainRead, ChainFactsReadError> {
-	let issued = issued.filter(|issued| issued.asset().issuer_chain_id == chain.chain_id);
+	let issued = issued.filter(|issued| issued.asset().issuer_chain == chain.role);
 	let connect = &connect;
 	let mut rounds = 0;
 	let ask_every_node = || {
@@ -322,7 +320,7 @@ async fn read_with_retries(
 			}
 		}
 	};
-	time::retry_on(timer, ask_every_node, |()| ROUND_PAUSE).await
+	time::retry_on(timer, ask_every_node, |()| pauses.next_pause()).await
 }
 
 /// What the first of `nodes` that can be read says of `chain`.

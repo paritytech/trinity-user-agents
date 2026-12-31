@@ -19,7 +19,7 @@ Substrate/Polkadot blockchain interaction via `substrate-sdk-ios`. Covers storag
 
 ### App-Level
 - `Common/Substrate/` — Substrate helpers
-- `Common/ChainRegistry/` — App wiring for the ChainRegistry package: `ChainRegistryFacade`, `ChainRegistryFactory`, `ChainSyncService` (saves the chains, and has `RuntimeSyncService` delete a chain's runtime metadata when its cache key moves), `StackChainsSource` (the chains of the Trinity stack, with names and assets from Remote Config's chain list and each chain's native token and address prefix, and the payment asset on People, as the core describes them; the sync runs again when that changes), and `ConnectionApiKeysProvider` (the app's implementation of the provider protocol declared in the package — injects API keys without hardcoding them in shared code)
+- `Common/ChainRegistry/` — App wiring for the ChainRegistry package: `ChainRegistryFacade`, `ChainRegistryFactory`, `ChainSyncService` (saves the chains, and has `RuntimeSyncService` delete a chain's runtime metadata when its cache key moves or the stack no longer has the chain), `StackChainsSource` (the chains of the Trinity stack, each with its native token, its address prefix and, on People, the payment asset, as the core gives them; the sync runs again when that changes), and `ConnectionApiKeysProvider` (the app's implementation of the provider protocol declared in the package — injects API keys without hardcoding them in shared code)
 - `Inherited/Substrate/` — Legacy substrate operations (being migrated)
 
 ## Using ChainRegistry from a Feature
@@ -113,8 +113,8 @@ For reactive subscriptions, prefer `CallbackBatchStorageSubscription.asyncStream
 
 ## Chain Configuration
 
-- `AppConfig/AppConfig+Chains.swift` has the ids of the relay, chat, People, Bulletin and Asset Hub chains, read from the `chainIds` of the build config the app bundles
-- `AppConfig/AppConfig.swift` has the main, PGAS and DIM assets. `UNSTABLE` builds use a different main asset and DIM asset
+- `AppConfig/AppConfig+Chains.swift` has the ids of the chat, People, Bulletin, Asset Hub and relay chains. A chain's id is its role in the stack
+- `AppConfig/AppConfig.swift` has the main asset and the DIM asset. The main asset is the payment asset on People, and its id is 1 in every build. The DIM asset is People's native token
 
 ## Anti-Patterns from Reviews
 

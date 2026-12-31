@@ -226,7 +226,6 @@ struct FixedStatementStorageParameters: StatementStorageParametersProviding {
 // MARK: - UnavailableChainResource
 
 final class UnavailableChainResource: ChainResourceProtocol {
-    func getChainInterface(for _: ChainId) -> ChainProtocol? { nil }
     func getChainInterfaceByGenesis(_: ChainId) -> ChainProtocol? { nil }
     func getRpcConnection(for _: ChainId) -> JSONRPCEngine? { nil }
     func getRuntimeCodingService(for _: ChainId) -> RuntimeCodingServiceProtocol? { nil }

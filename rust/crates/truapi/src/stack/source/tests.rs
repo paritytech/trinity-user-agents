@@ -1,13 +1,15 @@
-use std::collections::BTreeMap;
-
 use trinity_stack::{FetchRequest, Served};
 
 use super::*;
-use crate::test_support::{
-	TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, on_testnet, paying_in, published_test_descriptor,
-	published_test_descriptor_at, redeployed_reserved_test_descriptor, refused_for_pinned,
-	reserved_test_descriptor, sign_test_descriptor, stack_status, stored_test_record, test_chain,
-	test_light_spec, with_host_services, without_bulletin,
+use crate::{
+	stack::fixtures,
+	test_support::{
+		TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, on_testnet, paying_in,
+		published_test_descriptor, published_test_descriptor_at,
+		redeployed_reserved_test_descriptor, refused_for_pinned, reserved_test_descriptor,
+		sign_test_descriptor, stack_status, stored_test_record, test_chain, test_light_spec,
+		with_host_services, without_bulletin,
+	},
 };
 
 const START: i64 = 1_800_000_000;
@@ -32,7 +34,7 @@ fn load_reserving(
 ) -> StackSource {
 	let (link, bytes) = sign_test_descriptor(bundled);
 	let pointer = Pointer::from_link(&link).expect("test link reads");
-	StackSource::load(pointer, &bytes, stored, reserved_values, AppIds::default(), START)
+	StackSource::load(pointer, &bytes, stored, reserved_values, PaymentAssetIds::default(), START)
 		.expect("bundled copy is valid")
 }
 
@@ -400,7 +402,7 @@ fn a_bundled_copy_the_policy_refuses_fails_the_start_with_or_without_a_stored_co
 			&bytes,
 			stored,
 			reserved_values,
-			AppIds::default(),
+			PaymentAssetIds::default(),
 			START,
 		)
 		.err()
@@ -1190,10 +1192,16 @@ fn a_changed_payment_asset_asks_only_a_host_held_to_its_launch_services_to_resta
 	let load_paying = || {
 		let (link, bytes) = sign_test_descriptor(&bundled);
 		let pointer = Pointer::from_link(&link).expect("test link reads");
-		let app_ids = AppIds::try_new(BTreeMap::new(), BTreeMap::from([("People".to_owned(), 1)]))
-			.expect("no chain ids to share");
-		StackSource::load(pointer, &bytes, None, ReservedValuesPolicy::default(), app_ids, START)
-			.expect("bundled copy is valid")
+		let payment_asset_ids = fixtures::nightly_payment_asset_ids();
+		StackSource::load(
+			pointer,
+			&bytes,
+			None,
+			ReservedValuesPolicy::default(),
+			payment_asset_ids,
+			START,
+		)
+		.expect("bundled copy is valid")
 	};
 	let mut took_none = load_paying();
 	serve_stored(&mut took_none, &changed, START);

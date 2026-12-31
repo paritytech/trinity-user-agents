@@ -1,10 +1,8 @@
-use std::collections::BTreeMap;
-
 use serde_json::json;
 
 use super::*;
 use crate::{
-	stack::{AppIds, ReservedValuesPolicy, Stack, StackError},
+	stack::{PaymentAssetIds, ReservedValuesPolicy, Stack, StackError, fixtures},
 	test_support::{TEST_STACK_ID, TEST_STACK_PEOPLE, paying_in, published_test_descriptor},
 };
 
@@ -35,7 +33,7 @@ fn held(edit: impl FnOnce(&mut serde_json::Value), bundled: &NamedServices) -> H
 	)
 	.expect("the test stack's descriptor names a stack");
 	let services = NamedServices::from(&descriptor).filled_from(bundled);
-	HeldCopy { descriptor, stack, services, app_ids: AppIds::default() }
+	HeldCopy { descriptor, stack, services, payment_asset_ids: PaymentAssetIds::default() }
 }
 
 /// A bundled copy that names everything a host needs.
@@ -153,20 +151,12 @@ fn a_service_neither_copy_names_fails_naming_it() {
 #[test]
 fn the_payment_asset_is_paid_in_on_the_chain_that_runs_coinage() {
 	let mut stored = held(|descriptor| *descriptor = paying_in(descriptor.take(), 7), &bundled());
-	stored.app_ids = AppIds::try_new(BTreeMap::new(), BTreeMap::from([("People".to_owned(), 1)]))
-		.expect("no chain ids to share");
+	stored.payment_asset_ids = fixtures::nightly_payment_asset_ids();
 
 	let services = StackServices::try_from(&stored).expect("the bundled copy fills the rest");
 	assert_eq!(
 		services.payment_asset,
-		Some(PaymentAsset {
-			chain_id: format!("{TEST_STACK_ID}/People"),
-			asset_id: 1,
-			issuer_chain_id: format!("{TEST_STACK_ID}/AssetHub"),
-			issuer_para_id: 1000,
-			pallet: "Assets".to_owned(),
-			id: 7,
-		})
+		Some(PaymentAsset { issuer_para_id: 1000, id: 7, ..fixtures::nightly_pusd() })
 	);
 }
 
@@ -197,7 +187,7 @@ fn a_host_keeps_what_it_launched_with_until_part_of_it_stops_working() {
 				"a chain added",
 				after(|now| {
 					let mut added = now.chains[0].clone();
-					added.chain_id = "another".to_owned();
+					added.role = "Web3Storage".to_owned();
 					now.chains.insert(0, added);
 				}),
 			),
@@ -212,6 +202,7 @@ fn a_host_keeps_what_it_launched_with_until_part_of_it_stops_working() {
 					now.chains.remove(0);
 				}),
 			),
+			("a chain under another role", after(|now| now.chains[0].role = "Other".to_owned())),
 			("another DUB", after(|now| now.dub = "https://dub.other.invalid/".to_owned())),
 		],
 		[
@@ -222,6 +213,7 @@ fn a_host_keeps_what_it_launched_with_until_part_of_it_stops_working() {
 			("no launch endpoint left", false),
 			("a chain restarted", false),
 			("a chain dropped", false),
+			("a chain under another role", false),
 			("another DUB", false),
 		]
 	);

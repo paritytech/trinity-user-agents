@@ -5,12 +5,6 @@
   "reservedValues": {
     "allowed": true
   },
-  "chainIds": {
-    "Relay": "release-relay",
-    "AssetHub": "release-ah",
-    "People": "release-people",
-    "Bulletin": "release-bulletin"
-  },
   "paymentAssetIds": {
     "People": 1
   }

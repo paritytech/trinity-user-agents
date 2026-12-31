@@ -39,11 +39,7 @@ final class RootInteractor {
         static let offlineSetupDeadlineSeconds: TimeInterval = 3
     }
 
-    private static let requiredChainIds: Set<ChainModel.Id> = [
-        AppConfig.Chains.peopleChain,
-        AppConfig.Chains.bulletInChain,
-        AppConfig.Chains.assethubChain
-    ]
+    private static let requiredChainIds = Set(ChainConnectionTarget.allCases.map(\.chainId))
 
     weak var presenter: RootInteractorOutputProtocol?
 

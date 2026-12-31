@@ -51,7 +51,7 @@ pub enum CoreRemoteConfig {
 	PaymentAssetConfig,
 	/// The privacy thresholds of coinage.
 	CoinagePrivacyConfig,
-	/// The chains the apps connect to.
+	/// The chains the Android test builds connect to.
 	ChainsV2,
 	/// The chains the Android production build connects to.
 	Chains,

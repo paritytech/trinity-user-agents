@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, de::IgnoredAny};
 use trinity_stack::Pointer;
 
-use super::{ReservedValuesPolicy, StackError, storage_name};
+use super::{ReservedValuesPolicy, StackError};
 
 /// The format version this core reads.
 const VERSION: u32 = 1;
@@ -14,7 +14,8 @@ const VERSION: u32 = 1;
 /// A host build config.
 ///
 /// It holds the link of the stack the build runs, the build's policy on
-/// reserved values, whether it accepts imported stacks, and the [`AppIds`].
+/// reserved values, whether it accepts imported stacks, and the
+/// [`PaymentAssetIds`].
 ///
 /// Its `name` is lowercase letters, digits and hyphens, starting with a letter
 /// or digit, so [`Self::descriptor_file_name`] is a bare file name that stays
@@ -24,97 +25,43 @@ pub struct BuildConfig {
 	pointer: Pointer,
 	reserved_values: ReservedValuesPolicy,
 	accepts_imports: bool,
-	app_ids: AppIds,
+	payment_asset_ids: PaymentAssetIds,
 }
 
-/// The ids a build's apps keep the stack's chains and payment asset under, by
-/// the chain's role in the descriptor.
+/// The ids a build's apps keep the stack's payment asset under, by the
+/// chain's role in the descriptor.
 ///
 /// The apps keep them in their stored data. Empty without a build config, as
 /// for a stack a tool runs from its link.
 #[derive(Clone, Default)]
-pub struct AppIds {
-	chains: BTreeMap<String, String>,
-	payment_asset: BTreeMap<String, u32>,
-	/// Whether the stack was imported. [`Self::chain_id`] then gives its chains
-	/// names that are safe in a file name.
-	imported: bool,
+pub struct PaymentAssetIds {
+	by_role: BTreeMap<String, u32>,
 }
 
-impl AppIds {
+impl PaymentAssetIds {
 	/// The `assetId` the apps keep a chain's native token under, which
 	/// `paymentAssetIds` may not give the payment asset.
 	pub const NATIVE_ASSET_ID: u32 = 0;
 
-	/// The chain ids `chains` and the payment asset ids `payment_asset`
-	/// give, by role.
+	/// The ids in `by_role`, the config's `paymentAssetIds`.
 	///
-	/// Fails with [`BuildConfigError::SharedChainId`] when two roles in
-	/// `chains` share an id, and with [`BuildConfigError::NativeAssetId`]
-	/// when `payment_asset` gives a chain [`Self::NATIVE_ASSET_ID`].
-	pub fn try_new(
-		chains: BTreeMap<String, String>,
-		payment_asset: BTreeMap<String, u32>,
-	) -> Result<Self, BuildConfigError> {
-		let mut roles_by_id: BTreeMap<&str, &str> = BTreeMap::new();
-		for (role, id) in &chains {
-			if let Some(first_role) = roles_by_id.insert(id, role) {
-				return Err(BuildConfigError::SharedChainId {
-					id: id.clone(),
-					roles: [first_role.to_owned(), role.clone()],
-				});
-			}
-		}
-		let native = payment_asset.iter().find(|(_, id)| **id == Self::NATIVE_ASSET_ID);
+	/// Fails with [`BuildConfigError::NativeAssetId`] when it gives a chain
+	/// [`Self::NATIVE_ASSET_ID`].
+	pub fn try_new(by_role: BTreeMap<String, u32>) -> Result<Self, BuildConfigError> {
+		let native = by_role.iter().find(|(_, id)| **id == Self::NATIVE_ASSET_ID);
 		if let Some((role, _)) = native {
 			return Err(BuildConfigError::NativeAssetId { role: role.clone() });
 		}
-		Ok(Self { chains, payment_asset, imported: false })
+		Ok(Self { by_role })
 	}
 
-	/// These ids, for an imported stack.
+	/// The ids by the chain's role.
 	///
-	/// The payment asset keeps its ids. The chains do not, because those ids
-	/// name the bundled stack's chains. [`Self::chain_id`] gives each one a
-	/// name that is safe in a file name, since the apps put chain ids into file
-	/// names and an unsigned stack's id is a URL.
-	#[must_use]
-	pub fn for_imports(&self) -> Self {
-		Self { chains: BTreeMap::new(), payment_asset: self.payment_asset.clone(), imported: true }
-	}
-
-	/// The id the apps keep the chain in `role` of the stack `stack_id` under.
-	///
-	/// It is the one [`Self::chains`] gives the role, or else
-	/// `<stack id>/<role>`. For an imported stack it is the
-	/// [`stack_storage_name`](storage_name::stack_storage_name) of the stack id,
-	/// a NUL and the role. A stack id is a key or a normalised URL and never
-	/// holds a NUL, so no two roles or imported stacks share an id.
-	pub fn chain_id(&self, stack_id: &str, role: &str) -> String {
-		if let Some(listed) = self.chains.get(role) {
-			return listed.clone();
-		}
-		if self.imported {
-			storage_name::stack_storage_name(&format!("{stack_id}\0{role}"))
-		} else {
-			format!("{stack_id}/{role}")
-		}
-	}
-
-	/// Chain ids, from the config's `chainIds`, no two of them the same. A
-	/// chain whose role is not listed gets an id of its own, as
-	/// [`Self::chain_id`] says.
-	pub fn chains(&self) -> &BTreeMap<String, String> {
-		&self.chains
-	}
-
-	/// The `assetId` the apps keep the payment asset under on a chain, from
-	/// the config's `paymentAssetIds`. None of them is
-	/// [`Self::NATIVE_ASSET_ID`].
+	/// None of them is [`Self::NATIVE_ASSET_ID`].
 	/// [`PaymentAsset::of_stack`](super::PaymentAsset::of_stack) needs the one
 	/// for the chain that runs Coinage and reads no other.
-	pub fn payment_asset(&self) -> &BTreeMap<String, u32> {
-		&self.payment_asset
+	pub fn by_role(&self) -> &BTreeMap<String, u32> {
+		&self.by_role
 	}
 }
 
@@ -145,17 +92,8 @@ pub enum BuildConfigError {
 	/// `link` is not a stack link.
 	#[display("build config link is not a stack link: {_0}")]
 	Link(#[error(not(source))] trinity_stack::Error),
-	/// `chainIds` gives two roles the same id, so the apps would keep two
-	/// chains under one id.
-	#[display("chainIds gives {} and {} the same id {id}", roles[0], roles[1])]
-	SharedChainId {
-		/// The id.
-		id: String,
-		/// Two of the roles the config gives it.
-		roles: [String; 2],
-	},
 	/// `paymentAssetIds` gives a chain's payment asset the `assetId` its
-	/// native token is kept under, [`AppIds::NATIVE_ASSET_ID`].
+	/// native token is kept under, [`PaymentAssetIds::NATIVE_ASSET_ID`].
 	#[display("paymentAssetIds gives {role} assetId 0, which its native token is kept under")]
 	NativeAssetId {
 		/// The role of the chain the config gives that id.
@@ -185,8 +123,6 @@ struct ConfigFile {
 	reserved_values: ReservedValuesFile,
 	#[serde(default)]
 	imports: bool,
-	#[serde(default)]
-	chain_ids: BTreeMap<String, String>,
 	#[serde(default)]
 	payment_asset_ids: BTreeMap<String, u32>,
 }
@@ -219,7 +155,7 @@ impl BuildConfig {
 			return Err(BuildConfigError::InvalidName { name: file.name });
 		}
 		let pointer = Pointer::from_link(&file.link).map_err(BuildConfigError::Link)?;
-		let app_ids = AppIds::try_new(file.chain_ids, file.payment_asset_ids)?;
+		let payment_asset_ids = PaymentAssetIds::try_new(file.payment_asset_ids)?;
 		let extra_genesis_hashes = file
 			.reserved_values
 			.extra_genesis_hashes
@@ -236,7 +172,7 @@ impl BuildConfig {
 			pointer,
 			reserved_values,
 			accepts_imports: file.imports,
-			app_ids,
+			payment_asset_ids,
 		})
 	}
 
@@ -283,10 +219,9 @@ impl BuildConfig {
 		Ok((!pointer.same_stack(&self.pointer)).then_some(pointer))
 	}
 
-	/// The ids the build's apps keep the stack's chains and payment asset
-	/// under.
-	pub fn app_ids(&self) -> &AppIds {
-		&self.app_ids
+	/// The ids the build's apps keep the stack's payment asset under.
+	pub fn payment_asset_ids(&self) -> &PaymentAssetIds {
+		&self.payment_asset_ids
 	}
 
 	/// The file name of the stack's descriptor copy, `<name>.json`, which a

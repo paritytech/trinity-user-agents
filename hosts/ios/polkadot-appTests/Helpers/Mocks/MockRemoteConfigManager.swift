@@ -7,7 +7,7 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
     var hangs = false
     private(set) var fetchCallCount = 0
     var remoteConfig = RemoteAppConfig(
-        hasChains: true,
+        isFetched: true,
         paymentAsset: nil,
         appSharingUrl: nil,
         coinagePrivacyConfig: nil

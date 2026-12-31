@@ -1,5 +1,5 @@
 use std::{
-	collections::{BTreeMap, VecDeque},
+	collections::VecDeque,
 	sync::{
 		atomic::{AtomicU64, AtomicUsize, Ordering},
 		mpsc::{Receiver, RecvTimeoutError, Sender, channel},
@@ -20,7 +20,7 @@ use crate::{
 		services::RuntimeServices,
 		statement_allowance::{self, ChainClient, StatementAllowanceError, slot::SlotError},
 	},
-	stack::{StackFetchAnswer, StackMismatch, StackRefreshOutcome},
+	stack::{StackFetchAnswer, StackMismatch, StackRefreshOutcome, fixtures},
 	test_support::{
 		MemoryStackRecords, StubPlatform, TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, finish,
 		on_testnet, paying_in, published_test_descriptor, published_test_descriptor_at,
@@ -202,7 +202,7 @@ fn load_stack(
 		Pointer::from_link(&link).expect("test link is a stack link"),
 		&bundled,
 		reserved_values,
-		AppIds::default(),
+		PaymentAssetIds::default(),
 		Box::new(records),
 		timer,
 		Box::new(clock),
@@ -296,7 +296,7 @@ fn a_policy_fault_is_reported_before_the_pointer() {
 		crate::test_support::test_stack_pointer(None),
 		b"not a descriptor",
 		policy,
-		AppIds::default(),
+		PaymentAssetIds::default(),
 		Box::new(Arc::<MemoryStackRecords>::default()),
 		Arc::new(ManualTimer::default()),
 		Box::new(manual_clock()),
@@ -602,7 +602,7 @@ fn a_record_read_that_never_finishes_starts_from_the_bundled_copy() {
 		Pointer::from_link(&link).expect("test link is a stack link"),
 		&bundled,
 		ReservedValuesPolicy::default(),
-		AppIds::default(),
+		PaymentAssetIds::default(),
 		Box::new(records),
 		timer.clone(),
 		Box::new(manual_clock()),
@@ -1410,7 +1410,7 @@ fn an_opened_imported_stack_runs_only_from_its_stored_copy() {
 		let mut open = Box::pin(StackRefresh::open_imported(
 			Pointer::from_link(&link).expect("test link is a stack link"),
 			ReservedValuesPolicy::default(),
-			AppIds::default(),
+			PaymentAssetIds::default(),
 			Box::new(records),
 			timer.clone(),
 			Box::new(manual_clock()),
@@ -1458,15 +1458,13 @@ fn a_host_keeps_its_imported_stack_when_a_newer_copy_drops_a_service() {
 		.retain(|service| service["kind"] != "ipfs-gateway");
 	let mut paying_in_nothing = paying(3);
 	paying_in_nothing["assets"] = serde_json::json!([]);
-	let app_ids = AppIds::try_new(BTreeMap::new(), BTreeMap::from([("People".to_owned(), 1)]))
-		.expect("the payment asset is not the native token");
 	let (link, _) = sign_test_descriptor(&held);
 	let hour_ago = START as i64 - 3600;
 	let open = |records: Arc<MemoryStackRecords>| {
 		futures::executor::block_on(StackRefresh::open_imported(
 			Pointer::from_link(&link).expect("test link is a stack link"),
 			ReservedValuesPolicy::default(),
-			app_ids.clone(),
+			fixtures::nightly_payment_asset_ids(),
 			Box::new(records),
 			Arc::new(ManualTimer::default()),
 			Box::new(manual_clock()),
@@ -1710,7 +1708,7 @@ fn an_unsigned_server_below_the_bundled_copy_asks_for_one_restart() {
 			crate::test_support::test_stack_pointer(None),
 			&bundled,
 			ReservedValuesPolicy::default(),
-			AppIds::default(),
+			PaymentAssetIds::default(),
 			Box::new(records.clone()),
 			Arc::new(ManualTimer::default()),
 			Box::new(manual_clock()),

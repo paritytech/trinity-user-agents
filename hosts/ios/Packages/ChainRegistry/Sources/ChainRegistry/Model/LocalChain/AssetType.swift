@@ -1,9 +1,5 @@
 import Foundation
 
-public enum AssetTypeError: Error {
-    case unexpectedType(String?)
-}
-
 public enum AssetType: String {
     case native
     case statemine
@@ -16,13 +12,5 @@ public enum AssetType: String {
         } else {
             self = .native
         }
-    }
-
-    public static func createOrError(from rawType: String?) throws -> AssetType {
-        guard let assetType = AssetType(rawType: rawType) else {
-            throw AssetTypeError.unexpectedType(rawType)
-        }
-
-        return assetType
     }
 }

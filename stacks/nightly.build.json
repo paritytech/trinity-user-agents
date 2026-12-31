@@ -6,12 +6,6 @@
     "allowed": false
   },
   "imports": true,
-  "chainIds": {
-    "Relay": "nightly-relay",
-    "AssetHub": "nightly-ah",
-    "People": "nightly-people",
-    "Bulletin": "nightly-bulletin"
-  },
   "paymentAssetIds": {
     "People": 1
   }

@@ -13,7 +13,6 @@ final class StubChainResource: ChainResourceProtocol {
         self.runtimeService = runtimeService
     }
 
-    func getChainInterface(for _: ChainId) -> ChainProtocol? { nil }
     func getChainInterfaceByGenesis(_: ChainId) -> ChainProtocol? { nil }
 
     func getRpcConnection(for chainId: ChainId) -> JSONRPCEngine? {

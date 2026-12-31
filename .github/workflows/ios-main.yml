@@ -45,6 +45,7 @@ on:
       - "rust/crates/truapi-worker-guest/**"
       - "rust/crates/truapi-worker-module/**"
       - "rust/crates/truapi/**"
+      - "rust/crates/truapi/tests/fixtures/paseo-next-asset-hub-metadata.scale"
       - "rust/crates/uniffi-bindgen-cli/**"
       - "scripts/**"
       - "stacks/**"

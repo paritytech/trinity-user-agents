@@ -2,10 +2,17 @@ import Foundation
 import ChainRegistry
 import PolkadotUI
 
+/// The chains the app's own features read. The launch waits for them, and the app keeps their runtime metadata. To any
+/// other chain of the stack it keeps only a connection.
 enum ChainConnectionTarget: CaseIterable {
     case chat
     case assethub
     case bulletin
+
+    init?(chainId: ChainModel.Id) {
+        guard let target = Self.allCases.first(where: { $0.chainId == chainId }) else { return nil }
+        self = target
+    }
 
     var chainId: ChainModel.Id {
         switch self {
@@ -18,8 +25,8 @@ enum ChainConnectionTarget: CaseIterable {
         }
     }
 
-    /// Deliberately not the registry's chain name — those are long ("Polkadot People") and vary by
-    /// build arm, which reads badly under a 40pt ring. Not localized, as chain names never were.
+    /// A name for people to read, since the registry names a chain by its role in the stack, such as `AssetHub`. Not
+    /// localized, as chain names never were.
     var title: String {
         switch self {
         case .chat:
@@ -31,9 +38,8 @@ enum ChainConnectionTarget: CaseIterable {
         }
     }
 
-    /// Used until the registry has the chain: chains sync asynchronously, and `defaultBlockTime`
-    /// is optional in the remote config.
-    var fallbackBlockTime: Duration {
+    /// How long the chain takes to make a block. `StackChainsSource` gives the registry the same value.
+    var blockTime: Duration {
         switch self {
         case .chat,
              .assethub:
@@ -41,14 +47,6 @@ enum ChainConnectionTarget: CaseIterable {
         case .bulletin:
             .seconds(6)
         }
-    }
-
-    func blockTime(from chain: ChainModel?) -> Duration {
-        guard let millis = chain?.defaultBlockTimeMillis, millis > 0 else {
-            return fallbackBlockTime
-        }
-
-        return .milliseconds(millis)
     }
 
     var statusIcon: ChainStatusIcon {

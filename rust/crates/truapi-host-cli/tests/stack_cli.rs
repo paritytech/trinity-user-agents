@@ -312,6 +312,37 @@ fn verify_config_reads_the_copy_beside_the_config() {
 	);
 }
 
+/// A pipeline stops a build on the exit code, and whoever reads its log has to see which file to
+/// write again. Facts passed with a stack in place of a config are refused too, since they would
+/// go unchecked.
+#[test]
+fn verify_config_refuses_a_file_that_is_not_the_stacks_chain_facts() {
+	let stacks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../stacks");
+	let config = stacks.join("nightly.build.json");
+	let facts = stacks.join("chain-facts/previewnet.json");
+	let (config, facts) = (config.to_str().unwrap(), facts.to_str().unwrap());
+
+	let [another_stacks, no_facts] = [facts, config].map(|file| {
+		let output = stack(&["verify", "--config", config, "--chain-facts", file]);
+		assert!(!output.status.success(), "a build must not ship {file} with this config");
+		stderr(&output)
+	});
+
+	assert!(
+		[facts, "paseo-next-v2.json", "the chain facts are another stack's"]
+			.iter()
+			.all(|part| another_stacks.contains(part)),
+		"the log has to name both files and say what is wrong: {another_stacks}"
+	);
+	assert!(
+		no_facts.contains(&format!("{config} is not a file `stack chain-facts` writes")),
+		"the log has to name the file to write again: {no_facts}"
+	);
+	let copy = stacks.join("previewnet.json");
+	let without_config = stack(&["verify", copy.to_str().unwrap(), "--chain-facts", facts]);
+	assert_eq!(without_config.status.code(), Some(2), "{}", stderr(&without_config));
+}
+
 /// With `--skip-same-projection`, a bundled copy changes only when a field truapi-host reads or a
 /// build pins, the generation or the validity window does, so a republish that raises only
 /// `sequence` leaves it in place. Without it, other hosts' build steps get every accepted copy,

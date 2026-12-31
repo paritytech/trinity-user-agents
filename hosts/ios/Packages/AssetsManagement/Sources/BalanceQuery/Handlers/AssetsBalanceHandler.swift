@@ -11,28 +11,21 @@ struct AssetsBalanceHandler {
 
     func queryBalance(
         for accountId: AccountId,
-        chainAssetId: ChainAssetId,
-        assetId: String,
-        palletName: String?
+        chainId: ChainId,
+        assetId: UInt32
     ) async throws -> AssetBalance {
-        let runtimeProvider = try chainResource.getRuntimeCodingServiceOrError(
-            for: chainAssetId.chainId
-        )
-        let connection = try chainResource.getRpcConnectionOrError(
-            for: chainAssetId.chainId
-        )
+        let runtimeProvider = try chainResource.getRuntimeCodingServiceOrError(for: chainId)
+        let connection = try chainResource.getRpcConnectionOrError(for: chainId)
 
         async let account = queryAssetsAccount(
             for: accountId,
-            assetId: assetId,
-            palletName: palletName,
+            assetId: String(assetId),
             connection: connection,
             runtimeProvider: runtimeProvider
         )
 
         async let details = queryAssetsDetails(
-            assetId: assetId,
-            palletName: palletName,
+            assetId: String(assetId),
             connection: connection,
             runtimeProvider: runtimeProvider
         )
@@ -40,7 +33,7 @@ struct AssetsBalanceHandler {
         return try await AssetBalance(
             assetsAccount: account,
             assetsDetails: details,
-            chainAssetId: chainAssetId,
+            chainAssetId: ChainAssetId(chainId: chainId, assetId: AssetId(assetId)),
             accountId: accountId
         )
     }
@@ -52,12 +45,11 @@ private extension AssetsBalanceHandler {
     func queryAssetsAccount(
         for accountId: AccountId,
         assetId: String,
-        palletName: String?,
         connection: JSONRPCEngine,
         runtimeProvider: RuntimeCodingServiceProtocol
     ) async throws -> AssetsPallet.Account? {
         let codingFactory = try await runtimeProvider.fetchCoderFactoryOperation().asyncExecute()
-        let path = AssetsPallet.accountPath(from: palletName)
+        let path = AssetsPallet.accountPath(from: AssetsPallet.name)
 
         let encodingOperation = DoubleMapKeyEncodingOperation<String, BytesCodable>(
             path: path,
@@ -85,12 +77,11 @@ private extension AssetsBalanceHandler {
 
     func queryAssetsDetails(
         assetId: String,
-        palletName: String?,
         connection: JSONRPCEngine,
         runtimeProvider: RuntimeCodingServiceProtocol
     ) async throws -> AssetsPallet.Details? {
         let codingFactory = try await runtimeProvider.fetchCoderFactoryOperation().asyncExecute()
-        let path = AssetsPallet.detailsPath(from: palletName)
+        let path = AssetsPallet.detailsPath(from: AssetsPallet.name)
 
         let encodingOperation = MapKeyEncodingOperation<String>(
             path: path,

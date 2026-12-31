@@ -37,7 +37,7 @@ impl NativeToken {
 		Token::try_new(symbol.to_owned(), decimals).map(Self)
 	}
 
-	/// The tokens `db` keeps for `chains`, by chain id.
+	/// The tokens `db` keeps for `chains`, by the chain's role.
 	///
 	/// A chain whose token was read under another cache key, as before it
 	/// restarted from genesis or its stack started a new generation, has none.
@@ -47,7 +47,7 @@ impl NativeToken {
 			let mut tokens = BTreeMap::new();
 			for chain in chains {
 				if let Some(token) = stored_for(conn, &chain)? {
-					tokens.insert(chain.chain_id, token);
+					tokens.insert(chain.role, token);
 				}
 			}
 			Ok(tokens)

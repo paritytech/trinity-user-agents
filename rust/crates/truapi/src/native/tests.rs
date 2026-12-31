@@ -1,7 +1,7 @@
 use super::*;
 use crate::{WorkerAttempt, WorkerEngine, WorkerLaunch};
 use std::{
-	collections::{BTreeMap, HashMap},
+	collections::{BTreeMap, BTreeSet, HashMap},
 	path::Path,
 	sync::{Arc, Mutex, atomic::Ordering, mpsc},
 };
@@ -881,7 +881,7 @@ pub fn native_bundled_stack(
 	let config = crate::test_support::test_build_config(
 		&link,
 		reserved_values,
-		&crate::stack::AppIds::default(),
+		&crate::stack::PaymentAssetIds::default(),
 	);
 	crate::native::BundledStack { config, descriptor, imported: None }
 }
@@ -2704,65 +2704,13 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 	);
 }
 
-/// A host keeps a chain's data under the id it reads by role, before it reads
-/// its launch services, so that id is the one the launch services give the
-/// chain: the build config's for a role the config lists, and one with the
-/// stack's id in it for a role it does not.
-#[test]
-fn a_bundled_stack_gives_each_role_the_chain_id_its_launch_services_carry() {
-	let mut descriptor =
-		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
-	descriptor["services"] = serde_json::json!([
-		{ "kind": "dub", "urls": ["https://dub.invalid/"] },
-		{ "kind": "turn", "urls": ["https://turn.invalid/"] },
-		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.invalid/ipfs/"] },
-	]);
-	let content_resolver = format!("0x{}", hex::encode([0xb2; 20]));
-	descriptor["dotns"] = serde_json::json!({ "contentResolver": content_resolver });
-	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
-	let app_ids = crate::stack::AppIds::try_new(
-		BTreeMap::from([("People".to_owned(), "nightly-people".to_owned())]),
-		BTreeMap::new(),
-	)
-	.expect("one role has one id");
-	let (link, signed) = crate::test_support::sign_test_descriptor(&descriptor);
-	let stack = BundledStack {
-		config: crate::test_support::test_build_config(
-			&link,
-			serde_json::json!({ "allowed": false }),
-			&app_ids,
-		),
-		descriptor: signed,
-		imported: None,
-	};
-	let directory = tempfile::tempdir().expect("a temporary directory");
-	let launched = stack
-		.launch_services(Some(directory.path().to_string_lossy().into_owned()))
-		.expect("the bundled stack gives launch services")
-		.chains;
-
-	let by_role: Vec<(String, String)> = launched
-		.iter()
-		.map(|chain| {
-			let role: truapi::latest::ChainIdentifier =
-				chain.role.parse().expect("the test stack's roles are chain identifiers");
-			let chain_id = stack.chain_id(role).expect("the build config parses");
-			(chain.role.clone(), chain_id)
-		})
-		.collect();
-	let launched_ids: Vec<(String, String)> =
-		launched.into_iter().map(|chain| (chain.role, chain.chain_id)).collect();
-	assert_eq!(by_role, launched_ids);
-}
-
 /// The app's own features start before its runtime and must use the stack it
 /// will run. After a wipe the runtime starts from the stored copy, so the app
 /// must too, or it would call the old DUB while the core runs the new chains.
 /// Gaps still come from the bundled copy, and a database that does not open
 /// or a host without a database directory gets the bundled services so the
 /// app can start. A second runtime in the same process that starts from a copy
-/// with other services asks for a restart. Every copy keeps the build config's
-/// chain ids, or the app would be told to restart on every launch.
+/// with other services asks for a restart.
 #[test]
 fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
@@ -2775,22 +2723,8 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	]);
 	bundled["dotns"] = serde_json::json!({ "contentResolver": address(0xb2) });
 	bundled["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
-	let app_ids = crate::stack::AppIds::try_new(
-		BTreeMap::from([("People".to_owned(), "nightly-people".to_owned())]),
-		BTreeMap::new(),
-	)
-	.expect("one role has one id");
-	let (link, signed_bundled) = crate::test_support::sign_test_descriptor(&bundled);
 	let config = HostRuntimeConfig {
-		stack: BundledStack {
-			config: crate::test_support::test_build_config(
-				&link,
-				serde_json::json!({ "allowed": false }),
-				&app_ids,
-			),
-			descriptor: signed_bundled,
-			imported: None,
-		},
+		stack: native_bundled_stack(&bundled, serde_json::json!({ "allowed": false })),
 		local_session_secret: None,
 		local_session_lite_username: None,
 		..native_host_runtime_config()
@@ -2851,7 +2785,7 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 		let pointer = Pointer::from_link(&link).expect("test link is a stack link");
 		let descriptor: Descriptor =
 			serde_json::from_value(descriptor.clone()).expect("a test descriptor parses");
-		HostChain::of_stack(&pointer.stack_id(), &descriptor, &app_ids)
+		HostChain::of_stack(&pointer.stack_id(), &descriptor)
 	};
 	let bundled_services = StackServices {
 		chains: chains_of(&bundled),
@@ -3014,16 +2948,14 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_
 		"paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32],
 	));
 	let bundled = crate::test_support::paying_in(bundled, 7);
-	let app_ids =
-		crate::stack::AppIds::try_new(BTreeMap::new(), BTreeMap::from([("People".to_owned(), 1)]))
-			.expect("no chain ids to share");
+	let payment_asset_ids = crate::stack::nightly_payment_asset_ids();
 	let (link, signed_bundled) = crate::test_support::sign_test_descriptor(&bundled);
 	let config = HostRuntimeConfig {
 		stack: BundledStack {
 			config: crate::test_support::test_build_config(
 				&link,
 				serde_json::json!({ "allowed": false }),
-				&app_ids,
+				&payment_asset_ids,
 			),
 			descriptor: signed_bundled,
 			imported: None,
@@ -3040,7 +2972,7 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_
 	let issuer = services
 		.chains
 		.iter()
-		.find(|chain| chain.chain_id == asset.issuer_chain_id)
+		.find(|chain| chain.role == asset.issuer_chain)
 		.expect("the stack has the chain that issues the asset");
 	let callbacks = Arc::new(EventCallbacks::new());
 	let mut asset_hub = crate::chain::Node::new(3, 5);
@@ -3074,7 +3006,7 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_
 	chains.join().expect("the scripted chains answer without panicking");
 
 	assert_eq!(
-		(&facts[&asset.issuer_chain_id].native_token, &facts[&asset.chain_id].payment_asset),
+		(&facts[&asset.issuer_chain].native_token, &facts[&asset.chain].payment_asset),
 		(
 			&crate::stack::Token::try_new("DOT".to_owned(), 10),
 			&Some(crate::stack::HeldAsset {
@@ -3118,7 +3050,7 @@ fn runtime_config_takes_an_unsigned_stack_only_without_reserved_values() {
 				config: crate::test_support::test_build_config(
 					&crate::test_support::test_stack_link(None),
 					reserved_values,
-					&crate::stack::AppIds::default(),
+					&crate::stack::PaymentAssetIds::default(),
 				),
 				descriptor: serde_json::to_vec(&descriptor).expect("a JSON value serialises"),
 				imported: None,
@@ -5502,14 +5434,12 @@ fn bundled_test_stack() -> BundledStack {
 
 /// [`bundled_test_stack`] running the stack at `imported` when given, in a
 /// build whose config sets `imports` to `accepts_imports`. The config keeps
-/// People under `nightly-people`, and the payment asset under 65 there and
-/// under 66 on Web3Storage.
+/// the payment asset under 65 on People and under 66 on Web3Storage.
 pub fn importing_stack(accepts_imports: bool, imported: Option<String>) -> BundledStack {
 	let bundled = bundled_test_stack();
 	let mut config: serde_json::Value =
 		serde_json::from_slice(&bundled.config).expect("the test config is JSON");
 	config["imports"] = accepts_imports.into();
-	config["chainIds"] = serde_json::json!({ "People": "nightly-people" });
 	config["paymentAssetIds"] = serde_json::json!({ "People": 65, "Web3Storage": 66 });
 	let config = serde_json::to_vec(&config).expect("a JSON value serialises");
 	BundledStack { config, imported, ..bundled }
@@ -5642,11 +5572,9 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 /// A host passes an imported stack to every entry point, and each has to run
 /// that stack.
 ///
-/// Its chain ids come from its own id, so the apps never mix its chains with the
-/// bundled stack's, and are safe as file names. The storage name depends on the
-/// link alone, so a build that stopped accepting imports can still find the
-/// storage to delete. A start in that build fails on that alone, so the host
-/// knows to run its bundled stack.
+/// The storage name depends on the link alone, so a build that stopped accepting
+/// imports can still find the storage to delete. A start in that build fails on
+/// that alone, so the host knows to run its bundled stack.
 #[test]
 fn an_imported_stack_is_what_every_entry_point_runs() {
 	let mut descriptor = importable_descriptor("testnet");
@@ -5656,7 +5584,6 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 	let database_directory = directory.path().to_string_lossy().into_owned();
 	import(stack.clone(), directory.path(), descriptor).expect("the stack imports");
 	let stack_id = crate::test_support::test_stack_pointer(None).stack_id();
-	let people_chain_id = crate::platform::stack_storage_name(&format!("{stack_id}\0People"));
 
 	let runtime = build_runtime(HostRuntimeConfig {
 		stack: stack.clone(),
@@ -5664,13 +5591,13 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 		..native_host_runtime_config()
 	})
 	.expect("the imported stack runs");
-	let launched_people = stack
+	let launched_from: BTreeSet<_> = stack
 		.launch_services(Some(database_directory.clone()))
 		.expect("the imported stack gives launch services")
 		.chains
 		.into_iter()
-		.find(|chain| chain.role == "People")
-		.map(|chain| chain.chain_id);
+		.map(|chain| chain.stack_id)
+		.collect();
 	let opened = Stack::open_bundled(stack.clone(), Some(database_directory))
 		.expect("the imported stack opens from its database");
 	let without_a_directory = Stack::open_bundled(stack.clone(), None).err();
@@ -5680,10 +5607,7 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 	assert_eq!(
 		(
 			runtime.stack_status().generation,
-			stack
-				.chain_id(truapi::latest::ChainIdentifier::People)
-				.expect("the config parses"),
-			launched_people,
+			launched_from,
 			opened.tld().to_owned(),
 			crate::stack::checks(&opened).is_none(),
 			without_a_directory,
@@ -5692,14 +5616,10 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 			once_imports_stop.storage_name().expect("the link reads"),
 			once_imports_stop.launch_services(None).err(),
 			importing_stack(true, None).storage_name().expect("the config parses"),
-			importing_stack(true, None)
-				.chain_id(truapi::latest::ChainIdentifier::People)
-				.expect("the config parses"),
 		),
 		(
 			"imported".to_owned(),
-			people_chain_id.clone(),
-			Some(people_chain_id),
+			BTreeSet::from([stack_id.clone()]),
 			"testnet".to_owned(),
 			true,
 			Some(NativeRuntimeConfigError::no_database_directory()),
@@ -5708,7 +5628,6 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 			Some(crate::platform::stack_storage_name(&stack_id)),
 			Some(NativeRuntimeConfigError::ImportsNotAccepted),
 			None,
-			"nightly-people".to_owned(),
 		)
 	);
 }
@@ -5725,8 +5644,8 @@ fn a_signed_stack_keeps_its_data_under_its_key() {
 }
 
 /// An app opens its wallet and pays only with the stack's payment asset. An
-/// imported stack names its own. The app keeps it on that stack's chains, under
-/// the id its build config gives, so it never mixes with the bundled stack's.
+/// imported stack names its own, and the app keeps it under the id its build
+/// config gives.
 #[test]
 fn an_imported_stack_pays_in_its_own_asset() {
 	use crate::platform::PaymentAsset;
@@ -5735,7 +5654,6 @@ fn an_imported_stack_pays_in_its_own_asset() {
 	let directory = tempfile::tempdir().expect("a temporary directory");
 	import(stack.clone(), directory.path(), importable_descriptor("testnet"))
 		.expect("the stack imports");
-	let stack_id = crate::test_support::test_stack_pointer(None).stack_id();
 
 	let services = stack
 		.launch_services(Some(directory.path().to_string_lossy().into_owned()))
@@ -5744,12 +5662,10 @@ fn an_imported_stack_pays_in_its_own_asset() {
 	assert_eq!(
 		services.payment_asset,
 		Some(PaymentAsset {
-			chain_id: crate::platform::stack_storage_name(&format!("{stack_id}\0People")),
 			asset_id: 65,
-			issuer_chain_id: crate::platform::stack_storage_name(&format!("{stack_id}\0AssetHub")),
 			issuer_para_id: 1000,
-			pallet: "Assets".to_owned(),
 			id: imported_chains::ISSUED_ASSET,
+			..crate::stack::nightly_pusd()
 		})
 	);
 }

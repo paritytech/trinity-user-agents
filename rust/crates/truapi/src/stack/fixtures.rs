@@ -1,6 +1,8 @@
 //! Chains the stack module's tests build.
 
-use super::{HeldAsset, HostChain, PaymentAsset, StackServices, Token};
+use std::collections::BTreeMap;
+
+use super::{HeldAsset, HostChain, PaymentAsset, PaymentAssetIds, StackServices, Token};
 use crate::{
 	chain::Node,
 	test_support::{ASSET_HUB_METADATA_BYTES, AssetMetadata, asset_metadata_key},
@@ -29,17 +31,16 @@ pub fn services(chains: Vec<HostChain>, hop_nodes: Vec<&str>) -> StackServices {
 	}
 }
 
-/// A stack chain with this role, id and genesis hash, served at
-/// `wss://<chain_id>.test.invalid`, as the stack generation `cache_key` names it:
-/// a stack id, a colon and the generation, or the generation alone.
-pub fn chain(role: &str, chain_id: &str, genesis_hash: [u8; 32], cache_key: &str) -> HostChain {
+/// A stack chain with this role and genesis hash, served at
+/// `wss://<role>.test.invalid`, as the stack generation `cache_key` names it: a
+/// stack id, a colon and the generation, or the generation alone.
+pub fn chain(role: &str, genesis_hash: [u8; 32], cache_key: &str) -> HostChain {
 	let (stack_id, _) = cache_key.split_once(':').unwrap_or_default();
 	HostChain {
 		stack_id: stack_id.to_owned(),
 		role: role.to_owned(),
-		chain_id: chain_id.to_owned(),
 		genesis_hash,
-		rpc: vec![format!("wss://{chain_id}.test.invalid")],
+		rpc: vec![format!("wss://{role}.test.invalid")],
 		cache_key: cache_key.to_owned(),
 	}
 }
@@ -47,10 +48,7 @@ pub fn chain(role: &str, chain_id: &str, genesis_hash: [u8; 32], cache_key: &str
 /// The nightly stack, paying in pUSD, whose chains run as `cache_key` names
 /// them.
 pub fn nightly(cache_key: &str) -> StackServices {
-	let chains = vec![
-		chain("AssetHub", "nightly-ah", ASSET_HUB, cache_key),
-		chain("People", "nightly-people", PEOPLE, cache_key),
-	];
+	let chains = vec![chain("AssetHub", ASSET_HUB, cache_key), chain("People", PEOPLE, cache_key)];
 	StackServices { payment_asset: Some(nightly_pusd()), ..services(chains, Vec::new()) }
 }
 
@@ -58,13 +56,20 @@ pub fn nightly(cache_key: &str) -> StackServices {
 /// the nightly build keeps it.
 pub fn nightly_pusd() -> PaymentAsset {
 	PaymentAsset {
-		chain_id: "nightly-people".to_owned(),
+		chain: "People".to_owned(),
 		asset_id: 1,
-		issuer_chain_id: "nightly-ah".to_owned(),
+		issuer_chain: "AssetHub".to_owned(),
 		issuer_para_id: 1500,
 		pallet: "Assets".to_owned(),
 		id: 50_000_413,
 	}
+}
+
+/// The ids the nightly build's config gives, with [`nightly_pusd`]'s on People.
+pub fn nightly_payment_asset_ids() -> PaymentAssetIds {
+	let PaymentAsset { chain, asset_id, .. } = nightly_pusd();
+	PaymentAssetIds::try_new(BTreeMap::from([(chain, asset_id)]))
+		.expect("pUSD is not kept under the native token's id")
 }
 
 /// What Asset Hub holds for [`nightly_pusd`] in `Assets.Metadata`.

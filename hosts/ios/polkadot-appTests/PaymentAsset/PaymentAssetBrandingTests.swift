@@ -88,7 +88,7 @@ private extension PaymentAssetBrandingTests {
 
     func remoteConfig(symbol: String?, square: URL?, wide: URL?, published: Bool = true) -> RemoteAppConfig {
         RemoteAppConfig(
-            hasChains: true,
+            isFetched: true,
             paymentAsset: published
                 ? PaymentAssetConfig(symbol: symbol, squareIconURL: square, wideIconURL: wide)
                 : nil,

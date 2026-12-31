@@ -1,12 +1,23 @@
 import Foundation
 import SubstrateSdk
 import ChainRegistry
+import TrUAPIHost
 
 @testable import polkadot_app
 
 enum ChainMock {
     static func randomChainId() -> String {
         Data.random(of: 32)!.toHex()
+    }
+
+    static func makeHostChain(role: String, cacheKey: String = "0x4d43:1:abab") -> HostChain {
+        HostChain(
+            stackId: "0x4d43",
+            role: role,
+            genesisHash: Data(repeating: 0xAB, count: 32),
+            rpc: ["wss://\(role).stack.example"],
+            cacheKey: cacheKey
+        )
     }
 
     static func makeRemoteChain(
@@ -58,18 +69,20 @@ enum ChainMock {
     static func makeRemoteAsset(
         id: AssetModel.Id = 0,
         symbol: String = "DOT",
-        precision: UInt16 = 10
+        precision: UInt16 = 10,
+        priceId: String? = nil,
+        statemineExtras: JSON? = nil
     ) -> RemoteAssetModel {
         RemoteAssetModel(
             assetId: id,
             icon: nil,
-            name: "DOT",
+            name: nil,
             symbol: symbol,
             precision: precision,
-            priceId: nil,
+            priceId: priceId,
             staking: nil,
-            type: nil,
-            typeExtras: nil,
+            type: statemineExtras.map { _ in AssetType.statemine.rawValue },
+            typeExtras: statemineExtras,
             buyProviders: nil
         )
     }

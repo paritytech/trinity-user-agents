@@ -10,12 +10,15 @@ use trinity_stack::Descriptor;
 use super::*;
 use crate::{
 	chain::Node,
-	stack::{AppIds, HeldAsset, HostChain, PaymentAsset, fixtures},
+	stack::{HeldAsset, HostChain, PaymentAsset, fixtures},
 	test_support::{
 		PEOPLE_METADATA, ScriptedProvider, extract_id, local_node, published_test_descriptor_at,
 	},
 	time::RecordingTimer,
 };
+
+/// What a read waits before it asks a chain's nodes again.
+const PAUSES: Backoff = Backoff::new(Duration::from_secs(5), Duration::from_secs(10));
 
 /// The file a build ships for the stack `0xkey`, as `stacks/chain-facts/`
 /// holds it.
@@ -63,7 +66,7 @@ fn facts_outlive_a_restart_and_are_given_for_no_other_stack_or_asset() {
 		};
 		let people =
 			ChainFacts { native_token: None, address_prefix: Some(42), payment_asset: people_pusd };
-		HashMap::from([("nightly-ah".to_owned(), asset_hub), ("nightly-people".to_owned(), people)])
+		HashMap::from([("AssetHub".to_owned(), asset_hub), ("People".to_owned(), people)])
 	};
 	assert_eq!(
 		[
@@ -85,7 +88,7 @@ fn facts_are_given_only_to_the_stack_with_exactly_their_id() {
 	let descriptor: Descriptor =
 		serde_json::from_value(published_test_descriptor_at(1)).expect("a test descriptor parses");
 	let chains_with_facts = |stack_id: &str| {
-		let chains = HostChain::of_stack(stack_id, &descriptor, &AppIds::default());
+		let chains = HostChain::of_stack(stack_id, &descriptor);
 		bundled.facts_of(&fixtures::services(chains, Vec::new())).len()
 	};
 
@@ -136,7 +139,7 @@ fn read_pausing_on(
 	let connect =
 		|chain: &HostChain, node| ChainRuntime::new(nodes(chain, node), Spawner::for_test());
 	let limit = Duration::from_secs(60);
-	block_on(StackChainFacts::read(services, limit, timer, connect))
+	block_on(StackChainFacts::read(services, limit, PAUSES, timer, connect))
 }
 
 /// The nodes [`read`] describes.
@@ -219,9 +222,10 @@ fn a_chain_with_one_node_is_asked_again_after_a_pause() {
 		(read.is_ok(), asked.into_inner().unwrap(), timer.waits())
 	};
 
+	let pauses = vec![Duration::from_secs(5), Duration::from_secs(10)];
 	assert_eq!(
 		[2, 3].map(read_with_people_down_for),
-		[(true, 3, vec![ROUND_PAUSE; 2]), (false, 3, vec![ROUND_PAUSE; 2])]
+		[(true, 3, pauses.clone()), (false, 3, pauses)]
 	);
 }
 
@@ -366,6 +370,7 @@ fn a_chain_that_never_answers_ends_the_read() {
 	let read = block_on(StackChainFacts::read_from_nodes(
 		with_nodes(&[&url]),
 		waited,
+		PAUSES,
 		Spawner::new(runtime.handle().clone()),
 	));
 
@@ -414,6 +419,7 @@ fn a_read_can_start_at_any_node_of_a_chain() {
 			let read = StackChainFacts::read_from_nodes(
 				services.clone(),
 				Duration::from_secs(60),
+				PAUSES,
 				spawner,
 			);
 			let Either::Right((Some(node), _)) = select(Box::pin(read), dials.next()).await else {

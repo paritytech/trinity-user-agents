@@ -22,25 +22,17 @@ struct TrUAPIBundledStackTests {
         }
     }
 
-    /// A build of a stack nobody wrote chain facts for runs without them. One whose facts are there but cannot be read
-    /// is broken, and says so.
-    @Test("a build without chain facts has none, and unreadable ones fail with their name only")
-    func chainFactsAreOptional() throws {
+    /// Without chain facts a new install has no payment asset, so its main screen opens without Chats and Wallet. A
+    /// build that lost them has to fail before that screen opens.
+    @Test("a build without chain facts fails with their name")
+    func missingChainFactsFailWithTheirName() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
+        let bundle = try #require(Bundle(url: directory))
 
-        let withoutFacts = try #require(Bundle(url: directory))
-        #expect(try TrUAPIBundledStack.chainFacts(from: withoutFacts) == nil)
-
-        let nested = directory.appendingPathComponent("unreadable")
-        try FileManager.default.createDirectory(
-            at: nested.appendingPathComponent("stack.chain-facts.json"),
-            withIntermediateDirectories: true
-        )
-        let unreadable = try #require(Bundle(url: nested))
-        #expect(throws: TrUAPIBundledStack.Error.unreadableResource(name: "stack.chain-facts.json")) {
-            try TrUAPIBundledStack.chainFacts(from: unreadable)
+        #expect(throws: TrUAPIBundledStack.Error.missingResource(name: "stack.chain-facts.json")) {
+            try TrUAPIBundledStack.chainFacts(from: bundle)
         }
     }
 
@@ -54,20 +46,25 @@ struct TrUAPIBundledStackTests {
 
         let facts = try services.chainFacts(
             databaseDirectory: directory.path,
-            bundled: TrUAPIBundledStack.chainFacts()
+            bundled: TrUAPIBundledStack.loadedChainFacts.get()
         )
 
         let mainAsset = AppConfig.Assets.mainAsset
         #expect(facts[mainAsset.chainId]?.paymentAsset.map { UInt64($0.assetId) } == mainAsset.assetId)
     }
 
-    /// The app finds its chains under the ids from the bundled build config, while `SupportedAssets` names its assets
-    /// under `KnownChainId`. If the two disagreed, the app would look for its assets on chains it does not have.
-    @Test("the chain ids by role are the ones the app's assets are kept under")
-    func chainIdsByRoleMatchTheAssetChains() {
-        #expect(
-            [AppConfig.Chains.peopleChain, AppConfig.Chains.assethubChain]
-                == [AppConfig.Assets.mainAsset.chainId, AppConfig.Assets.pgasAsset.chainId]
-        )
+    /// The app looks its chains up by role. A role that the stack spells otherwise would leave the app without that
+    /// chain.
+    @Test("the bundled stack has every chain the app looks up")
+    func bundledStackHasTheChainsTheAppLooksUp() throws {
+        let services = try TrUAPIBundledStack.load().launchServices(databaseDirectory: nil)
+        let lookedUp: Set = [
+            AppConfig.Chains.relayChain,
+            AppConfig.Chains.peopleChain,
+            AppConfig.Chains.bulletInChain,
+            AppConfig.Chains.assethubChain
+        ]
+
+        #expect(lookedUp.subtracting(services.chains.map(\.role)) == [])
     }
 }

@@ -20,10 +20,7 @@ use crate::{
 	store::{Db, DbError, core_db_config},
 	time::{RealTimer, SystemClock},
 };
-use truapi::{
-	Bytes32,
-	latest::{ChainIdentifier, HostPlatform},
-};
+use truapi::{Bytes32, latest::HostPlatform};
 
 /// Process-owned native host configuration shared by every product execution.
 #[derive(Clone, uniffi::Record)]
@@ -142,31 +139,12 @@ impl BundledStack {
 			config.pointer().clone(),
 			&self.descriptor,
 			config.reserved_values().clone(),
-			config.app_ids().clone(),
+			config.payment_asset_ids().clone(),
 			core_db.as_ref().map(|core_db| core_db as &dyn StackRecords),
 			&RealTimer,
 			&SystemClock,
 		))?;
 		Ok(services)
-	}
-
-	/// The id the host's apps keep the stack's chain in `role` under.
-	///
-	/// [`AppIds::chain_id`](crate::platform::AppIds::chain_id) says how it is
-	/// made. It is the same for every copy of the stack and in
-	/// [`HostChain::chain_id`](crate::platform::HostChain::chain_id), so a host
-	/// can read it before the launch services.
-	///
-	/// Fails with `Invalid` when the build config or the imported link is
-	/// refused, and with `ImportsNotAccepted` when the build does not accept
-	/// imports.
-	pub fn chain_id(&self, role: ChainIdentifier) -> Result<String, NativeRuntimeConfigError> {
-		let ParsedStack { config, imported } = self.parse()?;
-		let role: &str = role.into();
-		Ok(match imported {
-			Some(pointer) => config.app_ids().for_imports().chain_id(&pointer.stack_id(), role),
-			None => config.app_ids().chain_id(&config.pointer().stack_id(), role),
-		})
 	}
 
 	/// The name a host keeps this stack's data under, `None` when bundled.
@@ -265,7 +243,8 @@ impl BundledStack {
 
 #[uniffi::export]
 impl StackServices {
-	/// What the stack's chains say of themselves, by [`HostChain::chain_id`].
+	/// What the stack's chains say of themselves, by
+	/// [`HostChain::role`](crate::platform::HostChain::role).
 	///
 	/// The core reads these facts from the chains and stores them in
 	/// `database_directory`. `bundled`, the file `truapi-host stack chain-facts`
@@ -285,7 +264,6 @@ impl StackServices {
 	/// stack's or does not describe this stack's payment asset. It fails with
 	/// `Invalid` whenever `bundled` does not parse.
 	///
-	/// [`HostChain::chain_id`]: crate::stack::HostChain::chain_id
 	/// [`NativeStackCallbacks::chain_facts_changed`]: super::NativeStackCallbacks::chain_facts_changed
 	pub fn chain_facts(
 		&self,

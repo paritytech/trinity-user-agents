@@ -2,7 +2,7 @@
 
 Frozen chain data for the offline unit tests. Nothing here is loaded at runtime; every
 file is reached through `include_bytes!` from a `#[cfg(test)]` path, so none of it reaches
-the wasm bundle.
+the wasm bundle. The iOS app's tests also read `paseo-next-asset-hub-metadata.scale`.
 
 ## Metadata
 

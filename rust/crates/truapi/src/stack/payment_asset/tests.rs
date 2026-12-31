@@ -4,7 +4,7 @@ use trinity_stack::Asset;
 
 use super::*;
 use crate::{
-	stack::AppIds,
+	stack::fixtures,
 	test_support::{TEST_STACK_PEOPLE, published_test_descriptor},
 };
 
@@ -24,64 +24,42 @@ fn descriptor(edit: impl FnOnce(&mut Descriptor)) -> Descriptor {
 	descriptor
 }
 
-/// The payment asset of `descriptor` on the stack `other`, whose build config
-/// gives its chains `chain_ids` and the asset `asset_ids`, paid in on People.
-fn payment_asset(
-	descriptor: &Descriptor,
-	chain_ids: &BTreeMap<String, String>,
-	asset_ids: &BTreeMap<String, u32>,
-) -> Option<PaymentAsset> {
-	let app_ids = AppIds::try_new(chain_ids.clone(), BTreeMap::new()).expect("ids are distinct");
-	let chains = HostChain::of_stack("other", descriptor, &app_ids);
-	PaymentAsset::of_stack(descriptor, &chains, "People", asset_ids)
+/// The payment asset of `descriptor`, paid in on People, where the build
+/// config gives it the id in `asset_ids`.
+fn payment_asset(descriptor: &Descriptor, asset_ids: &PaymentAssetIds) -> Option<PaymentAsset> {
+	PaymentAsset::of_stack(descriptor, "People", asset_ids)
 }
 
-/// The id the apps keep the asset under on People.
-fn asset_ids(people: u32) -> BTreeMap<String, u32> {
-	BTreeMap::from([("People".to_owned(), people)])
+/// A build config's ids that give the chain with role `chain` the id `asset_id`.
+fn asset_ids(chain: &str, asset_id: u32) -> PaymentAssetIds {
+	PaymentAssetIds::try_new(BTreeMap::from([(chain.to_owned(), asset_id)]))
+		.expect("the test id is not the native token's")
 }
 
-/// The asset of the test descriptor, kept as `asset_id` on `chain_id` and
-/// issued on `issuer_chain_id`.
-fn asset(chain_id: &str, asset_id: u32, issuer_chain_id: &str) -> PaymentAsset {
-	PaymentAsset {
-		chain_id: chain_id.to_owned(),
-		asset_id,
-		issuer_chain_id: issuer_chain_id.to_owned(),
-		issuer_para_id: 1000,
-		pallet: "Assets".to_owned(),
-		id: 50_000_413,
-	}
+/// The asset of the test descriptor, kept as `asset_id` on People.
+fn asset(asset_id: u32) -> PaymentAsset {
+	PaymentAsset { asset_id, issuer_para_id: 1000, ..fixtures::nightly_pusd() }
 }
 
-/// The apps store payments and balances under the asset's id on People, which
-/// differs between builds: 1, or 65 in the previewnet build. So the asset
-/// keeps the id its build config lists, on the chain as the build keeps it.
+/// The apps store payments and balances under the asset's id on People, so the
+/// asset keeps the id its build config lists.
 #[test]
 fn the_asset_keeps_the_id_its_build_config_lists() {
 	let descriptor = descriptor(|_| {});
-	let preview_chains = BTreeMap::from([
-		("People".to_owned(), "preview-people".to_owned()),
-		("AssetHub".to_owned(), "preview-ah".to_owned()),
-	]);
 
 	assert_eq!(
-		[
-			payment_asset(&descriptor, &preview_chains, &asset_ids(65)),
-			payment_asset(&descriptor, &BTreeMap::new(), &asset_ids(1)),
-		],
-		[
-			Some(asset("preview-people", 65, "preview-ah")),
-			Some(asset("other/People", 1, "other/AssetHub")),
-		]
+		[65, 1].map(|id| payment_asset(&descriptor, &asset_ids("People", id))),
+		[Some(asset(65)), Some(asset(1))]
 	);
 }
 
 /// The copy a host pays in is keyed by a location naming the issuing chain's
 /// para id, so without one there is nothing to pay in. An asset issued on the
 /// chain that runs Coinage has no such copy, which this type does not
-/// describe. Without an id from the build config for People, the core would
-/// not know which of the app's assets there is the payment asset.
+/// describe. A stored copy may lack the chain the bundled copy runs Coinage
+/// on, which leaves no chain to pay on. Without an id from the build config for
+/// that chain, the core would not know which of the app's assets there is the
+/// payment asset.
 #[test]
 fn no_asset_is_described_without_a_copy_to_pay_in_or_an_id_to_keep_it_under() {
 	let paying = descriptor(|_| {});
@@ -93,17 +71,18 @@ fn no_asset_is_described_without_a_copy_to_pay_in_or_an_id_to_keep_it_under() {
 	let without_para_id = descriptor(|descriptor| {
 		descriptor.chains.iter_mut().for_each(|chain| chain.para_id = None);
 	});
-	let only_asset_hub = BTreeMap::from([("AssetHub".to_owned(), 3)]);
-	let no_chains = BTreeMap::new();
+	let without_people =
+		descriptor(|descriptor| descriptor.chains.retain(|chain| chain.role != "People"));
 
 	assert_eq!(
 		[
-			payment_asset(&without_assets, &no_chains, &asset_ids(1)),
-			payment_asset(&issued_on_people, &no_chains, &asset_ids(1)),
-			payment_asset(&without_para_id, &no_chains, &asset_ids(1)),
-			payment_asset(&paying, &no_chains, &only_asset_hub),
-			payment_asset(&paying, &no_chains, &BTreeMap::new()),
+			payment_asset(&without_assets, &asset_ids("People", 1)),
+			payment_asset(&issued_on_people, &asset_ids("People", 1)),
+			payment_asset(&without_para_id, &asset_ids("People", 1)),
+			payment_asset(&without_people, &asset_ids("People", 1)),
+			payment_asset(&paying, &asset_ids("AssetHub", 3)),
+			payment_asset(&paying, &PaymentAssetIds::default()),
 		],
-		[None, None, None, None, None]
+		[None, None, None, None, None, None]
 	);
 }

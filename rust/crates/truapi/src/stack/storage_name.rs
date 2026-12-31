@@ -12,9 +12,6 @@ const STORAGE_NAME_START: &str = "stack-";
 /// A native core puts it before each key it stores for an imported stack. The
 /// app keeps that stack's core database and its own data for the stack under
 /// it. The bundled stack's data needs no name.
-///
-/// [`AppIds::chain_id`](super::AppIds::chain_id) names an imported stack's
-/// chains with it too, so a change to the name changes those ids.
 pub fn stack_storage_name(stack_id: &str) -> String {
 	let digest = Sha256::digest(stack_id.as_bytes());
 	format!("{STORAGE_NAME_START}{}", hex::encode(&digest[..16]))
