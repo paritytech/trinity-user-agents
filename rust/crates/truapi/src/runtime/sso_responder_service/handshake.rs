@@ -24,7 +24,9 @@ pub fn prepare_handshake_answer(
 	answer: latest::HandshakeAnswer,
 ) -> Result<Vec<u8>, AuthorityError> {
 	let peer = code.peer();
-	let response = code.reply(answer).map_err(|error| AuthorityError::Unknown { reason: error.to_string() })?;
+	let response = code
+		.reply(answer)
+		.map_err(|error| AuthorityError::Unknown { reason: error.to_string() })?;
 	let topic = pairing::bootstrap_topic(peer.statement_account_id, peer.encryption_public_key);
 	statement_store::build_signed_statement(
 		transport,

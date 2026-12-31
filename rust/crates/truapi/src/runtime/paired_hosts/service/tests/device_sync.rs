@@ -1,10 +1,6 @@
-use super::{ENTROPY, Fixture, OTHER_ENTROPY, OTHER_PEER};
-use crate::{
-	host_logic::root_entropy::RootEntropy,
-	platform::PairedSsoPeer,
-	runtime::paired_hosts::{
-		DeviceSyncCheckpoint, DeviceSyncError, PairHostOutcome, PairedHosts, PairingId,
-	},
+use super::{ENTROPY, Fixture, OTHER_ENTROPY};
+use crate::runtime::paired_hosts::{
+	DeviceSyncCheckpoint, DeviceSyncError, PairHostOutcome, PairedHosts, PairingId,
 };
 
 async fn assert_inactive(hosts: &PairedHosts, id: PairingId) {
@@ -19,6 +15,19 @@ async fn assert_inactive(hosts: &PairedHosts, id: PairingId) {
 			Err(DeviceSyncError::NotPaired),
 			Err(DeviceSyncError::NotPaired),
 		)
+	);
+}
+
+async fn pair_and_check_fresh_sync(fixture: &Fixture, previous: PairingId) {
+	let hosts = fixture.hosts();
+	let outcome = hosts.pair(fixture.code()).await.unwrap();
+	let PairHostOutcome::Paired { host } = outcome else {
+		panic!("expected a new pairing, got {outcome:?}")
+	};
+	assert_inactive(hosts, previous).await;
+	assert_eq!(
+		hosts.device_sync_checkpoint(host.pairing_id).await,
+		Ok(DeviceSyncCheckpoint::default())
 	);
 }
 
@@ -71,42 +80,24 @@ fn late_replies_cannot_advance_a_fresh_pairing_even_with_the_same_keys() {
 		let previous = fixture.store_synced_host(fixture.peer).await.pairing_id;
 		hosts.unpair(fixture.peer).await.unwrap();
 		assert_inactive(hosts, previous).await;
-		let PairHostOutcome::Paired { host } = hosts.pair(fixture.code()).await.unwrap() else {
-			panic!("the same keys must be able to pair again")
-		};
 
-		assert_inactive(hosts, previous).await;
-		assert_eq!(
-			hosts.device_sync_checkpoint(host.pairing_id).await,
-			Ok(DeviceSyncCheckpoint::default())
-		);
+		pair_and_check_fresh_sync(&fixture, previous).await;
 	});
 }
 
 #[test]
 fn a_new_encryption_key_starts_a_fresh_sync_on_the_same_account() {
 	let fixture = Fixture::accepting(&["new", "new"]);
-	let hosts = fixture.hosts();
-	let peer = PairedSsoPeer { encryption_public_key: OTHER_PEER.encryption_public_key, ..fixture.peer };
 
 	futures::executor::block_on(async {
-		let previous = fixture.store_synced_host(peer).await.pairing_id;
-		let PairHostOutcome::Paired { host } = hosts.pair(fixture.code()).await.unwrap() else {
-			panic!("a new encryption key must replace the pairing")
-		};
+		let previous = fixture.store_synced_host(fixture.rekeyed_peer()).await.pairing_id;
 
-		assert_inactive(hosts, previous).await;
-		assert_eq!(
-			hosts.device_sync_checkpoint(host.pairing_id).await,
-			Ok(DeviceSyncCheckpoint::default())
-		);
+		pair_and_check_fresh_sync(&fixture, previous).await;
 	});
 }
 
 #[test]
 fn the_same_peer_on_another_wallet_cannot_read_or_change_a_checkpoint() {
-	use crate::runtime::LocalActivation;
-
 	let fixture = Fixture::accepting(&[]);
 	let hosts = fixture.hosts();
 
@@ -114,11 +105,7 @@ fn the_same_peer_on_another_wallet_cannot_read_or_change_a_checkpoint() {
 		let first = fixture.store_host(ENTROPY, fixture.peer, 10).await.pairing_id;
 		let other = fixture.store_host(OTHER_ENTROPY, fixture.peer, 10).await.pairing_id;
 		hosts.advance_device_sync_checkpoint(first, 20).await.unwrap();
-		fixture
-			.signing_host
-			.activate_local_session(RootEntropy::new(OTHER_ENTROPY))
-			.await
-			.unwrap();
+		fixture.activate_wallet(OTHER_ENTROPY).await;
 
 		assert_inactive(hosts, first).await;
 		assert_eq!(hosts.device_sync_checkpoint(other).await, Ok(DeviceSyncCheckpoint::default()));
