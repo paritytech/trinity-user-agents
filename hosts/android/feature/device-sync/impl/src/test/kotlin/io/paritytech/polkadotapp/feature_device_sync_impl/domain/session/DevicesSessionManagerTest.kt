@@ -7,6 +7,7 @@ import io.mockk.verify
 import io.paritytech.polkadotapp.common.domain.model.intoAccountId
 import io.paritytech.polkadotapp.common.utils.CollectionDiffer
 import io.paritytech.polkadotapp.common.utils.diffed
+import io.paritytech.polkadotapp.common.utils.map
 import io.paritytech.polkadotapp.feature_account_api.domain.model.MetaAccount
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.CommunicationSessionCreator
 import io.paritytech.polkadotapp.test_shared.pairedDesktop
@@ -34,9 +35,12 @@ class DevicesSessionManagerTest {
 
     @Test
     fun `a re-pair with the same keys in the same second replaces the sync session`() = runTest {
-        val diff = replaceSession()
+        val diff = replaceSession().map { it.host.pairingId }
 
-        assertEquals(1L to 2L, diff.removed.single().host.pairingId to diff.added.single().host.pairingId)
+        assertEquals(
+            CollectionDiffer.Diff(added = listOf(2L), updated = emptyList(), removed = listOf(1L), all = listOf(2L)),
+            diff,
+        )
     }
 
     @Test
@@ -45,7 +49,7 @@ class DevicesSessionManagerTest {
 
         val diff = replaceSession(nextWallet)
 
-        assertEquals(ByteArray(32) { 4 }.intoAccountId(), diff.added.single().ourStatementAccountId)
+        assertEquals(listOf(ByteArray(32) { 4 }.intoAccountId()), diff.added.map { it.ourStatementAccountId })
         verify { sessionCreators.create(nextWallet, any()) }
     }
 

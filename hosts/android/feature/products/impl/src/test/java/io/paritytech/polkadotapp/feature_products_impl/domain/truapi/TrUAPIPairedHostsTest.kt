@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
@@ -90,7 +91,7 @@ class TrUAPIPairedHostsTest {
     }
 
     @Test
-    fun `a late ack and offer use the original pairing and report its removal`() = runTest {
+    fun `a late ack and offer use the original pairing and report its removal`() = runBlocking<Unit> {
         val replacement = desktop.copy(pairingId = 2L)
         val checkpoint = DeviceSyncCheckpoint(outgoingUpdateTime = null, lastSyncOfferId = null)
         val removed = DeviceSyncException.NotPaired()
