@@ -177,6 +177,11 @@ impl WorkerExecution {
 		self.attempt.id()
 	}
 
+	/// The start this execution was opened on.
+	pub fn attempt(&self) -> &WorkerAttempt {
+		&self.attempt
+	}
+
 	/// The product served by this execution.
 	pub fn product(&self) -> &ProductId {
 		self.attempt.product()
