@@ -1,11 +1,8 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
-import io.mockk.coEvery
-import io.mockk.mockk
 import io.paritytech.polkadotapp.chains.multiNetwork.KnownChains
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.model.ChainId
-import io.paritytech.polkadotapp.chains.multiNetwork.connection.ChainConnectionRefCounter
-import io.paritytech.polkadotapp.chains.multiNetwork.connection.EnabledChainConnectionReference
+import io.paritytech.polkadotapp.chains.multiNetwork.connection.RealChainConnectionRefCounter
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.domain.model.intoAccountId
 import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessReportCollector
@@ -17,12 +14,15 @@ import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocato
 import io.paritytech.polkadotapp.test_shared.any
 import io.paritytech.polkadotapp.test_shared.assertFailureOf
 import io.paritytech.polkadotapp.test_shared.pairedDesktop
+import io.paritytech.polkadotapp.test_shared.thenSuspend
 import io.paritytech.polkadotapp.test_shared.whenever
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.mockito.Mockito
 import org.mockito.Mockito.verify
+import org.mockito.stubbing.OngoingStubbing
 import uniffi.truapi.PairedHostSlotException
 
 class TrUAPIPairedHostSlotsTest {
@@ -31,23 +31,13 @@ class TrUAPIPairedHostSlotsTest {
 
     // mockk cannot stub a function that takes a context parameter.
     private val allocator = Mockito.mock(StatementStoreSlotAllocator::class.java)
-    private val connected = mutableSetOf<ChainId>()
-    private val connection = mockk<EnabledChainConnectionReference> {
-        coEvery { release() } answers { connected.clear() }
-    }
-    private val connections = mockk<ChainConnectionRefCounter> {
-        coEvery { requestConnectionEnabled(any<Set<ChainId>>(), any()) } answers {
-            connected += firstArg<Set<ChainId>>()
-            connection
-        }
-    }
+    private val connections = RealChainConnectionRefCounter()
     private val knownChains = KnownChains(people = "people", assetHub = "assetHub", bulletIn = "bulletin")
     private val slots = TrUAPIPairedHostSlots(allocator, PendingHostPairing(), connections, knownChains)
 
     @Test
-    fun `a host with no slot gets one of its own at the priority of the user's own devices`() = runTest {
-        withSlotOnRecordFor(emptySet())
-        withAllocationEnding(Result.success(Unit))
+    fun `a host with no slot gets one of its own at the priority of the user's own devices`() = runBlocking<Unit> {
+        withAllocation().thenReturn(Result.success(Unit))
 
         slots.allocate(peer)
 
@@ -55,9 +45,8 @@ class TrUAPIPairedHostSlotsTest {
     }
 
     @Test
-    fun `a host with a slot on record keeps that one and is given no second`() = runTest {
-        withSlotOnRecordFor(setOf(account))
-        withAllocationEnding(Result.success(Unit))
+    fun `a host with a slot on record keeps that one and is given no second`() = runBlocking<Unit> {
+        withAllocation(existing = setOf(account)).thenReturn(Result.success(Unit))
 
         slots.allocate(peer)
 
@@ -65,25 +54,25 @@ class TrUAPIPairedHostSlotsTest {
     }
 
     @Test
-    fun `the people chain is connected while the slot is allocated and let go after`() = runTest {
-        withSlotOnRecordFor(emptySet())
-        var connectedWhileAllocating = emptySet<ChainId>()
-        whenever(with(any<StalenessReportCollector>()) { allocator.allocate(any(), any(), any(), any()) })
-            .thenAnswer {
-                connectedWhileAllocating = connected.toSet()
-                Result.success(Unit)
-            }
+    fun `the people chain is connected while the slot is allocated and let go after`() = runBlocking<Unit> {
+        suspend fun connectedChains() = listOf(knownChains.people, knownChains.assetHub, knownChains.bulletIn)
+            .filter { connections.shouldConnectionBeEnabled(it).first() }
+
+        var connectedWhileAllocating = emptyList<ChainId>()
+        withAllocation().thenSuspend {
+            connectedWhileAllocating = connectedChains()
+            Result.success(Unit)
+        }
 
         slots.allocate(peer)
 
-        assertEquals(setOf("people") to emptySet<ChainId>(), connectedWhileAllocating to connected)
+        assertEquals(listOf(knownChains.people) to emptyList<ChainId>(), connectedWhileAllocating to connectedChains())
     }
 
     @Test
-    fun `a full slot table is reported as no free slot`() = runTest {
-        withSlotOnRecordFor(emptySet())
+    fun `a full slot table is reported as no free slot`() = runBlocking<Unit> {
         val tableFull = StatementStoreSlotAllocationError.NoAllocationAvailable(IllegalStateException("table full"))
-        withAllocationEnding(Result.failure(tableFull))
+        withAllocation().thenReturn(Result.failure(tableFull))
 
         val result = runCatching { slots.allocate(peer) }
 
@@ -91,10 +80,9 @@ class TrUAPIPairedHostSlotsTest {
     }
 
     @Test
-    fun `any other allocation failure is not reported as a full slot table`() = runTest {
-        withSlotOnRecordFor(emptySet())
+    fun `any other allocation failure is not reported as a full slot table`() = runBlocking<Unit> {
         val unreachable = StatementStoreSlotAllocationError.Unknown(IllegalStateException("chain unreachable"))
-        withAllocationEnding(Result.failure(unreachable))
+        withAllocation().thenReturn(Result.failure(unreachable))
 
         val result = runCatching { slots.allocate(peer) }
 
@@ -102,7 +90,7 @@ class TrUAPIPairedHostSlotsTest {
     }
 
     @Test
-    fun `a removed host gives its slots back`() = runTest {
+    fun `a removed host gives its slots back`() = runBlocking<Unit> {
         whenever(allocator.deallocateAllSlots(account, PAIRED_HOST_SLOT_TAG)).thenReturn(Result.success(Unit))
 
         slots.release(peer)
@@ -110,8 +98,9 @@ class TrUAPIPairedHostSlotsTest {
         verify(allocator).deallocateAllSlots(account, PAIRED_HOST_SLOT_TAG)
     }
 
-    private suspend fun withSlotOnRecordFor(hosts: Set<AccountId>) {
-        whenever(allocator.allocatedTargets(PAIRED_HOST_SLOT_TAG)).thenReturn(Result.success(hosts))
+    private suspend fun withAllocation(existing: Set<AccountId> = emptySet()): OngoingStubbing<Result<Unit>> {
+        whenever(allocator.allocatedTargets(PAIRED_HOST_SLOT_TAG)).thenReturn(Result.success(existing))
+        return whenever(with(any<StalenessReportCollector>()) { allocator.allocate(any(), any(), any(), any()) })
     }
 
     private suspend fun verifyAllocated(strategy: OnExistingAllocationStrategy) = with(StalenessReportCollector.NoOp) {
@@ -121,10 +110,5 @@ class TrUAPIPairedHostSlotsTest {
             SlotPriority.High,
             PAIRED_HOST_SLOT_TAG,
         )
-    }
-
-    private suspend fun withAllocationEnding(result: Result<Unit>) {
-        whenever(with(any<StalenessReportCollector>()) { allocator.allocate(any(), any(), any(), any()) })
-            .thenReturn(result)
     }
 }

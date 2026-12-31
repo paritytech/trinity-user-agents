@@ -10,7 +10,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.devices.BroadcastDevic
 import io.paritytech.polkadotapp.feature_sso_api.domain.PairedHosts
 import io.paritytech.polkadotapp.test_shared.pairedDesktop
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import uniffi.truapi.PairedHostChange
 import uniffi.truapi.PairedHostRemoval
@@ -23,7 +23,7 @@ class PairedHostsCoordinatorTest {
     private val broadcasts = mockk<BroadcastDeviceLifecycleUseCase>()
 
     @Test
-    fun `contacts are told of a host the core removes`() = runTest {
+    fun `contacts are told of a host the core removes`() = runBlocking<Unit> {
         coEvery { broadcasts.broadcastDeviceRemoved(any()) } returns Result.success(Unit)
 
         follow(PairedHostChange.Removed(laptop, PairedHostRemoval.PEER_DISCONNECTED))
@@ -32,7 +32,7 @@ class PairedHostsCoordinatorTest {
     }
 
     @Test
-    fun `a change contacts could not be told of does not stop the changes that follow`() = runTest {
+    fun `a change contacts could not be told of does not stop the changes that follow`() = runBlocking<Unit> {
         coEvery { broadcasts.broadcastDeviceRemoved(any()) } throws IllegalStateException("closed")
         coEvery { broadcasts.broadcastDeviceAdded(any(), any()) } returns Result.success(Unit)
 
