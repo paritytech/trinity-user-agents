@@ -719,15 +719,14 @@ quoted or escaped `/pair` argument is treated as an image path.
 `/devices` and `/devices --list` are equivalent. They sort peers by statement
 account ID and print each ID with any available host and platform metadata.
 `/devices --remove` accepts exactly one 32-byte hexadecimal statement account ID
-with an optional `0x` prefix. Interactive
-removal uses the `[y/N]` approval and describes that only the selected peer is
-affected. `exec` removal runs directly. Both modes submit one `Disconnected`
+with an optional `0x` prefix. Interactive removal asks for `[y/N]` approval.
+After approval, Ctrl-C stops waiting. Use `/devices` to check the result.
+`exec` removal runs directly. Both modes submit one `Disconnected`
 message before local cleanup, allowing up to 30 seconds for the statement store
 to accept it. This does not wait for a peer acknowledgement. If submission fails
-or times out, removal emits
-an unfiltered warning and continues with local cleanup, so the remote host may
-continue to show stale connected state, but it cannot reach a responder on this
-signing host.
+or times out, removal emits an unfiltered warning and continues with local
+cleanup. The peer may still appear connected, but it cannot reach a responder
+on this signing host.
 
 Unknown commands, missing required arguments, invalid log levels, invalid
 products, invalid session names, and arguments passed to no-argument commands
