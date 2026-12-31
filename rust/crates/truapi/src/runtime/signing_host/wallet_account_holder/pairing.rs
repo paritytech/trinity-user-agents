@@ -76,7 +76,6 @@ impl WalletAccountHolder {
 				root_entropy_source: keys.root_entropy_source(),
 			}));
 			prepare_handshake_answer(&transport, code, answer)
-				.map_err(|reason| AuthorityError::Unknown { reason })
 		})
 	}
 }

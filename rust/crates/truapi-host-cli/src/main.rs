@@ -56,7 +56,6 @@ use std::{
 	future::Future,
 	net::{Ipv4Addr, SocketAddr},
 	path::{Path, PathBuf},
-	process::ExitStatus,
 	str::FromStr,
 	sync::Arc,
 	time::Duration,
@@ -1452,15 +1451,13 @@ async fn run_signing_host(
 			} else {
 				ensure_signer(&mut session).await?;
 			}
-			let status = script_runner::run(
+			script_runner::run(
 				&script_frame_url,
 				&script_product_id,
 				&script,
 				script_runner::ScriptHostRole::SigningHost,
 			)
-			.await?;
-			session.stop_serving_paired_hosts();
-			Ok::<ExitStatus, anyhow::Error>(status)
+			.await
 		})
 		.await?;
 		let code = status.code().unwrap_or(1);
@@ -1483,15 +1480,13 @@ async fn run_signing_host(
 				url: serve_frame_url,
 				auto_accept,
 			});
-			let code = match dev_command {
-				Some(command) => run_dev_command(command).await?,
+			match dev_command {
+				Some(command) => run_dev_command(command).await,
 				None => {
 					wait_for_shutdown().await;
-					0
+					Ok(0)
 				},
-			};
-			session.stop_serving_paired_hosts();
-			Ok(code)
+			}
 		})
 		.await
 		.map(|code| std::process::exit(code));
@@ -1506,16 +1501,14 @@ async fn run_signing_host(
 				if let Some(deeplink) = initial_deeplink {
 					start_deeplink_responder(&mut session, deeplink).await?;
 				}
-				let result = execute_non_interactive_command(
+				execute_non_interactive_command(
 					&mut session,
 					&frame_url,
 					&product,
 					command,
 					&log_controller,
 				)
-				.await;
-				session.stop_serving_paired_hosts();
-				result
+				.await
 			})
 			.await?;
 		if let Some(clear) = pending_clear {
@@ -2076,11 +2069,8 @@ async fn restore_paired_responders(session: &mut SigningHostSession) {
 	if paired_hosts.is_empty() {
 		return;
 	}
-	let mut renewal_targets = vec![StatementRenewalTarget::WalletSso];
-	renewal_targets.extend(
-		paired_hosts
-			.iter()
-			.map(|host| pairing_device_renewal_target(host.peer.statement_account_id)),
+	let renewal_targets = pairing_renewal_targets(
+		paired_hosts.into_iter().map(|host| host.peer.statement_account_id),
 	);
 	if let Err(error) = session.runtime.track_statement_renewal_targets(renewal_targets).await {
 		tracing::warn!(
@@ -2463,18 +2453,13 @@ fn slot_error(error: &anyhow::Error) -> PairedHostSlotError {
 /// stops waiting drops the allocations with it, so the core is refused the
 /// slot and tells the pairing host that pairing failed.
 async fn pair_host(session: &mut SigningHostSession, code: PairingCode) -> Result<PairedHost> {
-	let runtime = session.runtime.clone();
 	// The pending notice needs the wallet allowance. The device pass retries
 	// it and can switch signers when this one has no slot left.
-	if let Err(error) = runtime
-		.track_statement_renewal_targets(vec![StatementRenewalTarget::WalletSso])
-		.await
-	{
-		tracing::warn!(reason = %error.reason, "failed to record the wallet allowance");
-	} else if let Err(error) = runtime.renew_statement_allowances().await {
-		tracing::warn!(reason = %error.reason, "wallet allowance renewal failed");
+	if let Err(error) = renew_pairing_allowances(session, &[]).await {
+		tracing::warn!(%error, "wallet allowance renewal failed");
 	}
 
+	let runtime = session.runtime.clone();
 	let mut slot_allocations = session.slots.await_pairing(code.peer());
 	let pairing = runtime.pair_host_code(code);
 	tokio::pin!(pairing);
@@ -2513,14 +2498,19 @@ fn pairing_device_renewal_target(statement_account_id: [u8; 32]) -> StatementRen
 	}
 }
 
+fn pairing_renewal_targets(devices: impl Iterator<Item = [u8; 32]>) -> Vec<StatementRenewalTarget> {
+	std::iter::once(StatementRenewalTarget::WalletSso)
+		.chain(devices.map(pairing_device_renewal_target))
+		.collect()
+}
+
 async fn renew_pairing_allowances(
 	session: &SigningHostSession,
 	devices: &[[u8; 32]],
 ) -> Result<()> {
 	use truapi::statement_allowance::renewal::TargetRenewalStatus;
 
-	let mut targets = vec![StatementRenewalTarget::WalletSso];
-	targets.extend(devices.iter().copied().map(pairing_device_renewal_target));
+	let targets = pairing_renewal_targets(devices.iter().copied());
 	let labels: Vec<_> = targets.iter().map(StatementRenewalTarget::label).collect();
 	session
 		.runtime
@@ -3377,7 +3367,9 @@ async fn signing_interactive_loop(
 						);
 					},
 					DriveResult::Complete(Err(error)) => ui.error(error.to_string()),
-					DriveResult::Cancelled => ui.system("Paired-device removal cancelled"),
+					DriveResult::Cancelled => {
+						ui.system("Stopped waiting for removal. Check /devices for the result.");
+					},
 				}
 			},
 			ShellCommand::Session(SessionCommand::Clear(target)) => {

@@ -8,6 +8,7 @@ android {
 
 dependencies {
     api(project(":common"))
+    implementation(project(":bindings:truapi-host"))
 
     api(libs.mockito.core)
     api(libs.junit)

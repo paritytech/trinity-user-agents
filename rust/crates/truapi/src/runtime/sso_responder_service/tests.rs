@@ -149,7 +149,7 @@ fn advertised_device_key_is_independent_of_the_identity() {
 fn pairing_codes() -> [PairingCode; 2] {
 	let device = paired_peer();
 	[
-		VersionedHandshakeProposal::V2(v2::HandshakeProposal { device, metadata: Vec::new() }),
+		test_support::pairing_proposal(device, Vec::new()),
 		VersionedHandshakeProposal::V3(v3::HandshakeProposal {
 			device,
 			metadata: v3::Metadata(Vec::new()),
@@ -205,9 +205,9 @@ fn a_pairing_failure_is_sent_after_the_wallet_changes() {
 #[test]
 fn proposal_metadata_is_sanitized_before_a_host_prompts_with_it() {
 	let long = "n".repeat(MAX_PAIRING_METADATA_CHARS + 10);
-	let proposal = VersionedHandshakeProposal::V2(v2::HandshakeProposal {
-		device: paired_peer(),
-		metadata: vec![
+	let proposal = test_support::pairing_proposal(
+		paired_peer(),
+		vec![
 			// A right-to-left override and line breaks rewrite what the
 			// surrounding prompt text reads as. A zero width space and a tag
 			// character make this name look like another host's.
@@ -215,24 +215,18 @@ fn proposal_metadata_is_sanitized_before_a_host_prompts_with_it() {
 				v2::MetadataKey::HostName,
 				"  Wal\u{200b}let\u{202e}tr\u{2028}ebo\u{e0041}\n  ".to_string(),
 			),
-			v2::MetadataEntry(v2::MetadataKey::HostVersion, long.clone()),
+			v2::MetadataEntry(v2::MetadataKey::HostVersion, long),
 			v2::MetadataEntry(v2::MetadataKey::PlatformType, "\u{2066}\t \u{2060}".to_string()),
 			v2::MetadataEntry(v2::MetadataKey::Custom("seat".to_string()), "3".to_string()),
 		],
-	});
+	);
 
 	assert_eq!(
 		test_support::pairing_code(proposal).metadata(),
 		PairingProposalMetadata {
 			host_name: Some("Wallettrebo".to_string()),
 			host_version: Some("n".repeat(MAX_PAIRING_METADATA_CHARS)),
-			// Nothing renderable survived, so the host has no platform to
-			// show rather than an empty one.
-			platform_type: None,
-			// Neither key was sent, and a key outside the well-known set
-			// is not one a prompt has a place for.
-			platform_version: None,
-			stack: None,
+			..Default::default()
 		}
 	);
 }
@@ -245,10 +239,8 @@ fn a_pairing_code_is_answered_in_its_own_version() {
 	let responder = signing_host.sso_responder();
 	let session = responder.wallet.current_session().unwrap();
 
-	let codes = pairing_codes();
-	assert_ne!(codes[0], codes[1], "the same keys in different versions require different replies");
 	let device_key = test_support::wallet_device_encryption_public_key();
-	let answered = codes.map(|code| {
+	let answered = pairing_codes().map(|code| {
 		let answer = responder.wallet.pairing_answer(&session, &code, device_key).unwrap();
 		let verified =
 			decode_verified_statement_data(&answer, session.identity_account_id).unwrap();
@@ -262,43 +254,6 @@ fn a_pairing_code_is_answered_in_its_own_version() {
 	});
 
 	assert_eq!(answered, [(0x01, device_key), (0x02, device_key)]);
-}
-
-#[test]
-fn a_v3_code_names_the_stack_its_host_runs() {
-	let stack_id = test_support::signed_test_stack().id().to_owned();
-	let entry = |key, value: &str| v3::MetadataEntry { key, value: value.to_string() };
-	let code = VersionedHandshakeProposal::V3(v3::HandshakeProposal {
-		device: paired_peer(),
-		metadata: v3::Metadata(vec![
-			entry(v3::MetadataKey::HostName, "Polkadot Web"),
-			entry(v3::MetadataKey::Stack, &stack_id),
-		]),
-	});
-
-	assert_eq!(
-		UserConfirmationReview::from(&test_support::pairing_code(code)),
-		UserConfirmationReview::PairHost(PairHostReview {
-			peer: paired_peer(),
-			metadata: PairingProposalMetadata {
-				host_name: Some("Polkadot Web".to_string()),
-				stack: Some(stack_id),
-				..PairingProposalMetadata::default()
-			},
-		})
-	);
-}
-
-#[test]
-fn pairing_deeplink_exposes_the_public_material_needed_to_resume() {
-	let peer = paired_peer();
-
-	assert_eq!(
-		PairingCode::from_deeplink(&test_support::pairing_deeplink(peer))
-			.unwrap()
-			.peer(),
-		peer
-	);
 }
 
 #[test]

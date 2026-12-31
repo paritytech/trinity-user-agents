@@ -162,7 +162,7 @@ pub enum ResumePairingError {
 
 /// A pairing deeplink as read: the host that shows it, and the version it is
 /// written in, which its answer follows.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct PairingCode(VersionedRequest<latest::HandshakeProposal>);
 
 impl PairedSsoPeer {
@@ -311,23 +311,18 @@ impl SsoResponderService {
 
 	/// Answer the handshake of `code` under `wallet_session`.
 	///
-	/// It does not enter the session's long-lived serve loop. Fails when the
-	/// wallet changed meanwhile.
+	/// The wallet must still be active when it signs. Once the statement
+	/// store accepts the answer, the peer can already use the pairing.
 	pub async fn establish_pairing(
 		&self,
 		wallet_session: &AuthoritySession,
 		code: &PairingCode,
-	) -> Result<(), String> {
-		let device_enc_secret = X25519PrivateKey::from(self.wallet.encryption_secret().await?);
+	) -> Result<(), AuthorityError> {
+		let secret = self.wallet.encryption_secret().await.map_err(|reason| AuthorityError::Unknown { reason })?;
+		let device_enc_secret = X25519PrivateKey::from(secret);
 		let device_enc_pub_key = device_enc_secret.public_key().0;
-		let statement = self
-			.wallet
-			.pairing_answer(wallet_session, code, device_enc_pub_key)
-			.map_err(|error| error.to_string())?;
+		let statement = self.wallet.pairing_answer(wallet_session, code, device_enc_pub_key)?;
 		submit_handshake_answer(&self.services, &statement, "sso-responder handshake").await?;
-		self.wallet
-			.require_current_session(wallet_session)
-			.map_err(|error| error.to_string())?;
 		debug!("answered pairing handshake");
 		Ok(())
 	}
@@ -385,11 +380,8 @@ impl SsoResponderService {
 		&self,
 		wallet_session: &AuthoritySession,
 		code: &'code PairingCode,
-	) -> Result<AnnouncedPairing<'code>, String> {
-		let transport = self
-			.wallet
-			.sso_session(wallet_session, code.peer())
-			.map_err(|error| error.to_string())?;
+	) -> Result<AnnouncedPairing<'code>, AuthorityError> {
+		let transport = self.wallet.sso_session(wallet_session, code.peer())?;
 		let pending = latest::HandshakeAnswer::Pending(latest::Status::AllowanceAllocation);
 		let statement = prepare_handshake_answer(&transport, code, pending)?;
 		submit_handshake_answer(&self.services, &statement, "sso-responder allowance allocation")
@@ -404,7 +396,7 @@ impl SsoResponderService {
 		&self,
 		announced: &AnnouncedPairing<'_>,
 		reason: String,
-	) -> Result<(), String> {
+	) -> Result<(), AuthorityError> {
 		let statement = prepare_handshake_answer(
 			&announced.transport,
 			announced.code,
@@ -444,11 +436,12 @@ async fn submit_handshake_answer(
 	services: &RuntimeServices,
 	statement: &[u8],
 	label: &'static str,
-) -> Result<(), String> {
+) -> Result<(), AuthorityError> {
 	resend_while_unreachable(label, Resend::Briefly, || {
 		services.statement_store.submit(statement, label)
 	})
 	.await
+	.map_err(|reason| AuthorityError::Unknown { reason })
 }
 
 /// Serve inbound session statements until the session ends.

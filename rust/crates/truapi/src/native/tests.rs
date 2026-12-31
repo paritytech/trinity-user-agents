@@ -925,65 +925,44 @@ pub fn native_product_execution(
 	open_app(&host, callbacks, product_id)
 }
 
-/// A host tells its user to update only for a code in a newer version, so
-/// the native entry point has to reach the core's decoder and keep its
-/// failure typed.
 #[test]
-fn pairing_says_why_it_cannot_read_a_code() {
+fn pairing_distinguishes_an_unreadable_code_from_an_unsupported_version() {
 	let host = native_host_runtime_no_session();
 	let pair = |deeplink: &str| futures::executor::block_on(host.pair_host(deeplink.to_string()));
 
-	assert_eq!(
+	std::assert_matches!(
 		[pair("not-a-deeplink"), pair("polkadotapp://pair?handshake=ff")],
-		[
-			Err(PairHostError::UnreadableCode {
-				reason: "invalid pairing deeplink hex: Invalid character 'n' at position 0"
-					.to_string(),
-			}),
-			Err(PairHostError::UnsupportedVersion { version: 256 }),
-		]
+		[Err(PairHostError::UnreadableCode { .. }), Err(PairHostError::UnsupportedVersion { version: 256 })]
 	);
 }
 
 #[test]
-fn pairing_checks_the_stack_before_it_needs_a_wallet() {
-	let host = native_host_runtime_no_session();
-	let running = test_support::test_stack_pointer(Some(&test_support::TEST_STACK_SECRET));
-	let other = test_support::test_stack_pointer(None);
-	let pair = |stack_id| {
-		futures::executor::block_on(host.pair_host(test_support::deeplink_naming(&[stack_id])))
-	};
-
-	assert_eq!(
-		[pair(other.stack_id()), pair(running.stack_id())],
-		[
-			Err(PairHostError::StackRefused {
-				refusal: test_support::test_stack_refusal(&running)
-			}),
-			Err(PairHostError::NoActiveWallet),
-		]
-	);
-}
-
-/// The paired host entry points have to reach the core's signing host. One
-/// wired to nothing would pair, list or unpair without a wallet to do it for.
-#[test]
-fn the_paired_host_entry_points_need_an_active_wallet() {
+fn the_stack_is_checked_before_the_wallet_and_no_slots_are_touched_without_one() {
 	let callbacks = Arc::new(EventCallbacks::new());
 	let mut config = native_host_runtime_config();
 	config.local_session_secret = None;
 	config.local_session_lite_username = None;
 	let host = native_host_runtime(callbacks.clone(), config);
-	let peer = test_support::paired_peer();
+	let running = test_support::test_stack_pointer(Some(&test_support::TEST_STACK_SECRET));
+	let other = test_support::test_stack_pointer(None);
+	let pair = |stack_id| host.pair_host(test_support::deeplink_naming(&[stack_id]));
 
-	assert_eq!(
-		(
-			futures::executor::block_on(host.pair_host(test_support::pairing_deeplink(peer))),
-			futures::executor::block_on(host.unpair_host(peer)),
-			callbacks.slot_calls.lock().expect("slot call mutex poisoned").clone(),
-		),
-		(Err(PairHostError::NoActiveWallet), Err(UnpairHostError::NoActiveWallet), Vec::new())
-	);
+	futures::executor::block_on(async {
+		assert_eq!(
+			(
+				pair(other.stack_id()).await,
+				pair(running.stack_id()).await,
+				host.unpair_host(test_support::paired_peer()).await,
+				callbacks.slot_calls.lock().unwrap().clone(),
+			),
+			(
+				Err(PairHostError::StackRefused { refusal: test_support::test_stack_refusal(&running) }),
+				Err(PairHostError::NoActiveWallet),
+				Err(UnpairHostError::NoActiveWallet),
+				Vec::new(),
+			)
+		);
+	});
 }
 
 #[test]

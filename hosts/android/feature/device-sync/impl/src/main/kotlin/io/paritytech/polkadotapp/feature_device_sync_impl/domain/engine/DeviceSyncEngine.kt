@@ -48,7 +48,6 @@ import kotlin.time.Instant
  * protocol. Lex-smaller `statementAccountId` initiates.
  */
 class DeviceSyncEngine(
-    private val ourStatementAccountId: AccountId,
     private val session: OwnDeviceSession,
     private val peerChannelFactory: PeerChannelFactory,
     private val pairedHosts: PairedHosts,
@@ -67,6 +66,7 @@ class DeviceSyncEngine(
         private val CHECKPOINT_RETRY = RetryDelayStrategy { RECONNECT_BACKOFF }
     }
 
+    private val ourStatementAccountId = session.ourStatementAccountId
     private val peerStatementAccountId = session.statementAccountId
     private val pairingId = session.host.pairingId
 

@@ -11,7 +11,7 @@ use crate::{
 
 /// A request in the terms its handler reads, paired with the version its
 /// caller understands.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct VersionedRequest<Request> {
 	request: Request,
 	version: u8,

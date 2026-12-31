@@ -363,14 +363,16 @@ async fn cancelling_a_slot_request_does_not_leave_an_unpaired_device_in_the_ledg
 	let temporary = tempfile::tempdir()?;
 	let session = active_session(temporary.path()).await?;
 	let peer = PairedSsoPeer { statement_account_id: [7; 32], encryption_public_key: [8; 32] };
+	let kept = pairing_device_renewal_target([9; 32]);
 	let mut allocations = session.slots.await_pairing(peer);
 	let interrupted = async {
 		let request = allocations.recv().await.unwrap();
 		session
 			.runtime
-			.track_statement_renewal_targets(vec![pairing_device_renewal_target(
-				peer.statement_account_id,
-			)])
+			.track_statement_renewal_targets(vec![
+				pairing_device_renewal_target(request.peer.statement_account_id),
+				kept.clone(),
+			])
 			.await
 			.unwrap();
 		drop(request);
@@ -379,32 +381,7 @@ async fn cancelling_a_slot_request_does_not_leave_an_unpaired_device_in_the_ledg
 	let (result, ()) = tokio::join!(session.slots.allocate(peer), interrupted);
 
 	std::assert_matches!(result, Err(PairedHostSlotError::Failed { .. }));
-	assert_eq!(session.runtime.statement_renewal_targets().await.unwrap(), Vec::new());
-	Ok(())
-}
-
-/// A paired host's statement slot is renewed every period until it is
-/// released, so a host the core forgets has to leave the renewal ledger.
-#[tokio::test]
-async fn a_released_slot_is_no_longer_renewed() -> Result<()> {
-	use truapi::PairedHostSlots;
-
-	let temporary = tempfile::tempdir()?;
-	let session = active_session(temporary.path()).await?;
-	let peer = PairedSsoPeer { statement_account_id: [7; 32], encryption_public_key: [8; 32] };
-	let kept = pairing_device_renewal_target([9; 32]);
-	session
-		.runtime
-		.track_statement_renewal_targets(vec![
-			pairing_device_renewal_target(peer.statement_account_id),
-			kept.clone(),
-		])
-		.await
-		.expect("the targets are tracked");
-
-	session.slots.release(peer).await;
-
-	let renewed = session.runtime.statement_renewal_targets().await.expect("the ledger is read");
+	let renewed = session.runtime.statement_renewal_targets().await.unwrap();
 	let targets: Vec<_> = renewed.into_iter().map(|tracked| tracked.target).collect();
 	assert_eq!(targets, vec![kept]);
 	Ok(())

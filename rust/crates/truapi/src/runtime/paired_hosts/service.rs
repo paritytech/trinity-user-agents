@@ -26,7 +26,7 @@ use crate::{
 	platform::{PairedHostSlotError, PairedHostSlots, PairedSsoPeer, UserConfirmationReview},
 	runtime::{
 		AccountHolder,
-		authority::AuthoritySession,
+		authority::{AuthorityError, AuthoritySession},
 		keyed_locks::KeyedLocks,
 		services::RuntimeServices,
 		signing_host::WalletAccountHolder,
@@ -36,8 +36,8 @@ use crate::{
 	},
 	store::{Db, DbError},
 	subscribers::Subscribers,
-	time::{Backoff, RealTimer, retry, within},
-	unix_time::current_unix_secs,
+	time::{self, Backoff, RealTimer},
+	unix_time,
 };
 
 /// How long unpairing waits for the paired host to be told.
@@ -62,7 +62,7 @@ const NO_FREE_SLOT_NOTICE: &str =
 const PAIRING_FAILED_NOTICE: &str = "Pairing failed. Check the signing host for details.";
 
 /// How a pairing ended that the core could attempt.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum PairHostOutcome {
 	/// The host is paired and its record is new.
 	Paired {
@@ -79,7 +79,7 @@ pub enum PairHostOutcome {
 }
 
 /// Why a host was not paired.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 #[must_use]
 pub enum PairHostError {
 	/// The pairing code could not be read. Nothing was sent.
@@ -181,6 +181,15 @@ impl From<DbError> for PairHostError {
 	}
 }
 
+impl From<AuthorityError> for PairHostError {
+	fn from(error: AuthorityError) -> Self {
+		match error {
+			AuthorityError::Disconnected => Self::NoActiveWallet,
+			other => Self::Unanswered { reason: other.to_string() },
+		}
+	}
+}
+
 /// How an unpairing ended.
 ///
 /// Either way the host is no longer paired here.
@@ -193,7 +202,7 @@ pub enum Unpaired {
 }
 
 /// Why a host was not unpaired.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 #[must_use]
 pub enum UnpairHostError {
 	/// No wallet is active, so there is no paired host to remove.
@@ -313,20 +322,36 @@ impl PairedHosts {
 		}
 
 		let hosts = self.clone();
-		let (outcome, pairing) = oneshot::channel();
+		self.finish(async move {
+			hosts.pair_approved(&db, slots.as_ref(), &session, &code).await
+		})
+		.await
+		.unwrap_or_else(|_| {
+			Err(PairHostError::Unanswered { reason: "pairing stopped before its end".to_string() })
+		})
+	}
+
+	/// A caller can stop waiting after approval or disconnect. Its slot and
+	/// the database record must still be updated together.
+	fn finish<Output, Error>(
+		&self,
+		work: impl Future<Output = Result<Output, Error>> + Send + 'static,
+	) -> oneshot::Receiver<Result<Output, Error>>
+	where
+		Output: Send + 'static,
+		Error: core::fmt::Display + Send + 'static,
+	{
+		let (outcome, receiver) = oneshot::channel();
 		self.services.spawner.spawn(
 			async move {
-				let paired = hosts.pair_approved(&db, slots.as_ref(), &session, &code).await;
-				if let Err(Err(error)) = outcome.send(paired) {
-					warn!(%error, "a pairing its caller stopped waiting for failed");
+				if let Err(Err(error)) = outcome.send(work.await) {
+					warn!(%error, "a paired host operation failed after its caller stopped waiting");
 				}
 			}
 			.in_current_span()
 			.with_current_subscriber(),
 		);
-		pairing.await.unwrap_or_else(|_| {
-			Err(PairHostError::Unanswered { reason: "pairing stopped before its end".to_string() })
-		})
+		receiver
 	}
 
 	async fn pair_approved(
@@ -338,9 +363,7 @@ impl PairedHosts {
 	) -> Result<PairHostOutcome, PairHostError> {
 		let _pairing = self.pairing.lock().await;
 		let _slot = self.slot_locks.lock(code.peer().statement_account_id).await;
-		self.wallet
-			.require_current_session(session)
-			.map_err(|_| PairHostError::NoActiveWallet)?;
+		self.wallet.require_current_session(session)?;
 		let announced = self
 			.responder
 			.notify_pairing_allowance_allocation(session, code)
@@ -371,12 +394,12 @@ impl PairedHosts {
 		let slot_held = db
 			.read(move |conn| Ok(store::get(conn, &wallet, &peer.statement_account_id)?.is_some()))
 			.await?;
-		self.wallet
-			.require_current_session(approved)
-			.map_err(|_| PairHostError::NoActiveWallet)?;
+		self.wallet.require_current_session(approved)?;
 		slots.allocate(peer).await?;
+		// The allocator can switch wallets to find a slot. A later switch must not inherit it.
+		let allocated = self.wallet.current_session();
 		let answering = self.answering.write().await;
-		let (session, saved) = match self.save(db, code).await {
+		let (session, saved) = match self.save(db, allocated, code).await {
 			Ok(saved) => saved,
 			Err(error) => {
 				drop(answering);
@@ -386,11 +409,7 @@ impl PairedHosts {
 				return Err(error);
 			},
 		};
-		let answer = self
-			.responder
-			.establish_pairing(&session, code)
-			.await
-			.map_err(|reason| PairHostError::Unanswered { reason });
+		let answer = self.responder.establish_pairing(&session, code).await.map_err(PairHostError::from);
 		let (host, previous) = match saved {
 			SavedPairing::Existing(host) => {
 				return answer.map(|()| PairHostOutcome::AlreadyPaired { host });
@@ -419,13 +438,14 @@ impl PairedHosts {
 	}
 
 	/// Store before answering so every answered host can be disconnected.
-	/// The allocator may have activated a different wallet to find a free slot.
 	async fn save(
 		&self,
 		db: &Db,
+		allocated: Option<AuthoritySession>,
 		code: &PairingCode,
 	) -> Result<(AuthoritySession, SavedPairing), PairHostError> {
-		let session = self.wallet.current_session().ok_or(PairHostError::NoActiveWallet)?;
+		let session = allocated.ok_or(PairHostError::NoActiveWallet)?;
+		self.wallet.require_current_session(&session)?;
 		let wallet = session.public_key;
 		let peer = code.peer();
 		let metadata = code.metadata();
@@ -437,7 +457,7 @@ impl PairedHosts {
 					},
 					previous => previous.map(Box::new),
 				};
-				let host = store::insert(tx, &wallet, peer, metadata, current_unix_secs())?;
+				let host = store::insert(tx, &wallet, peer, metadata, unix_time::current_unix_secs())?;
 				Ok(SavedPairing::Stored { host, previous })
 			})
 			.await?;
@@ -445,51 +465,50 @@ impl PairedHosts {
 	}
 
 	/// End the pairing even if the host cannot be told.
-	pub async fn unpair(&self, peer: PairedSsoPeer) -> Result<Unpaired, UnpairHostError> {
+	pub async fn unpair(self: &Arc<Self>, peer: PairedSsoPeer) -> Result<Unpaired, UnpairHostError> {
 		let session = self.wallet.current_session().ok_or(UnpairHostError::NoActiveWallet)?;
 		let wallet = session.public_key;
-		let _slot = self.slot_locks.lock(peer.statement_account_id).await;
-		let db = self.services.core_db()?;
-		let stored = db
-			.read(move |conn| Ok(store::get(conn, &wallet, &peer.statement_account_id)?))
-			.await?
-			.filter(|stored| stored.host.peer == peer)
-			.ok_or(UnpairHostError::NotPaired)?;
-		let notice =
-			within(DISCONNECT_NOTICE_LIMIT, self.responder.disconnect_paired_host(&session, peer));
-		let notified = match notice.await {
-			Some(Ok(())) => true,
-			Some(Err(reason)) => {
-				warn!(%reason, "paired host was not told that it is unpaired");
-				false
-			},
-			None => false,
-		};
-		let removal = PairedHostRemoval::UnpairedHere;
-		if let Some(slots) = self.forget(&db, wallet, &stored.host, removal).await? {
-			slots.release(peer).await;
-		}
-		Ok(if notified { Unpaired::Notified } else { Unpaired::Unnotified })
+		let hosts = self.clone();
+		self.finish(async move {
+			let _slot = hosts.slot_locks.lock(peer.statement_account_id).await;
+			let db = hosts.services.core_db()?;
+			let stored = db
+				.read(move |conn| Ok(store::get(conn, &wallet, &peer.statement_account_id)?))
+				.await?
+				.filter(|stored| stored.host.peer == peer)
+				.ok_or(UnpairHostError::NotPaired)?;
+			let notice =
+				time::within(DISCONNECT_NOTICE_LIMIT, hosts.responder.disconnect_paired_host(&session, peer));
+			let outcome = match notice.await {
+				Some(Ok(())) => Unpaired::Notified,
+				Some(Err(reason)) => {
+					warn!(%reason, "paired host was not told that it is unpaired");
+					Unpaired::Unnotified
+				},
+				None => Unpaired::Unnotified,
+			};
+			hosts.forget(&db, wallet, stored.host, PairedHostRemoval::UnpairedHere).await?;
+			Ok(outcome)
+		})
+		.await
+		.map_err(|_| DbError::Closed)?
 	}
 
-	/// Remove this pairing and tell subscribers.
-	///
-	/// Returns the slots for the caller to release its slot from: none when
-	/// it was not paired, or when no slots are installed.
 	async fn forget(
 		&self,
 		db: &Db,
 		wallet: [u8; 32],
-		host: &PairedHost,
+		host: PairedHost,
 		removal: PairedHostRemoval,
-	) -> Result<Option<Arc<dyn PairedHostSlots>>, DbError> {
-		let id = host.pairing_id;
-		let removed = db.write(move |tx| Ok(store::remove(tx, &wallet, id)?)).await?;
-		if !removed {
-			return Ok(None);
+	) -> Result<(), DbError> {
+		let removed = db.write(move |tx| Ok(store::remove(tx, &wallet, host.pairing_id)?)).await?;
+		if removed {
+			self.publish(PairedHostChange::Removed { peer: host.peer, removal });
+			if let Some(slots) = self.slots.get() {
+				slots.release(host.peer).await;
+			}
 		}
-		self.publish(PairedHostChange::Removed { peer: host.peer, removal });
-		Ok(self.slots.get().cloned())
+		Ok(())
 	}
 
 	/// The hosts paired with the active wallet, oldest first.
@@ -582,17 +601,14 @@ impl PairedHosts {
 	/// disconnects is forgotten. Another wallet's hosts are served once that
 	/// wallet is active, and none while no wallet is.
 	///
-	/// The slot of a host that disconnects is released on the runtime's
-	/// spawner after its removal is published, so the release can still be
-	/// running when the change arrives. Dropped while it removes that host's
-	/// record, serving can leave the record removed with no change published
-	/// and the slot held.
-	pub async fn serve(&self) -> Result<Infallible, ServePairedHostsError> {
+	/// A removal in progress finishes even if serving stops. Its slot is
+	/// released after the change is published.
+	pub async fn serve(self: &Arc<Self>) -> Result<Infallible, ServePairedHostsError> {
 		self.serve_with(|session, peer| self.serve_host(session, peer)).await
 	}
 
 	async fn serve_with<Served>(
-		&self,
+		self: &Arc<Self>,
 		serve_host: impl Fn(AuthoritySession, PairedSsoPeer) -> Served,
 	) -> Result<Infallible, ServePairedHostsError>
 	where
@@ -607,17 +623,21 @@ impl PairedHosts {
 				continue;
 			};
 			let wallet = session.public_key;
-			let disconnected = |host: PairedHost| {
+			let serve_one = |host: PairedHost| {
 				let peer = host.peer;
 				let serve = serve_host(session.clone(), peer);
 				async move {
-					match serve.await {
-						ServingEnd::CannotServe => None,
-						ServingEnd::PeerDisconnected => {
-							let slot = self.slot_locks.lock(peer.statement_account_id).await;
-							Some((host, slot))
-						},
-					}
+					let ServingEnd::PeerDisconnected = serve.await else {
+						return Ok(());
+					};
+					let hosts = self.clone();
+					self.finish(async move {
+						let _slot = hosts.slot_locks.lock(peer.statement_account_id).await;
+						let db = hosts.services.core_db()?;
+						hosts.forget(&db, wallet, host, PairedHostRemoval::PeerDisconnected).await
+					})
+					.await
+					.unwrap_or(Err(DbError::Closed))
 				}
 			};
 			let mut stored = store::observe_list(&db, wallet).fuse();
@@ -637,22 +657,15 @@ impl PairedHosts {
 						});
 						for host in paired {
 							stops.entry(host.pairing_id).or_insert_with(|| {
-								let (task, stop) = future::abortable(disconnected(host));
+								let (task, stop) = future::abortable(serve_one(host));
 								serving.push(task);
 								stop
 							});
 						}
 					},
 					ended = serving.select_next_some() => {
-						let Ok(Some((host, slot))) = ended else { continue };
-						let removal = PairedHostRemoval::PeerDisconnected;
-						let slots = self.forget(&db, wallet, &host, removal).await?;
-						stops.remove(&host.pairing_id);
-						if let Some(slots) = slots {
-							self.services.spawner.spawn(async move {
-								let _slot = slot;
-								slots.release(host.peer).await;
-							});
+						if let Ok(result) = ended {
+							result?;
 						}
 					},
 				}
@@ -664,7 +677,7 @@ impl PairedHosts {
 	async fn serve_host(&self, session: AuthoritySession, peer: PairedSsoPeer) -> ServingEnd {
 		use crate::time::Timer;
 
-		retry(
+		time::retry(
 			|| async {
 				let started = RealTimer.now();
 				match self.responder.resume_pairing(&session, peer).await {
