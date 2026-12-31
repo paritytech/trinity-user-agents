@@ -203,7 +203,6 @@
 				Modules/Chat/Model/CoreData/VoIPContactOutgoingSettings.swift,
 				"Modules/Chat/Model/Date+Chat.swift",
 				"Modules/Chat/Model/LocalMessage+RichContent.swift",
-				Modules/Chat/Model/OpaqueMessageWrapper.swift,
 				Modules/Chat/Model/RemoteChatMessage.swift,
 				Modules/Chat/Service/ChatEncryptionManager.swift,
 				Modules/Chat/Service/ChatPrivateKeyFactory.swift,

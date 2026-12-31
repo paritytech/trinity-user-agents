@@ -1,8 +1,7 @@
 import Foundation
-import TrUAPIHost
 
 final class LinkedDevicesInteractor {
-    weak var presenter: LinkedDevicesInteractorOutputProtocol?
+    @MainActor weak var presenter: LinkedDevicesInteractorOutputProtocol?
 
     private let pairedHosts: any PairedHostsProviding
 
@@ -13,35 +12,16 @@ final class LinkedDevicesInteractor {
     }
 
     deinit {
-        unsubscribeFromDevices()
+        devicesSubscriptionTask?.cancel()
     }
 }
 
 extension LinkedDevicesInteractor: LinkedDevicesInteractorInputProtocol {
     func setup() {
-        subscribeToDevices()
-    }
-}
-
-private extension LinkedDevicesInteractor {
-    func subscribeToDevices() {
-        devicesSubscriptionTask = Task { [weak self] in
-            guard let sequence = self?.pairedHosts.observeHosts() else {
-                return
-            }
-            for await hosts in sequence {
-                await self?.reportHosts(hosts)
+        devicesSubscriptionTask = Task { [weak self, pairedHosts] in
+            for await hosts in pairedHosts.observeHosts() {
+                await self?.presenter?.didReceiveHosts(hosts)
             }
         }
-    }
-
-    func unsubscribeFromDevices() {
-        devicesSubscriptionTask?.cancel()
-        devicesSubscriptionTask = nil
-    }
-
-    @MainActor
-    func reportHosts(_ hosts: [PairedHost]) {
-        presenter?.didReceiveHosts(hosts)
     }
 }

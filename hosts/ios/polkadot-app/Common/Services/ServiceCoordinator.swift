@@ -404,7 +404,7 @@ extension ServiceCoordinator {
             pairedHosts: pairedHosts,
             pairedHostsCoordinator: PairedHostsCoordinator(
                 runtimeProvider: truapiRuntimeProvider,
-                deviceMessageBroadcaster: MultideviceComponentFactory.makeDeviceMessageBroadcaster(),
+                deviceMessageBroadcaster: DeviceMessageBroadcaster(),
                 slots: pairedHostSlots
             ),
             chatExtensionsRegistry: chatExtensionsRegistry,

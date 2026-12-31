@@ -24,7 +24,6 @@ final class MessageExchangeChatCoordinator {
     private let chatChainId: ChainModel.Id
     let workQueue: DispatchQueue
     private let operationQueue: OperationQueue
-    private let deviceMessageBroadcaster: DeviceMessageBroadcaster
     private let pendingDeviceFanOutProcessor: PendingDeviceFanOutProcessor
     private let statementStoreMonitor: StatementStoreActivityMonitoring
 
@@ -117,8 +116,7 @@ final class MessageExchangeChatCoordinator {
         self.serviceFactory = serviceFactory
         self.chainRegistry = chainRegistry
         self.statementStoreMonitor = statementStoreMonitor
-        deviceMessageBroadcaster = MultideviceComponentFactory.makeDeviceMessageBroadcaster(logger: logger)
-        pendingDeviceFanOutProcessor = MultideviceComponentFactory.makePendingDeviceFanOutProcessor(
+        pendingDeviceFanOutProcessor = PendingDeviceFanOutProcessor(
             chatContactDataProviderFactory: chatContactDataProviderFactory,
             pairedHosts: pairedHosts,
             logger: logger
