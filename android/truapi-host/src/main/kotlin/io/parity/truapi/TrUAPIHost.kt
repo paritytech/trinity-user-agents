@@ -871,27 +871,22 @@ private fun hostRejectionReason(error: Throwable): String =
 
 private const val HOST_REJECTION_REASON_MAX_CHARS = 256
 
-private inline fun <T> withHostRejection(operation: () -> T): T =
+private inline fun <reified Failure : Throwable, T> withRejection(
+    wrap: (String) -> Failure,
+    operation: () -> T,
+): T =
     try {
         operation()
-    } catch (rejection: HostRejection) {
-        throw rejection
-    } catch (cancellation: CancellationException) {
-        throw cancellation
     } catch (error: Throwable) {
-        throw HostRejection.Rejected(hostRejectionReason(error)).apply { initCause(error) }
+        if (error is Failure || error is CancellationException) throw error
+        throw wrap(hostRejectionReason(error)).apply { initCause(error) }
     }
 
+private inline fun <T> withHostRejection(operation: () -> T): T =
+    withRejection<HostRejection, T>(HostRejection::Rejected, operation)
+
 private inline fun <T> withSlotRejection(operation: () -> T): T =
-    try {
-        operation()
-    } catch (refusal: PairedHostSlotException) {
-        throw refusal
-    } catch (cancellation: CancellationException) {
-        throw cancellation
-    } catch (error: Throwable) {
-        throw PairedHostSlotException.Failed(hostRejectionReason(error)).apply { initCause(error) }
-    }
+    withRejection<PairedHostSlotException, T>(PairedHostSlotException::Failed, operation)
 
 private inline fun <T> withNavigateRejection(operation: () -> T): T =
     try {

@@ -11,7 +11,7 @@ use crate::{
 		statement_store,
 		x25519_seal::SealError,
 	},
-	runtime::{sso_remote, versioning::VersionedOutput},
+	runtime::{authority::AuthorityError, sso_remote, versioning::VersionedOutput},
 };
 
 /// Encrypt and sign one reply in the version of the pairing code.
@@ -22,9 +22,9 @@ pub fn prepare_handshake_answer(
 	transport: &SsoSessionInfo,
 	code: &PairingCode,
 	answer: latest::HandshakeAnswer,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, AuthorityError> {
 	let peer = code.peer();
-	let response = code.reply(answer).map_err(|error| error.to_string())?;
+	let response = code.reply(answer).map_err(|error| AuthorityError::Unknown { reason: error.to_string() })?;
 	let topic = pairing::bootstrap_topic(peer.statement_account_id, peer.encryption_public_key);
 	statement_store::build_signed_statement(
 		transport,
@@ -33,6 +33,7 @@ pub fn prepare_handshake_answer(
 		response.encode(),
 		sso_remote::fresh_statement_expiry(),
 	)
+	.map_err(|reason| AuthorityError::Unknown { reason })
 }
 
 impl PairingCode {

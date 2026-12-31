@@ -184,7 +184,7 @@ impl SigningHost {
 	}
 
 	/// Incoming SSO for this host's wallet, answered by its runtime.
-	pub fn sso_responder(&self) -> &Arc<SsoResponderService> {
+	pub fn sso_responder(&self) -> &SsoResponderService {
 		&self.sso_responder
 	}
 

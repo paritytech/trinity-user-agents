@@ -2261,7 +2261,7 @@ private final class PocketCardsStreamObserver: NativePocketObserver, @unchecked 
     }
 }
 
-private final class PairedHostChangesStreamObserver: NativePairedHostObserver, @unchecked Sendable {
+private final class PairedHostChangesStreamObserver: NativePairedHostObserver {
     private let continuation: AsyncThrowingStream<PairedHostChange, Error>.Continuation
 
     init(continuation: AsyncThrowingStream<PairedHostChange, Error>.Continuation) {

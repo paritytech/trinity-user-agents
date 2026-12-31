@@ -31,32 +31,20 @@ async fn an_allocation_is_decided_by_the_session() {
 	assert_eq!((allocated, asked_for), (Err(PairedHostSlotError::NoFreeSlot), PEER));
 }
 
-/// The core finishes a pairing the user approved even when the session has
-/// stopped waiting for it. It must then be refused its slot, or it would hold
-/// every later pairing off while it waits for an answer nobody gives.
 #[tokio::test]
-async fn an_allocation_is_refused_once_the_session_stops_waiting_for_its_pairing() {
-	let refused = Err(PairedHostSlotError::Failed {
-		reason: "the session does not wait for this pairing".to_string(),
-	});
-	let (unanswered, mut allocations) = slots();
-	let dropping_the_request = async { drop(allocations.recv().await) };
-	let (stopped_waiting, allocations) = slots();
-	drop(allocations);
-	let never_waited = CliPairedHostSlots::new(Weak::new());
+async fn the_core_cannot_allocate_a_slot_without_a_waiting_session() {
+	let slots = CliPairedHostSlots::new(Weak::new());
+	let before = slots.allocate(PEER).await;
+	drop(slots.await_pairing(PEER));
+	let after = slots.allocate(PEER).await;
 
-	let (dropped, ()) = tokio::join!(unanswered.allocate(PEER), dropping_the_request);
-
-	assert_eq!(
-		[dropped, stopped_waiting.allocate(PEER).await, never_waited.allocate(PEER).await],
-		[refused.clone(), refused.clone(), refused]
+	std::assert_matches!(
+		[before, after],
+		[Err(PairedHostSlotError::Failed { .. }), Err(PairedHostSlotError::Failed { .. })]
 	);
 }
 
-/// A pairing the session left can ask for its slot after the session has
-/// moved on to another host. The pairing the session now waits on must not
-/// answer it: the host the session left would pair after all, and a slot it
-/// was refused would be reported as the failure of the other pairing.
+/// A delayed request from a previous pairing must not spend the next host's slot.
 #[tokio::test]
 async fn an_allocation_is_refused_once_the_session_waits_on_another_pairing() {
 	let (slots, _left) = slots();

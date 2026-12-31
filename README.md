@@ -274,11 +274,17 @@ The entry module and its same-origin imports can fail startup.
 An exception in a separate page script leaves the worker running.
 The [Android SDK](android/truapi-host/README.md#shared-product-workers) closes
 worker state streams and rejects new worker commands when the runtime closes.
-The [pairing API](rust/crates/truapi/src/host_logic/sso/pairing.rs) reads a `VersionedHandshakeProposal` and keeps its version with the normalized proposal. Before prompting, the core [checks every stack ID](rust/crates/truapi/RUNTIME.md#inter-host-sso) against the signing host's stack. The wallet supplies a plaintext `pairing::latest::HandshakeAnswer`. The core selects the peer's format before encryption and signs a `VersionedHandshakeResponse` carrying the encrypted `HandshakeResponse`. V2 and V3 share the same answer format.
 
-A native wallet pairs through the core. `pairHost` reads a pairing code, version 2 or 3, asks the user through the `PairHost` confirmation review, asks the host for the peer's statement slot, keeps the paired host in the core database and sends every pending, success or failure reply in the version of the code. If a replacement handshake fails, the core restores the original record and keeps its statement slot. `servePairedHosts` serves the active wallet's paired hosts on the core's own statement store connection for as long as the host holds its stream of changes, `unpairHost` removes one, and `pairedHosts` and its change stream say which hosts are paired. The [iOS SDK guide](ios/truapi-host/README.md) and the [Android SDK guide](android/truapi-host/README.md) describe the calls and the two slot callbacks.
+The [pairing API](rust/crates/truapi/src/host_logic/sso/pairing.rs) checks the
+stack before prompting. The wallet supplies a plaintext `HandshakeAnswer`.
+The core selects the proposal's format before encrypting and signing each
+reply. V2 and V3 share an answer format and use different envelope tags.
 
-The core keeps device sync progress on the pairing. Observers can read the host list concurrently. Each waits for a pending answer so apps only start sync for confirmed pairings. Apps use `PairedHost.pairingId` to read the outgoing checkpoint and last offer, advance the checkpoint after a completed scan and record each new offer. Apps decide when a scan is complete and handle the exchange with the peer. A new pairing starts with no progress, even if it uses the same keys.
+Native wallets use `pairHost`, `servePairedHosts` and `unpairHost`. The core
+stores confirmed pairings and their sync progress. Apps exchange updates and
+record progress against `PairedHost.pairingId`. Re-pairing after removal starts
+fresh, even with the same keys. See the [iOS](ios/truapi-host/README.md) and
+[Android](android/truapi-host/README.md) guides for callbacks and observation.
 
 A native wallet that runs its own SSO transport opens one SSO service per peer with `openSsoService` and passes it each incoming message; `prepareDisconnectRequest` builds a wallet-initiated disconnect. The core binds each service to the wallet activation that authenticated the peer. The [iOS SDK guide](ios/truapi-host/README.md#sso-session-handling) and the [Android SDK guide](android/truapi-host/README.md#sso-session-handling) give the call sequence.
 See the core's [inter-host SSO design](rust/crates/truapi/RUNTIME.md#inter-host-sso)

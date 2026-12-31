@@ -64,6 +64,15 @@ fn seed_earlier_shared_store(base_path: &Path, lite_username: &str) -> String {
 	store
 }
 
+fn signing_host(base_path: &Path) -> Command {
+	let mut host = command();
+	host.args(["signing-host", "--frame-listen", "127.0.0.1:0"])
+		.arg("--base-path")
+		.arg(base_path)
+		.stdin(Stdio::null());
+	host
+}
+
 async fn seed_two_paired_hosts(profile: &Path) -> Db {
 	std::fs::create_dir_all(profile).expect("create signing-host profile");
 	let database = Db::open(store::core_db_config(profile)).await.expect("create the database");
@@ -194,17 +203,18 @@ fn exec_help_is_plain_and_exits_successfully() {
 	let _ = std::fs::remove_dir_all(base_path);
 
 	assert!(output.status.success());
-	assert!(!String::from_utf8_lossy(&output.stdout).contains("/whoami"));
-	assert!(String::from_utf8_lossy(&output.stdout).contains("/script"));
-	assert!(String::from_utf8_lossy(&output.stdout).contains("/copy"));
-	assert!(String::from_utf8_lossy(&output.stdout).contains("/product"));
-	assert!(String::from_utf8_lossy(&output.stdout).contains("/session"));
-	assert!(String::from_utf8_lossy(&output.stdout).contains("/devices"));
-	assert!(String::from_utf8_lossy(&output.stdout).contains("/devices --remove <id>"));
-	assert!(String::from_utf8_lossy(&output.stdout).contains("/approval automatic"));
-	assert!(String::from_utf8_lossy(&output.stdout).contains("/session --clear-all"));
+	let help = String::from_utf8_lossy(&output.stdout);
+	assert!(!help.contains("/whoami"));
+	assert!(help.contains("/script"));
+	assert!(help.contains("/copy"));
+	assert!(help.contains("/product"));
+	assert!(help.contains("/session"));
+	assert!(help.contains("/devices --remove <id>"));
+	assert!(!help.contains("--force"));
+	assert!(help.contains("/approval automatic"));
+	assert!(help.contains("/session --clear-all"));
 	#[cfg(unix)]
-	assert!(String::from_utf8_lossy(&output.stdout).contains("ws+unix:"));
+	assert!(help.contains("ws+unix:"));
 	assert!(!output.stdout.contains(&0x1b));
 	assert!(!output.stderr.contains(&0x1b));
 }
@@ -393,12 +403,8 @@ fn an_invalid_code_fails_before_resolving_a_signer_or_removing_previous_pairings
 
 	let invalid = "polkadotapp://pair?handshake=zz";
 	let reject = |arguments: &[&str]| {
-		let result = command()
-			.args(["signing-host", "--frame-listen", "127.0.0.1:0"])
-			.arg("--base-path")
-			.arg(temporary.path())
+		let result = signing_host(temporary.path())
 			.args(arguments)
-			.stdin(Stdio::null())
 			.output()
 			.expect("run with a malformed code");
 		assert_eq!(
@@ -414,13 +420,7 @@ fn an_invalid_code_fails_before_resolving_a_signer_or_removing_previous_pairings
 	reject(&["--mnemonic", MNEMONIC, "exec", &format!("/pair {invalid}")]);
 
 	let count: u32 = executor::block_on(database.read(|connection| {
-		Ok(connection.query_row(
-			r#"
-			SELECT COUNT(*)
-			FROM paired_host"#,
-			[],
-			|row| row.get(0),
-		)?)
+		Ok(connection.query_row("SELECT COUNT(*) FROM paired_host", [], |row| row.get(0))?)
 	}))
 	.unwrap();
 	assert_eq!(count, 2);
@@ -435,12 +435,8 @@ fn exec_device_removal_removes_exactly_one_pairing_when_notification_fails() {
 	executor::block_on(seed_two_paired_hosts(&profile));
 	std::fs::write(profile.join("accounts.json"), attested_account("alice.01")).unwrap();
 	let devices = |operation: &str| {
-		let output = command()
-			.args(["signing-host", "--frame-listen", "127.0.0.1:0"])
-			.arg("--base-path")
-			.arg(temporary.path())
+		let output = signing_host(temporary.path())
 			.args(["--session", "alice.01", "exec", operation])
-			.stdin(Stdio::null())
 			.output()
 			.expect("run a device operation");
 		assert!(output.status.success(), "{operation} failed: {output:?}");
