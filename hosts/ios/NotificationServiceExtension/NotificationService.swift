@@ -20,6 +20,17 @@ class NotificationService: UNNotificationServiceExtension {
 
         self.contentHandler = contentHandler
 
+        let newMessageContent = NotificationContentResult
+            .createNewMessageResult()
+            .toUserNotificationContent(with: request.content)
+
+        // The app has moved to another stack since this process opened its stores, so it can neither read nor save the
+        // message for the stack that runs now.
+        guard StackStorage.current == .running() else {
+            contentHandler(newMessageContent)
+            return
+        }
+
         do {
             let message = try NotificationMessage(userInfo: request.content.userInfo)
 
@@ -35,9 +46,7 @@ class NotificationService: UNNotificationServiceExtension {
                 contentHandler(notificationContent)
             }
         } catch {
-            let newMessage = NotificationContentResult.createNewMessageResult()
-            let notificationContent = newMessage.toUserNotificationContent(with: request.content)
-            contentHandler(notificationContent)
+            contentHandler(newMessageContent)
         }
     }
 

@@ -68,7 +68,7 @@ Walk through each applicable section. For each rule violated, note the severity 
 ## Data Persistence
 
 - [ ] Partial entity updates use separate mappers (not fetch-modify-save)
-- [ ] UserDefaults access via SettingsManager
+- [ ] UserDefaults access via StackSettingsManager, or SettingsManager for a setting every stack shares
 - [ ] New CoreData schema changes add a version migration
 - [ ] Repository pattern used for data access
 

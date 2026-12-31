@@ -1,23 +1,17 @@
 import Foundation
-import Testing
 import TrUAPIHost
 
 @testable import polkadot_app
 
 final class TestCoreStorage {
-    private let suite = UUID().uuidString
-    private let defaults: UserDefaults
+    private let temporaryDefaults: TemporaryDefaults
 
     init() throws {
-        defaults = try #require(UserDefaults(suiteName: suite))
-    }
-
-    deinit {
-        defaults.removePersistentDomain(forName: suite)
+        temporaryDefaults = try TemporaryDefaults()
     }
 
     func open() -> CoreRemoteConfigStore {
-        let storage = TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults)
+        let storage = TrUAPILocalStorage.createCoreLocalStorage(defaults: temporaryDefaults.defaults)
         return CoreRemoteConfigStore.open(storage: CoreStorageBackend(storage: storage))
     }
 }

@@ -17,7 +17,7 @@ final class GameCalendarService {
 
     init(
         eventStore: EKEventStore,
-        settings: SettingsManagerProtocol = SettingsManager.shared,
+        settings: SettingsManagerProtocol = StackSettingsManager.shared,
         logger: LoggerProtocol = Logger.shared
     ) {
         self.eventStore = eventStore

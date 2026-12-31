@@ -15,8 +15,11 @@ struct ActiveInstallationServiceTests {
     private let schedule: DeviceTransferKeySchedule
     private let ownId = Data(repeating: 0x01, count: 32)
     private let otherId = Data(repeating: 0x02, count: 32)
+    private let temporaryDefaults: TemporaryDefaults
+    private var defaults: UserDefaults { temporaryDefaults.defaults }
 
     init() throws {
+        temporaryDefaults = try TemporaryDefaults()
         schedule = try DeviceTransferKeySchedule(entropy: Data(repeating: 0x01, count: 16))
     }
 
@@ -162,49 +165,45 @@ struct ActiveInstallationServiceTests {
 
     @Test("The status the service settles on is saved and read back after a relaunch")
     func settledStatusIsSaved() async throws {
-        try await withSavedStatus { defaults in
-            let dates = MockDateProvider()
-            let ownStore = InstallationStatusStore(userDefaults: defaults, logger: MockLogger())
-            let service = makeService(installationId: ownId, dates: dates, statusStore: ownStore)
-            await service.setup(configuration: configuration())
-            _ = await waitForStatus(of: service) { $0 == .active }
-            try await waitForRecords(1)
-            #expect(ownStore.status == .active)
+        let dates = MockDateProvider()
+        let ownStore = InstallationStatusStore(userDefaults: defaults, logger: MockLogger())
+        let service = makeService(installationId: ownId, dates: dates, statusStore: ownStore)
+        await service.setup(configuration: configuration())
+        _ = await waitForStatus(of: service) { $0 == .active }
+        try await waitForRecords(1)
+        #expect(ownStore.status == .active)
 
-            await dates.advance(by: 10)
-            let other = makeService(installationId: otherId, dates: dates)
-            await other.setup(configuration: configuration())
-            _ = await waitForStatus(of: other) { $0 != .unknown }
-            try await other.publishSelf()
-            let status = await waitForStatus(of: service) { $0 != .active }
+        await dates.advance(by: 10)
+        let other = makeService(installationId: otherId, dates: dates)
+        await other.setup(configuration: configuration())
+        _ = await waitForStatus(of: other) { $0 != .unknown }
+        try await other.publishSelf()
+        let status = await waitForStatus(of: service) { $0 != .active }
 
-            let relaunched = InstallationStatusStore(userDefaults: defaults, logger: MockLogger())
-            guard case let .inactive(record) = status else {
-                Issue.record("Expected inactive, got \(String(describing: status))")
-                return
-            }
-            #expect(relaunched.status == .inactive(record))
+        let relaunched = InstallationStatusStore(userDefaults: defaults, logger: MockLogger())
+        guard case let .inactive(record) = status else {
+            Issue.record("Expected inactive, got \(String(describing: status))")
+            return
         }
+        #expect(relaunched.status == .inactive(record))
     }
 
     @Test("An unreachable store keeps the status saved by an earlier launch")
     func unreachableStoreKeepsSavedStatus() async throws {
-        try await withSavedStatus { defaults in
-            let statusStore = InstallationStatusStore(userDefaults: defaults, logger: MockLogger())
-            statusStore.save(.active)
-            let connection = UnreachableStatementStore()
-            let service = makeService(installationId: ownId, statusStore: statusStore)
+        let statusStore = InstallationStatusStore(userDefaults: defaults, logger: MockLogger())
+        statusStore.save(.active)
+        let connection = UnreachableStatementStore()
+        let service = makeService(installationId: ownId, statusStore: statusStore)
 
-            await service.setup(configuration: ActiveInstallationConfiguration(
-                connection: connection,
-                signer: StubStatementSigner(accountId: Data(repeating: 0x0A, count: 32)),
-                lightPerson: IncludedPersonStatusWaiter()
-            ))
-            await connection.waitForSubscription()
-            await service.throttle()
+        await service.setup(configuration: ActiveInstallationConfiguration(
+            connection: connection,
+            signer: StubStatementSigner(accountId: Data(repeating: 0x0A, count: 32)),
+            lightPerson: IncludedPersonStatusWaiter()
+        ))
+        await connection.waitForSubscription()
+        await service.throttle()
 
-            #expect(statusStore.status == .active)
-        }
+        #expect(statusStore.status == .active)
     }
 
     @Test("An empty first page of a longer history doesn't count as a first install")
@@ -319,14 +318,6 @@ private extension ActiveInstallationServiceTests {
             statusStore: statusStore,
             logger: MockLogger()
         )
-    }
-
-    /// A store over a fresh defaults suite, removed again when `body` returns.
-    func withSavedStatus(_ body: (UserDefaults) async throws -> Void) async throws {
-        let suiteName = "ActiveInstallationServiceTests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        try await body(defaults)
     }
 
     func configuration(

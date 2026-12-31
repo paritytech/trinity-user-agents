@@ -20,7 +20,7 @@ final class ProductContentLoaderTests {
     private let clock = ManualClock()
     private let contracts = StubDotNsContractApi()
     private let storage = InMemoryDotNsContentStorage()
-    private let contentHashCache = ContentHashCache()
+    private let contentHashCache = ContentHashCache(suiteName: ContentHashCache.suiteName)
 
     init() throws {
         contentHash = try Data.randomOrError(of: 34)

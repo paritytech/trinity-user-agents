@@ -45,15 +45,11 @@ extension UploadFileContextFactory {
     static func create(
         nodeProvider: HOPNodeProviding,
         storageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared
-    ) -> UploadFileContextFactory? {
-        guard let attachmentsStore = AttachmentStore.uploads() else {
-            return nil
-        }
-
+    ) -> UploadFileContextFactory {
         let factory = MixnetUploadRepositoryFactory(storageFacade: storageFacade)
 
         return UploadFileContextFactory(
-            attachmentsStore: attachmentsStore,
+            attachmentsStore: AttachmentStore.uploads(),
             nodeProvider: nodeProvider,
             repository: factory.createRepository(),
             updateRepository: factory.createUpdateRepository()

@@ -6,7 +6,6 @@
     import Keystore_iOS
     import Operation_iOS
     import AlarmKit
-    import Products
     import TrUAPIHost
 
     /// The scene restart that follows keeps the process, so in-memory state derived from the wiped data
@@ -57,6 +56,7 @@
             clearAllNotifications()
             deleteCloudBackup()
             deleteCoreDataDatabases()
+            await StackDataEraser(logger: logger).erase()
             await clearSDKCaches()
             // Last: applying a config syncs the chain registry, which must not write into stores being deleted.
             await initializer.refetchConfig()
@@ -111,11 +111,12 @@
         func eraseAllUserDefaults() {
             SettingsManager.shared.removeAll()
 
-            for suiteName in [SharedContainerGroup.name, ContentHashCache.suiteName] {
-                let defaults = UserDefaults(suiteName: suiteName)
-                defaults?.removePersistentDomain(forName: suiteName)
-                defaults?.synchronize()
-            }
+            let sharedDefaults = SharedContainerGroup.userDefaults
+            sharedDefaults.removePersistentDomain(forName: SharedContainerGroup.name)
+            sharedDefaults.synchronize()
+
+            // The process keeps running this stack, and the notification extension has to stay on it too.
+            StackStorage.current.publishAsRunning()
         }
 
         /// Both stores share one directory and drop() deletes the whole directory, so every store is closed

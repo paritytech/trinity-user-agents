@@ -46,7 +46,7 @@ extension DeviceTransferServicesFactory: DeviceTransferReceiverServicesMaking {
         let installationConfiguration = try installationFactory.makeConfiguration()
         let installationService = installationFactory.makeService()
         let ownSignKeyId = try Chat.Contact.Own.main().signKeyId
-        let runFactory = try makeRunFactory(
+        let runFactory = makeRunFactory(
             connection: installationConfiguration.connection,
             ownSignKeyId: ownSignKeyId
         )
@@ -94,7 +94,7 @@ extension DeviceTransferServicesFactory: DeviceTransferSenderServicesMaking {
         let installationConfiguration = try installationFactory.makeConfiguration()
         let ownSignKeyId = try Chat.Contact.Own.main().signKeyId
 
-        let coordinator = try DeviceTransferSenderCoordinator(
+        let coordinator = DeviceTransferSenderCoordinator(
             runFactory: makeRunFactory(connection: installationConfiguration.connection, ownSignKeyId: ownSignKeyId),
             processedStore: DeviceTransferProcessedCoreDataStore(storageFacade: UserDataStorageFacade.shared),
             dateProvider: NowDateProvider(),
@@ -109,21 +109,17 @@ extension DeviceTransferServicesFactory: DeviceTransferSenderServicesMaking {
     }
 }
 
-enum DeviceTransferServicesError: Error {
-    case attachmentStoreUnavailable
-}
-
 private extension DeviceTransferServicesFactory {
     func makeKeyScheduleFactory() -> DeviceTransferKeyScheduleMaking {
         DeviceTransferKeyScheduleFactory(entropyManager: RootEntropyManager.shared)
     }
 
-    func makeRunFactory(connection: StatementStoreConnecting, ownSignKeyId: String) throws -> DeviceTransferRunMaking {
+    func makeRunFactory(connection: StatementStoreConnecting, ownSignKeyId: String) -> DeviceTransferRunMaking {
         let turnService = TURNCredentialsService(
             requestFactory: TURNCredentialsRequestFactory(),
             tokenProvider: JWTTokenManager.shared
         )
-        let clientDependencies = try makeClientDependencies(ownSignKeyId: ownSignKeyId)
+        let clientDependencies = makeClientDependencies(ownSignKeyId: ownSignKeyId)
 
         return DeviceTransferRunFactory(
             configuration: DeviceTransferRunConfiguration(
@@ -139,11 +135,8 @@ private extension DeviceTransferServicesFactory {
         )
     }
 
-    func makeClientDependencies(ownSignKeyId: String) throws -> DeviceTransferClientDependencies {
-        guard let uploadsStore = AttachmentStore.uploads(), let downloadsStore = AttachmentStore.dowloads() else {
-            throw DeviceTransferServicesError.attachmentStoreUnavailable
-        }
-
+    func makeClientDependencies(ownSignKeyId: String) -> DeviceTransferClientDependencies {
+        let downloadsStore = AttachmentStore.dowloads()
         let facade = UserDataStorageFacade.shared
         let storage = DeviceSyncServiceStorageDependencies()
         let remoteContactResolver = RemoteContactOperationFactory()
@@ -182,7 +175,7 @@ private extension DeviceTransferServicesFactory {
             dateProvider: NowDateProvider(),
             fileLocator: DeviceSyncFileLocator(
                 messageRepositoryFactory: storage.messageRepositoryFactory,
-                uploadsStore: uploadsStore,
+                uploadsStore: AttachmentStore.uploads(),
                 downloadsStore: downloadsStore,
                 logger: logger
             ),

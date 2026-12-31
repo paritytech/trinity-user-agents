@@ -1,11 +1,16 @@
-import Foundation
+import WebKit
+
+public typealias WebsiteDataStoreProvider = @MainActor () -> WKWebsiteDataStore
 
 public struct WKWebViewJSEngineSettings {
-    public let usesPersistentLocalStorage: Bool
+    public let websiteDataStoreProvider: WebsiteDataStoreProvider
     public let applicationNameForUserAgent: String?
 
-    public init(usesPersistentLocalStorage: Bool = true, applicationNameForUserAgent: String? = nil) {
-        self.usesPersistentLocalStorage = usesPersistentLocalStorage
+    public init(
+        websiteDataStoreProvider: @escaping WebsiteDataStoreProvider,
+        applicationNameForUserAgent: String? = nil
+    ) {
+        self.websiteDataStoreProvider = websiteDataStoreProvider
         self.applicationNameForUserAgent = applicationNameForUserAgent
     }
 }

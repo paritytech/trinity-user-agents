@@ -295,15 +295,22 @@ a suffix.
 #### Storage per stack
 
 Apart from `StackRecord`, the core's storage keys do not say which stack they
-belong to, so the host has to keep stacks apart. Product storage keys name a
-wallet, but a wallet used on two stacks has the same key on both. A host that
-can run more than one stack gives each one its own `CoreStorage`,
-`ProductStorage`, encrypted store and core database directory, and chooses them
-before it starts the core.
+belong to. Product storage keys name a wallet, but a wallet used on two stacks
+has the same key on both. So each stack's data has to be kept apart:
 
-It chooses them by the stack's pointer. The descriptor cannot tell stacks
-apart: a fork has the same genesis hashes and TLD as its source, and its
-descriptor can declare any `id`, its source's included.
+- A native core does it for core, product and encrypted storage. It puts an
+  imported stack's name and a colon before every key it gives the host, so the
+  host uses the same stores for every stack. The host picks the core database
+  directory and gives each stack its own. To delete an imported stack's storage,
+  the host deletes that directory and every key that starts with the stack's name
+  and a colon. The Remote Config overrides of a debug menu are the same on every
+  stack.
+- A browser host and the CLI do it themselves. A host that can run more than one
+  stack gives each one its own stores and chooses them before it starts the core.
+
+A stack is told apart by its pointer. The descriptor cannot do that: a fork has
+the same genesis hashes and TLD as its source, and its descriptor can declare any
+`id`, its source's included.
 
 One stack can keep its data without a name, so nothing moves when a host that
 has run a single stack starts offering others. Every other stack's data goes
@@ -342,11 +349,17 @@ A host imports a stack before its first run:
    bundle. The core fetches the descriptor through the host, checks it and
    stores it in that stack's own storage. A native import also
    [reads the chains the app needs](#reading-the-chains-during-a-native-import).
+   A native host creates the stack's [own directory](#storage-per-stack) before
+   the call. If the stack has none yet, the host can pass a temporary directory
+   instead.
 2. Show the prompt the import returns and ask the person to confirm.
-3. If they confirm, remember that they did. Importing the stack again gives the
-   same prompt, and the host asks again.
-4. If they decline, delete the stack's storage, where a native import has
-   already created a core database. Keep it if they had confirmed the stack
+3. If they confirm, remember that they did. A host that imported into a
+   temporary directory first moves it to the stack's own, because the stack
+   cannot start before that. Importing the stack again gives the same prompt, and
+   the host asks again.
+4. If they decline or the import fails, delete the temporary directory, or the
+   stack's storage if the host used none. A native import creates a core
+   database there. Keep the stack's storage if they had confirmed the stack
    before, because it holds what they did there.
 
 The import answers `Bundled` when there is no link or the link names the build's
@@ -449,7 +462,8 @@ whether another try can work:
   stack into empty storage, in another directory on native, because the core may
   refuse the copy for another reason too. If that works and the person agrees,
   the host deletes all of the stack's old storage and uses the new one, which
-  loses what the person did there.
+  loses what the person did there. [Storage per stack](#storage-per-stack) says
+  what to delete.
 - `NoUsableCopy`: the publisher's own copy is expired, or the core refuses it
   for another reason. Trying again works only once they publish a new one.
 

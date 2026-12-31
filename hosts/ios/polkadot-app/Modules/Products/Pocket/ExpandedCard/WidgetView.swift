@@ -97,6 +97,7 @@ final class WidgetView: UIView {
 private extension WidgetView {
     static func makeConfiguration(schemeHandler: SchemeHandlerProxy) -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = StackStorage.current.websiteDataStore
         configuration.applicationNameForUserAgent = ProductUserAgent.applicationName
         configuration.allowsInlineMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = []

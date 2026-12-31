@@ -6,6 +6,8 @@ they reach screens and workers. Code: `Packages/Products/Sources/Products/DotNs/
 
 ## Storage
 
+Each Trinity stack has its own of all three (see [data-persistence.md](../code/data-persistence.md)).
+
 | What | Where | Notes |
 |---|---|---|
 | Archives | `DotNsContent/<hash>/` | Content-addressed, written to a staging folder and moved in place |

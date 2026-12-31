@@ -52,6 +52,7 @@ final class SPASimplifiedViewController: UIViewController, ViewHolder {
 
     override func loadView() {
         let webViewConfiguration = WKWebViewConfiguration()
+        webViewConfiguration.websiteDataStore = StackStorage.current.websiteDataStore
 
         webViewConfiguration.applicationNameForUserAgent = ProductUserAgent.applicationName
         webViewConfiguration.allowsInlineMediaPlayback = true

@@ -15,7 +15,7 @@ extension ChatExtensionsRegistry {
         let registry = ChatExtensionsRegistry(
             extensionStore: extensionStore,
             storageFacade: storageFacade,
-            settingsManager: SettingsManager.shared
+            settingsManager: StackSettingsManager.shared
         )
 
         return registry

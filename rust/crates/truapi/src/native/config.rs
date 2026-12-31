@@ -171,10 +171,11 @@ impl BundledStack {
 
 	/// The name a host keeps this stack's data under, `None` when bundled.
 	///
-	/// An imported stack's core storage, product storage, encrypted store and
-	/// core database all go under it, for instance in a directory of that name.
-	/// A build that no longer accepts imports still gives it, so the host can
-	/// find that data.
+	/// The host keeps an imported stack's core database and the data of its own
+	/// features under it, for instance in a directory of that name. The core
+	/// puts it before the keys it gives the host's storage callbacks. A build
+	/// that no longer accepts imports still gives it, so the host can find that
+	/// data.
 	///
 	/// Fails with `Invalid` when the build config is refused or the imported
 	/// link is not a stack link.
@@ -196,8 +197,9 @@ impl BundledStack {
 	/// them itself. A link to the build's own stack, or no link, returns
 	/// [`StackImport::Bundled`] and touches nothing.
 	///
-	/// The host creates `database_directory` first, under the name
-	/// [`Self::storage_name`] gives. A failed import can leave a database there.
+	/// The host creates `database_directory` first. "Importing a stack" in
+	/// `RUNTIME.md` says which directory to use. A failed import can leave a
+	/// database there.
 	pub async fn import_stack(
 		&self,
 		database_directory: String,
@@ -223,6 +225,17 @@ impl BundledStack {
 }
 
 impl BundledStack {
+	/// What the core puts before every key it gives the host's core, product
+	/// and encrypted storage while it runs this stack.
+	///
+	/// The Remote Config overrides are the exception, every stack has the same.
+	///
+	/// Empty for the bundled stack, so a host that starts to accept imports
+	/// keeps the data it has. Fails like [`Self::storage_name`].
+	pub fn storage_key_prefix(&self) -> Result<String, NativeRuntimeConfigError> {
+		Ok(self.storage_name()?.as_deref().map(stack::stack_key_prefix).unwrap_or_default())
+	}
+
 	/// The parsed build config, and which stack runs under it.
 	///
 	/// Fails with `Invalid` when the build config or the imported link is

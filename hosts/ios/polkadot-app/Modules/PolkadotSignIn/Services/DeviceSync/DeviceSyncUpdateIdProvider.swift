@@ -11,7 +11,7 @@ final class DeviceSyncUpdateIdProvider: DeviceSyncUpdateIdProviding {
     private let settingsManager: SettingsManagerProtocol
     private let lock = NSLock()
 
-    init(settingsManager: SettingsManagerProtocol = SettingsManager.shared) {
+    init(settingsManager: SettingsManagerProtocol = StackSettingsManager.shared) {
         self.settingsManager = settingsManager
     }
 

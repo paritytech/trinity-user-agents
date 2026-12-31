@@ -49,13 +49,12 @@ enum ChatViewFactory {
     ) -> ChatViewProtocol? {
         // at this time we should already have chains and assets
         let chainRegistry = ChainRegistryFacade.sharedRegistry
+        let uploadAttachmentStore = AttachmentStore.uploads()
         guard
             let publicProfileAvatarViewModelFactory: PublicProfileAvatarViewModelMaking =
             RootDependencyLocator.getDependency(),
             let chain = chainRegistry.getChain(for: AppConfig.Assets.mainAsset.chainId),
             let asset = chain.chainAsset(for: AppConfig.Assets.mainAsset.assetId),
-            let uploadAttachmentStore = AttachmentStore.uploads(),
-            let downloadAttachmentStore = AttachmentStore.dowloads(),
             let interactor = createInteractor(
                 chatId: chatId,
                 flowState: flowState,
@@ -66,6 +65,7 @@ enum ChatViewFactory {
             return nil
         }
 
+        let downloadAttachmentStore = AttachmentStore.dowloads()
         let documentAdapter = DocumentPreviewAdapter()
         let videoPreviewPlayerFactory = VideoPreviewPlayerFactory(
             audioSessionManager: flowState.audioSessionManager

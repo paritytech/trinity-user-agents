@@ -115,7 +115,8 @@ All new and rewritten tests use Swift Testing (`import Testing`), not XCTest:
   `#expect { … } throws: { error in … }` for pattern matching
 - Per-test state that needs cleanup → `final class` suite with `init()`/`deinit`
   (a fresh instance is created per test); make shared resources (e.g. UserDefaults
-  suite names) unique per instance — tests run in parallel
+  suite names) unique per instance — tests run in parallel. For UserDefaults, keep a
+  `TemporaryDefaults` in the suite: it does both, so the suite can stay a `struct`
 - Tests do NOT run on the main thread by default — annotate the suite or test
   `@MainActor` when touching MainActor-isolated types; never `MainActor.assumeIsolated`
 - No XCTest expectations: use async APIs or `withCheckedContinuation`; long-running

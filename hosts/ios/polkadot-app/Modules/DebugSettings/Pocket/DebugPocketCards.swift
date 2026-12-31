@@ -48,7 +48,7 @@ protocol DebugPocketCardsStoring: Sendable {
 struct DebugPocketCards: DebugPocketCardsStoring {
     private let settingsManager: SettingsManagerProtocol
 
-    init(settingsManager: SettingsManagerProtocol = SettingsManager.shared) {
+    init(settingsManager: SettingsManagerProtocol = StackSettingsManager.shared) {
         self.settingsManager = settingsManager
     }
 

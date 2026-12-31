@@ -19,7 +19,7 @@ final class ProductExecutableCacheTests {
     private let contracts = StubDotNsContractApi()
     private let fetcher = StubCarFetcher()
     private let storage = InMemoryDotNsContentStorage()
-    private let contentHashCache = ContentHashCache()
+    private let contentHashCache = ContentHashCache(suiteName: ContentHashCache.suiteName)
 
     deinit {
         try? FileManager.default.removeItem(at: manifestsDirectory)
@@ -300,7 +300,7 @@ final class ProductExecutableCacheTests {
         _ = try await loader.openWorker(baseName, policy: .attempts(1))
         let workerFiles = CompositeProductFileProvider(
             dotNsContentStorage: storage,
-            chatScriptStorage: FileChatScriptStorage(),
+            chatScriptStorage: FileChatScriptStorage(applicationSupport: FileManager.default.temporaryDirectory),
             contentHashCache: contentHashCache
         )
 

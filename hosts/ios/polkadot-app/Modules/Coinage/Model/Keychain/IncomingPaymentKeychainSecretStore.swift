@@ -5,15 +5,16 @@ import SubstrateSdk
 
 /// Keychain-backed ``IncomingPaymentSecretStoring`` — the encrypted store for a top-up's source
 /// material, the iOS counterpart of Android's encrypted preferences. One entry per operation, keyed
-/// by `groupId`, removed the moment a verdict is reached.
+/// by `groupId`, removed the moment a verdict is reached. A `groupId` names only a product and its payment id, which
+/// two stacks can share, so the stack is part of the key.
 final class IncomingPaymentKeychainSecretStore: IncomingPaymentSecretStoring, @unchecked Sendable {
-    private static let keyPrefix = "topUpSource."
-
     private let keychain: KeystoreProtocol
+    private let keyPrefix: String
     private let logger: LoggerProtocol
 
-    init(keychain: KeystoreProtocol, logger: LoggerProtocol) {
+    init(keychain: KeystoreProtocol, stack: StackStorage = .current, logger: LoggerProtocol) {
         self.keychain = keychain
+        keyPrefix = stack.key("topUpSource.")
         self.logger = logger
     }
 
@@ -51,6 +52,6 @@ final class IncomingPaymentKeychainSecretStore: IncomingPaymentSecretStoring, @u
     }
 
     private func identifier(for groupId: CoinageTxGroupId) -> String {
-        Self.keyPrefix + groupId
+        keyPrefix + groupId
     }
 }

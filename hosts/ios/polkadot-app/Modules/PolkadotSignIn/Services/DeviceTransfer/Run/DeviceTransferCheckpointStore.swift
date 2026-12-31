@@ -12,7 +12,7 @@ protocol DeviceTransferCheckpointStoring {
 final class DeviceTransferCheckpointStore {
     private let settingsManager: SettingsManagerProtocol
 
-    init(settingsManager: SettingsManagerProtocol = SettingsManager.shared) {
+    init(settingsManager: SettingsManagerProtocol = StackSettingsManager.shared) {
         self.settingsManager = settingsManager
     }
 }

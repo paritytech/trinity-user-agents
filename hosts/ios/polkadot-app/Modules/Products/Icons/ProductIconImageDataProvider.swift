@@ -32,7 +32,7 @@ final class ProductIconImageDataProvider {
         self.iconLoader = iconLoader
         self.htmlParser = htmlParser
         self.logger = logger
-        cacheKey = "ProductIcon-\(domain)"
+        cacheKey = StackStorage.current.key("ProductIcon-\(domain)")
     }
 }
 

@@ -67,7 +67,7 @@ actor ChatRequestServiceFactory {
         chainRegistry: ChainRegistryProtocol = ChainRegistryFacade.sharedRegistry,
         entropyManager: RootEntropyManaging = RootEntropyManager.shared,
         storageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared,
-        discoverySettings: ChatDiscoverySettingsStoring = SettingsManager.shared,
+        discoverySettings: ChatDiscoverySettingsStoring = StackSettingsManager.shared,
         operationQueue: OperationQueue = OperationManagerFacade.sharedDefaultQueue,
         logger: SDKLoggerProtocol = Logger.shared
     ) {

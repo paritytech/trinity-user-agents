@@ -114,6 +114,9 @@ pub struct NativeTrUApiHostRuntime {
 	chain_read: OnceLock<BackgroundTask>,
 	/// The core database directory, which holds the funding resume marker.
 	database_directory: std::path::PathBuf,
+	/// What every key of the stack starts with in the host's storage, for each
+	/// product execution.
+	key_prefix: String,
 	/// Forwards core warnings to the host of this runtime until the runtime drops.
 	_host_sink: crate::logging::HostSinkRegistration,
 }
@@ -158,6 +161,7 @@ impl NativeTrUApiHostRuntime {
 		let directory = &runtime_config.database_directory;
 		let core_db = open_core_db(directory)?;
 		let stack_refresh = runtime_config.stack.load(core_db.clone())?;
+		let key_prefix = runtime_config.stack.storage_key_prefix()?;
 		if let Some(launch_services) = runtime_config.launch_services {
 			stack_refresh.hold_host_to(launch_services)?;
 		}
@@ -172,6 +176,7 @@ impl NativeTrUApiHostRuntime {
 		let platform = Arc::new(CallbackPlatform {
 			callbacks: callbacks.clone(),
 			core_storage: callbacks.core_storage(),
+			key_prefix: key_prefix.clone(),
 			events: events.clone(),
 			storage_events: events.clone(),
 			installation_status: installation_status.clone(),
@@ -237,6 +242,7 @@ impl NativeTrUApiHostRuntime {
 			stack_refresh,
 			chain_read: OnceLock::new(),
 			database_directory: runtime_config.database_directory,
+			key_prefix,
 			_host_sink: host_sink,
 		});
 		host.workers().install_host_engine(host.clone(), worker_engine, Some(platform));
@@ -259,6 +265,7 @@ impl NativeTrUApiHostRuntime {
 		let callback_platform = Arc::new(CallbackPlatform {
 			callbacks: callbacks.clone(),
 			core_storage: callbacks.core_storage(),
+			key_prefix: self.key_prefix.clone(),
 			events: events.clone(),
 			storage_events: self.events.clone(),
 			installation_status: self.installation_status.clone(),
@@ -1370,7 +1377,8 @@ impl NativeProductExecution {
 		self.events.notify_preimage_changed(&key, value);
 	}
 
-	/// Push a host storage change to the product's subscriptions for `key`.
+	/// Push a host storage change to the product's subscriptions for `key`,
+	/// the key the core gave the host for that value.
 	///
 	/// Storage is one namespace per product rather than per execution, so this
 	/// reaches every execution of the product, not only this one.

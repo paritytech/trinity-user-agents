@@ -94,7 +94,8 @@ File-by-file code review. For each rule violated, note severity (blocking/major/
 ## Data Persistence
 
 - [ ] Separate mappers for partial CoreData updates
-- [ ] SettingsManager for UserDefaults (not direct access)
+- [ ] StackSettingsManager for UserDefaults, SettingsManager only for a setting every stack shares (not direct access)
+- [ ] A new store keeps each Trinity stack's data apart through StackStorage
 - [ ] New version migration for schema changes
 - [ ] Repository pattern for data access
 

@@ -75,6 +75,8 @@ pub use source::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use stack_chain_facts::{ChainFactsReadError, StackChainFacts};
 pub use storage_name::stack_storage_name;
+#[cfg(not(target_arch = "wasm32"))]
+pub use storage_name::{stack_key_prefix, without_stack_key_prefix};
 
 const POLKADOT_RELAY_GENESIS: [u8; 32] = [
 	0x91, 0xb1, 0x71, 0xbb, 0x15, 0x8e, 0x2d, 0x38, 0x48, 0xfa, 0x23, 0xa9, 0xf1, 0xc2, 0x51, 0x82,

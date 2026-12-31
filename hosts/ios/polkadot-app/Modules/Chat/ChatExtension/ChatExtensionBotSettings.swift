@@ -62,4 +62,4 @@ extension ChatExtensionBotSettings where Self: SettingsManagerProtocol {
     }
 }
 
-extension SettingsManager: ChatExtensionBotSettings {}
+extension StackSettingsManager: ChatExtensionBotSettings {}

@@ -18,7 +18,7 @@ final class UsernameStorage {
     private let eventCenter: EventCenterProtocol
 
     init(
-        settingsManager: SettingsManagerProtocol = SettingsManager.shared,
+        settingsManager: SettingsManagerProtocol = StackSettingsManager.shared,
         eventCenter: EventCenterProtocol = EventCenter.shared
     ) {
         self.settingsManager = settingsManager

@@ -8,36 +8,21 @@ import ChainRegistry
 extension ServiceCoordinator {
     static func createAttachmentUploadService(
         bulletInManager: any AllowanceManaging<AccountId>
-    ) -> AttachmentUploadingServicing? {
+    ) -> AttachmentUploadingServicing {
         let chainRegistry = ChainRegistryFacade.sharedRegistry
         let hopNodeProvider = HOPNodeProvider(chainRegistry: chainRegistry)
-
-        guard
-            let uploadContextFactory = UploadFileContextFactory.create(
-                nodeProvider: hopNodeProvider
-            )
-        else {
-            return nil
-        }
-
         let loaderFactory = HOPFileLoaderFactory(logger: Logger.shared)
 
         return MixnetUploadService(
             loaderFactory: loaderFactory,
             storageFacade: UserDataStorageFacade.shared,
-            uploadContextFactory: uploadContextFactory,
+            uploadContextFactory: UploadFileContextFactory.create(nodeProvider: hopNodeProvider),
             senderProvider: AttachmentsSenderProvider(),
             allowanceManager: bulletInManager
         )
     }
 
-    static func createAttachmentDownloadService() -> AttachmentDownloadingServicing? {
-        guard
-            let attachmentsStore = AttachmentStore.dowloads(),
-            let downloadContextFactory = DownloadFileContextFactory.create() else {
-            return nil
-        }
-
+    static func createAttachmentDownloadService() -> AttachmentDownloadingServicing {
         let loaderFactory = HOPFileLoaderFactory(logger: Logger.shared)
         let hopNodeProvider = HOPNodeProvider(chainRegistry: ChainRegistryFacade.sharedRegistry)
 
@@ -45,8 +30,8 @@ extension ServiceCoordinator {
             loaderFactory: loaderFactory,
             hopNodeProvider: hopNodeProvider,
             storageFacade: UserDataStorageFacade.shared,
-            attachmentsStore: attachmentsStore,
-            downloadContextFactory: downloadContextFactory
+            attachmentsStore: AttachmentStore.dowloads(),
+            downloadContextFactory: DownloadFileContextFactory.create()
         )
     }
 }

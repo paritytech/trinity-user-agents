@@ -9,13 +9,9 @@ enum ChatAttachmentsViewFactory {
         flowState: ChatFlowState,
         onComplete: @escaping (ProcessedAttachmentResult) -> Void
     ) -> ChatAttachmentsViewProtocol? {
-        guard let uploadStore = AttachmentStore.uploads() else {
-            return nil
-        }
-
         let interactor = ChatAttachmentsInteractor(
             providers: providers,
-            uploadStore: uploadStore,
+            uploadStore: AttachmentStore.uploads(),
             audioSessionManager: flowState.audioSessionManager
         )
 

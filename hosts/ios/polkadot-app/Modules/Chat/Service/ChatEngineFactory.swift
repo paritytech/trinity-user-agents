@@ -65,7 +65,7 @@ final class ChatEngineFactory: ChatEngineFactoryProtocol {
             chatExtensionRegistry: flowState.extensionsRegistry,
             messageProviderFactory: ChatMessageDataProviderFactory(),
             chatProvider: ChatContactDataProviderFactory(),
-            settings: SettingsManager.shared,
+            settings: StackSettingsManager.shared,
             leaveChatService: leaveChatService,
             blockUserService: blockUserService,
             seenReceiptService: flowState.seenReceiptService
