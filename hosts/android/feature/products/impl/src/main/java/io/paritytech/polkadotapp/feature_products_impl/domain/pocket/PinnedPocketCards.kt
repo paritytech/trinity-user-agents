@@ -24,6 +24,16 @@ interface PinnedPocketCards {
 /**
  * The cards the core pins, each drawn from a face bundled with the app until its product streams
  * its own.
+ *
+ * Keep in step with Humanity: `assets/pocket/` is an exact copy of `blueprint.json` (here
+ * `humanity.json`) and the `blueprint-*` images in `apps/humanity-worker/public/pocket/` of
+ * paritytech/individuality-apps, the face its worker draws until the card is ready, so the card does
+ * not change when the worker takes over. Copy them again when they change there, into the iOS app's
+ * `Pocket/Faces` too.
+ *
+ * The wordmark scales with the card, so it moves a little when the real card appears. Humanity can draw
+ * it at its real size, and this copy with it, once Android cuts off an image wider than its card:
+ * https://github.com/paritytech/trinity-user-agents/issues/2827
  */
 @Singleton
 class AssetPinnedPocketCards @Inject constructor(

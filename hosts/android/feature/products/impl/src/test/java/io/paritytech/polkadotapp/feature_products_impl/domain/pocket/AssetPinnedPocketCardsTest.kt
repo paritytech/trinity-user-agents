@@ -77,8 +77,8 @@ class AssetPinnedPocketCardsTest {
     fun `the app's images stay on the card's own product and its own folder`() {
         val cards = bundledImages()
 
-        assertFalse(cards.bundlesImage(ProductId.parse("someone.testnet").getOrThrow(), "pocket/card-mark.webp"))
-        listOf("pocket/wordmark-light.png", "pocket/../pocket/card-mark.webp", "card-mark.webp").forEach {
+        assertFalse(cards.bundlesImage(ProductId.parse("someone.testnet").getOrThrow(), "pocket/blueprint-mark.png"))
+        listOf("pocket/mark.png", "pocket/../pocket/blueprint-mark.png", "blueprint-mark.png").forEach {
             assertFalse(it, cards.bundlesImage(personhood, it))
         }
     }
@@ -97,7 +97,7 @@ class AssetPinnedPocketCardsTest {
     // Listing the app's assets reads the APK, on whichever thread resolves the first image.
     @Test
     fun `another product's image does not list the app's assets`() {
-        bundledImages().bundlesImage(ProductId.parse("someone.testnet").getOrThrow(), "pocket/card-mark.webp")
+        bundledImages().bundlesImage(ProductId.parse("someone.testnet").getOrThrow(), "pocket/blueprint-mark.png")
 
         verify(assets, never()).list("pocket")
     }
