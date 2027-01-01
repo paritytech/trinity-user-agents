@@ -59,11 +59,18 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     @ObservationIgnored private var staticImage: MTLTexture?
     @ObservationIgnored private var staticImageBaseRevision: Int?
     @ObservationIgnored private var surfacesInWindow = 0
-
     /// Whether at least one surface shows this renderer in a window.
     var isInWindow: Bool { surfacesInWindow > 0 }
 
-    /// `images` holds every image argument of `layers`, loaded and checked.
+    /// Whether any compiled layer reads the node's children.
+    var readsBase: Bool { compiled.contains(where: \.readsBase) }
+
+    /// The textures the renderer holds while its node is out of every window.
+    var keptTextures: [MTLTexture] {
+        [base, noise].compactMap { $0 } + compiled.flatMap(\.images.values)
+    }
+
+    /// `images` holds the texture of every image argument of `layers`.
     init(layers: [ReadyLayer], noiseSeed: UInt32, images: MaterialImages, noiseCache: MaterialNoiseCache) {
         self.layers = layers
         self.noiseSeed = noiseSeed
@@ -74,10 +81,10 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
         staticLayerCount = layers.prefix(while: { !$0.shader.readsTime && !$0.shader.readsMotion }).count
     }
 
-    /// Uploads the images and compiles the layers, and runs only once because success releases the decoded images.
+    /// Compiles the layers, and runs only once because success hands them the images.
     public func prepare(context: GPUContextProtocol) async throws {
         let layers = layers
-        let layerTextures = try images.uploadedTextures(context: context)
+        let layerTextures = images
         try await context.prepareBaseConversion()
         let compilations = await withTaskGroup(of: LayerCompilation.self) { group in
             for (index, layer) in layers.enumerated() {
@@ -118,10 +125,15 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
 
     /// Takes the Base from the live `view`, which must be in a window. It draws the view's last committed state
     /// without forcing a commit. The scheduler takes it on the second display frame after the request, by which time
-    /// the node's settled children are committed.
+    /// the node's settled children are committed. Layers that never read it get one clear pixel instead, which costs no
+    /// snapshot and still fills the slot.
     @MainActor
     func setBase(snapshotOf view: UIView, size: CGSize, scale: CGFloat) throws {
         guard view.window != nil else { throw MaterialStackRendererError.snapshotUnavailable }
+        guard readsBase else {
+            try setBase(width: 1, height: 1) { _ in }
+            return
+        }
         try setBase(size: size, scale: scale) { view.drawHierarchy(in: $0, afterScreenUpdates: false) }
     }
 

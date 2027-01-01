@@ -8,6 +8,25 @@ extension RendererNode {
         var materialsCounter = MaterialsNodeCounter()
         return toWidgetNode(materialsCounter: &materialsCounter)
     }
+
+    var holdsMaterials: Bool {
+        switch self {
+        case .materials:
+            true
+        case let .box(_, _, children),
+             let .column(_, _, children),
+             let .row(_, _, children),
+             let .text(_, _, children),
+             let .button(_, _, children):
+            children.contains(where: \.holdsMaterials)
+        case .nil,
+             .string,
+             .image,
+             .spacer,
+             .textField:
+            false
+        }
+    }
 }
 
 /// Numbers Materials nodes as the core does: depth first, each node before its children, children in order, and

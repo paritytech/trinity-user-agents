@@ -165,6 +165,17 @@ Rules:
    prepares the database directory and opens SQLite. A failed runtime start can retry without
    opening another store. See `docs/PUBLISHING.md` for the debug screen and Remote Config keys.
 
+## Materials in chat cards
+
+The core resolves the `Materials` nodes of a message or room footer tree and writes their Metal shaders. `Packages/Materials` compiles and draws them, as it does for Pocket card faces.
+
+- Each message card gets a `MaterialsFace` with its first tree that holds a `Materials` node, made by `MaterialsFaceFactory` for `RenderContext.chatMessage`. The room footer card gets one the same way, for `RenderContext.chatRoomFooter`. It resolves through the shared runtime, so a node that falls back to Plain is not reported to the product.
+- `Materials` nodes are numbered depth first, a parent before its children, including those inside text and button children, which is the order of `ResolvedMaterials.nodes`.
+- `materials_enabled` in Remote Config switches them at launch, for chat and Pocket alike. The core is built with the value, so a refresh during a launch changes nothing.
+- A card whose trees hold no `Materials` node gets no face.
+- A `MaterialsFace` has images, noise and Bases only while something holds its pixels through `holdPixels()`. Each node holds them while on screen, and `MaterialsRecentPixels` keeps the faces that left it last, up to 96 MB, so scrolling back to a chat card loads nothing. It keeps them only while a chat is open: `ChatInteractor` holds a session, and closing the chat frees them, as do a memory warning and the background. A card past the budget is freed too, although `ProductMessageDecoder` keeps every decoded message's face. `MaterialTextureCache` gives cards that draw the same image bytes one texture. A node whose compiled layers never read its children takes no snapshot: its Base is one clear pixel. A face nobody holds compiles its shaders ahead. `PocketCollectionCardView` holds them for its whole life, so coming back to the Pocket tab shows no Plain card first.
+- A list keeps the cells it scrolled away in the window, so a node in one drops its `GPUSurface`, which would go on drawing and hold its drawables. A node that leaves the window keeps its surface: mounting a new one on return would show the node Plain for a frame.
+
 ## Seams
 
 | Seam                          | Where                                    | When to touch                        |

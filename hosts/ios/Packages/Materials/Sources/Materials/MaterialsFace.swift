@@ -1,6 +1,7 @@
 import Foundation
 import GPURendering
 import IssueMonitoring
+import Metal
 import Observation
 import SDKLogger
 import TrUAPIHost
@@ -22,7 +23,7 @@ public final class MaterialsFace {
 
     private let context: RenderContext
     private let resolver: MaterialsResolving
-    private let imageLoader: MaterialImageLoaderProtocol
+    private let textureLoader: MaterialTextureLoader
     private let noiseCache: MaterialNoiseCache
     private let logger: SDKLoggerProtocol
     private let recorder: any HostEventRecording
@@ -32,12 +33,14 @@ public final class MaterialsFace {
     @ObservationIgnored private var resolutionTask: Task<Void, Never>?
     private var prepared: [Int: PreparedNode] = [:]
     @ObservationIgnored private var reportedNodes: Set<Int> = []
+    @ObservationIgnored private var pixelHolds = 0
 
     public init(
         context: RenderContext,
         resolver: MaterialsResolving,
         gpuContext: GPUContextProtocol,
         imageLoader: MaterialImageLoaderProtocol,
+        textureCache: MaterialTextureCache,
         noiseCache: MaterialNoiseCache,
         logger: SDKLoggerProtocol,
         recorder: any HostEventRecording = NoopHostEventRecorder(),
@@ -46,7 +49,7 @@ public final class MaterialsFace {
         self.context = context
         self.resolver = resolver
         self.gpuContext = gpuContext
-        self.imageLoader = imageLoader
+        textureLoader = MaterialTextureLoader(imageLoader: imageLoader, cache: textureCache, context: gpuContext)
         self.noiseCache = noiseCache
         self.logger = logger
         self.recorder = recorder
@@ -78,6 +81,24 @@ public final class MaterialsFace {
         // The core keeps what it loaded for the old tree only while a resolution holds it.
         replaced?.cancel()
         treeRevision += 1
+    }
+
+    /// Keeps the face's renderers, with their images, noise and Bases, until every returned hold is released. A face
+    /// nobody holds has none, and compiles its shaders ahead. Each node holds its face while on screen.
+    public func holdPixels() -> MaterialsPixelHold {
+        pixelHolds += 1
+        prepared.keys.forEach(startPreparing)
+        return MaterialsPixelHold(face: self)
+    }
+
+    fileprivate var keptTextures: [MTLTexture] {
+        prepared.values.compactMap(\.renderer).flatMap(\.keptTextures)
+    }
+
+    fileprivate func releasePixelHold() {
+        pixelHolds -= 1
+        guard pixelHolds == 0 else { return }
+        prepared.keys.forEach(releasePixels)
     }
 
     func model(at index: Int, childrenSettled: Bool) -> MaterialsNodeModel {
@@ -113,6 +134,25 @@ public final class MaterialsFace {
     }
 }
 
+/// A claim on a face's pixels. Releasing it, or letting it go, frees them once no other hold remains.
+@MainActor
+public final class MaterialsPixelHold {
+    let faceID: ObjectIdentifier
+    private weak var face: MaterialsFace?
+
+    /// What the hold keeps in memory. A face that is still loading has none yet.
+    var textures: [MTLTexture] { face?.keptTextures ?? [] }
+
+    fileprivate init(face: MaterialsFace) {
+        faceID = ObjectIdentifier(face)
+        self.face = face
+    }
+
+    isolated deinit {
+        face?.releasePixelHold()
+    }
+}
+
 /// One node's layers and how far compiling them got.
 private struct PreparedNode {
     let layers: [ReadyLayer]
@@ -120,6 +160,8 @@ private struct PreparedNode {
     var compile: MaterialsCompileState = .notStarted
     var renderer: MaterialStackRenderer?
     var task: Task<Void, Never>?
+    /// The budget of the renderer released while nobody held the pixels, so a slow node stays at its step.
+    var releasedBudget: GPUBudgetTracker?
 }
 
 private extension MaterialsFace {
@@ -163,18 +205,37 @@ private extension MaterialsFace {
         if let current = prepared[index], current.layers == layers, current.noiseSeed == noiseSeed { return }
 
         drop(at: index)
-        var preparing = PreparedNode(layers: layers, noiseSeed: noiseSeed)
-        preparing.task = Task { [weak self] in
-            await self?.prepare(layers: layers, noiseSeed: noiseSeed, at: index)
+        prepared[index] = PreparedNode(layers: layers, noiseSeed: noiseSeed)
+        if pixelHolds > 0 {
+            startPreparing(at: index)
+        } else {
+            Task { [gpuContext] in await MaterialStackRenderer.compileAhead(layers, context: gpuContext) }
         }
-        prepared[index] = preparing
+    }
+
+    func startPreparing(at index: Int) {
+        guard let node = prepared[index], node.compile == .notStarted, node.task == nil else { return }
+        prepared[index]?.task = Task { [weak self] in
+            await self?.prepare(layers: node.layers, noiseSeed: node.noiseSeed, at: index)
+        }
+    }
+
+    /// A node that failed or went over budget holds no pixels and stays as it is.
+    func releasePixels(at index: Int) {
+        guard var node = prepared[index], node.compile == .ready || node.compile == .notStarted else { return }
+        node.task?.cancel()
+        node.task = nil
+        node.compile = .notStarted
+        node.releasedBudget = node.renderer?.budget ?? node.releasedBudget
+        node.renderer = nil
+        prepared[index] = node
     }
 
     func prepare(layers: [ReadyLayer], noiseSeed: UInt32, at index: Int) async {
         let compile: MaterialsCompileState
         var renderer: MaterialStackRenderer?
         do {
-            let images = try await layers.materialImages(loader: imageLoader)
+            let images = try await textureLoader.images(for: layers)
             let stack = MaterialStackRenderer(
                 layers: layers,
                 noiseSeed: noiseSeed,
@@ -187,11 +248,16 @@ private extension MaterialsFace {
         } catch is CancellationError {
             return
         } catch {
+            guard !Task.isCancelled else { return }
             appendLog("node \(index) compile: \(error)")
             compile = MaterialsCompileState(failure: error)
         }
         guard !Task.isCancelled else { return }
         guard prepared[index]?.layers == layers, prepared[index]?.noiseSeed == noiseSeed else { return }
+        if let releasedBudget = prepared[index]?.releasedBudget {
+            renderer?.budget = releasedBudget
+        }
+        prepared[index]?.releasedBudget = nil
         prepared[index]?.compile = compile
         prepared[index]?.renderer = renderer
         prepared[index]?.task = nil

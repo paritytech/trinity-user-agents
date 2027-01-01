@@ -153,6 +153,32 @@ struct MaterialStackRendererTests {
         #expect(renderer.hasBase == false)
     }
 
+    /// The core lists every texture slot for every shader, so only what the shader reads can tell whether a node
+    /// needs the costly snapshot. A later layer's input is the layer before it, not the children.
+    @Test(arguments: [
+        (["base"], true),
+        (["input"], true),
+        (["none"], false),
+        (["none", "input"], false),
+        (["none", "base"], true)
+    ])
+    func theBaseIsReadOnlyByLayersThatSampleTheChildren(reads: [String], readsBase: Bool) async throws {
+        let gpu = try #require(GPUContext.shared)
+        let renderer = try MaterialStackRenderer(
+            layers: reads.map { try OrientationLayerFixture.layer(material: 0, fragment: fragment(reading: $0)) },
+            noiseSeed: 0,
+            images: [:],
+            noiseCache: MaterialNoiseCache(
+                generate: { _ in Data([0]) },
+                upload: { bytes in try gpu.texture(r8: bytes, width: 1, height: 1) }
+            )
+        )
+
+        try await renderer.prepare(context: gpu)
+
+        #expect(renderer.readsBase == readsBase)
+    }
+
     @Test func aBaseSurvivesItsLastSurfaceLeavingTheWindow() async throws {
         let gpu = try #require(GPUContext.shared)
         let renderer = try makeRenderer(fragment: OrientationLayerFixture.source("orientation.fragment"))
@@ -221,6 +247,24 @@ struct MaterialStackRendererTests {
 }
 
 private extension MaterialStackRendererTests {
+    /// Declares both slots, as the core's shaders may, and returns a texel of the one named or a constant colour.
+    func fragment(reading slot: String) -> String {
+        let colours = [
+            "base": "r_base.read(metal::uint2(0))",
+            "input": "r_input.read(metal::uint2(0))",
+            "none": "metal::float4(1.0)"
+        ]
+        return """
+        #include <metal_stdlib>
+        fragment metal::float4 material_fragment(
+            metal::texture2d<float> r_base [[texture(0)]],
+            metal::texture2d<float> r_input [[texture(1)]]
+        ) {
+            return \(colours[slot] ?? "");
+        }
+        """
+    }
+
     func makeRenderer(
         fragment: String,
         layerCount: Int = 1,

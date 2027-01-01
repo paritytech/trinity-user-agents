@@ -13,7 +13,8 @@ extension ServiceCoordinator {
         spaFlowState: SPAFlowState,
         productFileProvider: any ChatProductFileProviding,
         runtimeProvider: any ProductWorkerRuntimeProviding,
-        contexts: ProductWorkerContexts
+        contexts: ProductWorkerContexts,
+        materialsFaceFactory: MaterialsFaceFactory?
     ) -> ChatExtensionsRegistering {
         let productRepositoryFactory = ProductRepositoryFactory()
 
@@ -21,7 +22,8 @@ extension ServiceCoordinator {
             productFileProvider: productFileProvider,
             runtimeProvider: runtimeProvider,
             contexts: contexts,
-            productImages: spaFlowState.productImages
+            productImages: spaFlowState.productImages,
+            materialsFaceFactory: materialsFaceFactory
         )
 
         let productBotProvider = ProductBotProvider(
