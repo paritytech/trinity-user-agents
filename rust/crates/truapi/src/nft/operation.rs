@@ -13,6 +13,7 @@ use super::{
 	dao,
 	item::{AllocateItemsError, Allocation, allocate_items_in},
 	keys::{ItemKey, ItemKeyDeriver},
+	ledger::SessionEnded,
 	paid_moves::{MovePayments, PaidMoveError, UnplannedSource},
 	purse::PurseId,
 	scarcity::{SourceRevision, TRANSFER_WAIT_LIMIT_SECS, TransferParams, TransferSigner},
@@ -24,7 +25,7 @@ use crate::{
 		DeferredSubmission, DomainId, DurableTxId, DurableTxState, DurableTxStatus, GroupId,
 		group_exists,
 	},
-	installation::InstallationId,
+	installation::{InstallationId, InstallationNotActive},
 	store::DbError,
 	unix_time::current_unix_secs,
 };
@@ -85,6 +86,12 @@ pub enum StartOperationError {
 	/// The move budget could not be read, or a claim not registered.
 	#[error(transparent)]
 	PaidMoves(#[from] PaidMoveError),
+	/// The session ended while the call waited for the purses to be ready.
+	#[error(transparent)]
+	SessionEnded(#[from] SessionEnded),
+	/// This installation stopped being the active one before the write.
+	#[error(transparent)]
+	NotActive(#[from] InstallationNotActive),
 	/// The database failed.
 	#[error(transparent)]
 	Db(#[from] DbError),

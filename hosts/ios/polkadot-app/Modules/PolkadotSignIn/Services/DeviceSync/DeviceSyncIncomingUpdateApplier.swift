@@ -18,7 +18,6 @@ enum DeviceSyncContactResolutionError: Error {
 final class DeviceSyncIncomingUpdateApplier {
     private let remoteContactResolver: RemoteContactResolving
     private let noContactStrategy: any DeviceSyncNoContactStrategyProtocol
-    private let tldProvider: DotNsTldProviding
     private let contactRepositoryFactory: ChatContactRepositoryMaking
     private let chatRepositoryFactory: ChatRepositoryMaking
     private let messageRepositoryFactory: ChatMessageRepositoryMaking
@@ -45,7 +44,6 @@ final class DeviceSyncIncomingUpdateApplier {
         notificationsCleaner: PushNotificationsCleaning,
         storageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared,
         skippedEntityDiagnostic: IssueDiagnostic = NoopIssueDiagnostic(),
-        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared,
         peerLogger: LoggerProtocol
     ) {
         self.remoteContactResolver = remoteContactResolver
@@ -59,7 +57,6 @@ final class DeviceSyncIncomingUpdateApplier {
         self.notificationsCleaner = notificationsCleaner
         self.flow = flow
         self.skippedEntityDiagnostic = skippedEntityDiagnostic
-        self.tldProvider = tldProvider
         chatAcceptedApplier = DeviceSyncChatAcceptedApplier(
             storageFacade: storageFacade,
             contactsStorageService: contactsStorageService,

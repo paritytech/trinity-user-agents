@@ -73,7 +73,9 @@ import uniffi.truapi.PermissionDecision
 import uniffi.truapi.UserConfirmationReview
 import uniffi.truapi.DbStatus
 import uniffi.truapi.CoreAttribute
+import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.HostCallbacks
+import uniffi.truapi.HostCoreStorage
 import uniffi.truapi.ChatBotRegistrationStatus
 import uniffi.truapi.NativeChatCallbacks
 import uniffi.truapi.NativeCoreDatabaseException
@@ -99,7 +101,6 @@ import uniffi.truapi.DevicePermissionStatus
 import uniffi.truapi.ExecutionCallbacks
 import uniffi.truapi.ExpandedCardCoverOutcome
 import uniffi.truapi.ExpandedCardTurnOutcome
-import uniffi.truapi.ExtensionVersionMap
 import uniffi.truapi.NativeProductExecution
 import uniffi.truapi.NativeTrUApiHostRuntime
 import uniffi.truapi.WorkerEngine
@@ -161,6 +162,9 @@ import uniffi.truapi.NativeScannerCallbacks
 import uniffi.truapi.NativeTopUpCallbacks
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ImageSource
+import uniffi.truapi.InstallationStatus
+import uniffi.truapi.CoreDeviceTransferBatch
+import uniffi.truapi.CoreDeviceTransferEntityKey
 import uniffi.truapi.chatRoomIconText
 
 /** Package metadata. */
@@ -171,7 +175,9 @@ object TrUAPIHost {
 /**
  * Product-scoped key-value storage the host provides to the Rust core. Throws
  * [HostLocalStorageReadException] to signal quota exhaustion or unknown failure; the
- * variants are the v0.1 `HostLocalStorageReadError` wire shape.
+ * variants are the v0.1 `HostLocalStorageReadError` wire shape. Every key names
+ * the product that owns the value; a store kept per product finds that owner
+ * with `productStorageKeyOwner`.
  */
 interface HostStorage {
     @Throws(HostLocalStorageReadException::class)
@@ -182,23 +188,13 @@ interface HostStorage {
 
     @Throws(HostLocalStorageReadException::class)
     suspend fun clear(key: String)
-}
 
-/**
- * Core-owned key-value storage the host backs with its own persistence. The
- * core writes auth session, pairing identity, and persisted permission
- * decisions here; [key] is a SCALE-encoded `CoreStorageKey`. Throws
- * [HostRejection] on failure.
- */
-interface HostCoreStorage {
-    @Throws(HostRejection::class)
-    suspend fun read(key: ByteArray): ByteArray?
-
-    @Throws(HostRejection::class)
-    suspend fun write(key: ByteArray, value: ByteArray)
-
-    @Throws(HostRejection::class)
-    suspend fun clear(key: ByteArray)
+    /**
+     * Every stored key that starts with [prefix], in any order. [prefix] names
+     * one product, so a store kept per product lists that product's store.
+     */
+    @Throws(HostLocalStorageReadException::class)
+    suspend fun keys(prefix: String): List<String>
 }
 
 /**
@@ -214,7 +210,7 @@ interface HostCoreStorage {
  * Embedders render the typed request values in their own UI, then report the
  * user's decision as a `PermissionDecision`.
  *
- * The Rust core invokes callbacks on its shared background bridge executor.
+ * Callbacks can run on the shared background bridge executor.
  * Suspend callbacks while waiting for a decision; blocking their thread stalls
  * other TrUAPI traffic. Synchronous callbacks must return promptly. Run UI work
  * on the main thread, for example with `withContext(Dispatchers.Main) { ... }`.
@@ -384,14 +380,6 @@ interface HostBridge {
     suspend fun featureSupported(request: HostFeatureSupportedRequest): Boolean
 
     /**
-     * The chains this host builds as V5 general transactions, each with its
-     * transaction extension pipeline; every other chain is built as V4. The
-     * core builds its own extrinsics the same way. Defaults to none.
-     */
-    @Throws(HostRejection::class)
-    suspend fun transactionExtensionVersions(): ExtensionVersionMap = ExtensionVersionMap(chains = emptyList())
-
-    /**
      * The product's worker crashed [crashes] times in a row while it was
      * needed: tell the user that product is not working. The core keeps
      * starting it again, waiting longer each time, so this needs no answer.
@@ -464,11 +452,16 @@ interface HostBridge {
      * Remove every value [productId] keeps in product storage. Idempotent.
      * Runtime-wide, like [durableWorkChanged]: the core calls it from
      * [TrUAPIHostRuntime.clearProductState], when the product may have no
-     * execution and so no bridge of its own. Every key the product owns starts
-     * with `truapi:product-storage:v1:<UTF-8 byte length of the id>:<id>:`,
+     * execution and so no bridge of its own. Every key the product owns for
+     * a wallet or the signed-out state starts with
+     * `truapi:product-storage:v2:<UTF-8 byte length of the id>:<id>:`,
      * so a shared store removes keys with that prefix and a store kept per
-     * product drops that product's store. Defaults to a rejection, so clearing
-     * the product's state fails on a host that has not implemented it.
+     * product drops that product's store. The core removes the product's
+     * unscoped `truapi:product-storage:v1:` keys through this bridge's
+     * [storage], so a host whose runtime-wide [storage] holds no product
+     * values removes those keys here as well.
+     * Defaults to a rejection, so clearing the product's state fails on a
+     * host that has not implemented it.
      */
     @Throws(HostLocalStorageReadException::class)
     suspend fun clearProductStorage(productId: ProductId): Unit =
@@ -477,7 +470,10 @@ interface HostBridge {
     /** Product-scoped key-value storage for the Rust core. */
     val storage: HostStorage
 
-    /** Core-owned key-value storage for auth session / pairing identity / permission decisions. */
+    /**
+     * Host-wide storage for sessions, pairing and permissions. Return an existing
+     * backend without I/O or exceptions. The caller may be on the main thread.
+     */
     val coreStorage: HostCoreStorage
 }
 
@@ -794,14 +790,7 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
         }
     }
 
-    override suspend fun coreStorageRead(key: ByteArray): ByteArray? =
-        withHostRejection { bridge.coreStorage.read(key) }
-
-    override suspend fun coreStorageWrite(key: ByteArray, value: ByteArray) =
-        withHostRejection { bridge.coreStorage.write(key, value) }
-
-    override suspend fun coreStorageClear(key: ByteArray) =
-        withHostRejection { bridge.coreStorage.clear(key) }
+    override fun coreStorage(): HostCoreStorage = bridge.coreStorage
 
     override fun chainConnect(genesisHash: ByteArray): UInt? =
         withHostRejection { bridge.chainConnect(genesisHash) }
@@ -830,9 +819,6 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
     override suspend fun featureSupported(request: HostFeatureSupportedRequest): Boolean =
         withHostRejection { bridge.featureSupported(request) }
 
-    override suspend fun transactionExtensionVersions(): ExtensionVersionMap =
-        withHostRejection { bridge.transactionExtensionVersions() }
-
     override suspend fun localStorageRead(key: String): ByteArray? =
         withStorageException { bridge.storage.read(key) }
 
@@ -841,6 +827,9 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
 
     override suspend fun localStorageClear(key: String) =
         withStorageException { bridge.storage.clear(key) }
+
+    override suspend fun localStorageKeys(prefix: String): List<String> =
+        withStorageException { bridge.storage.keys(prefix) }
 
     override suspend fun clearProductStorage(productId: ProductId) =
         withStorageException { bridge.clearProductStorage(productId) }
@@ -1275,18 +1264,20 @@ object LocalhostBridgeBootstrap {
 /**
  * Process-owned Rust host runtime. Product executables open independent
  * connections from this object and share its authentication and core services.
+ * It reads [remoteConfig] from launch and opens the core database in [HostRuntimeConfig.databaseDirectory].
  * [workerEngine] runs the products' workers. A host that runs them in WebViews passes its WebView host.
  */
 class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor(
     bridge: HostBridge,
     runtimeConfig: HostRuntimeConfig,
+    remoteConfig: CoreRemoteConfigStore,
     workerEngine: WorkerEngine,
 ) : AutoCloseable {
     // Co-owns the adapter alongside the generated FfiConverter handle map,
     // which is what actually keeps the callback object alive for the runtime.
     private val callbackRetainer: HostCallbacks = HostCallbackAdapter(bridge)
     private val closed = AtomicBoolean(false)
-    private val inner = NativeTrUApiHostRuntime.withRuntimeConfig(callbackRetainer, runtimeConfig, workerEngine)
+    private val inner = NativeTrUApiHostRuntime.withRuntimeConfig(callbackRetainer, runtimeConfig, remoteConfig, workerEngine)
 
     // Co-owns the contacts adapter for as long as the runtime holds it.
     private var contactsRetainer: NativeContactsCallbacks? = null
@@ -1590,9 +1581,9 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      *
      * Answering needs this host's own statement-store allowance, so register
      * the `WalletSso` renewal target first. The peer's own device statement
-     * account is the other target, read with `parsePairingDeeplink` and
-     * tracked before [establishPairing] runs; the allocation this notice
-     * covers is what that call waits on. The returned handle is owed a
+     * account is the other target, returned by `Stack.checkPairingDeeplink`
+     * and tracked before [establishPairing] runs. That call does not wait for
+     * the allocation, so finish it first. The returned handle is owed a
      * [notifyPairingFailed] if pairing then fails: the peer has dropped its QR
      * and waits without a deadline of its own.
      *
@@ -1619,17 +1610,15 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      * Answer a pairing host's handshake deeplink, without serving the session
      * it opens.
      *
-     * The answer is signed by this host's own SSO statement identity, so the
-     * `WalletSso` renewal target has to be allocated for it to reach the
-     * Statement Store at all. The peer's device statement account is the other
-     * tracked target, since this host allocates the allowance the peer authors
-     * its own session statements under; read it from the deeplink with
-     * `parsePairingDeeplink`. A pairing that fails after that leaves the peer's
-     * target to untrack again, unless the device was already paired and the
-     * target still carries a live pairing.
+     * Two renewal targets come first. This host's `WalletSso` target has to be
+     * allocated, or the answer never reaches the Statement Store. The peer's
+     * device statement account, which `Stack.checkPairingDeeplink` returns,
+     * has to be tracked and allocated, so the peer can write its own session
+     * statements. If the pairing then fails, untrack that account unless the
+     * device was already paired.
      *
-     * A device that pairs here reaches [HostBridge.devicePaired]. Serving the
-     * session is [resumePairing], called with the peer this host persisted.
+     * A device that pairs here reaches [HostBridge.devicePaired]. Persist that
+     * peer and serve the session with [resumePairing].
      */
     suspend fun establishPairing(deeplink: String) {
         inner.establishPairing(deeplink)
@@ -1683,6 +1672,32 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     fun disconnect() {
         inner.disconnect()
     }
+
+    /**
+     * Read the core data that [key] names, for the phone that replaces this
+     * one. Throws unless this phone reported [InstallationStatus.HandingOver].
+     *
+     * The app may split the batch into several messages. Each purse must
+     * arrive before or together with its cheques.
+     */
+    @Throws(HostRejection::class)
+    suspend fun exportDeviceTransferData(key: CoreDeviceTransferEntityKey): CoreDeviceTransferBatch =
+        inner.exportDeviceTransferData(key)
+
+    /**
+     * Store core data that the phone this one replaces sent, and return once
+     * it is saved. Storing the same batch again changes nothing. Throws while
+     * this phone is active or handing over, and when no user is signed in.
+     */
+    @Throws(HostRejection::class)
+    suspend fun applyDeviceTransferData(batch: CoreDeviceTransferBatch) = inner.applyDeviceTransferData(batch)
+
+    /**
+     * How many NFT moves are not final yet, including those not sent yet. A
+     * device transfer does not carry them, so warn the user before it starts.
+     */
+    @Throws(HostRejection::class)
+    suspend fun nftMovesInFlight(): UInt = inner.nftMovesInFlight()
 
     /** Report the core database's SQLite version, schema version and file path. */
     @Throws(NativeCoreDatabaseException::class)
@@ -1787,6 +1802,17 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      */
     @Throws(RecoveryException::class)
     suspend fun runDurableRecovery() = inner.runDurableRecovery()
+
+    /**
+     * Report whether this phone is the user's active installation. Call it
+     * each time the status differs from the last one reported, starting from
+     * `HostRuntimeConfig.installationStatus`.
+     *
+     * NFT purses work only while this phone is active. When it becomes active
+     * again, the core scans the user's other installations again.
+     */
+    fun notifyInstallationStatusChanged(status: InstallationStatus) =
+        inner.notifyInstallationStatusChanged(status)
 
     /** Activate or replace the process-wide local signing session. */
     @Throws(HostRejection::class)

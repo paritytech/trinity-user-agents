@@ -124,14 +124,16 @@ private class FakeEncryptedPreferences : EncryptedPreferences {
         storage[field] = value
     }
 
-    override fun putEncryptedStringNow(field: String, value: String): Boolean {
-        storage[field] = value
+    override fun putEncryptedStringNow(field: String, value: String?): Boolean {
+        if (value == null) removeKey(field) else putEncryptedString(field, value)
         return true
     }
 
     override fun getDecryptedString(field: String): String? = storage[field]
 
     override fun hasKey(field: String): Boolean = storage.containsKey(field)
+
+    override fun keysStartingWith(prefix: String): List<String> = storage.keys.filter { it.startsWith(prefix) }
 
     override fun removeKey(field: String) {
         storage.remove(field)

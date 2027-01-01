@@ -13,7 +13,8 @@ use wasm_bindgen::JsValue;
 use super::{
     WasmPlatform, call_js_function, decode_bytes, decode_js_item, get_function,
     get_optional_function, invoke_bool, invoke_bytes_return, invoke_js_subscription,
-    invoke_optional_bytes_return, invoke_unit, missing_callback, parse_optional_bytes_item,
+    invoke_optional_bytes_return, invoke_string_list_return, invoke_unit, missing_callback,
+    parse_optional_bytes_item,
 };
 
 /// JS-side callbacks invoked by the wasm platform bridge. Methods with
@@ -43,7 +44,6 @@ pub struct JsBridge {
     pub read_core_storage: Function,
     pub write_core_storage: Function,
     pub clear_core_storage: Function,
-    pub transaction_extension_versions: Function,
     pub feature_supported: Function,
     pub schedule_game_reminder: Function,
     pub cancel_game_reminder: Function,
@@ -60,6 +60,7 @@ pub struct JsBridge {
     pub read: Function,
     pub write: Function,
     pub clear: Function,
+    pub keys: Function,
     pub clear_product: Function,
     pub subscribe_storage: Function,
     pub scan_code: Function,
@@ -106,10 +107,6 @@ impl JsBridge {
             read_core_storage: get_function(callbacks, "readCoreStorage")?,
             write_core_storage: get_function(callbacks, "writeCoreStorage")?,
             clear_core_storage: get_function(callbacks, "clearCoreStorage")?,
-            transaction_extension_versions: get_function(
-                callbacks,
-                "transactionExtensionVersions",
-            )?,
             feature_supported: get_function(callbacks, "featureSupported")?,
             schedule_game_reminder: get_optional_function(callbacks, "scheduleGameReminder")?
                 .unwrap_or_else(|| missing_callback("scheduleGameReminder")),
@@ -131,6 +128,7 @@ impl JsBridge {
             read: get_function(callbacks, "read")?,
             write: get_function(callbacks, "write")?,
             clear: get_function(callbacks, "clear")?,
+            keys: get_function(callbacks, "keys")?,
             clear_product: get_function(callbacks, "clearProduct")?,
             subscribe_storage: get_function(callbacks, "subscribeStorage")?,
             scan_code: get_optional_function(callbacks, "scanCode")?
@@ -465,20 +463,6 @@ impl crate::platform::CoreStorage for WasmPlatform {
 }
 
 #[async_trait::async_trait]
-impl crate::platform::ExtrinsicVersionHost for WasmPlatform {
-    async fn transaction_extension_versions(
-        &self,
-    ) -> Result<crate::platform::ExtensionVersionMap, latest::GenericError> {
-        let bytes =
-            invoke_bytes_return(&self.bridge.transaction_extension_versions, Vec::new()).await?;
-        Ok(decode_bytes::<crate::platform::ExtensionVersionMap>(
-            bytes,
-            "transactionExtensionVersions response did not decode",
-        )?)
-    }
-}
-
-#[async_trait::async_trait]
 impl crate::platform::Features for WasmPlatform {
     async fn feature_supported(
         &self,
@@ -712,6 +696,13 @@ impl crate::platform::ProductStorage for WasmPlatform {
     async fn clear(&self, key: String) -> Result<(), truapi::v01::HostLocalStorageReadError> {
         invoke_unit(&self.bridge.clear, vec![JsValue::from_str(&key)]).await?;
         Ok(())
+    }
+
+    async fn keys(
+        &self,
+        prefix: String,
+    ) -> Result<Vec<String>, truapi::v01::HostLocalStorageReadError> {
+        Ok(invoke_string_list_return(&self.bridge.keys, vec![JsValue::from_str(&prefix)]).await?)
     }
 
     async fn clear_product(

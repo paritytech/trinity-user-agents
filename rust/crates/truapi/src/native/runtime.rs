@@ -9,11 +9,9 @@ use crate::{
 	logging::CoreEvent,
 	markers,
 	platform::{
-		BuildConfig, CoreAdmin, ExecutableKind, PermissionAuthorizationRequest,
-		PermissionAuthorizationStatus, ProductContext, ProductId, SigningHostConfig, StackRefresh,
-		StackStatus,
+		CoreAdmin, ExecutableKind, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
+		ProductContext, ProductId, SigningHostConfig, StackRefresh, StackStatus,
 	},
-	time::{RealTimer, SystemClock},
 };
 use futures::StreamExt;
 use parity_scale_codec::Encode;
@@ -23,31 +21,30 @@ use super::{
 	materials::{NativeMaterialsObserver, NativeMaterialsResolution, resolve_materials},
 	pocket::{NativePocketObserver, observe_pocket_cards},
 	public_profile::NativePublicProfileObserver,
-	reject_undecodable_deeplink,
 	subscription::NativeSubscription,
 	ws_bridge::{BridgeLogger, SharedWsBridge, WsBridgeEndpoint, WsBridgeStartError},
 };
 use crate::{
-	HostRuntime, ImageError, ImageReference, LoadedImage, PairedSsoPeer,
-	PublicProfileResolutionOptions, ResponderExit, SigningHost, Spawner, WorkerAttempt,
-	WorkerEngine, WorkerManager,
+	BackgroundTask, HostRuntime, ImageError, ImageReference, LoadedImage, PairedSsoPeer,
+	PairingError, PublicProfileResolutionOptions, ResponderExit, SigningHost, Spawner,
+	WorkerAttempt, WorkerEngine, WorkerManager,
+	device_transfer::{CoreDeviceTransferBatch, CoreDeviceTransferEntityKey},
 	durable::RecoveryError,
 	host_internal::{
 		permissions::TemporaryPermissions,
 		sso_messages::{RemoteMessage, RemoteMessageData, v1},
 	},
 	host_logic::root_entropy::RootEntropy,
+	installation::InstallationStatus,
 	pocket_cards::{PinnedPocketCard, PocketAddError, PocketCardRemoval, PocketCards},
+	reported_value::ReportedValue,
 	runtime::{
 		AnnouncedPairing, SsoAccountHolderService,
 		sso_remote::sso_message_id,
 		worker_manager::{self, WorkerExecutionOpener},
 	},
-	store::{Db, core_db_config},
 };
 
-#[cfg(doc)]
-use super::parse_pairing_deeplink;
 use super::{
 	callbacks::{
 		ExecutionCallbacks, HostCallbacks, NativeBalanceCallbacks, NativeContactsCallbacks,
@@ -55,8 +52,9 @@ use super::{
 		NativeStackCallbacks, NativeTopUpCallbacks,
 	},
 	config::{
-		BundledStack, HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
+		HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError, open_core_db,
 	},
+	core_remote_config_store::CoreRemoteConfigStore,
 	errors::{HostRejection, NativeCoreDatabaseError, NativeKeepMaterialError},
 	events::NativeEventBus,
 	executor::shared_native_executor,
@@ -66,6 +64,8 @@ use super::{
 		ScannerCallbackPlatform, StackCallbackHost, TopUpCallbackPlatform,
 	},
 };
+#[cfg(doc)]
+use crate::platform::Stack;
 
 /// Carries both kinds of core traffic to one host's callbacks.
 ///
@@ -94,6 +94,8 @@ impl crate::logging::HostSink for CallbackSink {
 pub struct NativeTrUApiHostRuntime {
 	runtime: Arc<HostRuntime<SigningHost>>,
 	events: Arc<NativeEventBus>,
+	/// Whether this phone is the active installation, as the host reports it.
+	installation_status: Arc<ReportedValue<InstallationStatus>>,
 	spawner: Spawner,
 	ws_bridge: Arc<SharedWsBridge>,
 	/// The host's top-up engine, once installed, which later statuses are
@@ -107,6 +109,9 @@ pub struct NativeTrUApiHostRuntime {
 	pocket: PocketCards,
 	/// The stack the runtime runs and the refresh of its descriptor.
 	stack_refresh: StackRefresh,
+	/// The read of the payment asset's facts and the chains' native tokens,
+	/// once the stack callbacks are installed.
+	chain_read: OnceLock<BackgroundTask>,
 	/// The core database directory, which holds the funding resume marker.
 	database_directory: std::path::PathBuf,
 	/// Forwards core warnings to the host of this runtime until the runtime drops.
@@ -117,6 +122,7 @@ impl NativeTrUApiHostRuntime {
 	fn from_resolved(
 		callbacks: Arc<dyn HostCallbacks>,
 		runtime_config: NativeResolvedHostRuntimeConfig,
+		remote_config: &CoreRemoteConfigStore,
 		worker_engine: Arc<dyn WorkerEngine>,
 	) -> Result<Arc<Self>, NativeRuntimeConfigError> {
 		crate::logging::init();
@@ -150,37 +156,25 @@ impl NativeTrUApiHostRuntime {
 			NativeRuntimeConfigError::RuntimeUnavailable { reason: err.to_string() }
 		})?;
 		let directory = &runtime_config.database_directory;
-		let unavailable =
-			|err: crate::store::DbError| NativeRuntimeConfigError::DatabaseUnavailable {
-				reason: format!("{}: {err}", directory.display()),
-			};
-		let core_db = futures::executor::block_on(Db::open(core_db_config(directory)))
-			.map_err(unavailable)?;
-		let BundledStack { config, descriptor } = runtime_config.stack;
-		let config = BuildConfig::parse(&config)?;
-		let stack_refresh = futures::executor::block_on(StackRefresh::load(
-			config.pointer().clone(),
-			&descriptor,
-			config.reserved_values().clone(),
-			Box::new(core_db.clone()),
-			Arc::new(RealTimer),
-			Box::new(SystemClock),
-		))?;
+		let core_db = open_core_db(directory)?;
+		let stack_refresh = runtime_config.stack.load(core_db.clone())?;
+		if let Some(launch_services) = runtime_config.launch_services {
+			stack_refresh.hold_host_to(launch_services)?;
+		}
 		let stack = stack_refresh.stack();
 		let pinned = PinnedPocketCard::privileged(stack.tld())
 			.expect("a verified stack names a dotNS TLD; qed");
 		let pocket = futures::executor::block_on(PocketCards::open(core_db.clone(), pinned))
-			.map_err(unavailable)?;
-		let signing = SigningHostConfig {
-			host: runtime_config.host,
-			stack,
-			materials_enabled: runtime_config.materials_enabled,
-		};
+			.map_err(|error| NativeRuntimeConfigError::database_unavailable(directory, error))?;
+		let signing = SigningHostConfig { host: runtime_config.host, stack };
 		let events = Arc::new(NativeEventBus::default());
+		let installation_status = Arc::new(ReportedValue::new(runtime_config.installation_status));
 		let platform = Arc::new(CallbackPlatform {
 			callbacks: callbacks.clone(),
+			core_storage: callbacks.core_storage(),
 			events: events.clone(),
 			storage_events: events.clone(),
+			installation_status: installation_status.clone(),
 		});
 		let spawner = executor.spawner();
 		let runtime =
@@ -198,6 +192,10 @@ impl NativeTrUApiHostRuntime {
 			"a freshly built runtime installs its device pairing observer once"
 		);
 		assert!(
+			remote_config.install_in(&runtime),
+			"a freshly built runtime installs its Remote Config values once"
+		);
+		assert!(
 			runtime.set_core_db(core_db),
 			"a freshly built runtime installs its core database once"
 		);
@@ -209,7 +207,7 @@ impl NativeTrUApiHostRuntime {
 			runtime.set_encrypted_storage(platform.clone()),
 			"a freshly built runtime installs its encrypted storage once"
 		);
-		runtime.start_core_services();
+		futures::executor::block_on(runtime.start_core_services());
 		if let Some(secret) = runtime_config.device_encryption_key {
 			futures::executor::block_on(runtime.adopt_device_encryption_key(secret)).map_err(
 				|err| NativeRuntimeConfigError::DeviceEncryptionKeyAdoption { reason: err.reason },
@@ -227,6 +225,7 @@ impl NativeTrUApiHostRuntime {
 		let host = Arc::new(Self {
 			runtime,
 			events,
+			installation_status,
 			spawner,
 			ws_bridge: Arc::new(SharedWsBridge::new(Arc::new(move |event| {
 				forward_bridge_event(callbacks.as_ref(), event);
@@ -236,7 +235,8 @@ impl NativeTrUApiHostRuntime {
 			balance: OnceLock::new(),
 			pocket,
 			stack_refresh,
-			database_directory: runtime_config.database_directory.clone(),
+			chain_read: OnceLock::new(),
+			database_directory: runtime_config.database_directory,
 			_host_sink: host_sink,
 		});
 		host.workers().install_host_engine(host.clone(), worker_engine, Some(platform));
@@ -258,8 +258,10 @@ impl NativeTrUApiHostRuntime {
 		let events = Arc::new(NativeEventBus::default());
 		let callback_platform = Arc::new(CallbackPlatform {
 			callbacks: callbacks.clone(),
+			core_storage: callbacks.core_storage(),
 			events: events.clone(),
 			storage_events: self.events.clone(),
+			installation_status: self.installation_status.clone(),
 		});
 		let permission_status: Arc<dyn crate::platform::PermissionStatusHost> =
 			callback_platform.clone();
@@ -317,39 +319,6 @@ impl Drop for NativeTrUApiHostRuntime {
 	fn drop(&mut self) {
 		// An open execution can keep the shared manager alive after this native runtime.
 		self.workers().shutdown();
-	}
-}
-
-/// A refused pairing call on the signing host's responder side.
-///
-/// The two variants differ in what the host still owes the peer, which is why
-/// they are told apart here rather than by reading `reason`.
-#[derive(Debug, Clone, thiserror::Error, uniffi::Error)]
-pub enum NativePairingError {
-	/// The deeplink carries no pairing proposal.
-	///
-	/// Purely local: nothing was announced, no renewal target was tracked and
-	/// no peer is waiting, so there is nothing to undo and nobody to notify.
-	#[error("{reason}")]
-	UndecodableDeeplink {
-		/// Human-readable rejection reason.
-		reason: String,
-	},
-	/// The core refused a call it had already decoded the peer for.
-	///
-	/// A peer that was announced is still waiting on a
-	/// [`NativeTrUApiHostRuntime::notify_pairing_failed`], and a renewal
-	/// target tracked for it is still tracked.
-	#[error("{reason}")]
-	Rejected {
-		/// Human-readable rejection reason.
-		reason: String,
-	},
-}
-
-impl From<v01::GenericError> for NativePairingError {
-	fn from(error: v01::GenericError) -> Self {
-		Self::Rejected { reason: error.reason }
 	}
 }
 
@@ -655,16 +624,19 @@ impl NativeTrUApiHostRuntime {
 impl NativeTrUApiHostRuntime {
 	/// Construct one host-level runtime and optionally activate its local session.
 	///
+	/// The runtime shares the host's live `remote_config` values and opens its
+	/// database in [`HostRuntimeConfig::database_directory`] on each attempt.
 	/// `worker_engine` runs the runtime's workers for as long as it lives. Its
 	/// start callback can run on this thread before the constructor returns.
 	#[uniffi::constructor]
 	pub fn with_runtime_config(
 		callbacks: Arc<dyn HostCallbacks>,
 		runtime_config: HostRuntimeConfig,
+		remote_config: Arc<CoreRemoteConfigStore>,
 		worker_engine: Arc<dyn WorkerEngine>,
 	) -> Result<Arc<Self>, NativeRuntimeConfigError> {
 		let runtime_config: NativeResolvedHostRuntimeConfig = runtime_config.try_into()?;
-		Self::from_resolved(callbacks, runtime_config, worker_engine)
+		Self::from_resolved(callbacks, runtime_config, &remote_config, worker_engine)
 	}
 
 	/// Install the host's contacts adapter, which owns the contact list and
@@ -690,15 +662,36 @@ impl NativeTrUApiHostRuntime {
 	/// stack status observer, and start refreshing the descriptor in the
 	/// background. Reports the current status to `callbacks` first.
 	///
-	/// Set-once: answers whether this call installed them. A runtime without
-	/// them stays on the copy it started from.
+	/// Also starts reading the payment asset and the chains' native tokens
+	/// of the [`HostRuntimeConfig::launch_services`], and calls
+	/// [`NativeStackCallbacks::chain_facts_changed`] when either changes the
+	/// result of [`StackServices::chain_facts`].
 	///
-	/// The refresh holds `callbacks` until this runtime drops. Hold the
-	/// runtime weakly from them: a strong reference keeps it, and its
-	/// refresh, running after the host builds a new one.
+	/// Set-once: answers whether this call installed them. A runtime without
+	/// them stays on the copy it started from, and reads neither.
+	///
+	/// The refresh holds `callbacks` until this runtime drops.
+	/// Hold the runtime weakly from them: a strong reference keeps it, and
+	/// its refresh, running after the host builds a new one.
+	///
+	/// [`HostRuntimeConfig::launch_services`]: super::HostRuntimeConfig::launch_services
+	/// [`StackServices::chain_facts`]: crate::platform::StackServices::chain_facts
 	pub fn set_stack_callbacks(&self, callbacks: Arc<dyn NativeStackCallbacks>) -> bool {
-		self.stack_refresh
-			.start(Box::new(StackCallbackHost { stack: callbacks }), &self.spawner)
+		let host = Box::new(StackCallbackHost { stack: callbacks.clone() });
+		if !self.stack_refresh.start(host, &self.spawner) {
+			return false;
+		}
+		let read = self.stack_refresh.host_launched_with().and_then(|services| {
+			self.runtime
+				.read_from_chains(&services, move || tell_chain_facts_changed(callbacks.as_ref()))
+		});
+		if let Some(read) = read {
+			assert!(
+				self.chain_read.set(read).is_ok(),
+				"only the call that starts the refresh starts the read"
+			);
+		}
+		true
 	}
 
 	/// The stack the runtime runs: its verified descriptor, whether it is
@@ -791,26 +784,23 @@ impl NativeTrUApiHostRuntime {
 	/// Tell the pairing host behind `deeplink` that allowance allocation is
 	/// under way, so it leaves its QR screen while the allocation runs.
 	///
-	/// Answering at all needs this host's own statement-store allowance, so
-	/// register the `WalletSso` renewal target first. The peer's own device
-	/// statement account is the other target, read with
-	/// [`parse_pairing_deeplink`] and tracked before
-	/// [`Self::establish_pairing`] runs; the allocation this notice covers is
-	/// what that call waits on. The returned handle is owed a
-	/// [`Self::notify_pairing_failed`] if the pairing then fails: the peer has
-	/// dropped its QR and waits without a deadline of its own. No handle comes
-	/// back on [`NativePairingError::UndecodableDeeplink`], which is refused
-	/// before anything reaches the peer.
+	/// Register the `WalletSso` renewal target first, since the notice needs
+	/// this host's own statement-store allowance. [`Self::establish_pairing`]
+	/// names the other target. It does not wait for the allocation, so finish
+	/// that before calling it.
+	///
+	/// If the pairing then fails, pass the returned handle to
+	/// [`Self::notify_pairing_failed`]: the peer has dropped its QR and waits
+	/// without a deadline of its own. [`PairingError::UndecodableDeeplink`] and
+	/// [`PairingError::StackRefused`] come before anything reaches the peer.
 	pub async fn notify_pairing_allowance_allocation(
 		&self,
 		deeplink: String,
-	) -> Result<Arc<NativeAnnouncedPairing>, NativePairingError> {
-		reject_undecodable_deeplink(&deeplink)?;
+	) -> Result<Arc<NativeAnnouncedPairing>, PairingError> {
 		self.runtime
 			.notify_pairing_allowance_allocation(&deeplink)
 			.await
 			.map(|inner| Arc::new(NativeAnnouncedPairing { inner }))
-			.map_err(NativePairingError::from)
 	}
 
 	/// Tell a pairing host that already dropped its QR why pairing stopped.
@@ -822,38 +812,29 @@ impl NativeTrUApiHostRuntime {
 		&self,
 		announced: Arc<NativeAnnouncedPairing>,
 		reason: String,
-	) -> Result<(), NativePairingError> {
+	) -> Result<(), PairingError> {
 		self.runtime
 			.notify_pairing_failed(&announced.inner, reason)
 			.await
-			.map_err(NativePairingError::from)
+			.map_err(PairingError::from)
 	}
 
 	/// Answer a pairing host's handshake deeplink, without serving the session
 	/// it opens.
 	///
-	/// The answer is signed by this host's own SSO statement identity, so the
-	/// `WalletSso` renewal target has to be allocated for it to reach the
-	/// Statement Store at all. The peer's device statement account is the
-	/// other tracked target, since this host allocates the allowance the peer
-	/// authors its own session statements under; read it from the deeplink
-	/// with [`parse_pairing_deeplink`]. A pairing that fails after that leaves
-	/// the peer's target to untrack again, unless the device was already
-	/// paired and the target still carries a live pairing. That is what
-	/// [`NativePairingError::Rejected`] means here;
-	/// [`NativePairingError::UndecodableDeeplink`] never reached the peer and
-	/// leaves nothing tracked.
+	/// Two renewal targets come first. This host's `WalletSso` target has to be
+	/// allocated, or the answer never reaches the Statement Store. The peer's
+	/// device statement account, which [`Stack::check_pairing_deeplink`]
+	/// returns, has to be tracked and allocated, so the peer can write its own
+	/// session statements. If the pairing then fails, untrack that account
+	/// unless the device was already paired. [`PairingError`] says what else
+	/// each failure leaves to do.
 	///
 	/// A device that pairs here is reported to
-	/// [`HostCallbacks::device_paired`]. Serving the session is
-	/// [`Self::resume_pairing`], which the host calls with the peer it
-	/// persisted.
-	pub async fn establish_pairing(&self, deeplink: String) -> Result<(), NativePairingError> {
-		reject_undecodable_deeplink(&deeplink)?;
-		self.runtime
-			.establish_pairing(&deeplink)
-			.await
-			.map_err(NativePairingError::from)
+	/// [`HostCallbacks::device_paired`]. The host persists that peer and serves
+	/// the session with [`Self::resume_pairing`].
+	pub async fn establish_pairing(&self, deeplink: String) -> Result<(), PairingError> {
+		self.runtime.establish_pairing(&deeplink).await
 	}
 
 	/// Serve a paired host's SSO session until it ends.
@@ -862,14 +843,11 @@ impl NativeTrUApiHostRuntime {
 	/// thread. Only [`ResponderExit::PeerDisconnected`] authorizes dropping
 	/// the stored pairing; after [`ResponderExit::SubscriptionEnded`] or an
 	/// error the peer is still paired and the call can be made again.
-	pub async fn resume_pairing(
-		&self,
-		peer: PairedSsoPeer,
-	) -> Result<ResponderExit, NativePairingError> {
+	pub async fn resume_pairing(&self, peer: PairedSsoPeer) -> Result<ResponderExit, PairingError> {
 		self.runtime
 			.resume_pairing(peer)
 			.await
-			.map_err(|error| NativePairingError::Rejected { reason: error.to_string() })
+			.map_err(|error| PairingError::Rejected { reason: error.to_string() })
 	}
 
 	/// Tell a paired host this signing host is ending their SSO session.
@@ -880,14 +858,8 @@ impl NativeTrUApiHostRuntime {
 	/// and untrack its device statement account, which otherwise keeps being
 	/// renewed every period. Dropping the stored pairing alone leaves both
 	/// running.
-	pub async fn disconnect_paired_host(
-		&self,
-		peer: PairedSsoPeer,
-	) -> Result<(), NativePairingError> {
-		self.runtime
-			.disconnect_paired_host(peer)
-			.await
-			.map_err(NativePairingError::from)
+	pub async fn disconnect_paired_host(&self, peer: PairedSsoPeer) -> Result<(), PairingError> {
+		self.runtime.disconnect_paired_host(peer).await.map_err(PairingError::from)
 	}
 
 	/// Core-owned logout for the process-wide authentication session.
@@ -1026,6 +998,36 @@ impl NativeTrUApiHostRuntime {
 				.activate_local_session_with_identity(RootEntropy::new(secret), lite_username),
 		)
 		.map_err(Into::into)
+	}
+
+	/// Reads the core data that `key` names, for the phone that replaces this
+	/// one. Fails unless this installation is handing over.
+	///
+	/// The host may split the batch into several messages. Each purse must
+	/// arrive before or together with its cheques.
+	pub async fn export_device_transfer_data(
+		&self,
+		key: CoreDeviceTransferEntityKey,
+	) -> Result<CoreDeviceTransferBatch, HostRejection> {
+		Ok(self.runtime.export_device_transfer_data(key).await?)
+	}
+
+	/// Stores core data that the phone this one replaces sent, and returns once
+	/// it is saved. Storing the same batch again changes nothing.
+	///
+	/// Fails while this installation is active or handing over, and when no user
+	/// is signed in.
+	pub async fn apply_device_transfer_data(
+		&self,
+		batch: CoreDeviceTransferBatch,
+	) -> Result<(), HostRejection> {
+		Ok(self.runtime.apply_device_transfer_data(batch).await?)
+	}
+
+	/// How many NFT moves are not final yet, including those not sent yet. A
+	/// device transfer does not carry them, so warn the user before it starts.
+	pub async fn nft_moves_in_flight(&self) -> Result<u32, HostRejection> {
+		Ok(self.runtime.nft_moves_in_flight().await?)
 	}
 
 	/// Reports the core database's SQLite version, schema version and file
@@ -1169,6 +1171,16 @@ impl NativeTrUApiHostRuntime {
 			data: RemoteMessageData::V1(v1::RemoteMessage::Disconnected),
 		}
 		.encode()
+	}
+
+	/// Reports whether this phone is the user's active installation. Call it
+	/// each time the status differs from the last one reported, starting from
+	/// [`HostRuntimeConfig::installation_status`].
+	///
+	/// NFT purses work only while this phone is active. When it becomes active
+	/// again, the core scans the user's other installations again.
+	pub fn notify_installation_status_changed(&self, status: InstallationStatus) {
+		self.installation_status.report(status);
 	}
 
 	/// Notify the shared chain adapter of one JSON-RPC response.
@@ -1587,6 +1599,18 @@ impl From<crate::WorkerOpenError> for HostRejection {
 	fn from(error: crate::WorkerOpenError) -> Self {
 		Self::Rejected { reason: error.to_string() }
 	}
+}
+
+/// Tells the host that the facts [`StackServices::chain_facts`] gives
+/// changed, and logs it.
+///
+/// [`StackServices::chain_facts`]: crate::platform::StackServices::chain_facts
+fn tell_chain_facts_changed(callbacks: &dyn NativeStackCallbacks) {
+	tracing::info!(
+		target: markers::STACK_CHAIN_FACTS_CHANGED.target,
+		"what the core read of the stack's chains changed"
+	);
+	callbacks.chain_facts_changed();
 }
 
 #[cfg(test)]

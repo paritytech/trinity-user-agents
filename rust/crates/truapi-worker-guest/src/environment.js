@@ -1,6 +1,7 @@
 // What a product worker's code finds on the global object. This script captures
 // the raw host bindings in its closure and removes them from the global object
-// before any worker code runs.
+// before any worker code runs. It evaluates to the functions the guest runs the
+// script's handlers through, which the script cannot reach either.
 (() => {
   const host = globalThis.__host;
   delete globalThis.__host;
@@ -21,7 +22,7 @@
       return String(value);
     }
   };
-  const line = (log) => (...values) => log(values.map(describe).join(" "));
+  const line = (log) => (...values) => log(values.map(describe).join(" ").toWellFormed());
   globalThis.console = Object.freeze({
     debug: line(host.logDebug),
     log: line(host.logInfo),
@@ -46,11 +47,14 @@
   globalThis.setInterval = (callback, delay, ...args) => schedule(callback, delay, args, true);
   globalThis.clearTimeout = cancel;
   globalThis.clearInterval = cancel;
+  // QuickJS's own `queueMicrotask` queues a plain job, and an error such a job
+  // throws is discarded. Through a promise it is reported as a rejection nobody
+  // handled.
   globalThis.queueMicrotask = (callback) => {
     if (typeof callback !== "function") throw new TypeError("queueMicrotask needs a function");
     Promise.resolve().then(callback);
   };
-  globalThis.__truapi_fire_timer = (id) => {
+  const fireTimer = (id) => {
     const timer = timers.get(id);
     if (!timer) return;
     if (timer.repeat === null) timers.delete(id);
@@ -58,6 +62,8 @@
     timer.callback(...timer.args);
   };
 
+  // QuickJS's own `performance.now` reads the system clock. A script must see the
+  // clock its timers fire on, which is the host's.
   globalThis.performance = Object.freeze({ now: () => host.now() });
 
   globalThis.crypto = Object.freeze({
@@ -72,7 +78,7 @@
       return "utf-8";
     }
     encode(text = "") {
-      return host.utf8Encode(String(text));
+      return host.utf8Encode(String(text).toWellFormed());
     }
   };
   globalThis.TextDecoder = class TextDecoder {
@@ -87,8 +93,10 @@
   // The frame channel, in the shape `@parity/truapi`'s getClientSync() looks
   // for. It serves one client, so a later subscriber replaces the earlier one.
   let frameListener = null;
-  globalThis.__truapi_deliver = (frame) => {
-    if (frameListener) frameListener(frame);
+  const deliver = (frame) => {
+    if (!frameListener) return false;
+    frameListener(frame);
+    return true;
   };
   Object.defineProperty(globalThis, "__HOST_API_TRANSPORT__", {
     value: Object.freeze({
@@ -124,4 +132,6 @@
       throw new ApiUnavailableError(api);
     };
   }
+
+  return { deliver, fireTimer };
 })();

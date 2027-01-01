@@ -33,13 +33,71 @@ A host that uses the raw glue builds each runtime with an async `create`, as in
 `await WasmPairingHostRuntime.create(callbacks, hostConfig)`. Building one reads the core's stack record from the host's
 core storage, which answers asynchronously.
 
-`ProductRuntimeConfig` configures both host roles. `stack` is the Trinity stack the host build runs:
+`ProductRuntimeConfig` configures both host roles. `stack` is the Trinity stack the host runs:
 
 - `config`: the bytes of the build config, a `*.build.json` file. The core reads the stack's link and the build's policy
   on reserved values from it. The [truapi-host CLI README](../../../rust/crates/truapi-host-cli/README.md#trinity-stacks)
   describes the format.
 - `descriptor`: the bytes of the descriptor copy the config names, as served. When the config's link carries a key, the
   core checks the copy against it.
+- `imported`: optional, the link of a stack the person imported. The runtime starts from the copy `importStack` saved in
+  core storage. `create` rejects when there is no copy the core can run, or when storage cannot be read within a few
+  seconds. A link to the build's own stack runs the bundled stack. A link to any other stack is refused unless the
+  config sets `imports`.
+
+A host imports a stack before its first run:
+
+1. If the host ships several stacks, check first whether the link names one of them, by comparing
+   `stackId(decodeLink(link))` of `@parity/trinity-stack`. If it does, ask the person to confirm the switch, then open
+   that stack without importing it. `importStack` knows only the build config it is given, so it cannot check this.
+2. Initialise `@parity/truapi-host/wasm/web` and call its `importStack(callbacks, stack)`, with the link in
+   `stack.imported`. `callbacks` are the raw ones a runtime of that module takes, and they read and write the imported
+   stack's own storage. The core fetches the descriptor through `fetchStackDescriptor`, checks it and saves it in core
+   storage.
+3. On `{ kind: "bundled" }`, there is no link or it names the build's own stack, and nothing was saved. Drop the link
+   and run the bundled stack on its usual storage. On any other storage the person would look signed out. If the host
+   runs another stack, ask the person before it switches.
+4. On `{ kind: "imported", prompt }`, the stack is saved. Show `prompt` and ask the person to confirm, even if they
+   confirmed this stack before.
+5. If they confirm, create the runtime with the same `stack`, and remember that they did. If they decline, delete the
+   stack's storage. Keep it if they had confirmed the stack before, because it holds what they did there.
+
+A host on the `/web` or `/node` entry cannot import a stack yet, because neither exposes `importStack` or the raw
+callbacks it takes.
+
+`prompt` holds:
+
+- `name`: the stack's name from the descriptor, without characters that could change how the prompt reads. It can be
+  empty.
+- `unsigned`: true when the link carries no key, so whoever serves the descriptor decides what it says.
+- `localUnencrypted`: true when the link, or a chain or service URL in the descriptor, is `http` or `ws`, so someone on
+  the same network can read and change what it serves.
+- `sharesBundledTld`: true when the stack has the bundled stack's TLD. Accounts derive from the seed and the TLD, so the
+  person then has the same accounts on both. Other stacks the host ships are not compared.
+
+A refused import saves nothing. `importStack` rejects with a `StackImportError`, an `Error` whose `kind` says why:
+
+- `invalid`: the core refuses the build config, the bundled copy, the `stack` value or the callbacks.
+- `invalidLink`: `imported` is not a stack link.
+- `importsNotAccepted`: the link names another stack, and the config does not set `imports`.
+- `unreachable`: the descriptor could not be fetched. Trying again later may work.
+- `refused`: the core cannot run the stack. For example, its descriptor does not verify under the link's key or names a
+  reserved value.
+- `expired`: the descriptor is past its `expiresAt`, and the core got no renewed one. The error's `renewal` says why:
+  - `unreachable`: the descriptor could not be fetched. Trying again later may work.
+  - `tldChanged`: the server gives a copy on another TLD than the stored one. The publisher moved the stack, or someone
+    else controls what the server gives. Trying again fails while the server gives that copy. To run it, first import
+    the stack with callbacks that use empty core storage, because the core may refuse the copy for another reason too.
+    If that works and the person agrees, delete all of the stack's old storage and use the new one, which loses what the
+    person did there.
+  - `noUsableCopy`: the publisher's own copy is expired, or the core refuses it for another reason. Trying again works
+    only once they publish a new one.
+- `notStored`: the descriptor was fetched but could not be saved. After a first import, a later start may find no copy
+  to open. If the new copy was meant to renew one from an earlier import, the older copy still opens.
+- `storageUnavailable`: core storage could not be read. The core fetched nothing, because the storage may already hold
+  a copy of the stack.
+
+[RUNTIME.md](../../../rust/crates/truapi/RUNTIME.md#imported-stacks) has the rest of the import rules.
 
 The core takes every chain it uses, the network `getChainInfo` reports and the signing host's TLD from the descriptor.
 It refuses a config it cannot read, a link without a key in a config that allows reserved values, a descriptor without
@@ -63,26 +121,36 @@ Ids the core hands to a host are ids the stack serves, also when a product wrote
 A pairing or signing host runtime keeps the descriptor current when the host passes two raw callbacks to `create`, typed
 as `StackCallbacks`. A `WasmProductRuntime` built on its own starts from the stored copy but does not refresh it.
 
-- `fetchStackDescriptor(request)`: fetch `request.url` with a `GET`, without following redirects, and answer `document`
-  or `notModified`. Throw for anything else. The core asks once its copy is an hour old, which is at start unless the
-  copy it stored was fetched less than an hour ago, and on `refreshStack()`. A sleeping device can stretch that hour, so
-  call `refreshStack()` when the page becomes visible again.
+- `fetchStackDescriptor(request)`: send a `GET` to `request.url` with `redirect: "manual"` and `If-None-Match` set to
+  `request.ifNoneMatch` when it has one. Answer with the status, the `ETag` and `Location` headers and, for a `200`, the
+  body, stopping once it passes `request.maxBytes`. Throw only when no answer came. The core decides what the answer
+  serves: a `200` within `maxBytes` is the descriptor, a `304` counts only for a request with `ifNoneMatch`, and a
+  redirect or any other status fails the fetch. A browser reports a redirect as status `0`, without its `Location`. The
+  core asks once its copy is an hour old, which is at start unless the copy it stored was fetched less than an hour ago,
+  and on `refreshStack()`. A sleeping device can stretch that hour, so call `refreshStack()` when the page becomes
+  visible again.
 - `stackChanged(status)`: the `StackStatus` at start, and on each change. For a host without `fetchStackDescriptor` only
-  `mismatches` changes, when a chain's answer changes it. `restartRequired` means a newer copy changes the genesis hash
-  of the relay, Asset Hub, People or Bulletin chain, the network, the generation or the `accountDataStore` contract, and
-  applies once the runtime is built again. A copy on another TLD than the bundled descriptor is refused, and so is one
-  that changes a field a stack allowed reserved values pins. `lastRefresh` says so. `generation` changes when the stack
-  restarts its chains: key cached chain data by it. `mismatches` lists each chain whose last connection reached one with
-  a different genesis hash from the descriptor's. On a signing host it also lists People's `NetworkSuffix` once the
-  runtime's allowance work has read one that is not the descriptor's `tld`. The suffix is kept in memory only, so a
-  runtime built again lists none until it reads the suffix itself.
+  `mismatches` changes, when a chain's answer changes it. The status has these main fields:
+  - `restartRequired`: the core stored a newer copy that it can only use after a restart, so build the runtime again.
+    Such a copy changes the genesis hash of the relay, Asset Hub, People or Bulletin chain, the network, the generation,
+    or a service or contract a native host's own features take at launch, such as the DUB or `accountDataStore`.
+  - `lastRefresh`: how the last fetch ended. When its `outcome` is `refused`, `reason` says why, and the core keeps the
+    copy it has. The core refuses, for example, a copy that moves the stack to another TLD. The TLD is fixed by the
+    bundled descriptor or, for an imported stack, by the first copy the core stored. If the build config allows the
+    bundled stack reserved values, more fields are fixed, such as each chain's genesis hash.
+  - `generation`: store cached chain data under both this and the chain's genesis hash. `generation` should change when
+    the stack restarts its chains, but an operator can leave it as it was.
+  - `mismatches`: each chain whose last connection gave a different genesis hash from the descriptor's. On a signing
+    host it also lists People's `NetworkSuffix` when that is not the descriptor's `tld`. A runtime reads the suffix
+    during its allowance work and does not store it, so a new runtime does not list it until it has read it.
 
 After a stack's chains restart from genesis, the same endpoints serve new chains with new genesis hashes. To catch that,
 the core asks every chain connection for its genesis hash before anything else uses it. If the hash is not the
 descriptor's, calls to that chain fail and `stackStatus()` lists the chain in `mismatches`. The core also asks the
 connections it opened earlier for that chain again, apart from statement subscriptions, and closes those that now give a
 different hash or say the chain is halted. While a chain is listed, the core asks `fetchStackDescriptor` every five
-minutes instead of every hour, until `restartRequired` is set.
+minutes instead of every hour, until it stores a descriptor that names another genesis hash for that chain, which sets
+`restartRequired`.
 
 A chain that cannot be reached is unavailable and is not listed. A light client never lists a restarted chain either,
 because it answers from its own chain spec. A `WasmProductRuntime` built on its own also refuses a chain with a
@@ -94,17 +162,19 @@ serve a lower `sequence`, it also starts from that copy when the server served i
 the same bundled copy or one with a higher `sequence`. A stored copy the core would refuse, such as one that names a
 value the build config reserves or changes a field the bundled descriptor pins, the TLD among them, is ignored, and the
 core starts from the bundled copy. `create` waits a few seconds at most for that read, then starts from the bundled
-copy.
+copy. An imported stack has no bundled copy to fall back to, so `create` rejects instead.
 
 Without `fetchStackDescriptor` the core stays on the copy it started from. The `/web` and `/node` hosts run the core in
 a worker, `worker-runtime`, that does not pass these callbacks yet and exposes no `stackStatus()` to the host, so a host
 on them sees a refused chain only as failing calls.
 
 Apart from `StackRecord`, the keys the storage callbacks receive do not name the stack. A host that can run more than
-one stack keeps `coreStorage` and `productStorage` apart per stack, for example under a prefix made from
-`stackId(decodeLink(link))` of `@parity/trinity-stack`, where `link` is the build config's, so a session, a permission
-or a product's data stored on one
-stack is not read on another.
+one stack, bundled or imported, gives each one its own `coreStorage` and `productStorage`, so a session, a permission or
+a product's data stored on one stack is not read on another. It can prefix the keys with `stackId(decodeLink(link))` of
+`@parity/trinity-stack` and a space, where `link` is the one in a bundled stack's config or the imported stack's. The
+space keeps the prefixes apart: an unsigned stack's id is a URL, and one URL can start with another.
+`productStorage.keys` then lists only the keys under that stack's prefix and returns them without it. The stack whose
+data the host already keeps without a prefix can stay that way, and every other stack needs one.
 
 The test host has no descriptor, so it passes `testStack` instead: an `id` and a `generation`, the network, the TLD and
 each chain's genesis hash, and optionally `hopNodes`, the HOP node URLs that chat media may name. Without `hopNodes` the
@@ -420,8 +490,7 @@ await client.account.requestLogin({});
 ```
 
 `createHeadlessHostCallbacks` fills in what a host without a screen cannot do: navigation and push notifications reject,
-and theme, locale and preimage lookup answer with fixed values. Every chain builds V4 transactions unless the host
-passes `extrinsicVersion` with the chains it builds as V5. The host still passes `userConfirmation` and `permissions`,
+and theme, locale and preimage lookup answer with fixed values. The host still passes `userConfirmation` and `permissions`,
 because they are the user's answers: `getAccount` asks to disclose the product subtree, and `signRaw` asks for the
 `ChainSubmit` permission and a signing review. A CLI asks at its prompt. A host with a UI passes the full callback set
 instead, exactly as on the web.
@@ -483,6 +552,10 @@ await runtime.activateStoredSession().catch(() => {});
 
 const provider = await runtime.createProvider({ productId: await runtime.parseProductId("first.dot") });
 ```
+
+A host that holds the session itself calls `activateExternalSession` in place of the restore, also before it opens
+providers. Product storage belongs to whoever is signed in, so a product that reached its storage first would get the
+signed-out state's values, and the first one with unscoped values would give them to the signed-out state.
 
 ### Statement-store traffic of the host's own
 

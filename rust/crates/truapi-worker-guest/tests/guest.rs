@@ -12,7 +12,8 @@ use std::{
 };
 
 use rquickjs::{Context, Runtime};
-use truapi_worker_guest::{Guest, GuestHost, GuestLimits, LogLevel, StartError};
+use truapi_worker_abi::{GuestHost, GuestLimits, LogLevel, StartError};
+use truapi_worker_guest::Guest;
 
 /// How long a test waits for a guest that should return. Only a hang runs into it.
 const HANG_GUARD: Duration = Duration::from_secs(60);
@@ -23,6 +24,7 @@ struct MemoryHost {
 	requested_modules: RefCell<Vec<String>>,
 	frames: RefCell<Vec<Vec<u8>>>,
 	logs: RefCell<Vec<(LogLevel, String)>>,
+	entry_failures: RefCell<Vec<String>>,
 	timers_due_ms: RefCell<BTreeMap<u32, f64>>,
 	now_ms: Cell<f64>,
 	interrupt_after_polls: Cell<Option<u32>>,
@@ -87,6 +89,10 @@ impl GuestHost for MemoryHost {
 
 	fn log(&self, level: LogLevel, message: &str) {
 		self.logs.borrow_mut().push((level, message.to_string()));
+	}
+
+	fn entry_failed(&self, error: &str) {
+		self.entry_failures.borrow_mut().push(error.to_string());
 	}
 
 	fn should_interrupt(&self) -> bool {
@@ -192,6 +198,39 @@ fn the_transport_has_the_shape_the_client_looks_for() {
 	);
 }
 
+/// The core sends frames from the moment the worker starts, and an entry that subscribes
+/// after awaiting at its top level misses the ones that come before. The request in a
+/// missed frame is never answered, so the host has to be told it was dropped.
+#[test]
+fn a_frame_the_script_has_no_subscriber_for_is_dropped_with_a_warning() {
+	let (host, guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			await new Promise((waited) => setTimeout(waited, 10));
+			globalThis.__HOST_API_TRANSPORT__.subscribe((frame) => report(`frame ${frame[0]}`));
+			"#,
+		),
+	]);
+
+	guest.deliver_frame(vec![1]);
+	host.advance(&guest, 10.0);
+	guest.deliver_frame(vec![2]);
+
+	assert_eq!(
+		(host.take_reports(), host.logs.take()),
+		(
+			vec!["frame 2".to_string()],
+			vec![(
+				LogLevel::Warn,
+				"a frame was dropped: the script has no subscriber on the transport".to_string()
+			)]
+		)
+	);
+}
+
 /// A client rebuilds its connection by subscribing again, and stops listening by
 /// unsubscribing. A frame must reach only the listener that is current.
 #[test]
@@ -289,6 +328,53 @@ fn an_entry_that_throws_fails_the_start_with_its_error() {
 		"the start must fail with the script's own error, got {failure:?}"
 	);
 	assert_eq!(host.logs.take(), [], "the failed start already carries the error");
+}
+
+/// An entry that throws after a top-level `await` left the rest of the module unrun. The
+/// host hears of it once, and not as a rejection nobody handled.
+#[test]
+fn an_entry_that_throws_after_a_top_level_await_tells_the_host() {
+	let (host, guest) = start(&[(
+		"worker.js",
+		r#"
+		await new Promise((waited) => setTimeout(waited, 10));
+		throw new Error("bad stored state");
+		"#,
+	)]);
+
+	host.advance(&guest, 10.0);
+
+	let failures = host.entry_failures.take();
+	assert!(
+		matches!(failures.as_slice(), [error] if error.contains("bad stored state")),
+		"the host must hear the entry's error once, got {failures:?}"
+	);
+	assert_eq!(host.logs.take(), [], "the host already has the error");
+}
+
+/// An entry may wait at its top level for as long as it likes, and one that then finishes
+/// is a worker like any other.
+#[test]
+fn an_entry_that_finishes_after_a_top_level_await_keeps_running() {
+	let (host, guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			await new Promise((waited) => setTimeout(waited, 10));
+			globalThis.__HOST_API_TRANSPORT__.subscribe((frame) => report(`frame ${frame[0]}`));
+			"#,
+		),
+	]);
+
+	host.advance(&guest, 10.0);
+	guest.deliver_frame(vec![7]);
+
+	assert_eq!(
+		(host.take_reports(), host.entry_failures.take(), host.logs.take()),
+		(vec!["frame 7".to_string()], vec![], vec![])
+	);
 }
 
 #[test]
@@ -395,6 +481,38 @@ fn a_microtask_runs_after_its_turn_and_before_the_next_frame() {
 	guest.deliver_frame(vec![1]);
 
 	assert_eq!(host.take_reports(), ["handler 0", "microtask 0", "handler 1", "microtask 1"]);
+}
+
+/// An error thrown in a microtask has no caller left to catch it. A browser reports it,
+/// and a worker whose host never hears of it fails without a trace.
+#[test]
+fn an_error_thrown_in_a_microtask_is_logged_and_the_worker_keeps_running() {
+	let (host, guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			globalThis.__HOST_API_TRANSPORT__.subscribe((frame) => {
+				if (frame[0] === 0) queueMicrotask(() => { throw new Error("lost in a microtask"); });
+				else report("handled");
+			});
+			"#,
+		),
+	]);
+
+	guest.deliver_frame(vec![0]);
+	guest.deliver_frame(vec![1]);
+
+	assert_eq!(host.take_reports(), ["handled"]);
+	let logs = host.logs.take();
+	assert!(
+		matches!(
+			logs.as_slice(),
+			[(LogLevel::Error, line)] if line.contains("lost in a microtask")
+		),
+		"the error must be the one error line, got {logs:?}"
+	);
 }
 
 /// A script that queues something it cannot call has made a mistake, and the call that
@@ -602,8 +720,6 @@ fn the_environment_adds_these_globals_to_quickjs_and_no_other() {
 			"WebSocket",
 			"XMLHttpRequest",
 			"__HOST_API_TRANSPORT__",
-			"__truapi_deliver",
-			"__truapi_fire_timer",
 			"clearInterval",
 			"clearTimeout",
 			"console",
@@ -736,6 +852,28 @@ fn text_round_trips_through_the_encoder_and_decoder() {
 	assert_eq!(
 		host.take_reports(),
 		[r#"{"bytes":10,"whole":"héllo €","view":"héllo €","buffer":"héllo €","nothing":""}"#]
+	);
+}
+
+/// A string cut in the middle of a surrogate pair is logged and encoded in a browser,
+/// with U+FFFD for the half, so a worker passes on text it was sent without checking it.
+#[test]
+fn half_a_surrogate_pair_is_logged_and_encoded_as_the_replacement_character() {
+	let (host, _guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			console.log("x\ud800y");
+			report(new TextEncoder().encode("x\ud800y").join(" "));
+			"#,
+		),
+	]);
+
+	assert_eq!(
+		(host.logs.take(), host.take_reports()),
+		(vec![(LogLevel::Info, "x\u{fffd}y".to_string())], vec!["120 239 191 189 121".to_string()])
 	);
 }
 

@@ -16,6 +16,7 @@ use std::time::Duration;
 use web_time::Duration;
 
 use crate::{
+	PairedSsoPeer,
 	chain_runtime::{GenesisCheck, GenesisHashes},
 	host_internal::sso_messages::{RemoteMessage, RemoteMessageData, v1},
 	host_logic::{
@@ -53,9 +54,11 @@ use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519SecretKey
 
 #[cfg(not(target_arch = "wasm32"))]
 mod announcing_watched_storage;
+mod assets_pallet;
 mod dotns_usernames;
 mod legacy_asset_hub;
 mod memory_core_storage;
+mod memory_stack_records;
 mod scripted_chain;
 mod tests;
 
@@ -63,12 +66,14 @@ mod tests;
 pub use announcing_watched_storage::{
 	ASSET_HUB_METADATA_BYTES, AnnouncingWatchedStorage, WatchAnnouncement, asset_hub_metadata,
 };
+pub use assets_pallet::{AssetMetadata, asset_metadata_key};
 pub use dotns_usernames::{
 	DOTNS_NAMED_ACCOUNT, DOTNS_SQUATTER, dotns_usernames_frames, dotns_usernames_frames_for,
 	dotns_usernames_responder, respond_to_lookup_reads,
 };
 pub use legacy_asset_hub::{legacy_asset_hub_frames, view_output};
 pub use memory_core_storage::MemoryCoreStorage;
+pub use memory_stack_records::MemoryStackRecords;
 
 pub use scripted_chain::{
 	FollowRefusal, ScriptedChainHead, ScriptedProvider, extract_id, later_notification_sender,
@@ -117,11 +122,6 @@ pub const PEOPLE_METADATA_WITH_CLEAR: &[u8] =
 pub const PEOPLE_METADATA_WITHOUT_HONOUR: &[u8] =
 	include_bytes!("../tests/fixtures/paseo-next-v2-metadata.scale");
 
-/// A real `Members.Collections` value from the live People chain.
-/// Hand-encoding one means encoding `CollectionOwner` and `RingMode` too, and
-/// a wrong guess would make a test pass for the wrong reason.
-pub const LIVE_COLLECTION: &str = r#""0x000001043e000900""#;
-
 /// The answers a People chain client needs to open on `metadata`.
 pub fn people_chain(metadata: &[u8]) -> Vec<(&'static str, String)> {
 	vec![
@@ -135,21 +135,6 @@ pub fn people_chain(metadata: &[u8]) -> Vec<(&'static str, String)> {
 			format!(r#""0x{}""#, hex::encode(Some(metadata.to_vec()).encode())),
 		),
 	]
-}
-
-/// A People chain whose `Honour` pallet has no `clear` call, and whose only
-/// People ring has no keys, so the signed-in user is not a full person.
-pub fn people_chain_with_empty_ring() -> Vec<(&'static str, String)> {
-	let mut answers = people_chain(PEOPLE_METADATA);
-	answers.extend([
-		("chain_getFinalizedHead", format!(r#""0x{}""#, hex::encode([1u8; 32]))),
-		("state_getStorage", LIVE_COLLECTION.to_string()),
-		// `CurrentRingIndex` is 0, and ring 0 has no keys and no status.
-		("state_getStorage", r#""0x00000000""#.to_string()),
-		("state_getStorage", "null".to_string()),
-		("state_getStorage", "null".to_string()),
-	]);
-	answers
 }
 
 /// Block until `condition` holds, failing with `message` after two seconds.
@@ -330,9 +315,6 @@ pub struct StubPlatform {
 	/// answer stays in flight while the test acts on the host. Applies to
 	/// `rpc_responder` answers.
 	pub rpc_method_gates: MethodGates,
-	/// The chains the core builds as V5 general transactions; none by
-	/// default, so every chain is built as V4.
-	pub transaction_extension_versions: crate::platform::ExtensionVersionMap,
 	pub sso_response_script: Option<SsoResponseScript>,
 	/// How many SSO subscriptions get dotli's halt error before any is
 	/// acknowledged.
@@ -387,6 +369,9 @@ pub struct StubPlatform {
 	/// manifest cache to answer while the stored permission decision is
 	/// unreadable cannot use the broad knob.
 	pub permission_storage_error: Option<&'static str>,
+	/// When set, listing product storage keys fails with this reason while
+	/// every other storage call works.
+	pub product_storage_listing_error: Mutex<Option<&'static str>>,
 }
 
 /// One product storage write as the platform saw it: namespaced key and bytes.
@@ -530,7 +515,10 @@ pub fn paseo_test_stack() -> crate::platform::Stack {
 }
 
 /// The key [`sign_test_descriptor`] signs with.
-const TEST_STACK_SECRET: [u8; 32] = [0x5e; 32];
+pub const TEST_STACK_SECRET: [u8; 32] = [0x5e; 32];
+
+/// The secret of the stack a person imports, another than the bundled one.
+pub const IMPORTED_STACK_SECRET: [u8; 32] = [0x77; 32];
 
 /// A descriptor for a stack on `tld` over a relay and these chains, ready for
 /// [`sign_test_descriptor`]. Its `network` is always `paseo`; none of the TLD
@@ -622,9 +610,29 @@ pub fn published_test_descriptor_at(sequence: u32) -> serde_json::Value {
 	published_test_descriptor(sequence, "first", TEST_STACK_PEOPLE)
 }
 
+/// `descriptor` naming every service and contract a native host's own
+/// features need.
+pub fn with_host_services(mut descriptor: serde_json::Value) -> serde_json::Value {
+	descriptor["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.test.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.test.invalid/"] },
+		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/ipfs/"] },
+	]);
+	descriptor["dotns"] =
+		serde_json::json!({ "contentResolver": format!("0x{}", hex::encode([0xb2; 20])) });
+	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+	descriptor
+}
+
 /// `descriptor` moved to the `testnet` TLD.
 pub fn on_testnet(mut descriptor: serde_json::Value) -> serde_json::Value {
 	descriptor["tld"] = "testnet".into();
+	descriptor
+}
+
+/// `descriptor` past its `expiresAt`.
+pub fn expired(mut descriptor: serde_json::Value) -> serde_json::Value {
+	descriptor["expiresAt"] = 1.into();
 	descriptor
 }
 
@@ -644,7 +652,16 @@ const STORED_TEST_ETAG: &str = "\"stored\"";
 /// The record a store holds once a reader stored `descriptor`, fetched at
 /// the Unix time `fetched_at` and served with an `ETag`.
 pub fn stored_test_record(descriptor: &serde_json::Value, fetched_at: i64) -> Vec<u8> {
-	let (link, bytes) = sign_test_descriptor(descriptor);
+	stored_test_record_with(descriptor, fetched_at, &TEST_STACK_SECRET)
+}
+
+/// [`stored_test_record`] with `secret` as the key.
+pub fn stored_test_record_with(
+	descriptor: &serde_json::Value,
+	fetched_at: i64,
+	secret: &[u8; 32],
+) -> Vec<u8> {
+	let (link, bytes) = sign_test_descriptor_with(descriptor, secret);
 	let pointer = trinity_stack::Pointer::from_link(&link).expect("test link is a stack link");
 	let served = trinity_stack::Served::Document { bytes: &bytes, etag: Some(STORED_TEST_ETAG) };
 	trinity_stack::StackReader::new(trinity_stack::Refresh::Never)
@@ -747,19 +764,34 @@ pub fn redeployed_reserved_test_descriptor(sequence: u32) -> serde_json::Value {
 /// `descriptor` signed with [`TEST_STACK_SECRET`], and the pointer link that
 /// verifies it.
 pub fn sign_test_descriptor(descriptor: &serde_json::Value) -> (String, Vec<u8>) {
+	sign_test_descriptor_with(descriptor, &TEST_STACK_SECRET)
+}
+
+/// [`sign_test_descriptor`] with `secret` as the key.
+pub fn sign_test_descriptor_with(
+	descriptor: &serde_json::Value,
+	secret: &[u8; 32],
+) -> (String, Vec<u8>) {
 	let bytes = serde_json::to_vec(descriptor).expect("a JSON value serialises");
-	let signed = trinity_stack::sign(&bytes, &TEST_STACK_SECRET).expect("test descriptor is valid");
-	(test_stack_link(Some(&TEST_STACK_SECRET)), signed)
+	let signed = trinity_stack::sign(&bytes, secret).expect("test descriptor is valid");
+	(test_stack_link(Some(secret)), signed)
 }
 
 /// The build config a host build ships for the stack at `link`, with
-/// `reserved_values` as its `reservedValues`.
-pub fn test_build_config(link: &str, reserved_values: serde_json::Value) -> Vec<u8> {
+/// `reserved_values` as its `reservedValues` and `app_ids` as its `chainIds`
+/// and `paymentAssetIds`.
+pub fn test_build_config(
+	link: &str,
+	reserved_values: serde_json::Value,
+	app_ids: &crate::stack::AppIds,
+) -> Vec<u8> {
 	let config = serde_json::json!({
 		"$v": 1,
 		"name": "test",
 		"link": link,
 		"reservedValues": reserved_values,
+		"chainIds": app_ids.chains(),
+		"paymentAssetIds": app_ids.payment_asset(),
 	});
 	serde_json::to_vec(&config).expect("a JSON value serialises")
 }
@@ -772,9 +804,49 @@ pub fn test_stack_link(secret: Option<&[u8; 32]>) -> String {
 
 /// The pointer [`test_stack_link`] writes.
 pub fn test_stack_pointer(secret: Option<&[u8; 32]>) -> trinity_stack::Pointer {
+	test_stack_pointer_at("https://stack.test.invalid/stack.json", secret)
+}
+
+/// [`test_stack_pointer`] for a stack at `url`.
+pub fn test_stack_pointer_at(url: &str, secret: Option<&[u8; 32]>) -> trinity_stack::Pointer {
 	let key = secret.map(|secret| format!("0x{}", hex::encode(trinity_stack::public_key(secret))));
-	trinity_stack::Pointer::new("https://stack.test.invalid/stack.json", key.as_deref())
-		.expect("test pointer is valid")
+	trinity_stack::Pointer::new(url, key.as_deref()).expect("test pointer is valid")
+}
+
+/// A `paseo` stack read through `pointer`, from a copy signed with
+/// [`TEST_STACK_SECRET`], which a keyless pointer reads as unsigned.
+pub fn test_stack_read_through(pointer: &trinity_stack::Pointer) -> crate::platform::Stack {
+	let descriptor = test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+	test_stack_reading(&descriptor, pointer)
+}
+
+/// [`test_stack_read_through`] for the signed pointer.
+pub fn signed_test_stack() -> crate::platform::Stack {
+	test_stack_read_through(&test_stack_pointer(Some(&TEST_STACK_SECRET)))
+}
+
+/// How a host on the test stack read through `pointer` refuses a pairing host
+/// on another stack: with the name and link to open there.
+pub fn test_stack_refusal(pointer: &trinity_stack::Pointer) -> pairing::PairingStackRefusal {
+	pairing::PairingStackRefusal::OtherStack {
+		name: "Test".to_owned(),
+		link: pointer.to_link(trinity_stack::DEFAULT_LINK_BASE),
+	}
+}
+
+/// The stack `descriptor` names, signed and read as [`test_stack_read_through`]
+/// does.
+pub fn test_stack_reading(
+	descriptor: &serde_json::Value,
+	pointer: &trinity_stack::Pointer,
+) -> crate::platform::Stack {
+	let (_, signed) = sign_test_descriptor(descriptor);
+	crate::platform::Stack::bundled(
+		pointer,
+		&signed,
+		&crate::platform::ReservedValuesPolicy::default(),
+	)
+	.expect("the test descriptor opens under the test pointers")
 }
 
 /// Runtime configuration used by platform-backed runtime tests.
@@ -1236,6 +1308,62 @@ pub fn pairing_device_from_deeplink(deeplink: &str) -> ([u8; 32], [u8; 32]) {
 	(proposal.device.statement_account_id, proposal.device.encryption_public_key)
 }
 
+/// A pairing host as a signing host knows it.
+pub fn paired_peer() -> PairedSsoPeer {
+	PairedSsoPeer {
+		statement_account_id: [0x31; 32],
+		encryption_public_key: X25519PublicKey::from(&X25519SecretKey::from([0x42; 32])).to_bytes(),
+	}
+}
+
+/// The deeplink the pairing host [`paired_peer`] shows on `stack`.
+pub fn pairing_deeplink_on(stack: crate::platform::Stack) -> String {
+	let config = pairing_config_on(stack);
+	let peer = paired_peer();
+	pairing::build_pairing_deeplink(
+		&config.pairing_deeplink_scheme,
+		peer.statement_account_id,
+		peer.encryption_public_key,
+		&config,
+	)
+}
+
+/// The handshake proposal that offers `peer` with `metadata`.
+pub fn pairing_proposal(
+	peer: PairedSsoPeer,
+	metadata: Vec<pairing::v2::MetadataEntry>,
+) -> pairing::VersionedHandshakeProposal {
+	pairing::VersionedHandshakeProposal::V2(pairing::v2::Proposal {
+		device: pairing::v2::Device {
+			statement_account_id: peer.statement_account_id,
+			encryption_public_key: peer.encryption_public_key,
+		},
+		metadata,
+	})
+}
+
+/// A deeplink carrying `peer` and `metadata`, the way a pairing host puts its
+/// QR together.
+pub fn proposal_deeplink(peer: PairedSsoPeer, metadata: Vec<pairing::v2::MetadataEntry>) -> String {
+	let proposal = pairing_proposal(peer, metadata);
+	format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()))
+}
+
+/// The metadata that names each of `stack_ids` as the pairing host's stack.
+pub fn stack_entries(stack_ids: &[String]) -> Vec<pairing::v2::MetadataEntry> {
+	let entry = |stack_id: &String| {
+		let key = pairing::v2::MetadataKey::Custom(pairing::STACK_METADATA_KEY.to_owned());
+		pairing::v2::MetadataEntry(key, stack_id.clone())
+	};
+	stack_ids.iter().map(entry).collect()
+}
+
+/// A deeplink for [`paired_peer`] whose handshake names each of `stack_ids` as
+/// its stack.
+pub fn deeplink_naming(stack_ids: &[String]) -> String {
+	proposal_deeplink(paired_peer(), stack_entries(stack_ids))
+}
+
 /// Signed wallet handshake statement answering `deeplink` with pairing success.
 pub fn wallet_handshake_statement(deeplink: &str) -> Vec<u8> {
 	wallet_handshake_statement_with_response(
@@ -1496,6 +1624,15 @@ impl PlatformProductStorage for StubPlatform {
 		self.push_storage_change(&key, None);
 		Ok(())
 	}
+	async fn keys(&self, prefix: String) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+		let listing_error =
+			*self.product_storage_listing_error.lock().expect("listing error mutex poisoned");
+		if let Some(reason) = self.local_storage_error.or(listing_error) {
+			return Err(v01::HostLocalStorageReadError::Unknown { reason: reason.to_string() });
+		}
+		let storage = self.local_storage.lock().expect("local storage mutex poisoned");
+		Ok(storage.keys().filter(|key| key.starts_with(&prefix)).cloned().collect())
+	}
 	async fn clear_product(
 		&self,
 		product_id: ProductId,
@@ -1632,11 +1769,21 @@ pub fn core_storage_test_key(key: CoreStorageKey) -> String {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[async_trait::async_trait]
-impl crate::installation::InstallationIdProvider for StubPlatform {
+impl crate::installation::InstallationProvider for StubPlatform {
 	async fn current_installation(
 		&self,
 	) -> Result<crate::installation::InstallationId, v01::GenericError> {
 		Ok(crate::nft::TEST_INSTALLATION)
+	}
+
+	fn current_status(&self) -> crate::installation::InstallationStatus {
+		crate::installation::InstallationStatus::Active
+	}
+
+	fn active_installation_status(
+		&self,
+	) -> futures::stream::BoxStream<'static, crate::installation::InstallationStatus> {
+		futures::stream::once(core::future::ready(self.current_status())).boxed()
 	}
 }
 
@@ -1719,15 +1866,6 @@ impl PlatformPermissions for StubPlatform {
 		} else {
 			crate::platform::PermissionDecision::AllowAlways
 		})
-	}
-}
-
-#[async_trait::async_trait]
-impl crate::platform::ExtrinsicVersionHost for StubPlatform {
-	async fn transaction_extension_versions(
-		&self,
-	) -> Result<crate::platform::ExtensionVersionMap, v01::GenericError> {
-		Ok(self.transaction_extension_versions.clone())
 	}
 }
 

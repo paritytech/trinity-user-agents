@@ -15,14 +15,17 @@ This guide explains how to configure the app, sign it, and distribute it to
 
 ## 1. How configuration works
 
-Configuration comes from three places:
+Configuration comes from four places:
 
 - **Brand identity** — bundle id, display name, deep-link scheme, universal-link
   domains, legal URLs — in `Configs/brand.xcconfig` (§4).
 - **Build-time secrets** (Sentry DSN) — environment variables baked
   into the app by `generate_secrets.sh` (§2).
-- **Runtime configuration** — the chain set, backend URLs, contract addresses —
-  fetched at launch from Firebase Remote Config (§3). Nothing in this group is
+- **The Trinity stack** the build ships (§4), or a newer copy of it the core
+  has fetched: the chains and their RPC nodes, the identity backend and its TURN issuer, the IPFS gateway, the
+  DotNS contracts, the `AccountDataStore` contract and the Coinage instance.
+- **Runtime configuration**, fetched at launch from Firebase Remote Config (§3):
+  the chains' names and assets and the other settings listed there. Nothing in this group is
   bundled with the app: without a Firebase project serving these keys the app
   stays on its startup screen.
 
@@ -117,9 +120,9 @@ Tester groups are a workflow variable rather than a secret: `FIREBASE_GROUPS` is
 set in `ios-firebase-debug-distribution.yml` (default `polkadotapp-ios`) and can be
 overridden per run.
 
-Backend and on-chain endpoints (identity backend, IPFS gateway, DotNS
-contracts) are **not** build-time variables: the app fetches
-them at runtime via Firebase Remote Config — see §3.
+Backend and on-chain endpoints (identity backend, TURN issuer, IPFS gateway,
+DotNS contracts) are not separate build-time variables: they come from the Trinity
+stack the build ships (§4).
 
 Keys the app no longer reads are listed in neither table. Retiring their entries in
 the Firebase console is a separate operational step.
@@ -149,48 +152,86 @@ with an inert Firebase configuration until you drop in real plists.
 ### Remote Config parameters
 
 At launch the app fetches Remote Config (`FirebaseApplicationService`) and waits
-for the chains below to come up before showing any UI. If the fetch fails or the
-chain set is missing, it stays on the startup screen with a "Configuring
+for the chains below to come up before showing any UI. If the fetch fails or
+`chains_v2` is missing, it stays on the startup screen with a "Configuring
 application…" notice.
+
+The chains and their RPC nodes, the identity backend and its TURN issuer, the IPFS
+gateway, the DotNS contracts, the `AccountDataStore` contract and the Coinage instance come from the Trinity
+stack the build ships (§4), or from a newer copy the core fetched and stored on an
+earlier run. The app reads them once per launch, from whichever copy the core
+starts from. When a newer copy changes one of them, the change takes effect at
+the next launch, and the app asks the user to restart once the core has stored
+that copy.
+
+A service the copy lacks comes from the bundled copy, as
+[`StackServices`](../../../rust/crates/truapi/src/stack/services.rs) describes.
+When the core database does not open, the app takes all of them from the bundled
+copy, and building the runtime then fails as well.
+
+The identity backend is
+[device-uniqueness-backend-community](https://github.com/paritytech/device-uniqueness-backend-community),
+which is open source.
 
 Required for the app to start:
 
 | Parameter | Type | Value |
 |-----------|------|-------|
-| `chains_v2` | JSON array | The chain set. Decoded as `[RemoteChainModel]` (`Packages/ChainRegistry/Sources/ChainRegistry/Model/RemoteChain/`): each entry carries `chainId`, `name`, `addressPrefix`, `assets` (`assetId`, `symbol`, `precision`, …), `nodes` (`url`, `name`) and optional `genesisHash`, `options`, `explorers`, `types`, `additional`. The `chainId` values and asset indices are fixed by the build configuration — see below. |
-| `identity_backend_url` | string | Base URL of the identity backend. The backend is open source: [device-uniqueness-backend-community](https://github.com/paritytech/device-uniqueness-backend-community). |
-| `ipfs_gateway_url` | string | IPFS gateway used to fetch DotNS-published dApp content. |
-| `dot_ns_config` | JSON object | `{"resolverContractAddress": "<hex>", "registryContractAddress": "<hex>"}` — DotNS contracts on the Asset Hub chain (`pallet-revive`). `registryContractAddress` may be omitted or empty, which disables manifest resolution. |
-| `coinage_instance_id` | string | Decimal `UInt32` — the Coinage instance the app pays through. |
+| `chains_v2` | JSON array | The chain set. Decoded as `[RemoteChainModel]` (`Packages/ChainRegistry/Sources/ChainRegistry/Model/RemoteChain/`): each entry carries `chainId`, `name`, `addressPrefix`, `assets` (`assetId`, `symbol`, `precision`, …), `nodes` (`url`, `name`) and optional `genesisHash`, `options`, `explorers`, `types`, `additional`. The `chainId` values and asset indices are fixed by the build configuration — see below. The app lists the chains of the Trinity stack it launched on and no others. `genesisHash`, `nodes`, `nodeSelectionStrategy`, `parentId` and `externalApi` come from the stack, and only the Bulletin chain gets HOP nodes. Everything else, such as `name`, `icon`, `assets` and `options`, comes from the entry under the chain's id, except what the core gives. `addressPrefix` comes from the stack's file in `stacks/chain-facts/`, which the build ships. The `symbol` and `precision` of the native asset at index `0` and the payment asset, which "Chain ids per environment" below describes, come from the chains once the core has read them, and from that file until then. For a stack without such a file, `addressPrefix` stays the entry's, and so do the other values until the core has read the chains. For a stack chain with no entry, or with one the app cannot read, the app keeps what an earlier entry gave. If there was none, the chain has its role as its name, no assets, and address prefix 42 when there is no such file either. People and Asset Hub are the exceptions: the app does not list them until it has read an entry, so a new install stops at the setup error. |
 
 Optional — an absent key disables or degrades the feature it drives:
 
 | Parameter | Type | Used for |
 |-----------|------|----------|
 | `latest_ios_version` | string | Latest published app version; logged only. |
-| `cross_chain_transfers`, `xcm_general_config` | JSON | XCM transfer routes for the deposit flow (`XcmTransfersSyncService`). Deposits via XCM stay unavailable without them. |
-| `transaction_extension_versions` | JSON object | `{"<chainId>": <uint8>}` — transaction-extension version per chain; defaults to `0`. |
 | `coinage_privacy_config` | JSON object | `{"balanced":{"ringFillPercent":20,"anonymityMinutes":10,"anonymityMembers":8},"maxPrivacy":{"ringFillPercent":90,"anonymityMinutes":10,"anonymityMembers":16}}` (the bundled defaults) — when a Balanced or Max privacy voucher becomes spendable (`CoinagePrivacyConfigStore`). `ringFillPercent` (0–100) releases it once the ring holds that share of its capacity; `0` releases it as soon as it lands in a ring. `anonymityMinutes` × `anonymityMembers` (both > 0) is the member-minutes budget of the slower route: ready once minutes since inclusion × (members − unloaded) reaches it, so 8 unclaimed members wait 10 min and 16 wait 5 min under the Balanced defaults. That route stays shut until the inclusion time and the ring's unloaded count have been read, which is where a restored install starts. Every field is optional: a missing or out-of-range field takes its own default, while a value of the wrong type (`7.5`, `"abc"`) drops the whole key to the defaults. A newly activated value applies at the next readiness evaluation, without a restart. Minimum privacy is not configurable. |
 | `collectibles_enabled` | bool | Feature gate for the Collectibles card on the Pocket tab. The card opens the `stash` product on the network's dotNS suffix. |
-| `materials_enabled` | bool | Remote switch for Materials on Pocket card faces. Read once at launch, from the config applied when the core runtime is built, and passed to the core. `false` draws every Materials node Plain from the next launch, and the core answers products that Materials are unsupported. Without the key Materials stay off. |
-| `script_workers_enabled` | bool | Remote switch for the engine product workers run in. Read each time a worker starts, from the config applied by then. `true` runs each worker as a script inside the core, with QuickJS in a wasm sandbox. `false` or no key runs it in a headless web view. A worker that uses a web API the script engine does not provide fails to start under `true`. |
+| `materials_enabled` | bool | Remote switch for Materials on Pocket card faces. The core reads it each time it resolves Materials. `false` draws every Materials node Plain, and the core answers products that Materials are unsupported. Without the key Materials stay off. |
+| `script_workers_enabled` | bool | Remote switch for the engine product workers run in. The app reads it from the core each time a worker starts. `true` runs each worker as a script inside the core, with QuickJS in a wasm sandbox. `false` or no key runs it in a headless web view. A worker that uses a web API the script engine does not provide fails to start under `true`. |
 | `payment_asset_config` | JSON object | `{"symbol": "CASH", "iconSquareUrl": "https://…/square.svg", "iconWideUrl": "https://…/wide.svg"}` — the payment asset's symbol and logos: a square mark for amounts and payment messages, a wide mark-plus-wordmark for the balance card, as absolute web URLs (SVG or PNG; an SVG must not set `fill="none"` on its root element, which the iOS renderer cannot draw). Each field is optional; anything missing or failing to load falls back to the bundled brand (`BRAND_CASH_SYMBOL` and the built-in mark). Logos are fetched as soon as the config is applied and kept cached by URL, so a change shows on the next config refresh without an app update; publish a changed logo under a new URL. Test assets live in `docs/assets/payment-asset/`. |
 | `app_sharing_url` | string | Download link included in the message the ID card's Share button composes ("Download it at {link} and add me – my username is {username}."). Without it the message is shared without the link sentence. |
 | `app_update_minimum_build_ios`, `app_update_latest_build_ios`, `app_update_url_ios` | number, number, string | The update prompt. A build whose `CFBundleVersion` is below the minimum has to update before it can be used, and one below the latest is offered the update. "Update" opens the link, and without a web link the prompt has no "Update" button. Absent or `0` shows no prompt. Android reads keys of its own, so the values can differ per platform under one condition. |
 | `funding_config` | JSON object | `{"providers": ["ramp.dot", …]}` — `providers` are the dotNS names of the funding providers the overlay offers; the host lists only these, and the core reads each one's manifest and Worker from dotNS. Names that are not product ids are skipped and logged; repeats count once. A config refresh relists them without a restart. Without it no published provider is offered (test builds still offer the providers they bundle). |
 
-**Feature flags on a device.** Debug, DevCI, nightly and safetynet builds have a
-Feature Flags screen in the debug menu, which a shake opens. It lists every
-value Remote Config serves as `true` or `false`. A flag switched there is saved
-on the device and read in place of the Firebase value until it is switched
-back. The screen also shows the Firebase installation ID and the environment
-signal the build sends, which Remote Config conditions match on.
+**How a value is read.** The Rust core declares every key in these tables
+(`CoreRemoteConfig`) with one type: on/off, whole number or text. A JSON value
+and a URL are text. `FirebaseApplicationService` hands the core the string
+Firebase holds for each declared key when it starts and after each activation,
+and the app reads every value back from the core. An on/off value counts only
+when it is written exactly as `true` or `false`, and a number only when it is a
+whole number. A value of the wrong type reads like an absent key: off, `0` or
+empty text.
 
-**Chain ids per environment.** `KnownChainId` (`polkadot-app/AppConfig/KnownChains.swift`)
-hardcodes the `chainId` strings the app looks up in `chains_v2`, and
-`SupportedAssets` the `assetId` indices it expects inside those chains. Which
-set a build uses is decided by its environment compiler flag (§4 shows which
-configuration sets which flag). Your chain set must use the same identifiers:
+After the first successful sync, the app activates every update the Firebase
+SDK fetches in real time. For example, changing only `materials_enabled`
+updates the open debug list. A change to the minimum build reaches the
+update prompt. The app also fetches at launch and on returning to the
+foreground at least an hour after the last scheduled fetch.
+
+**Remote Config on a device.** Debug, DevCI, nightly and safetynet builds have a
+Remote Config screen in the debug menu, which a shake opens. It lists every key
+the core declares, including the ones only Android reads, with the value in
+effect. An on/off key has a switch, and a number or text key opens an editor.
+Rust keeps the overrides in one host storage entry in UserDefaults. It restores
+them before the first read, even when the runtime has not started. The row shows
+the Firebase value under an override, and the editor can restore that value.
+With search empty, **Clear all overrides** shows the override count and asks for
+confirmation. Clearing restores Firebase values or defaults on this device.
+A factory reset also clears saved and in-memory overrides.
+`issue_proxy_api_key` shows as dots and its editor starts empty. The list
+refreshes when the core reports a change to a key's Firebase value or override.
+It keeps the search and any text in an open editor. Other screens that cache a
+value keep it until they read it again. The debug screen also shows the Firebase
+installation ID and the environment signal the build sends,
+which Remote Config conditions match on.
+
+**Chain ids per environment.** The app finds the People, Asset Hub and
+Bulletin chains in `chains_v2` under the ids in its build config's `chainIds`.
+`SupportedAssets` names each asset it expects by chain id and `assetId` index,
+and takes those chain ids from `KnownChainId`
+(`polkadot-app/AppConfig/KnownChains.swift`), which hardcodes them for each
+environment compiler flag (§4 shows which configuration sets which flag). Your
+chain set must use the same identifiers:
 
 | Environment flag | People chain | Asset Hub | Bulletin |
 |------------------|--------------|-----------|----------|
@@ -198,10 +239,21 @@ configuration sets which flag). Your chain set must use the same identifiers:
 | `NIGHTLY` | `nightly-people` | `nightly-ah` | `nightly-bulletin` |
 | neither (release) | `release-people` | `release-ah` | `release-bulletin` |
 
+The core takes these ids from the `chainIds` of the build config each environment ships:
+`stacks/preview.build.json` under `UNSTABLE`, `stacks/nightly.build.json` under `NIGHTLY` and Parity's
+`stacks/release.build.json` in release. The same configs name the relay chain `preview-relay`, `nightly-relay` and
+`release-relay`. A chain the config does not list gets its stack id and role joined by `/`, such as
+`<stack id>/People`. A fork that ships its own stack lists the same ids in its config's `chainIds` and
+`paymentAssetIds`, so `KnownChainId` and `SupportedAssets` need no change.
+
 Asset Hub entries must expose the native asset at index `0`, USDT at `1`, USDC at
 `2`, the funded stable asset at `3` (not used in `UNSTABLE`) and PGAS at `4`; the
 People chain exposes the native asset at `0` and the app's main asset at `1`
-(`65` in `UNSTABLE`).
+(`65` in `UNSTABLE`). People's main asset is the stack's payment asset, and the
+core takes its id from the `paymentAssetIds` of the same build configs. The
+asset's symbol, decimals, pallet and id on People, which the core gives as the
+table above says, replace what the People entry says of it, and an entry without
+the asset gets it. Its name, icon and `priceId` stay the entry's.
 
 ---
 
@@ -219,13 +271,23 @@ build setting: `stacks/preview.build.json` for Debug and DevCI, and `stacks/nigh
 Safetynet, as paths relative to the repository root. Release names none, so a Release build or archive fails until one
 is passed. Parity's is `stacks/release.build.json`, and a fork passes its own. The TestFlight Release pipeline runs
 `truapi-host stack verify --config stacks/release.build.json` before it builds, so a copy that expired after the last
-refresh fails the run. When the installed `truapi-host` cannot check a build config, the pipeline warns and builds
-without the check. A fork's pipeline needs the same step with its own config.
+refresh fails the run. When the installed `truapi-host` cannot check a build config, or is too old to know one of its
+fields, the pipeline warns and builds without the check. A fork's pipeline needs the same step with its own config.
+
+A build claims only the share domain the app reads links on, the host of the `web-gateway` of the stack it ships.
+Debug, DevCI, Nightly and Safetynet claim that host, so on a Paseo build a `dot.li` link opens in the browser. Build
+settings are fixed when the build starts, so no build phase can set the host. The build pre-action of each app scheme
+reads it from the stack copy and writes it as `TRINITY_STACK_SHARE_HOST` to the gitignored
+`Configs/stack.generated.xcconfig`. The "Bundle Trinity stacks" build phase fails when the stack names no
+`web-gateway`, and when that file was written for another build config, which happens when a build skips the schemes'
+pre-action. It also fails when the stack names no `dub`, `turn` or `ipfs-gateway` service, no DotNS `contentResolver`
+or no Coinage instance, which the app cannot run without. Release claims only `dot.li`, so a fork whose Release stack
+has another gateway adds that host to `polkadot-app/polkadotAppRelease.entitlements`.
 
 Brand identity lives in `Configs/brand.xcconfig`, included by every
 `Configs/base.*.xcconfig`. Change it to your own identifiers before signing or
-distributing — the bundle id, App Group, keychain access group and universal-link
-domains of every build derive from it. `Configs/brand.template.xcconfig`
+distributing. The bundle id, App Group and keychain access group of every build
+derive from it, and so does Release's `dot.li` universal-link domain. `Configs/brand.template.xcconfig`
 documents the key contract:
 
 | Key | Used for |
@@ -233,7 +295,7 @@ documents the key contract:
 | `BRAND_DISPLAY_NAME` | App name; some configurations append a suffix (`Configs/base.*.xcconfig`) |
 | `BRAND_BUNDLE_ROOT` | Bundle id root; per-configuration suffixes and the `NotificationServiceExtension` id derive from it |
 | `BRAND_DEEPLINK` | Custom URL scheme base; per-configuration suffixes are appended |
-| `BRAND_SHARE_ROOT`, `BRAND_SHARE_ROOT_TEST` | Universal-link (`applinks:`) domains for production and test builds — host only, no scheme |
+| `BRAND_SHARE_ROOT` | Universal-link (`applinks:`) domain Release claims, host only, no scheme |
 | `BRAND_CASH_SYMBOL`, `BRAND_FIAT_SYMBOL` | Currency symbols shown in the UI |
 | `BRAND_TERMS_HOST`, `BRAND_PRIVACY_HOST` | Terms of use / privacy policy pages — host and path, no scheme |
 | `BRAND_CONTACT_EMAIL` | Support contact shown in the app |

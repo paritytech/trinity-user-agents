@@ -1,14 +1,18 @@
 use core::num::NonZeroU32;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, pin::pin, sync::Arc};
 
-use futures::executor::block_on;
+use futures::{FutureExt, executor::block_on};
 use tempfile::TempDir;
 use truapi::latest::{NftPurseReceiveKey, X25519PublicKey};
 
 use super::*;
 use crate::{
 	host_logic::x25519_seal::X25519Keypair,
-	nft::{ItemRefusal, PageRequest, scarcity_revoke_hint, unmoved_holding},
+	installation::InstallationStatus,
+	nft::{
+		ItemRefusal, NftLedgerDeps, PageRequest, TEST_INSTALLATION, TestInstallation,
+		scarcity_revoke_hint, test_ledger_deps, unmoved_holding,
+	},
 	nft_purse::test_purses,
 	store::open_temporary_core_db,
 };
@@ -396,4 +400,32 @@ fn a_refused_cheque_is_not_listed() {
 
 	std::assert_matches!(reused_id, Err(HandoffError::TagInUse(_)));
 	assert_eq!(listed_cheque_ids(&purses, "tickets.dot"), vec![cheque.id]);
+}
+
+/// The user can confirm a cheque after the old phone read its purses for the
+/// transfer. The new phone would not know of the cheque and could spend its
+/// items. The cheque is therefore created only if this phone becomes active
+/// again.
+#[test]
+fn a_cheque_confirmed_during_a_handover_waits_until_the_handover_ends() {
+	let (_dir, mut purses, keys) = purses_holding(1);
+	let installation = Arc::new(TestInstallation::active(TEST_INSTALLATION));
+	purses.ledger = NftLedger::new(NftLedgerDeps {
+		installation: installation.clone(),
+		..test_ledger_deps(purses.db.clone())
+	});
+	let to = NftPurseChequeDestination::Ephemeral(NftPurseReceiveKey([9; 32]));
+	let items = keys.iter().copied().collect();
+	let prepared =
+		block_on(purses.prepare_cheque(&creator("tickets.dot"), FROM, &to, items)).unwrap();
+
+	installation.report(InstallationStatus::HandingOver);
+	let mut created = pin!(prepared.create(CREATED_AT));
+	assert!(created.as_mut().now_or_never().is_none());
+	let recorded = purses.db.read(|conn| dao::cheques_of(conn, &creator("tickets.dot")));
+	let during_handover = block_on(recorded).unwrap();
+	installation.report(InstallationStatus::Active);
+
+	assert_eq!(during_handover, []);
+	assert!(block_on(created).is_ok());
 }

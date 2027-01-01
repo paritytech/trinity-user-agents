@@ -20,7 +20,6 @@ protocol DeviceSyncChatStateApplying {
 final class DeviceSyncChatStateApplier {
     let databaseService: CoreDataServiceProtocol
     private let remoteContactResolver: RemoteContactResolving
-    private let tldProvider: DotNsTldProviding
     private let orderAllocator: (any ChatMessageOrderAllocating)?
     let logger: LoggerProtocol
 
@@ -28,13 +27,11 @@ final class DeviceSyncChatStateApplier {
     init(
         databaseService: CoreDataServiceProtocol,
         remoteContactResolver: RemoteContactResolving,
-        tldProvider: DotNsTldProviding,
         orderAllocator: (any ChatMessageOrderAllocating)? = nil,
         logger: LoggerProtocol
     ) {
         self.databaseService = databaseService
         self.remoteContactResolver = remoteContactResolver
-        self.tldProvider = tldProvider
         self.orderAllocator = orderAllocator
         self.logger = logger
     }

@@ -10,7 +10,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class AllocateContextResolverTest {
-    private val knownChains = KnownChains(people = "people", assetHub = "assetHub", bulletIn = "bulletIn", hydration = null)
+    private val knownChains = KnownChains(people = "people", assetHub = "assetHub", bulletIn = "bulletIn")
     private val chainRegistry: ChainRegistry = mockk {
         coEvery { getChain(any()) } throws CancellationException("teardown")
     }

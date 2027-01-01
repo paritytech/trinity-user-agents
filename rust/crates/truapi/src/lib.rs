@@ -70,6 +70,11 @@ mod uniffi_types;
 /// an array type.
 pub type Bytes64 = [u8; 64];
 
+/// A 20-byte value, such as an EVM contract address, passed as plain bytes on
+/// FFI surfaces. Named only because `uniffi::custom_type!` takes an ident, not
+/// an array type.
+pub type Bytes20 = [u8; 20];
+
 /// Latest-version protocol payload types, unwrapped from their versioned
 /// envelopes. Runtime code should use these instead of per-version modules.
 ///
@@ -416,7 +421,9 @@ cfg_select! {
 		pub mod bootstrap;
 		pub mod chain;
 		mod chain_runtime;
+		mod core_remote_config;
 		mod dispatcher;
+		mod display_text;
 		mod dotns_views;
 		mod dynamic_vrf;
 		mod evm_contract;
@@ -435,6 +442,7 @@ cfg_select! {
 		mod runtime;
 		mod session_usernames;
 		mod spawner;
+		mod ss58;
 		mod stack;
 		mod stream_extensions;
 		pub mod subscription;
@@ -461,7 +469,13 @@ cfg_select! {
 		pub mod native_debug;
 
 		#[cfg(not(target_arch = "wasm32"))]
+		mod reported_value;
+
+		#[cfg(not(target_arch = "wasm32"))]
 		pub mod store;
+
+		#[cfg(not(target_arch = "wasm32"))]
+		mod device_transfer;
 
 		#[cfg(not(target_arch = "wasm32"))]
 		pub mod durable;
@@ -502,6 +516,11 @@ cfg_select! {
 
 		pub use truapi_core::TrUApiCore;
 
+		pub use core_remote_config::{
+			CoreRemoteConfig, CoreRemoteConfigRawValue, CoreRemoteConfigState,
+			CoreRemoteConfigTable, CoreRemoteConfigValue, WrongValueType,
+		};
+
 		#[cfg(not(target_arch = "wasm32"))]
 		pub use bulletin_lookup::{BlobSource, BulletinLookup, SourceError};
 
@@ -514,9 +533,12 @@ cfg_select! {
 			bulletin::{BitswapError, bitswap_get, preimage_key},
 			extrinsic::Sr25519Signer,
 		};
-		pub use host_logic::session::{
-			ExternalPairedSession, SsoSessionInfo, decode_persisted_session,
-			encode_external_paired_session,
+		pub use host_logic::{
+			session::{
+				ExternalPairedSession, SsoSessionInfo, decode_persisted_session,
+				encode_external_paired_session,
+			},
+			sso::pairing::PairingStackRefusal,
 		};
 		pub use host_rpc_client::HostRpcClient;
 		pub use image_loader::{ImageError, LoadedImage, check_image};
@@ -546,9 +568,11 @@ cfg_select! {
 		};
 		pub use runtime::{
 			AnnouncedPairing, DevicePairingObserver, FundingFeed, MAX_PAIRING_METADATA_CHARS,
-			PairedSsoPeer, PairingHost, PairingProposal, PairingProposalMetadata, RendererObserver,
-			ResponderExit, ResumePairingError, SigningHost, StatementRenewalTarget, WorkerHold,
+			PairedSsoPeer, PairingError, PairingHost, PairingProposal, PairingProposalMetadata,
+			RendererObserver, ResponderExit, ResumePairingError, SigningHost,
+			StatementRenewalTarget, WorkerHold,
 			login_failure::reports_exhausted_period,
+			membership, personhood,
 			product_manifest::{encode_cached_root_manifest, worker_manifest_cache_key},
 			statement_allowance,
 			worker_manager::{

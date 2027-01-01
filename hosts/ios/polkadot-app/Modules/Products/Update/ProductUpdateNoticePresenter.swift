@@ -31,7 +31,7 @@ final class ProductUpdateNoticePresenter: ProductUpdateNoticePresenting {
         onUpdate: @escaping () -> Void,
         onDismiss: @escaping () -> Void
     ) {
-        guard let windowScene = foregroundWindowScene() else { return }
+        guard let windowScene = application.foregroundWindowScene else { return }
 
         let notice = window ?? TopNoticeWindow(windowScene: windowScene)
         window = notice
@@ -45,12 +45,5 @@ final class ProductUpdateNoticePresenter: ProductUpdateNoticePresenting {
 
     func hide() {
         window?.hide()
-    }
-}
-
-private extension ProductUpdateNoticePresenter {
-    func foregroundWindowScene() -> UIWindowScene? {
-        let scenes = application.connectedScenes.compactMap { $0 as? UIWindowScene }
-        return scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
     }
 }

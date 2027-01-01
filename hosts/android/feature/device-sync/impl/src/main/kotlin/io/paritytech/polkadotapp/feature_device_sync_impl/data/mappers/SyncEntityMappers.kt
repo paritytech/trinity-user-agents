@@ -2,12 +2,14 @@ package io.paritytech.polkadotapp.feature_device_sync_impl.data.mappers
 
 import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.BinaryScale
 import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.encodeToByteArray
+import io.paritytech.polkadotapp.chains.network.binding.Balance
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.domain.model.scale.toDomain
 import io.paritytech.polkadotapp.common.domain.model.scale.toScale
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.common.utils.decodeFromByteArrayCatching
 import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ApplyRemoteChatMessageUseCase.MessageForSync
+import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ChatStateSyncUseCase.SettledPayment
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRequestId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatStateForSync
@@ -18,11 +20,18 @@ import io.paritytech.polkadotapp.feature_chats_transport_protocol.scale.LocalMes
 import io.paritytech.polkadotapp.feature_chats_transport_protocol.scale.LocalStatusScale
 import io.paritytech.polkadotapp.feature_chats_transport_protocol.scale.OutgoingStatusScale
 import io.paritytech.polkadotapp.feature_chats_transport_protocol.scale.VersionedRequestContent
+import io.paritytech.polkadotapp.feature_coinage_api.domain.model.CoinageInstallationId
+import io.paritytech.polkadotapp.feature_coinage_api.domain.model.CoinageKeyIndex
+import io.paritytech.polkadotapp.feature_coinage_api.domain.model.HandedOffCoin
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.ChatBlockStateScale
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.ChatIdScale
+import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.ChatSeenStateScale
+import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.CoinageMessageStatusScale
+import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.CoinageMessageStatusUpdateScale
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.ContactDeviceChangeScale
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.ContactDeviceStatusScale
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.DeviceStatusScale
+import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.HandedOffCoinScale
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.IncomingChatRequestScale
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.IncomingRequestStatusScale
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.IncomingRequestStatusUpdateScale
@@ -30,6 +39,7 @@ import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.Local
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.OutgoingChatRequestScale
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.OutgoingRequestStatusScale
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.OutgoingRequestStatusUpdateScale
+import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.SeenMarkScale
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.SyncEntityScale
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.SyncMessageScale
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.SyncUpdateAckScale
@@ -62,6 +72,9 @@ fun SyncEntity.toScale(): SyncEntityScale = when (this) {
     is SyncEntity.OutgoingRequestsAdded -> SyncEntityScale.OutgoingRequestsAdded(requests.mapNotNull { it.toScaleOrNull() })
     is SyncEntity.OutgoingRequestsStatusUpdated -> SyncEntityScale.OutgoingRequestsStatusUpdated(updates.map { it.toScale() })
     is SyncEntity.ContactDevicesChanged -> SyncEntityScale.ContactDevicesChanged(changes.map { it.toScale() })
+    is SyncEntity.CoinsHandedOff -> SyncEntityScale.CoinsHandedOff(coins.map { it.toScale() })
+    is SyncEntity.CoinageMessagesStatusUpdated -> SyncEntityScale.CoinageMessagesStatusUpdated(payments.map { it.toScale() })
+    is SyncEntity.ChatsSeenStateUpdated -> SyncEntityScale.ChatsSeenStateUpdated(states.map { it.toScale() })
 }
 
 private fun SyncUpdate.toScale(): SyncUpdateScale {
@@ -87,6 +100,9 @@ private fun SyncEntityScale.toDomain(): SyncEntity = when (this) {
         SyncEntity.OutgoingRequestsStatusUpdated(updates.mapNotNull { it.toDomainOrNull() })
 
     is SyncEntityScale.ContactDevicesChanged -> SyncEntity.ContactDevicesChanged(changes.mapNotNull { it.toDomainOrNull() })
+    is SyncEntityScale.ChatsSeenStateUpdated -> SyncEntity.ChatsSeenStateUpdated(states.map { it.toDomain() })
+    is SyncEntityScale.CoinsHandedOff -> SyncEntity.CoinsHandedOff(coins.mapNotNull { it.toDomainOrNull() })
+    is SyncEntityScale.CoinageMessagesStatusUpdated -> SyncEntity.CoinageMessagesStatusUpdated(updates.mapNotNull { it.toDomainOrNull() })
 }
 
 private fun SyncedDevice.toScale(): LocalDeviceScale {
@@ -285,6 +301,69 @@ private fun ContactDeviceChangeScale.toDomainOrNull(): ChatStateForSync.ContactD
         isActive = status == ContactDeviceStatusScale.ACTIVE,
         statusSentAt = statusSentAt.toLong(),
     )
+}
+
+private fun HandedOffCoin.toScale(): HandedOffCoinScale {
+    return HandedOffCoinScale(
+        installationId = index.installation.value.value,
+        derivationIndex = index.item.toULong(),
+        exponent = exponent.toShort(),
+    )
+}
+
+private fun HandedOffCoinScale.toDomainOrNull(): HandedOffCoin? {
+    if (derivationIndex > Int.MAX_VALUE.toULong()) {
+        Timber.w("SyncEntityMappers: derivation index $derivationIndex of a handed-off coin does not fit, skipping")
+        return null
+    }
+
+    return HandedOffCoin(
+        index = CoinageKeyIndex(CoinageInstallationId(installationId.toDataByteArray()), derivationIndex.toInt()),
+        exponent = exponent.toInt(),
+    )
+}
+
+private fun ChatStateForSync.SeenState.toScale(): ChatSeenStateScale {
+    return ChatSeenStateScale(
+        chatId = contactAccountId.toChatIdScale(),
+        peerSeen = peerSeen?.toScale(),
+        sentSeen = sentSeen?.toScale(),
+    )
+}
+
+private fun ChatStateForSync.SeenMark.toScale() = SeenMarkScale(messageId = messageId, timestamp = timestamp.toULong())
+
+private fun ChatSeenStateScale.toDomain(): ChatStateForSync.SeenState {
+    return ChatStateForSync.SeenState(
+        contactAccountId = chatId.toAccountId(),
+        peerSeen = peerSeen?.toDomain(),
+        sentSeen = sentSeen?.toDomain(),
+    )
+}
+
+private fun SeenMarkScale.toDomain() = ChatStateForSync.SeenMark(messageId = messageId, timestamp = timestamp.toLong())
+
+private fun SettledPayment.toScale(): CoinageMessageStatusUpdateScale {
+    return CoinageMessageStatusUpdateScale(
+        chatId = contactAccountId.toChatIdScale(),
+        messageId = messageId,
+        status = when (val result = outcome) {
+            is SettledPayment.Outcome.Claimed -> CoinageMessageStatusScale.Claimed(result.partial?.value)
+            SettledPayment.Outcome.Failed -> CoinageMessageStatusScale.Failed
+            is SettledPayment.Outcome.Reclaimed -> CoinageMessageStatusScale.Reclaimed(result.amount.value)
+        },
+    )
+}
+
+private fun CoinageMessageStatusUpdateScale.toDomainOrNull(): SettledPayment? {
+    val outcome = when (val status = status) {
+        CoinageMessageStatusScale.None -> return null
+        is CoinageMessageStatusScale.Claimed -> SettledPayment.Outcome.Claimed(status.partial?.let(::Balance))
+        CoinageMessageStatusScale.Failed -> SettledPayment.Outcome.Failed
+        is CoinageMessageStatusScale.Reclaimed -> SettledPayment.Outcome.Reclaimed(Balance(status.amount))
+    }
+
+    return SettledPayment(contactAccountId = chatId.toAccountId(), messageId = messageId, outcome = outcome)
 }
 
 private fun AccountId.toChatIdScale(): ChatIdScale = ChatIdScale.Contact(value)

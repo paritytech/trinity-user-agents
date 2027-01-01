@@ -10,10 +10,15 @@ use truapi::{
 	},
 };
 
+use self::operations::{Purses, purses_with_installation};
 use super::*;
 use crate::{
 	encrypted_storage::{EncryptedStorage, MemoryEncryptedStorage},
-	nft::{PurseId, test_ledger},
+	installation::InstallationStatus,
+	nft::{
+		NftLedger, NftLedgerDeps, PurseId, TEST_INSTALLATION, TestInstallation, test_ledger,
+		test_ledger_deps,
+	},
 	nft_purse::{FixedStaticSecret, TEST_STATIC_SECRET},
 	store::open_temporary_core_db,
 };
@@ -362,6 +367,55 @@ fn querying_an_unknown_purse_is_refused_without_a_prompt() {
 	assert_eq!(requested_permissions(&platform), vec![]);
 }
 
+/// `list_purses` for the product's own purses, not awaited.
+async fn list_own(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+) -> Result<HostNftPurseListPursesResponse, CallError<HostNftPurseListPursesError>> {
+	let owner = v01::NftPurseOwner::Product(ProductId::for_test(PRODUCT));
+	let request = HostNftPurseListPursesRequest::V1(v01::HostNftPurseListPursesRequest { owner });
+	host.list_purses(&CallContext::default(), request).await
+}
+
+/// Whether `call` completes while the test watches it.
+fn completes_now(call: impl Future + Unpin) -> bool {
+	let watch = futures_timer::Delay::new(core::time::Duration::from_millis(100));
+	let first = futures::executor::block_on(futures::future::select(call, watch));
+	matches!(first, futures::future::Either::Left(_))
+}
+
+// Purse calls on the old phone wait during a transfer. If the transfer fails,
+// the waiting product gets its answer.
+#[test]
+fn listing_purses_waits_during_a_handover_and_continues_when_it_ends() {
+	let installation = Arc::new(TestInstallation::active(TEST_INSTALLATION));
+	let Purses { host, dir: _dir, .. } = purses_with_installation(installation.clone());
+	create(&host, "Tickets").expect("purse is created");
+	installation.report(InstallationStatus::HandingOver);
+	let mut listing = core::pin::pin!(list_own(&host));
+
+	let answered_during_handover = completes_now(listing.as_mut());
+	installation.report(InstallationStatus::Active);
+
+	assert!(!answered_during_handover);
+	assert_eq!(futures::executor::block_on(listing), Ok(listed(vec![purse(0, "Tickets")])));
+}
+
+// Recovery runs only while a user is signed in. A call that kept waiting after
+// the sign-out would never return.
+#[test]
+fn a_waiting_purse_call_is_denied_when_the_user_signs_out() {
+	let installation = Arc::new(TestInstallation::active(TEST_INSTALLATION));
+	let Purses { host, dir: _dir, .. } = purses_with_installation(installation.clone());
+	installation.report(InstallationStatus::HandingOver);
+	let mut listing = core::pin::pin!(list_own(&host));
+
+	let answered_before_sign_out = completes_now(listing.as_mut());
+	host.test_session_state().clear_session();
+
+	assert!(!answered_before_sign_out);
+	assert_eq!(futures::executor::block_on(listing), Err(CallError::Denied));
+}
+
 mod cheques;
 mod deposits;
 mod payments;
@@ -382,7 +436,7 @@ mod operations {
 
 	use super::*;
 	use crate::{
-		nft::{NftLedger, PurseTag, unmoved_holding},
+		nft::{PurseTag, unmoved_holding},
 		platform::{NftPurseDrainDestination, NftPurseDrainReview},
 	};
 
@@ -392,7 +446,7 @@ mod operations {
 	/// A product host over a fresh core database, and the ledger it serves,
 	/// with purses 0 and 1 owned by [`PRODUCT`].
 	pub struct Purses {
-		_dir: tempfile::TempDir,
+		pub dir: tempfile::TempDir,
 		pub services: Arc<RuntimeServices>,
 		pub ledger: NftLedger,
 		pub host: ProductRuntimeHost<RemoteAccountHolder>,
@@ -408,17 +462,39 @@ mod operations {
 		platform: Arc<StubPlatform>,
 		encrypted: Arc<dyn EncryptedStorage>,
 	) -> Purses {
+		let installation = Arc::new(TestInstallation::active(TEST_INSTALLATION));
+		let purses = purses_over(platform, encrypted, installation);
+		create(&purses.host, "Tickets").unwrap();
+		create(&purses.host, "Spare").unwrap();
+		purses
+	}
+
+	/// A product host and ledger over a fresh core database without purses, on
+	/// `installation`, whose status the test reports.
+	pub fn purses_with_installation(installation: Arc<TestInstallation>) -> Purses {
+		let encrypted = Arc::new(MemoryEncryptedStorage::default());
+		purses_over(Arc::new(StubPlatform::default()), encrypted, installation)
+	}
+
+	/// A product host and ledger over a fresh core database without purses.
+	fn purses_over(
+		platform: Arc<StubPlatform>,
+		encrypted: Arc<dyn EncryptedStorage>,
+		installation: Arc<TestInstallation>,
+	) -> Purses {
 		let services = payment_services_over(platform);
 		let (dir, db) = open_temporary_core_db();
-		let ledger = test_ledger(db.clone());
+		let host = payment_host(&services, PRODUCT, true);
+		let ledger = NftLedger::new(NftLedgerDeps {
+			installation,
+			session_state: host.test_session_state(),
+			..test_ledger_deps(db.clone())
+		});
 		assert!(services.install_core_db(db).is_some());
 		assert!(services.install_nft_ledger(ledger.clone()));
 		assert!(services.install_encrypted_storage(encrypted));
 		assert!(services.install_static_receive_secret(test_static_secret()));
-		let host = payment_host(&services, PRODUCT, true);
-		create(&host, "Tickets").unwrap();
-		create(&host, "Spare").unwrap();
-		Purses { _dir: dir, services, ledger, host }
+		Purses { dir, services, ledger, host }
 	}
 
 	impl Purses {

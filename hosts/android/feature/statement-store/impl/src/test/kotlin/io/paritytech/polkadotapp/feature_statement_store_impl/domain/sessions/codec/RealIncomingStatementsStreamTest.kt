@@ -24,7 +24,7 @@ import kotlin.time.Duration.Companion.seconds
 
 class RealIncomingStatementsStreamTest {
     private val peer = RealStatementStorePeer(
-        KnownChains(people = "people", assetHub = "hub", bulletIn = "bulletin", hydration = null),
+        KnownChains(people = "people", assetHub = "hub", bulletIn = "bulletin"),
     )
     private val statementStoreService: StatementStoreService = mock(StatementStoreService::class.java)
 

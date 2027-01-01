@@ -4,8 +4,8 @@
 
 use truapi::platform::{
 	ExecutableKind, HostIdentity, HostInfo, PairingHostConfig, Platform, PlatformInfo,
-	ProductContext, ProductId, ProductIdError, ProductStorageKey, RuntimeConfigValidationError,
-	UnservedProduct,
+	ProductContext, ProductId, ProductIdError, ProductStorageKey, ProductStorageScope,
+	RuntimeConfigValidationError, UnservedProduct,
 };
 
 fn _assert_platform_bounds<T: Platform + Send + Sync + 'static>() {}
@@ -162,15 +162,76 @@ fn a_host_runs_only_products_its_stack_serves() {
 }
 
 #[test]
-fn product_storage_key_round_trips_scopes_and_arbitrary_keys() {
-	let key = ProductStorageKey::new(ProductId::for_test("Test.DOT"), "settings:theme");
-	let encoded = key.encode();
-	let decoded = ProductStorageKey::decode(&encoded).expect("decode product key");
+fn the_owner_of_a_product_storage_key_is_found_whatever_the_id_and_key_hold() {
+	// A product id can hold colons and so can a key, so the owner cannot be
+	// found by searching for the next separator alone.
+	for scope in [ProductStorageScope::Anonymous, ProductStorageScope::Account([0xab; 32])] {
+		let key = ProductStorageKey::new(ProductId::for_test("localhost:3000"), scope, "a:b");
+		assert_eq!(
+			ProductStorageKey::owner_of(&key.encode()),
+			Some(ProductId::for_test("localhost:3000")),
+			"{scope}"
+		);
+	}
+}
 
-	assert_eq!(decoded.product_id().as_str(), "test.dot");
-	assert_eq!(decoded.key(), "settings:theme");
-	assert_eq!(decoded, key);
-	assert!(ProductStorageKey::decode("unknown:key").is_err());
+#[test]
+fn a_product_storage_key_names_its_product_and_wallet_in_the_clear() {
+	// Hosts store these strings and route reads by them, so the format is an
+	// ABI: a change here breaks every host that decodes it.
+	let wallet = ProductStorageKey::new(
+		ProductId::for_test("Test.DOT"),
+		ProductStorageScope::Account([0xab; 32]),
+		"theme",
+	);
+	let signed_out = ProductStorageKey::new(
+		ProductId::for_test("test.dot"),
+		ProductStorageScope::Anonymous,
+		"theme",
+	);
+
+	assert_eq!(
+		[wallet.encode(), signed_out.encode()],
+		[
+			format!("truapi:product-storage:v2:8:test.dot:{}:theme", "ab".repeat(32)),
+			"truapi:product-storage:v2:8:test.dot:anonymous:theme".to_string(),
+		]
+	);
+}
+
+#[test]
+fn the_owner_of_an_unscoped_key_is_found() {
+	// The core reads and clears those keys while it moves them, and a host
+	// that keeps a store per product routes those calls by this owner.
+	let product_id = ProductId::for_test("test.dot");
+	let unscoped = format!("{}theme", ProductStorageKey::unscoped_owner_prefix(&product_id));
+	let scoped =
+		ProductStorageKey::new(product_id.clone(), ProductStorageScope::Anonymous, "theme")
+			.encode();
+
+	assert_eq!(unscoped, "truapi:product-storage:v1:8:test.dot:theme");
+	assert_eq!(
+		[unscoped.as_str(), scoped.as_str(), "unknown:key"].map(ProductStorageKey::owner_of),
+		[Some(product_id.clone()), Some(product_id), None]
+	);
+}
+
+#[test]
+fn a_malformed_key_names_no_owner() {
+	// A host that keeps a store per product routes a read by this owner, so a
+	// key whose owner is not exactly one valid product id must name none.
+	let malformed = [
+		"truapi:product-storage:v2:7:caf\u{e9}.p:anonymous:k",
+		"truapi:product-storage:v2:13:counter.paseo",
+		"truapi:product-storage:v2:12:counter.paseo:anonymous:k",
+		"truapi:product-storage:v2:99:counter.paseo:anonymous:k",
+		"truapi:product-storage:v2:x:counter.paseo:anonymous:k",
+		"truapi:product-storage:v2:4:caf\u{e9}.p:anonymous:k",
+		"truapi:product-storage:v3:13:counter.paseo:anonymous:k",
+		"k",
+	];
+
+	assert_eq!(malformed.map(ProductStorageKey::owner_of), [const { None }; 8]);
 }
 
 #[test]

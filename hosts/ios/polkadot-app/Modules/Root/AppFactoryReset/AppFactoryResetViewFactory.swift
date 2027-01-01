@@ -8,8 +8,9 @@
 
             let interactor = AppFactoryResetInteractor(
                 resetService: AppFactoryResetService(
-                    tldProvider: DotNsTldProviderFacade.shared,
                     remoteConfig: FirebaseFacade.shared,
+                    coreRemoteConfig: FirebaseApplicationService.shared.coreRemoteConfig,
+                    chainSync: ChainRegistryFacade.chainSync,
                     initializer: AppSharedInitializer.shared,
                     mnemonicBackupHelper: MnemonicBackupHelper(),
                     logger: Logger.shared

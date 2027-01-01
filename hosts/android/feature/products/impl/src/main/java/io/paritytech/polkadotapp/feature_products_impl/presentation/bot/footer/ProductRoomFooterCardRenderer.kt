@@ -6,8 +6,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -24,6 +22,8 @@ import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.design.components.text.NovaText
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatInputSlotRenderer
+import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.LocalChatLoadingMessages
+import io.paritytech.polkadotapp.feature_chats_api.presentation.compose.ChatLoadingSpinner
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_api.presentation.widget.JsImageResolver
 import io.paritytech.polkadotapp.feature_products_api.presentation.widget.JsWidgetRenderer
@@ -49,6 +49,7 @@ class ProductRoomFooterCardRenderer(
         )
         LaunchedEffect(card) { viewModel.show(card) }
         val state by viewModel.state.collectAsState()
+        val loadingMessages = LocalChatLoadingMessages.current
 
         val background = PolkadotTheme.colors.bg.surface.main
         Box(
@@ -61,12 +62,9 @@ class ProductRoomFooterCardRenderer(
         ) {
             when (val currentState = state) {
                 is LoadingState.Loading -> {
-                    CircularProgressIndicator(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .align(Alignment.Center),
-                        color = PolkadotTheme.colors.fg.secondary,
-                        strokeWidth = 2.dp,
+                    ChatLoadingSpinner(
+                        visible = !loadingMessages.anyVisible,
+                        modifier = Modifier.align(Alignment.Center),
                     )
                 }
                 is LoadingState.Loaded -> {

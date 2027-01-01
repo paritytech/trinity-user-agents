@@ -3,7 +3,6 @@ package io.paritytech.polkadotapp.feature_device_sync_impl.domain.transfer
 import io.novasama.substrate_sdk_android.extensions.fromHex
 import io.paritytech.polkadotapp.test_shared.assertHexEquals
 import org.junit.Test
-import java.util.UUID
 
 class DeviceTransferSeedTest {
     private val seed = DeviceTransferSeed.fromEntropy(ENTROPY.fromHex())
@@ -28,7 +27,7 @@ class DeviceTransferSeedTest {
 
     @Test
     fun `derives the session secret from the entropy and the request id`() {
-        val sessionSecret = seed.sessionSecret(UUID.fromString(REQUEST_ID))
+        val sessionSecret = seed.sessionSecret(REQUEST_ID)
 
         assertHexEquals(SESSION_SECRET.fromHex(), sessionSecret.bytes.value)
     }

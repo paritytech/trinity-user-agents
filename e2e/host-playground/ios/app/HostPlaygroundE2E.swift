@@ -16,8 +16,13 @@
 
         static let log = os.Logger(subsystem: "io.parity.polkadotapp.e2e", category: "host-playground")
 
-        /// Seeds the wallet before the root gates decide, then starts the driver.
+        /// Starts the installation activator on every launch. With the host-playground environment it also seeds
+        /// the wallet before the root gates decide, then starts the driver.
         static func install() {
+            Task { @MainActor in
+                HostPlaygroundE2EInstallationActivator.start()
+            }
+
             guard ProcessInfo.processInfo.environment["TRUAPI_IOS_E2E_HOST_PLAYGROUND"] == "1" else {
                 return
             }
@@ -150,7 +155,7 @@
 
                 let runner = try String(contentsOf: directory.appendingPathComponent("page-runner.js"), encoding: .utf8)
                 try await waitForTabBar()
-                let host = try await resolveHost(list.product)
+                let host = try resolveHost(list.product)
 
                 for id in list.tests {
                     log.info("running \(id, privacy: .public)")
@@ -189,13 +194,12 @@
             log.info("main tab bar is up")
         }
 
-        func resolveHost(_ product: String) async throws -> ProductHost {
+        func resolveHost(_ product: String) throws -> ProductHost {
             guard let id = try? ProductId(product), let label = productIdName(productId: id) else {
                 throw HostPlaygroundE2EError("unparseable product \(product)")
             }
 
-            let factory = ProductHostFactory(tldProvider: DotNsTldProviderFacade.shared)
-            guard let host = try await factory.resolveHost(label: label) else {
+            guard let host = ProductHostFactory(stack: TrUAPIBundledStack.stack).host(label: label) else {
                 throw HostPlaygroundE2EError("no product host for \(label)")
             }
             log.info("product is \(host.toDotDomain(), privacy: .public)")

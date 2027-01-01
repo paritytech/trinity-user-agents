@@ -16,7 +16,6 @@ extension PGASAllowanceManager {
         userStorageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared,
         substrateStorageFacade: StorageFacadeProtocol = SubstrateDataStorageFacade.shared,
         entropyManager: RootEntropyManaging = RootEntropyManager.shared,
-        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared,
         stack: Stack? = TrUAPIBundledStack.opened
     ) -> PGASAllowanceManager? {
         let operationQueue = OperationManagerFacade.sharedDefaultQueue
@@ -39,7 +38,7 @@ extension PGASAllowanceManager {
             keyResolver: keyResolver,
             chainRegistry: chainRegistry,
             storageRequestFactory: storageRequestFactory,
-            networkSuffixProvider: tldProvider
+            networkSuffixProvider: StackNetworkSuffix(stack: stack)
         )
 
         let extrinsicFacade = ExtrinsicSubmissionMonitorFacade(
@@ -58,7 +57,10 @@ extension PGASAllowanceManager {
         let monitorFactory: ExtrinsicSubmitMonitorFactoryProtocol
 
         do {
-            monitorFactory = try extrinsicFacade.createMonitorFactory(chain: ahChain)
+            monitorFactory = try extrinsicFacade.createMonitorFactory(
+                chain: ahChain,
+                building: .pgasClaim
+            )
         } catch {
             logger.error("PGAS disabled: monitor factory failed: \(error)")
             return nil
@@ -75,7 +77,7 @@ extension PGASAllowanceManager {
             peopleChainId: AppConfig.Chains.peopleChain,
             chainRegistry: chainRegistry,
             storageRequestFactory: storageRequestFactory,
-            networkSuffixProvider: tldProvider,
+            networkSuffixProvider: StackNetworkSuffix(stack: stack),
             keyResolver: keyResolver,
             chainTimeProvider: chainTimeProvider
         )

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::platform::{
 	AuthState, ChatFeedOutcome, DevicePermissionStatus, PermissionDecision, ProductId,
-	StackFetchRequest, StackFetchResponse, StackStatus, UserConfirmationReview,
+	StackFetchAnswer, StackFetchRequest, StackStatus, UserConfirmationReview,
 };
 use truapi::latest;
 
@@ -10,18 +10,16 @@ use crate::PairedSsoPeer;
 
 #[cfg(doc)]
 use super::NativeTrUApiHostRuntime;
-use super::{config::ProductExecutionConfig, errors::HostRejection};
-#[cfg(doc)]
-use crate::platform::CoreStorageKey;
+use super::{HostCoreStorage, config::ProductExecutionConfig, errors::HostRejection};
 
 /// Callback surface that iOS and Android implement.
 ///
-/// Threading contract: every callback executes on the shared bridge
-/// executor's worker threads, and blocking one of those threads can stall
-/// the entire bridge — not just the request being served. Async callbacks
+/// The runtime and each product execution obtain their core storage on
+/// the thread that creates them. Blocking a worker on the shared bridge
+/// executor can stall other requests. Async callbacks
 /// (`navigate_to`, `push_notification`, `device_permission`,
 /// `remote_permission`, `feature_supported`, `confirm_user_action`, `confirm_permission`,
-/// `lookup_preimage`, and the core and local storage callbacks) are awaited by the core.
+/// `lookup_preimage`, and the local storage callbacks) are awaited by the core.
 /// Implementations hop to the main thread for any UI and may keep the future pending arbitrarily
 /// long, but must suspend rather than block the polling thread (foreign
 /// implementations bridged through UniFFI suspend naturally; the rule
@@ -126,17 +124,11 @@ pub trait HostCallbacks: Send + Sync {
 	/// only when the state changes.
 	fn auth_state_changed(&self, state: AuthState);
 
-	/// Read a core-owned host-private storage slot. `key` is a SCALE-encoded
-	/// [`CoreStorageKey`].
-	async fn core_storage_read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection>;
-
-	/// Persist a core-owned host-private storage slot. `key` is a
-	/// SCALE-encoded [`CoreStorageKey`].
-	async fn core_storage_write(&self, key: Vec<u8>, value: Vec<u8>) -> Result<(), HostRejection>;
-
-	/// Clear a core-owned host-private storage slot. `key` is a SCALE-encoded
-	/// [`CoreStorageKey`].
-	async fn core_storage_clear(&self, key: Vec<u8>) -> Result<(), HostRejection>;
+	/// Host-wide storage shared by the runtime and product executions.
+	///
+	/// Called once when creating a runtime or product execution. Return the
+	/// backend without doing I/O.
+	fn core_storage(&self) -> Arc<dyn HostCoreStorage>;
 
 	/// Open a JSON-RPC connection for a chain. Return a host-assigned
 	/// connection id, or `None` when unsupported.
@@ -179,12 +171,6 @@ pub trait HostCallbacks: Send + Sync {
 		&self,
 		request: latest::HostFeatureSupportedRequest,
 	) -> Result<bool, HostRejection>;
-
-	/// The chains the host builds as V5 general transactions, each with its
-	/// transaction extension pipeline. A chain not listed is built as V4.
-	async fn transaction_extension_versions(
-		&self,
-	) -> Result<crate::platform::ExtensionVersionMap, HostRejection>;
 
 	/// The product's worker crashed `crashes` times in a row while it was
 	/// needed: tell the user that product is not working. The core keeps
@@ -267,6 +253,16 @@ pub trait HostCallbacks: Send + Sync {
 		&self,
 		key: String,
 	) -> Result<(), truapi::v01::HostLocalStorageReadError>;
+	/// Every key in the host's scoped key-value store that starts with
+	/// `prefix`, in any order.
+	///
+	/// `prefix` names one product, as
+	/// [`ProductStorage::keys`](crate::platform::ProductStorage::keys)
+	/// describes.
+	async fn local_storage_keys(
+		&self,
+		prefix: String,
+	) -> Result<Vec<String>, truapi::v01::HostLocalStorageReadError>;
 	/// Remove every value `product_id` owns from the host's scoped key-value
 	/// store. Idempotent.
 	///
@@ -583,19 +579,54 @@ pub trait NativeScannerCallbacks: Send + Sync {
 #[uniffi::export(rust, foreign)]
 #[async_trait::async_trait]
 pub trait NativeStackCallbacks: Send + Sync {
-	/// Fetch the stack's descriptor over HTTP, as `request` describes, with
-	/// the host's HTTP client. Fail when the server gave no usable answer:
-	/// the status reports the failure's reason. The core awaits this on a
-	/// background thread, and counts a fetch that takes too long as failed.
+	/// Send the `GET` `request` describes with the host's HTTP client, and
+	/// return what the server answered, a redirect included. Fail only when no
+	/// answer could be read: the status reports the failure's reason. The core
+	/// awaits this on a background thread, and counts a fetch that takes too
+	/// long as failed.
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
-	) -> Result<StackFetchResponse, HostRejection>;
+	) -> Result<StackFetchAnswer, HostRejection>;
 
 	/// The stack's status, once when the callbacks are installed and again
 	/// whenever it changes. Arrives on a core thread: hand it off rather than
 	/// blocking.
 	fn stack_changed(&self, status: StackStatus);
+
+	/// The result of [`StackServices::chain_facts`] changed: call it again
+	/// and use the new facts.
+	///
+	/// The core calls this when the payment asset or one chain's native
+	/// token, read from the stack's chains, differs from what it had stored.
+	/// Dropping a stored value a chain cannot give counts too, as when the
+	/// chain does not hold the asset. It comes at most once per runtime for
+	/// the payment asset, and once per chain for the native tokens.
+	///
+	/// If a sync that called `chain_facts` is still running, sync again once
+	/// it finishes, since it may have used the old facts. Arrives on a core
+	/// thread: hand it off rather than blocking.
+	///
+	/// [`StackServices::chain_facts`]: crate::platform::StackServices::chain_facts
+	fn chain_facts_changed(&self);
+}
+
+/// The host's HTTP client for [`BundledStack::import_stack`].
+///
+/// A host imports a stack before it builds a runtime, so the import cannot use
+/// [`NativeStackCallbacks`].
+///
+/// [`BundledStack::import_stack`]: super::BundledStack::import_stack
+#[uniffi::export(rust, foreign)]
+#[async_trait::async_trait]
+pub trait NativeStackFetcher: Send + Sync {
+	/// Send the `GET` for the stack's descriptor the way
+	/// [`NativeStackCallbacks::fetch_stack_descriptor`] does. The core counts
+	/// a slow fetch as failed.
+	async fn fetch_stack_descriptor(
+		&self,
+		request: StackFetchRequest,
+	) -> Result<StackFetchAnswer, HostRejection>;
 }
 
 /// Native funding overlay. A host with a funding modality passes an

@@ -1,7 +1,6 @@
 package io.paritytech.polkadotapp.feature_balances_impl.domain.model
 
 import io.paritytech.polkadotapp.chains.network.binding.Balance
-import io.paritytech.polkadotapp.chains.network.binding.max
 import io.paritytech.polkadotapp.feature_balances_api.domain.model.TokenBalance
 
 /**
@@ -16,10 +15,6 @@ enum class TransferableMode {
         override fun transferableBalance(free: Balance, frozen: Balance, reserved: Balance): Balance {
             return (free - frozen).atLeastZero()
         }
-
-        override fun reservableBalance(free: Balance, frozen: Balance, ed: Balance): Balance {
-            return free - max(ed, frozen)
-        }
     },
 
     /**
@@ -32,13 +27,7 @@ enum class TransferableMode {
 
             return (free - freeCannotDropBelow).atLeastZero()
         }
-
-        override fun reservableBalance(free: Balance, frozen: Balance, ed: Balance): Balance {
-            return free - ed
-        }
     };
 
     abstract fun transferableBalance(free: Balance, frozen: Balance, reserved: Balance): Balance
-
-    abstract fun reservableBalance(free: Balance, frozen: Balance, ed: Balance): Balance
 }

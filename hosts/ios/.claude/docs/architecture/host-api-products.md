@@ -57,8 +57,8 @@ ws-bridge, in every build configuration. There is no runtime flag and no second 
 A product's worker runs in one of two runtimes, both in `TrUAPI/Worker/`.
 `WebViewWorkerRuntime` runs it in a headless web view over that ws-bridge.
 `CoreWorkerRuntime` asks the core to run its entry module as a script, with no web
-view and no ws-bridge. `TrUAPIWorkerBuilder` builds the script one when the
-`script_workers_enabled` remote switch is on, and reads the switch each time a worker starts.
+view and no ws-bridge. `TrUAPIWorkerBuilder` builds the script one when the core's
+`script_workers_enabled` Remote Config key is on, and reads the key each time a worker starts.
 
 Layout under `polkadot-app/Modules/Products/`: `ProductRuntimeProtocol.swift` at the root
 defines the runtime protocols (+ the SPA factory protocol); `Chat/Rust/` and `SPA/Rust/`
@@ -82,7 +82,8 @@ Rules:
    (`TrUAPIChatHandler`) are built by `ProductBotFactory.create(resolved:)`, which builds no
    bot while the Pocket's workers are not running. There is no session/handle
    entity: each creation assembles core + bridge + connection pool + ws-bridge via a
-   fresh `RustRuntimeEnvironment`. Nothing rust-related is built at app startup.
+   fresh `RustRuntimeEnvironment`. Nothing rust-related is built at app startup except the core's
+   Remote Config store, which is opened there (rule 9).
 2. **The runtime owns setup and teardown.** `SPARuntimeProtocol.start(with engine:)`
    activates the local session and starts the localhost ws-bridge
    (`CoreModel.startSession()` — creation via `makeRustCore` is side-effect free), resolves
@@ -149,6 +150,25 @@ Rules:
    On `willEnterForeground` the pool revalidates every socket that lived through the background:
    past `ResumePolicy.expiryThreshold` it `expire()`s all of them, otherwise it
    `probe(timeout:)`s each and only silent ones close (`.livenessTimeout`).
+9. **Remote Config values are read from the core's store.** `FirebaseApplicationService.shared`
+   owns one `CoreRemoteConfigStore`. In builds with a debug menu it passes a `CoreStorageBackend`
+   over `TrUAPILocalStorage.createCoreLocalStorage()` to Rust. Rust restores the override map
+   from a host-global slot in UserDefaults. Other builds pass `nil` and skip override storage.
+   Firebase forwards its activated values before the service returns and after each activation.
+   It sends only the keys in `states()` that Firebase holds. Hosted unit tests skip the initial
+   forward because the Swift Testing pool can starve the thread loading the Firebase cache.
+   After the first successful sync, `FirebaseFacade` activates every real-time update the SDK
+   fetches. It serializes activations with scheduled fetches. After migrations,
+   `AppSharedInitializer` starts `ChainSyncService` observing Rust changes. The service waits
+   for the first valid app configuration, then syncs when the effective `chains_v2` or the chain facts change.
+   Factory reset pauses sync and waits for pending writes before deleting the stores.
+   The next valid fetch rebuilds the registry even if the chain data is unchanged.
+   App code reads each `CoreRemoteConfig` case through `CoreRemoteConfigStoreProtocol`
+   (`isOn`, `number`, `text`). The debug menu observes Rust changes. Clearing overrides and
+   factory reset both call `clearOverrides()` so the current process also drops its overrides.
+   `TrUAPIHostRuntimeProvider` passes the same store to the runtime. Only runtime startup
+   prepares the database directory and opens SQLite. A failed runtime start can retry without
+   opening another store. See `docs/PUBLISHING.md` for the debug screen and Remote Config keys.
 
 ## Seams
 

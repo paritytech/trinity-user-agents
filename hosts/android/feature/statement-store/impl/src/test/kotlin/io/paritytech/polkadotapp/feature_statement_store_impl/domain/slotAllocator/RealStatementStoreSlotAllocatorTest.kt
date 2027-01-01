@@ -76,7 +76,7 @@ class RealStatementStoreSlotAllocatorTest {
     private val renewer: StatementStoreSlotRenewer = mock(StatementStoreSlotRenewer::class.java)
     private val slotReplacer: StatementStoreSlotReplacer = mock(StatementStoreSlotReplacer::class.java)
     private val lock = StatementStoreSlotRenewalLock()
-    private val knownChains = KnownChains(people = chainId, assetHub = "assetHub", bulletIn = "bulletIn", hydration = null)
+    private val knownChains = KnownChains(people = chainId, assetHub = "assetHub", bulletIn = "bulletIn")
 
     private val allocator = RealStatementStoreSlotAllocator(
         appContext = appContext,

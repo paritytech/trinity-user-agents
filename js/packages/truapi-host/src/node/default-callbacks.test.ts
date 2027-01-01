@@ -29,6 +29,9 @@ const hostCallbacks = {
     },
     async write() {},
     async clear() {},
+    async keys() {
+      return [];
+    },
     async clearProduct() {},
     subscribeStorage(): AsyncIterable<never> {
       return {
@@ -93,23 +96,6 @@ describe("createHeadlessHostCallbacks", () => {
     await expect(
       callbacks.notifications.pushNotification({} as never),
     ).rejects.toThrow(/headless host/);
-  });
-
-  it("builds V4 everywhere unless the host lists its V5 chains", async () => {
-    const v5 = {
-      async transactionExtensionVersions() {
-        return { chains: [] };
-      },
-    };
-    expect({
-      default:
-        await createHeadlessHostCallbacks(
-          hostCallbacks,
-        ).extrinsicVersion.transactionExtensionVersions(),
-      passedThrough:
-        createHeadlessHostCallbacks({ ...hostCallbacks, extrinsicVersion: v5 })
-          .extrinsicVersion === v5,
-    }).toEqual({ default: { chains: [] }, passedThrough: true });
   });
 
   // The core reads the first item as the current value and keeps the stream

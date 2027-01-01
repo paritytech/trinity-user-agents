@@ -6,8 +6,8 @@ import io.paritytech.polkadotapp.common.domain.model.AeadKey
 import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.common.utils.blake2b256
+import io.paritytech.polkadotapp.feature_device_sync_api.domain.transfer.DeviceTransferRequestId
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.SessionSharedSecret
-import java.util.UUID
 
 class DeviceTransferSeed private constructor(entropy: ByteArray) {
     companion object {
@@ -38,7 +38,7 @@ class DeviceTransferSeed private constructor(entropy: ByteArray) {
     val activeDeviceTopic: DataByteArray = khash(entropy, ACTIVE_DEVICE_TOPIC_LABEL).toDataByteArray()
     val activeDeviceKey: AeadKey = hkdfSha256(khash(entropy, ACTIVE_DEVICE_KEY_LABEL))
 
-    fun sessionSecret(requestId: UUID): SessionSharedSecret {
+    fun sessionSecret(requestId: DeviceTransferRequestId): SessionSharedSecret {
         return SessionSharedSecret.fromDerivedBytes(khash(transferSeed, SESSION_KEY_LABEL + requestId))
     }
 }

@@ -5,23 +5,32 @@ import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.enco
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ChatStateSyncUseCase
+import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ChatStateSyncUseCase.SettledPayment
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRequest
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatStateForSync
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatVariant
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.Contact
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.isIncoming
+import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatMessageProcessingRepository
+import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatMessageRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatRequestRepository
+import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatSeenRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ContactDevicesRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ContactsRepository
 import io.paritytech.polkadotapp.feature_chats_impl.domain.ChatEngine
 import io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest.OutgoingChatRequestService
 import io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest.delivery.ChatRequestPayloadLoader
+import io.paritytech.polkadotapp.feature_chats_impl.domain.extension.CoinagePaymentProcessingExtension
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatSeenState
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.LastSeenMessage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.merge
 import timber.log.Timber
 import javax.inject.Inject
 import kotlin.time.Instant
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage.Content.CoinagePayment.Status as PaymentStatus
 
 class RealChatStateSyncUseCase @Inject constructor(
     private val contactsRepository: ContactsRepository,
@@ -29,6 +38,9 @@ class RealChatStateSyncUseCase @Inject constructor(
     private val payloadLoader: ChatRequestPayloadLoader,
     private val outgoingChatRequestService: OutgoingChatRequestService,
     private val contactDevicesRepository: ContactDevicesRepository,
+    private val chatMessageRepository: ChatMessageRepository,
+    private val chatMessageProcessingRepository: ChatMessageProcessingRepository,
+    private val chatSeenRepository: ChatSeenRepository,
     private val chatEngine: ChatEngine,
 ) : ChatStateSyncUseCase {
     override suspend fun getChatState(changedAfter: Instant?): ChatStateForSync {
@@ -49,8 +61,54 @@ class RealChatStateSyncUseCase @Inject constructor(
         )
     }
 
+    override suspend fun getSettledPayments(processedAfter: Instant?): List<SettledPayment> {
+        return chatMessageRepository.getPaymentsProcessedAfter(CoinagePaymentProcessingExtension.ID, processedAfter)
+            .mapNotNull { it.toSettledPayment() }
+    }
+
+    override suspend fun getSeenStates(updatedAfter: Instant?): List<ChatStateForSync.SeenState> {
+        return chatSeenRepository.getSeenStatesUpdatedAfter(updatedAfter).mapNotNull { it.toSyncedSeenState() }
+    }
+
+    private suspend fun ChatSeenState.toSyncedSeenState(): ChatStateForSync.SeenState? {
+        val peerSeen = peerSeenOrder.takeIf { it > 0 }
+            ?.let { chatSeenRepository.getNewestSentOutgoingMessageUpToOrder(ChatId.fromContact(contactAccountId), it) }
+            ?.toSeenMark()
+        val sentSeen = lastSentSeen?.toSeenMark()
+
+        if (peerSeen == null && sentSeen == null) return null
+
+        return ChatStateForSync.SeenState(contactAccountId = contactAccountId, peerSeen = peerSeen, sentSeen = sentSeen)
+    }
+
+    private fun LastSeenMessage.toSeenMark() = ChatStateForSync.SeenMark(messageId = id, timestamp = timestamp)
+
     override fun observeChatStateChanges(): Flow<Unit> {
-        return merge(chatRequestRepository.observeStatusChanges(), contactDevicesRepository.observeLocalUpdates())
+        return merge(
+            chatRequestRepository.observeStatusChanges(),
+            contactDevicesRepository.observeLocalUpdates(),
+            chatMessageProcessingRepository.observeProcessedChanges(CoinagePaymentProcessingExtension.ID),
+            chatSeenRepository.observeSeenStateChanges(),
+        )
+    }
+
+    private fun ChatMessage.toSettledPayment(): SettledPayment? {
+        val payment = content as? ChatMessage.Content.CoinagePayment ?: return null
+        val contact = chatId.chatVariant() as? ChatVariant.Contact ?: return null
+
+        val outcome = when (val status = payment.status) {
+            is PaymentStatus.Transferred -> SettledPayment.Outcome.Claimed(partial = status.amount.takeIf { it < payment.totalValue })
+            PaymentStatus.FailedDetection, PaymentStatus.FailedTransfer -> SettledPayment.Outcome.Failed
+            is PaymentStatus.Reclaimed -> SettledPayment.Outcome.Reclaimed(status.amount)
+            PaymentStatus.Detecting,
+            is PaymentStatus.Detected,
+            is PaymentStatus.PartiallyClaimed,
+            PaymentStatus.ClaimWindowExpired,
+            PaymentStatus.Reclaiming,
+            PaymentStatus.ReclaimFailed -> return null
+        }
+
+        return SettledPayment(contactAccountId = contact.contactAccountId, messageId = id, outcome = outcome)
     }
 
     private suspend fun blockStates(changedAfter: Instant?): List<ChatStateForSync.BlockState> {

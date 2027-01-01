@@ -30,7 +30,7 @@ PolkadotApp is split across **35+ feature modules** and **15+ tool modules**, ea
 ├── feature/<name>/impl     ← implementations + Compose UI + DI bindings
 ├── tools/<name>/api        ← cross-cutting tool contracts
 ├── tools/<name>/impl       ← tool implementations
-├── bindings/<name>         ← Rust FFI (Bandersnatch, HydraDX math)
+├── bindings/<name>         ← Rust FFI (Bandersnatch, sr25519 VRF)
 └── test-shared/            ← test fixtures
 ```
 

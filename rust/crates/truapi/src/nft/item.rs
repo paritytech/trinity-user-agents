@@ -8,9 +8,14 @@ use truapi::latest::GenericError;
 use super::{
 	dao,
 	keys::{ItemIndex, ItemKey, ItemKeyDeriver, ItemSlot},
+	ledger::SessionEnded,
 	purse::{PurseId, UnknownPurse},
 };
-use crate::{installation::InstallationId, runtime::AuthorityError, store::DbError};
+use crate::{
+	installation::{InstallationId, InstallationNotActive},
+	runtime::AuthorityError,
+	store::DbError,
+};
 
 /// Why items could not be allocated.
 #[derive(Debug, thiserror::Error)]
@@ -34,6 +39,12 @@ pub enum AllocateItemsError {
 	/// Deriving a key failed, for example without a session.
 	#[error(transparent)]
 	Derive(#[from] AuthorityError),
+	/// The session ended while the call waited for the purses to be ready.
+	#[error(transparent)]
+	SessionEnded(#[from] SessionEnded),
+	/// This installation stopped being the active one before the write.
+	#[error(transparent)]
+	NotActive(#[from] InstallationNotActive),
 	/// The database failed.
 	#[error(transparent)]
 	Db(#[from] DbError),
@@ -104,23 +115,32 @@ pub fn allocate_items_in(
 		Ok(slots) => slots,
 		Err(refused) => return Ok(Err(refused)),
 	};
-	let items = match derive_at(keys, slots) {
+	let items = match derive_keyed_slots(keys, slots) {
 		Ok(items) => items,
-		Err(refused) => return Ok(Err(refused)),
+		Err(error) => return Ok(Err(error.into())),
 	};
 	dao::insert_items(tx, &items)?;
 	Ok(Ok(items.into_iter().map(|(_, key)| key).collect()))
 }
 
 /// Each of `slots` with the key derived at it.
-fn derive_at(
+pub fn derive_keyed_slots(
 	keys: &dyn ItemKeyDeriver,
 	slots: Vec<ItemSlot>,
-) -> Result<Vec<(ItemSlot, ItemKey)>, AllocateItemsError> {
+) -> Result<Vec<(ItemSlot, ItemKey)>, AuthorityError> {
 	let derived = keys.derive_item_keys(&slots)?;
+	pair_slots_with_keys(slots, derived)
+}
+
+/// Pairs each of `slots` with its key from `derived`, in order. Fails when the
+/// two have different lengths.
+pub fn pair_slots_with_keys(
+	slots: Vec<ItemSlot>,
+	derived: Vec<ItemKey>,
+) -> Result<Vec<(ItemSlot, ItemKey)>, AuthorityError> {
 	if derived.len() != slots.len() {
 		let reason = format!("derived {} keys for {} slots", derived.len(), slots.len());
-		return Err(AuthorityError::Unavailable { reason }.into());
+		return Err(AuthorityError::Unavailable { reason });
 	}
 	Ok(slots.into_iter().zip(derived).collect())
 }

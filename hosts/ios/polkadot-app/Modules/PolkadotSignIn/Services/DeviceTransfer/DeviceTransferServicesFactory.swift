@@ -164,7 +164,6 @@ private extension DeviceTransferServicesFactory {
             chatStateApplier: DeviceSyncChatStateApplier(
                 databaseService: facade.databaseService,
                 remoteContactResolver: remoteContactResolver,
-                tldProvider: DotNsTldProviderFacade.shared,
                 orderAllocator: FileChatMessageOrderAllocator.shared,
                 logger: logger
             ),

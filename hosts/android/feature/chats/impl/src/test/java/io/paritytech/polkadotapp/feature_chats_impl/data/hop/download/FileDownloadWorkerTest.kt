@@ -3,9 +3,13 @@ package io.paritytech.polkadotapp.feature_chats_impl.data.hop.download
 import android.content.Context
 import androidx.work.WorkerParameters
 import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import io.paritytech.polkadotapp.feature_chats_impl.data.hop.transfer.TransferQueueProcessor
+import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.ActiveInstallationState
+import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.ActiveInstallationStateProvider
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import io.paritytech.polkadotapp.common.R as RCommon
@@ -22,6 +26,9 @@ class FileDownloadWorkerTest {
         parameters = mockk<WorkerParameters>(relaxed = true),
         transferQueueProcessor = mockk<TransferQueueProcessor>(relaxed = true),
         transferQueue = transferQueue,
+        activeInstallationStateProvider = mockk<ActiveInstallationStateProvider> {
+            every { observeState() } returns MutableStateFlow(ActiveInstallationState.THIS_INSTALLATION)
+        },
     )
 
     @Test

@@ -3,9 +3,7 @@
 // Every import is a foreign function, which only unsafe code can call.
 #![allow(unsafe_code)]
 
-use truapi_worker_guest::{GuestHost, LogLevel};
-
-use crate::abi;
+use truapi_worker_abi::{GuestHost, LogLevel, NO_MODULE};
 
 #[link(wasm_import_module = "host")]
 unsafe extern "C" {
@@ -17,8 +15,10 @@ unsafe extern "C" {
 	fn now_ms() -> f64;
 	fn fill_random(bytes: *mut u8, len: usize);
 	fn log(level: u32, message: *const u8, len: usize);
+	fn entry_failed(message: *const u8, len: usize);
 	fn should_interrupt() -> u32;
 	fn start_error(message: *const u8, len: usize);
+	fn utc_offset_seconds(time: i64) -> i32;
 }
 
 /// The host on the other side of the module's imports.
@@ -29,6 +29,13 @@ impl Imports {
 	pub fn start_error(message: &str) {
 		// SAFETY: the pointer and length describe `message`, which outlives the call.
 		unsafe { start_error(message.as_ptr(), message.len()) }
+	}
+
+	/// How far the local time of the host's process is ahead of UTC at `time`, which
+	/// counts seconds since 1970.
+	pub fn utc_offset_seconds(time: i64) -> i32 {
+		// SAFETY: the import takes a plain number.
+		unsafe { utc_offset_seconds(time) }
 	}
 }
 
@@ -41,7 +48,7 @@ impl GuestHost for Imports {
 	fn load_module(&self, name: &str) -> Option<Vec<u8>> {
 		// SAFETY: the pointer and length describe `name`, which outlives the call.
 		let len = unsafe { module_len(name.as_ptr(), name.len()) };
-		if len == abi::NO_MODULE {
+		if len == NO_MODULE {
 			return None;
 		}
 		let mut source = vec![0; usize::try_from(len).ok()?];
@@ -71,14 +78,13 @@ impl GuestHost for Imports {
 	}
 
 	fn log(&self, level: LogLevel, message: &str) {
-		let level = match level {
-			LogLevel::Debug => abi::LOG_DEBUG,
-			LogLevel::Info => abi::LOG_INFO,
-			LogLevel::Warn => abi::LOG_WARN,
-			LogLevel::Error => abi::LOG_ERROR,
-		};
 		// SAFETY: the pointer and length describe `message`, which outlives the call.
-		unsafe { log(level, message.as_ptr(), message.len()) }
+		unsafe { log(level as u32, message.as_ptr(), message.len()) }
+	}
+
+	fn entry_failed(&self, error: &str) {
+		// SAFETY: the pointer and length describe `error`, which outlives the call.
+		unsafe { entry_failed(error.as_ptr(), error.len()) }
 	}
 
 	fn should_interrupt(&self) -> bool {

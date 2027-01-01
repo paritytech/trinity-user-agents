@@ -3,7 +3,6 @@
 
 use core::fmt::{self, Write};
 
-use parity_scale_codec::Decode;
 use scale_info::{PortableRegistry, TypeDef, TypeDefPrimitive};
 use subxt::{
 	ArcMetadata, Metadata,
@@ -17,11 +16,7 @@ use super::{
 	ExtrinsicBuildError,
 	call::{AnyCall, call_info_by_name, encode_call_args},
 };
-use crate::chain_runtime::encode_hex;
-
-/// The prefix of the generic Substrate address format, for a chain whose
-/// metadata names none.
-const GENERIC_SS58_PREFIX: u16 = 42;
+use crate::{chain_runtime::encode_hex, ss58::AddressPrefix};
 
 /// A call of a chain, with the metadata it was decoded against.
 #[derive(Debug)]
@@ -144,23 +139,16 @@ fn decode_call_checked(
 }
 
 /// The chain's address prefix from its `System::SS58Prefix` constant, or the
-/// generic prefix when the chain declares none or one that is not a `u16`.
-fn ss58_prefix(metadata: &Metadata) -> u16 {
-	let system = metadata.pallet_by_name("System");
-	let Some(constant) = system.and_then(|system| system.constant_by_name("SS58Prefix")) else {
-		return GENERIC_SS58_PREFIX;
-	};
-	u16::decode(&mut constant.value()).unwrap_or_else(|error| {
-		tracing::warn!(%error, "System::SS58Prefix is not a u16, so addresses show the generic prefix");
-		GENERIC_SS58_PREFIX
-	})
+/// generic prefix when the chain declares no valid one.
+fn ss58_prefix(metadata: &Metadata) -> AddressPrefix {
+	AddressPrefix::declared_by(metadata).unwrap_or(AddressPrefix::GENERIC)
 }
 
 /// Writes the values whose type calls for it: accounts as addresses and byte
 /// sequences as text or hex. scale-value writes every other value itself.
 struct CallTextFormatter {
 	metadata: ArcMetadata,
-	ss58_prefix: u16,
+	ss58_prefix: AddressPrefix,
 }
 
 impl CallTextFormatter {
@@ -238,7 +226,7 @@ fn printable_text(bytes: &[u8]) -> Option<&str> {
 }
 
 /// `public_key` as an SS58 address with `prefix`, as Substrate encodes it.
-fn ss58_address(public_key: [u8; 32], prefix: u16) -> String {
+fn ss58_address(public_key: [u8; 32], prefix: AddressPrefix) -> String {
 	let mut data = ss58_prefix_bytes(prefix);
 	data.extend_from_slice(&public_key);
 	let checksum_preimage = [b"SS58PRE".as_slice(), &data].concat();
@@ -249,8 +237,8 @@ fn ss58_address(public_key: [u8; 32], prefix: u16) -> String {
 
 /// The prefix's 14 bits as Substrate writes them: one byte below 64,
 /// otherwise the two-byte form that sets bit 6 of the first byte.
-fn ss58_prefix_bytes(prefix: u16) -> Vec<u8> {
-	let ident = prefix & 0b0011_1111_1111_1111;
+fn ss58_prefix_bytes(prefix: AddressPrefix) -> Vec<u8> {
+	let ident = u16::from(prefix);
 	let [low, high] = ident.to_le_bytes();
 	if ident < 64 {
 		return vec![low];

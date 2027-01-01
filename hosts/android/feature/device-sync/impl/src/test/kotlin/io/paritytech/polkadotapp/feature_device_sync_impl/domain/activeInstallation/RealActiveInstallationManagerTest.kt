@@ -1,14 +1,17 @@
 package io.paritytech.polkadotapp.feature_device_sync_impl.domain.activeInstallation
 
+import io.paritytech.polkadotapp.common.data.storage.preferences.Preferences
 import io.paritytech.polkadotapp.common.domain.model.AeadKey
 import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
+import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessReportCollector
 import io.paritytech.polkadotapp.feature_coinage_api.data.installation.CoinageCurrentInstallationRepository
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.CoinageInstallationId
 import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.ActiveInstallation
 import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.InstallationStatus
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.activeInstallation.ActiveInstallationRecordRepository
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.activeInstallation.ActiveInstallationRecordsPage
+import io.paritytech.polkadotapp.feature_device_sync_impl.data.activeInstallation.InstallationStatusStorage
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.device.DeviceInfo
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.device.DeviceInfoProvider
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.transfer.DeviceTransferSeed
@@ -20,7 +23,10 @@ import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.mockito.Mockito.RETURNS_DEEP_STUBS
+import org.mockito.Mockito.mock
 import kotlin.time.Instant
 
 class RealActiveInstallationManagerTest {
@@ -77,6 +83,15 @@ class RealActiveInstallationManagerTest {
         assertEquals(emptyList<DataByteArray>(), recordRepository.publishedInstallationIds)
     }
 
+    @Test
+    fun `fails activation after 10 failed publishes even when the next one would succeed`() = runTest {
+        withPublishFailures(count = 10)
+
+        val result = with(StalenessReportCollector.NoOp) { manager().activateThisInstallation() }
+
+        assertTrue("expected a failure but was $result", result.isFailure)
+    }
+
     private fun withRecords(vararg records: ActiveInstallation) {
         recordRepository.page = ActiveInstallationRecordsPage(records.toList(), hasUnreadableRecords = false, isComplete = true)
     }
@@ -85,18 +100,25 @@ class RealActiveInstallationManagerTest {
         recordRepository.page = ActiveInstallationRecordsPage(emptyList(), hasUnreadableRecords = true, isComplete = true)
     }
 
+    private fun withPublishFailures(count: Int) {
+        repeat(count) { recordRepository.publishResults += Result.failure(IllegalStateException("statement store is down")) }
+    }
+
     private suspend fun TestScope.followWithManager(): RealActiveInstallationManager {
-        val manager = RealActiveInstallationManager(
-            seedProvider = FakeSeedProvider(),
-            currentInstallationRepository = FakeCurrentInstallationRepository(ownInstallationId),
-            recordRepository = recordRepository,
-            deviceInfoProvider = FakeDeviceInfoProvider(),
-            timeProvider = FakeTimeProvider { NOW_MILLIS },
-            dispatchers = testDispatchers(),
-        )
+        val manager = manager()
         manager.followActiveInstallation()
         return manager
     }
+
+    private fun TestScope.manager() = RealActiveInstallationManager(
+        seedProvider = FakeSeedProvider(),
+        currentInstallationRepository = FakeCurrentInstallationRepository(ownInstallationId),
+        recordRepository = recordRepository,
+        deviceInfoProvider = FakeDeviceInfoProvider(),
+        timeProvider = FakeTimeProvider { NOW_MILLIS },
+        dispatchers = testDispatchers(),
+        statusStorage = InstallationStatusStorage(mock(Preferences::class.java, RETURNS_DEEP_STUBS)),
+    )
 
     private fun record(installationId: DataByteArray, activatedAtMillis: Long) = ActiveInstallation(
         installationId = installationId,

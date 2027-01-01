@@ -13,7 +13,7 @@ use rquickjs::{
 	module::Declared,
 };
 
-use crate::GuestHost;
+use truapi_worker_abi::GuestHost;
 
 /// The module name `specifier` means when imported from `base`, or `None` when it is bare
 /// or leaves the worker's folder.

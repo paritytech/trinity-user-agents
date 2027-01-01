@@ -40,7 +40,7 @@ extension W3sPayDeeplinkService: URLHandlingServiceProtocol {
             return false
         }
 
-        let name = queryItems.first(where: { $0.name == Constants.name })?.value?.removingPercentEncoding ?? id
+        let name = recipientLabel(in: components) ?? id
 
         Task { @MainActor [launcher] in
             launcher.launch(
@@ -48,7 +48,6 @@ extension W3sPayDeeplinkService: URLHandlingServiceProtocol {
                 topic: topic,
                 paymentId: id,
                 amount: amount,
-                // No merchant config on the deeplink path — fall back to the id.
                 recipientLabel: name
             )
         }
@@ -57,6 +56,22 @@ extension W3sPayDeeplinkService: URLHandlingServiceProtocol {
 }
 
 private extension W3sPayDeeplinkService {
+    /// The optional `name`, decoded as a form value: Terminal builds the link with
+    /// `URLSearchParams`, which writes a space as "+", and Android's `Uri.getQueryParameter`
+    /// reads it the same way. `queryItems` would keep the "+" and has already removed the
+    /// percent-encoding, so this decodes the raw value once. A missing, empty or
+    /// whitespace-only name gives nil.
+    func recipientLabel(in components: URLComponents) -> String? {
+        guard
+            let raw = components.percentEncodedQueryItems?.first(where: { $0.name == Constants.name })?.value,
+            let name = raw.replacingOccurrences(of: "+", with: " ").removingPercentEncoding,
+            !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            return nil
+        }
+        return name
+    }
+
     enum Constants {
         static let host = "pay"
         static let path = "/cheque"

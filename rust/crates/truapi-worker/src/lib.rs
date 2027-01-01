@@ -28,4 +28,4 @@ mod script_worker;
 mod session;
 
 pub use script_worker::{ScriptWorker, Trap, WorkerHost, WorkerLimits, WorkerScript, WorkerStop};
-pub use truapi_worker_guest::{LogLevel, StartError};
+pub use truapi_worker_abi::{LogLevel, StartError};

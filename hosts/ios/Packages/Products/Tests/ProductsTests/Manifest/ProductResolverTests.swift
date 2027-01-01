@@ -15,21 +15,6 @@ struct ProductResolverTests {
         #expect(try resolved.contentId(for: .app).rawValue == "hackm3.dot")
     }
 
-    @Test func propagatesUnavailableNetworkBeforeReadingRecords() async throws {
-        let stub = StubProductMetadataRepository()
-        let resolver = ProductResolver(
-            metadataRepository: stub,
-            hostProvider: ProductHostFactory(tldProvider: FailingTldProvider()),
-            logger: SilentLogger(),
-            screening: .passingThrough
-        )
-
-        await #expect(throws: FailingTldProvider.Unreachable.self) {
-            try await resolver.resolve(ProductId("worker.hackm3.dot"))
-        }
-        #expect(stub.readCount == 0)
-    }
-
     @Test(arguments: ["hackm3.paseo", "worker.hackm3.paseo", "localhost:3000"])
     func rejectsProductsOutsideTheNetworkBeforeReadingRecords(_ input: String) async throws {
         let stub = StubProductMetadataRepository()
@@ -184,7 +169,7 @@ struct ProductResolverTests {
 private func makeResolver(_ stub: StubProductMetadataRepository) -> ProductResolver {
     ProductResolver(
         metadataRepository: stub,
-        hostProvider: ProductHostFactory(tldProvider: StubTldProvider()),
+        hostProvider: ProductHostFactory(stack: TestStack.polkadot),
         logger: SilentLogger(),
         screening: .passingThrough
     )

@@ -58,11 +58,7 @@ private struct StubHostProvider: ProductHostProviding {
         nil
     }
 
-    func resolveHost(label _: String) async throws -> ProductHost? {
-        nil
-    }
-
-    func resolveHost(rawString _: String) async throws -> ProductHost? {
+    func shareURL(for _: ProductHost) -> URL? {
         nil
     }
 }
@@ -127,8 +123,8 @@ struct RustRuntimeBridgeTests {
     /// reach the router's app-link path, which takes it to the Pocket.
     @Test func navigateToHandsAPocketLinkToTheAppLinkPath() async throws {
         let router = MockNavigationRouter()
-        let bridge = makeBridge(
-            hostProvider: ProductHostFactory(tldProvider: StubDotNsTldProvider(tld: "dot")),
+        let bridge = try makeBridge(
+            hostProvider: ProductHostFactory(stack: TestStacks.polkadot()),
             router: router
         )
         let link = "polkadotapp://pocket/add?product=game.dot&card=loyalty"
