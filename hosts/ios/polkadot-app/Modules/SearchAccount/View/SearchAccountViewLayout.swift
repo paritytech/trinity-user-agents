@@ -12,12 +12,6 @@ final class SearchAccountViewLayout: UIView {
         $0.separatorStyle = .none
     }
 
-    let scanButton = UIBarButtonItem(
-        image: .scanBarButton,
-        style: .plain,
-        target: nil,
-        action: nil
-    )
     let addressInputView = RecipientInputView()
 
     let loadingView: LoadingView = .create {

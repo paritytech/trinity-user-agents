@@ -36,3 +36,9 @@ extension ChatRequestListViewController: ChatRequestListViewProtocol {
         viewModel.items = items
     }
 }
+
+// MARK: - NavigationBarHiding
+
+extension ChatRequestListViewController: NavigationBarHiding {
+    var hidesNavigationBar: Bool { true }
+}

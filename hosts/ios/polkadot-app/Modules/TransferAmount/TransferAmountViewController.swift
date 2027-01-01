@@ -3,6 +3,7 @@ import UIKit_iOS
 import Foundation_iOS
 import FoundationExt
 import PolkadotUI
+import UIKitExt
 
 final class TransferAmountViewController: UIViewController, ViewHolder {
     typealias RootViewType = TransferAmountViewLayout
@@ -10,7 +11,9 @@ final class TransferAmountViewController: UIViewController, ViewHolder {
     let presenter: TransferAmountPresenterProtocol
 
     var keyboardHandler: KeyboardHandler?
+    var onTopBarItemChanged: (() -> Void)?
     private var isAmountInputEnabled = true
+    private var isNavigationLocked = false
     private var paymentAssetViewModel: PaymentAssetViewModelProtocol?
 
     init(presenter: TransferAmountPresenterProtocol) {
@@ -54,6 +57,11 @@ final class TransferAmountViewController: UIViewController, ViewHolder {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
 
+        // The tab's stack turns the swipes back on when it returns to the screen, as after a Tab switch.
+        if isNavigationLocked {
+            navigationController?.setSystemBackSwipesEnabled(false)
+        }
+
         if isAmountInputEnabled {
             rootView.amountInputView.textField.becomeFirstResponder()
         }
@@ -76,16 +84,12 @@ final class TransferAmountViewController: UIViewController, ViewHolder {
         rootView.balanceView.addAction(maxAction, for: .touchUpInside)
     }
 
-    func lockScreenNavigation() {
-        navigationItem.leftBarButtonItem?.isHidden = true
-        navigationItem.hidesBackButton = true
-        navigationController?.interactivePopGestureRecognizer?.isEnabled = false
-    }
-
-    func unlockScreenNavigation() {
-        navigationItem.leftBarButtonItem?.isHidden = false
-        navigationItem.hidesBackButton = false
-        navigationController?.interactivePopGestureRecognizer?.isEnabled = true
+    func setNavigationLocked(_ isLocked: Bool) {
+        isNavigationLocked = isLocked
+        navigationItem.leftBarButtonItem?.isHidden = isLocked
+        navigationItem.hidesBackButton = isLocked
+        navigationController?.setSystemBackSwipesEnabled(!isLocked)
+        onTopBarItemChanged?()
     }
 
     func setupLocalization() {
@@ -229,13 +233,13 @@ extension TransferAmountViewController: TransferAmountViewProtocol {
     }
 
     func didStartSubmission() {
-        lockScreenNavigation()
+        setNavigationLocked(true)
         didStartLoading()
     }
 
     func didStopSubmission() {
         didStopLoading()
-        unlockScreenNavigation()
+        setNavigationLocked(false)
     }
 
     func didStartLoading() {
@@ -251,7 +255,7 @@ extension TransferAmountViewController: TransferAmountViewProtocol {
     }
 
     func didUnlockNavigation() {
-        unlockScreenNavigation()
+        setNavigationLocked(false)
     }
 
     #if TESTNET_FEATURE
@@ -259,4 +263,24 @@ extension TransferAmountViewController: TransferAmountViewProtocol {
             rootView.bind(strategyDebugInfo: strategyDebugInfo)
         }
     #endif
+}
+
+// MARK: - NavigationBarHiding
+
+extension TransferAmountViewController: NavigationBarHiding {
+    /// The first screen of a presented stack keeps the system navigation bar.
+    var hidesNavigationBar: Bool {
+        navigationController?.viewControllers.first !== self
+    }
+}
+
+// MARK: - TopBarItemProviding
+
+extension TransferAmountViewController: TopBarItemProviding {
+    var topBarItem: TopBarItem {
+        TopBarItem(
+            title: String(localized: .transferMainTitle),
+            back: isNavigationLocked ? nil : topBarBack
+        )
+    }
 }
