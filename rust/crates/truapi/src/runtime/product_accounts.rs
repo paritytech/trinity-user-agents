@@ -238,6 +238,21 @@ impl<H: AccountHolder> ProductAccounts<H> {
 		self.accounts.create_proof(session, cx, &self.connection.product, request).await
 	}
 
+	/// Prove Lite personhood for this product's service enrollment.
+	pub async fn service_personhood_proof(
+		&self,
+		session: &AuthoritySession,
+		cx: &CallContext,
+		request: truapi::latest::ServicePersonhoodProofRequest,
+	) -> Result<
+		truapi::latest::ServicePersonhoodProofResponse,
+		truapi::latest::ServicePersonhoodProofError,
+	> {
+		self.accounts
+			.service_personhood_proof(session, cx, &self.connection, request)
+			.await
+	}
+
 	/// Register a ring-VRF key owned by this product.
 	pub async fn register_ring_vrf_key(
 		&self,

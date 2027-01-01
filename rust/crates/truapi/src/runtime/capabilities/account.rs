@@ -19,7 +19,8 @@ use truapi::{
 		HostAccountSignVrfRequest, HostAccountSignVrfResponse, HostGetLegacyAccountsError,
 		HostGetLegacyAccountsRequest, HostGetLegacyAccountsResponse, HostGetUserIdError,
 		HostGetUserIdRequest, HostGetUserIdResponse, HostRequestLoginError,
-		HostRequestLoginRequest, HostRequestLoginResponse,
+		HostRequestLoginRequest, HostRequestLoginResponse, ServicePersonhoodProofError,
+		ServicePersonhoodProofRequest, ServicePersonhoodProofResponse,
 	},
 };
 
@@ -95,6 +96,26 @@ impl<H: AccountHolder> Account for ProductRuntimeHost<H> {
 					.create_proof(&session, cx, request)
 					.await
 					.map_err(|err| CallError::Domain(ring_vrf_proof_error(err)))
+			})
+			.await
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "account.create_service_personhood_proof"))]
+	async fn create_service_personhood_proof(
+		&self,
+		cx: &CallContext,
+		request: ServicePersonhoodProofRequest,
+	) -> Result<ServicePersonhoodProofResponse, CallError<ServicePersonhoodProofError>> {
+		version(request)
+			.exec(|request| async move {
+				let session = self
+					.accounts
+					.current_session()
+					.ok_or(CallError::Domain(latest::ServicePersonhoodProofError::Rejected))?;
+				self.accounts
+					.service_personhood_proof(&session, cx, request)
+					.await
+					.map_err(CallError::Domain)
 			})
 			.await
 	}

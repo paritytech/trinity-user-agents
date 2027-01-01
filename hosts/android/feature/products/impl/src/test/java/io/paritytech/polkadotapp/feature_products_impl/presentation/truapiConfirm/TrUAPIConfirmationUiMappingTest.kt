@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.feature_products_impl.presentation.truapiConfirm
 
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIConfirmation
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.toConfirmation
 import kotlinx.collections.immutable.persistentListOf
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -10,11 +11,32 @@ import uniffi.truapi.HonourNotice
 import uniffi.truapi.HonourVoteRemoval
 import uniffi.truapi.HonourSheet
 import uniffi.truapi.ProductId
+import uniffi.truapi.ServicePersonhoodProofReview
+import uniffi.truapi.UserConfirmationReview
 import kotlin.time.Instant
 import io.paritytech.polkadotapp.common.R as RCommon
 
 class TrUAPIConfirmationUiMappingTest {
     private val caller = ProductId.parse("caller.dot").getOrThrow()
+
+    @Test
+    fun `personhood review names its requester and offers a one-time choice without technical details`() {
+        val review = UserConfirmationReview.ServicePersonhoodProof(ServicePersonhoodProofReview(productId = caller))
+        val state = (review.toConfirmation() as TrUAPIConfirmation.Prompt).toUiState()
+
+        assertEquals(
+            TrUAPIConfirmationUiState(
+                titleRes = RCommon.string.truapi_confirm_title_service_personhood,
+                productId = caller,
+                details = persistentListOf(),
+                closeOnly = false,
+                descriptionRes = RCommon.string.truapi_confirm_description_service_personhood,
+                approveRes = RCommon.string.truapi_confirm_allow,
+                rejectRes = RCommon.string.truapi_confirm_deny,
+            ),
+            state,
+        )
+    }
 
     @Test
     fun `honour vote removing other subject vote`() {

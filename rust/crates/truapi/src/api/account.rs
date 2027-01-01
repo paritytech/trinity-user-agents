@@ -15,7 +15,8 @@ use crate::{
 		HostAccountSignVrfRequest, HostAccountSignVrfResponse, HostGetLegacyAccountsError,
 		HostGetLegacyAccountsRequest, HostGetLegacyAccountsResponse, HostGetUserIdError,
 		HostGetUserIdRequest, HostGetUserIdResponse, HostRequestLoginError,
-		HostRequestLoginRequest, HostRequestLoginResponse,
+		HostRequestLoginRequest, HostRequestLoginResponse, ServicePersonhoodProofError,
+		ServicePersonhoodProofRequest, ServicePersonhoodProofResponse,
 	},
 	wire, wire_trait,
 };
@@ -177,6 +178,30 @@ pub trait Account: Send + Sync {
 		_cx: &CallContext,
 		_request: HostAccountCreateProofRequest,
 	) -> Result<HostAccountCreateProofResponse, CallError<HostAccountCreateProofError>> {
+		Err(CallError::unavailable())
+	}
+
+	/// Ask the user to prove Lite personhood to this app for one certificate enrollment.
+	///
+	/// The device holding the membership key builds the context from the calling
+	/// product and proves only the structured enrollment challenge. This does not
+	/// grant access to the personhood key or approve a later request.
+	///
+	/// ```ts
+	/// const zero = "0x0000000000000000000000000000000000000000000000000000000000000000";
+	/// const result = await truapi.account.createServicePersonhoodProof({
+	///   nonce: zero,
+	///   expiresAt: 0n,
+	///   certificateRequestDigest: zero,
+	/// });
+	/// assert(result.isErr(), "an expired service enrollment returned a proof");
+	/// ```
+	#[wire(id = 11)]
+	async fn create_service_personhood_proof(
+		&self,
+		_cx: &CallContext,
+		_request: ServicePersonhoodProofRequest,
+	) -> Result<ServicePersonhoodProofResponse, CallError<ServicePersonhoodProofError>> {
 		Err(CallError::unavailable())
 	}
 

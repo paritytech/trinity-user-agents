@@ -357,6 +357,43 @@ pub struct HostAccountCreateProofResponse {
 	pub ring_revision: u32,
 }
 
+/// A service enrollment challenge bound to one certificate request.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct ServicePersonhoodProofRequest {
+	/// Single-use nonce from the service.
+	pub nonce: [u8; 32],
+	/// Expiry in Unix seconds.
+	pub expires_at: u64,
+	/// BLAKE2b-256 digest of the exact certificate request bytes.
+	pub certificate_request_digest: [u8; 32],
+}
+
+/// A Lite membership proof over the host's structured enrollment transcript.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct ServicePersonhoodProofResponse {
+	/// Single-context Ring-VRF proof bytes.
+	pub proof: Vec<u8>,
+	/// Index of the Lite ring certified by the proof.
+	pub ring_index: u32,
+	/// Revision of the ring's commitment.
+	pub ring_revision: u32,
+}
+
+/// Why no service enrollment proof was returned.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum ServicePersonhoodProofError {
+	/// The user declined or the wallet session ended.
+	Rejected,
+	/// The challenge expired or was issued outside the allowed lifetime.
+	InvalidChallenge,
+	/// The active wallet has no active Lite membership.
+	NoLiteMembership,
+	/// The request did not come from a supported on-device app.
+	Unavailable,
+	/// The host could not obtain a proof. A fresh challenge may be tried.
+	ProofFailed,
+}
+
 /// Response containing all legacy (user-imported) accounts owned by the user.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct HostGetLegacyAccountsResponse {

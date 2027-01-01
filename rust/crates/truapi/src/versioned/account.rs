@@ -12,6 +12,9 @@ truapi_macros::versioned_type! {
 	pub enum HostAccountCreateProofRequest { V1 => v01::HostAccountCreateProofRequest }
 	pub enum HostAccountCreateProofResponse { V1 => v01::HostAccountCreateProofResponse }
 	pub enum HostAccountCreateProofError { V1 => v01::HostAccountCreateProofError }
+	pub enum ServicePersonhoodProofRequest { V1 => v01::ServicePersonhoodProofRequest }
+	pub enum ServicePersonhoodProofResponse { V1 => v01::ServicePersonhoodProofResponse }
+	pub enum ServicePersonhoodProofError { V1 => v01::ServicePersonhoodProofError }
 	pub enum HostAccountRegisterRingVrfKeyRequest { V1 => v01::HostAccountRegisterRingVrfKeyRequest }
 	pub enum HostAccountRegisterRingVrfKeyResponse { V1 => [u8; 32] }
 	pub enum HostAccountRegisterRingVrfKeyError { V1 => v01::HostAccountRegisterRingVrfKeyError }

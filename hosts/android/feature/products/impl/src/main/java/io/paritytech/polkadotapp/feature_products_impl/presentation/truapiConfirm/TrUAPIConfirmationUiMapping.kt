@@ -34,6 +34,14 @@ fun TrUAPIConfirmation.Prompt.toUiState(): TrUAPIConfirmationUiState = when (thi
         detail(RCommon.string.truapi_confirm_label_message_size, "$messageSize"),
     )
 
+    is TrUAPIConfirmation.ServicePersonhoodProof -> build(
+        RCommon.string.truapi_confirm_title_service_personhood,
+    ).copy(
+        descriptionRes = RCommon.string.truapi_confirm_description_service_personhood,
+        approveRes = RCommon.string.truapi_confirm_allow,
+        rejectRes = RCommon.string.truapi_confirm_deny,
+    )
+
     is TrUAPIConfirmation.IdentityDisclosure -> build(
         RCommon.string.truapi_confirm_title_identity_disclosure,
     )

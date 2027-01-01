@@ -18,6 +18,8 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import uniffi.truapi.ProductId
+import uniffi.truapi.ServicePersonhoodProofReview
+import uniffi.truapi.UserConfirmationReview
 
 class TrUAPIConfirmationLauncherTest {
     private val signingContexts = SigningContextHolder()
@@ -62,6 +64,21 @@ class TrUAPIConfirmationLauncherTest {
         sheet.approve()
 
         assertEquals(false, sheet.await())
+    }
+
+    @Test
+    fun `personhood denial cannot be changed or carried to a new review`() = runTest {
+        val review = UserConfirmationReview.ServicePersonhoodProof(ServicePersonhoodProofReview(productId = product))
+        val first = async(start = CoroutineStart.UNDISPATCHED) { launcher.decide(review) }
+        val firstSheet = checkNotNull(prompts.get())
+
+        firstSheet.reject()
+        firstSheet.approve()
+        assertEquals(false, first.await())
+
+        val second = async(start = CoroutineStart.UNDISPATCHED) { launcher.decide(review) }
+        checkNotNull(prompts.get()).approve()
+        assertEquals(true, second.await())
     }
 
     /** As with a prompt, an approval collected after the core withdrew the request authorizes nothing. */

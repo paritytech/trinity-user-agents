@@ -2621,6 +2621,7 @@ impl UserConfirmation for StubPlatform {
 					.push(review);
 				(None, self.content_confirmed)
 			},
+			UserConfirmationReview::ServicePersonhoodProof(_) => (None, false),
 			UserConfirmationReview::Honour(review) => {
 				self.honour_reviews
 					.lock()

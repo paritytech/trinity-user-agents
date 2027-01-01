@@ -273,7 +273,8 @@ impl CliPlatform {
 	/// decision.
 	fn policy_for(&self, review: &UserConfirmationReview) -> ApprovalPolicy {
 		match review {
-			UserConfirmationReview::Honour(_) => ApprovalPolicy::Prompt,
+			UserConfirmationReview::Honour(_) |
+			UserConfirmationReview::ServicePersonhoodProof(_) => ApprovalPolicy::Prompt,
 			_ => self.approval_policy(),
 		}
 	}
@@ -1077,6 +1078,10 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
             ("confirm call", format!("{} requested {}", asking(review), content_summary(content)))
         },
         UserConfirmationReview::Honour(review) => describe_honour_review(review),
+        UserConfirmationReview::ServicePersonhoodProof(review) => (
+            "prove personhood",
+            format!("Let {} check that you're a person? It won't receive your name.", review.product_id),
+        ),
     }
 }
 

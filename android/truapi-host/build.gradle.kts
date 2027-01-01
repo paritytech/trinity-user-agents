@@ -12,6 +12,25 @@ plugins {
     id("maven-publish")
 }
 
+// Reuse the wallet's chain callback adapter and the signed Paseo Next stack,
+// not the wallet application or its Firebase-backed build.
+val personhoodFixtures = layout.buildDirectory.dir("generated/personhood-probe")
+val syncPersonhoodFixtures by tasks.registering(Sync::class) {
+    into(personhoodFixtures)
+    from(rootProject.file("hosts/android/bindings/truapi-host/src/main/kotlin")) {
+        include("io/parity/truapi/CoreChainConnections.kt", "io/parity/truapi/RpcNodeDial.kt", "io/parity/truapi/LightClient.kt")
+        into("kotlin")
+    }
+    from(rootProject.file("stacks/nightly.build.json")) {
+        rename { "stack.build.json" }
+        into("assets/zroute-personhood")
+    }
+    from(rootProject.file("stacks/paseo-next-v2.json")) {
+        rename { "stack.json" }
+        into("assets/zroute-personhood")
+    }
+}
+
 android {
     namespace = "io.parity.truapi"
     compileSdk = 34
@@ -27,12 +46,17 @@ android {
         // first and bump consumers' floors if we ever depend on a newer API.
         minSdk = 29
         consumerProguardFiles("consumer-rules.pro")
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     sourceSets {
         getByName("main") {
             java.srcDirs("src/main/kotlin")
             manifest.srcFile("src/main/AndroidManifest.xml")
+        }
+        getByName("androidTest") {
+            java.srcDirs("src/androidTest/kotlin", personhoodFixtures.map { it.dir("kotlin") })
+            assets.srcDir(personhoodFixtures.map { it.dir("assets") })
         }
     }
 
@@ -53,6 +77,16 @@ android {
     }
 }
 
+tasks.matching { it.name == "mergeDebugAndroidTestAssets" || it.name == "compileDebugAndroidTestKotlin" }
+    .configureEach { dependsOn(syncPersonhoodFixtures) }
+
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>()
+    .matching { it.name == "compileDebugAndroidTestKotlin" }
+    .configureEach {
+        // Kotlin 1.9 marks the shipped chain adapter's hex helpers experimental.
+        kotlinOptions.freeCompilerArgs += "-opt-in=kotlin.ExperimentalStdlibApi"
+    }
+
 dependencies {
     // UniFFI Kotlin bindings use JNA for FFI.
     api("net.java.dev.jna:jna:5.14.0@aar")
@@ -60,6 +94,11 @@ dependencies {
     // jobs, and `WorkerExecution.render` returns a `Flow`, so consumers
     // compile against this.
     api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
+
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    // Decode the private mnemonic to the raw BIP-39 entropy the native host takes.
+    androidTestImplementation("cash.z.ecc.android:kotlin-bip39:1.0.8")
 }
 
 extra["truapiSourceDir"] = rootProject.projectDir

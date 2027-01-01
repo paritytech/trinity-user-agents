@@ -70,6 +70,11 @@ sealed interface TrUAPIConfirmation {
         val messageSize: Int,
     ) : TrUAPIConfirmation.Prompt
 
+    /** Check personhood once for the requesting product. */
+    class ServicePersonhoodProof(
+        override val requesterProductId: ProductId,
+    ) : TrUAPIConfirmation.Prompt
+
     /** Disclose the user's primary identity to a product. */
     class IdentityDisclosure(
         override val requesterProductId: ProductId,

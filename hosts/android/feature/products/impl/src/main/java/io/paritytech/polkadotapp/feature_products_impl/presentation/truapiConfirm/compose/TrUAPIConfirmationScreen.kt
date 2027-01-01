@@ -67,10 +67,24 @@ private fun TrUAPIConfirmationScreenInternal(
             VerticalSpacer { small }
 
             NovaText(
-                text = stringResource(RCommon.string.truapi_confirm_requested_by, state.productId.value),
+                text = if (state.requesterName != null) {
+                    stringResource(RCommon.string.truapi_confirm_requested_by_named, state.requesterName, state.productId.value)
+                } else {
+                    stringResource(RCommon.string.truapi_confirm_requested_by, state.productId.value)
+                },
                 style = PolkadotTheme.typography.body.medium,
                 color = PolkadotTheme.colors.fg.secondary,
             )
+
+            state.descriptionRes?.let { descriptionRes ->
+                VerticalSpacer { mediumIncreased }
+
+                NovaText(
+                    text = stringResource(descriptionRes),
+                    style = PolkadotTheme.typography.body.medium,
+                    color = PolkadotTheme.colors.fg.primary,
+                )
+            }
 
             if (state.details.isNotEmpty()) {
                 VerticalSpacer { mediumIncreased }
@@ -87,7 +101,7 @@ private fun TrUAPIConfirmationScreenInternal(
 
             PolkadotTextButton(
                 modifier = Modifier.fillMaxWidth(),
-                text = stringResource(if (state.closeOnly) RCommon.string.common_close else RCommon.string.truapi_confirm_approve),
+                text = stringResource(if (state.closeOnly) RCommon.string.common_close else state.approveRes),
                 style = PolkadotButtonStyle.secondary(),
                 // Closing a notice counts as approval: the core returns the notice's reason to the product only then.
                 onClick = onApprove,
@@ -98,7 +112,7 @@ private fun TrUAPIConfirmationScreenInternal(
 
                 PolkadotTextButton(
                     modifier = Modifier.fillMaxWidth(),
-                    text = stringResource(RCommon.string.truapi_confirm_reject),
+                    text = stringResource(state.rejectRes),
                     style = PolkadotButtonStyle.ghost(),
                     onClick = onReject,
                 )
