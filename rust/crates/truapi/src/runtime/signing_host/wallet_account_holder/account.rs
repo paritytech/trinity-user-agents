@@ -22,13 +22,17 @@ use crate::{
 		raw_signing::raw_payload_bytes,
 		session::{SessionInfo, SessionState},
 	},
-	platform::{PermissionAuthorizationStatus, ProductId},
+	platform::{
+		PermissionAuthorizationStatus, ProductId, ServicePersonhoodProofReview,
+		UserConfirmationReview,
+	},
+	product_id::ExecutableKind,
 	runtime::{
 		allowances::AllowanceResource,
 		authority::{
-			AccountGrant, AccountGrantOutcome, AccountHolder, AccountInvocation, AuthorityError,
-			AuthoritySession, CreateTransactionAuthorityRequest, GrantKeeping, ReviewPrompt,
-			SignPayloadAuthorityRequest, SignRawAuthorityRequest, SubtreeResolution,
+			AccountCaller, AccountGrant, AccountGrantOutcome, AccountHolder, AccountInvocation,
+			AuthorityError, AuthoritySession, CreateTransactionAuthorityRequest, GrantKeeping,
+			ReviewPrompt, SignPayloadAuthorityRequest, SignRawAuthorityRequest, SubtreeResolution,
 		},
 		authority_cancellation_error,
 		contacts::ContactHandleKey,
@@ -40,6 +44,7 @@ use crate::{
 		remote_authority_call, remote_authority_context,
 		ring_vrf_registry::apply_ring_vrf_disclosure,
 		served::Served,
+		service_personhood,
 		signing_host::ring_vrf::{context_bytes, create_product_proof},
 		until_cancelled,
 		vrf::{self, Vrf},
@@ -628,6 +633,63 @@ impl AccountHolder for WalletAccountHolder {
 		let signer =
 			WalletRingVrfSigner::new(self, session, vrf, WalletRingVrfKey::Product(key_handle));
 		create_product_proof(&self.membership, &signer, &request).await
+	}
+
+	async fn service_personhood_proof(
+		&self,
+		invocation: AccountInvocation<'_>,
+		request: api::ServicePersonhoodProofRequest,
+		prompt: &ReviewPrompt<'_>,
+	) -> Result<api::ServicePersonhoodProofResponse, api::ServicePersonhoodProofError> {
+		use api::ServicePersonhoodProofError as Error;
+
+		let AccountCaller::Local { product } = invocation.caller else {
+			return Err(Error::Unavailable);
+		};
+		let stack = self.services.stack();
+		if product.execution_kind != ExecutableKind::App ||
+			!product.product_id.matches_network(stack.tld())
+		{
+			return Err(Error::Unavailable);
+		}
+		let product_id = product.product_id.executable_owner().map_err(|_| Error::Unavailable)?;
+		service_personhood::ensure_fresh(&request)?;
+		let session = invocation.session;
+		let cx = invocation.call;
+		prompt(UserConfirmationReview::ServicePersonhoodProof(ServicePersonhoodProofReview {
+			product_id: product_id.clone(),
+		}))
+		.await
+		.map_err(|error| match error {
+			AuthorityError::Rejected |
+			AuthorityError::Disconnected |
+			AuthorityError::Cancelled(_) => Error::Rejected,
+			_ => Error::ProofFailed,
+		})?;
+		self.require_current_session(session).map_err(|_| Error::Rejected)?;
+		service_personhood::ensure_fresh(&request)?;
+		let prover = self.personhood_prover(session).await.map_err(|_| Error::ProofFailed)?;
+		let mut memberships =
+			until_cancelled(cx, prover.memberships(&[PersonhoodCollection::LitePeople]))
+				.await
+				.map_err(|_| Error::Rejected)?
+				.map_err(|_| Error::ProofFailed)?;
+		let member = memberships.pop().ok_or(Error::NoLiteMembership)?;
+		let ring = member.ring();
+		service_personhood::ensure_fresh(&request)?;
+		let (context, message) =
+			service_personhood::transcript(&product_id, stack.chains().people, &request);
+		let proof = member.create_proof(&context, &message).map_err(|_| Error::ProofFailed)?;
+		self.require_current_session(session).map_err(|_| Error::Rejected)?;
+		if cx.cancel().reason().is_some() {
+			return Err(Error::Rejected);
+		}
+		service_personhood::ensure_fresh(&request)?;
+		Ok(api::ServicePersonhoodProofResponse {
+			proof,
+			ring_index: ring.ring_index,
+			ring_revision: ring.revision,
+		})
 	}
 
 	async fn register_ring_vrf_key(

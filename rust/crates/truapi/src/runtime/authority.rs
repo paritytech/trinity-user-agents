@@ -708,6 +708,20 @@ pub trait AccountHolder: Send + Sync + 'static {
 		request: Served<HostAccountCreateProofRequest>,
 	) -> Result<HostAccountCreateProofResponse, RingVrfError>;
 
+	/// Prove Lite personhood for a scoped enrollment on the device holding the key.
+	/// Paired holders do not relay this operation.
+	async fn service_personhood_proof(
+		&self,
+		_invocation: AccountInvocation<'_>,
+		_request: crate::latest::ServicePersonhoodProofRequest,
+		_prompt: &ReviewPrompt<'_>,
+	) -> Result<
+		crate::latest::ServicePersonhoodProofResponse,
+		crate::latest::ServicePersonhoodProofError,
+	> {
+		Err(crate::latest::ServicePersonhoodProofError::Unavailable)
+	}
+
 	/// Register a ring-VRF key owned by the calling product and record it in
 	/// the registry this host reads.
 	async fn register_ring_vrf_key(

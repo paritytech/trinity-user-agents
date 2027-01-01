@@ -45,6 +45,7 @@ mod renderer;
 mod review_content;
 mod ring_vrf_registry;
 mod served;
+mod service_personhood;
 /// Role-neutral runtime services shared by product-facing runtimes.
 pub mod services;
 mod signing_host;

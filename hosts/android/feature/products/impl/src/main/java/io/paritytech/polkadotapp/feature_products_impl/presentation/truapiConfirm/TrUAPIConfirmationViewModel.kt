@@ -6,15 +6,14 @@ import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
 import io.paritytech.polkadotapp.common.utils.flowOf
 import io.paritytech.polkadotapp.common.utils.inBackground
 import io.paritytech.polkadotapp.common.utils.launchUnit
-import io.paritytech.polkadotapp.common.utils.withLoading
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIConfirmation
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIConfirmationContext
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIConfirmationContextHolder
+import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import javax.inject.Inject
 
@@ -23,14 +22,25 @@ class TrUAPIConfirmationViewModel @Inject constructor(
     private val router: ProductsRouter,
     private val context: TrUAPIConfirmationContext<TrUAPIConfirmation.Prompt>,
     private val holder: TrUAPIConfirmationContextHolder,
+    private val resolveProduct: ResolveProductUseCase,
 ) : BaseViewModel(), TrUAPIConfirmationContract {
-    private val deciding = MutableStateFlow(false)
+    private var deciding = false
 
-    override val state: StateFlow<LoadingState<TrUAPIConfirmationUiState>> =
-        deciding.map { context.confirmation.toUiState() }
-            .withLoading("TrUAPIConfirmation")
+    override val state: StateFlow<LoadingState<TrUAPIConfirmationUiState>> = run {
+        val confirmation = context.confirmation
+        val initial = confirmation.toUiState()
+        flow<LoadingState<TrUAPIConfirmationUiState>> {
+            // Show the core-supplied requester immediately; manifest branding is optional.
+            if (confirmation is TrUAPIConfirmation.ServicePersonhoodProof) {
+                val name = resolveProduct.resolve(initial.productId).getOrNull()?.product?.name
+                if (!name.isNullOrBlank() && name != initial.productId.value) {
+                    emit(LoadingState.Loaded(initial.copy(requesterName = name)))
+                }
+            }
+        }
             .inBackground()
-            .stateIn(this, SharingStarted.Eagerly, LoadingState.Loading)
+            .stateIn(this, SharingStarted.Eagerly, LoadingState.Loaded(initial))
+    }
 
     /** The request's answer. The core gives it too, by withdrawing the request, so the sheet closes on it. */
     val answered = flowOf { context.await() }
@@ -40,8 +50,8 @@ class TrUAPIConfirmationViewModel @Inject constructor(
     override fun onRejectClicked() = decide { context.reject() }
 
     private fun decide(answer: () -> Unit) = launchUnit {
-        if (deciding.value) return@launchUnit
-        deciding.value = true
+        if (deciding) return@launchUnit
+        deciding = true
         answer()
         close()
     }

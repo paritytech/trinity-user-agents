@@ -1157,6 +1157,8 @@
     <string name="truapi_confirm_title_statement_sign">Sign statement payload?</string>
     <string name="truapi_confirm_title_account_alias">Create account alias?</string>
     <string name="truapi_confirm_title_create_proof">Create proof?</string>
+    <string name="truapi_confirm_title_service_personhood">Confirm you’re a real person?</string>
+    <string name="truapi_confirm_description_service_personhood">This lets the app check once that you’re a real person without sharing your name.</string>
     <string name="truapi_confirm_title_identity_disclosure">Share your identity?</string>
     <string name="truapi_confirm_title_resource_allocation">Allocate resources?</string>
     <string name="truapi_confirm_title_account_access">Allow account access?</string>
@@ -1207,6 +1209,9 @@
     <string name="truapi_confirm_value_honour_in_progress">Another vote or clear that affects this subject is in progress</string>
     <string name="truapi_confirm_value_honour_not_eligible">Only verified people can vote</string>
     <string name="truapi_confirm_requested_by">Requested by %1$s</string>
+    <string name="truapi_confirm_requested_by_named">Requested by %1$s (%2$s)</string>
+    <string name="truapi_confirm_allow">Allow</string>
+    <string name="truapi_confirm_deny">Deny</string>
     <string name="truapi_confirm_approve">Approve</string>
     <string name="truapi_confirm_reject">Reject</string>
     <string name="truapi_contact_pick_title">Choose a contact</string>

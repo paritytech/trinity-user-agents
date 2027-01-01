@@ -6,6 +6,7 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.StateFlow
 import uniffi.truapi.ProductId
 import kotlin.time.Instant
+import io.paritytech.polkadotapp.common.R as RCommon
 
 interface TrUAPIConfirmationContract {
     val state: StateFlow<LoadingState<TrUAPIConfirmationUiState>>
@@ -20,6 +21,10 @@ data class TrUAPIConfirmationUiState(
     val productId: ProductId,
     val details: ImmutableList<TrUAPIConfirmationDetail>,
     val closeOnly: Boolean,
+    @StringRes val descriptionRes: Int? = null,
+    @StringRes val approveRes: Int = RCommon.string.truapi_confirm_approve,
+    @StringRes val rejectRes: Int = RCommon.string.truapi_confirm_reject,
+    val requesterName: String? = null,
 )
 
 data class TrUAPIConfirmationDetail(

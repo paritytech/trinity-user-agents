@@ -2678,6 +2678,14 @@ pub enum ConfirmationBlock {
 	Text(String),
 }
 
+/// One-time consent to prove personhood for the app requesting enrollment.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct ServicePersonhoodProofReview {
+	/// App whose service will receive the proof, determined by the host.
+	pub product_id: ProductId,
+}
+
 /// Review shown before a user-confirmed core action continues.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
@@ -2718,6 +2726,9 @@ pub enum UserConfirmationReview {
 	/// Content the core rendered.
 	#[codec(index = 14)]
 	Content(ContentReview),
+	/// Allow the app to receive one service-bound personhood proof.
+	#[codec(index = 15)]
+	ServicePersonhoodProof(ServicePersonhoodProofReview),
 }
 
 /// The products a review names to the user: the caller first when it has one,
@@ -2765,6 +2776,7 @@ impl NamesProducts for UserConfirmationReview {
 				vec![&mut review.calling_product_id, &mut review.context.product_id]
 			},
 			Self::IdentityDisclosure(review) => vec![&mut review.product_id],
+			Self::ServicePersonhoodProof(review) => vec![&mut review.product_id],
 			Self::ResourceAllocation(review) => vec![&mut review.calling_product_id],
 			Self::AccountAccess(review) => {
 				vec![&mut review.requesting_product_id, &mut review.target_product_id]

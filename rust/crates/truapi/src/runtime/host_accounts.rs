@@ -1239,6 +1239,21 @@ impl<H: AccountHolder> HostAccounts<H> {
 		self.holder.honour_status(invocation, query).await
 	}
 
+	/// Prove Lite personhood on the device holding the key, after one app-specific review.
+	pub async fn service_personhood_proof(
+		&self,
+		session: &AuthoritySession,
+		cx: &CallContext,
+		connection: &ProductConnection,
+		request: api::ServicePersonhoodProofRequest,
+	) -> Result<api::ServicePersonhoodProofResponse, api::ServicePersonhoodProofError> {
+		let prompt = |review| -> BoxFuture<'_, Result<(), AuthorityError>> {
+			Box::pin(self.confirm(cx, session, connection, review))
+		};
+		let invocation = local_invocation(cx, session, &connection.product);
+		self.holder.service_personhood_proof(invocation, request, &prompt).await
+	}
+
 	/// Create a ring proof with a kept key, or ask the holder.
 	///
 	/// The manifest check runs before the account-holder deadline, so a lookup

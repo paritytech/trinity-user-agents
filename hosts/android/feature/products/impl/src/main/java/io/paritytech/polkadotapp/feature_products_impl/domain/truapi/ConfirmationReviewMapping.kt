@@ -78,6 +78,9 @@ fun UserConfirmationReview.toConfirmation(): TrUAPIConfirmation = when (this) {
             messageSize = v1.message.size,
         )
 
+    is UserConfirmationReview.ServicePersonhoodProof ->
+        TrUAPIConfirmation.ServicePersonhoodProof(requesterProductId = v1.productId)
+
     is UserConfirmationReview.IdentityDisclosure ->
         TrUAPIConfirmation.IdentityDisclosure(requesterProductId = v1.productId)
 

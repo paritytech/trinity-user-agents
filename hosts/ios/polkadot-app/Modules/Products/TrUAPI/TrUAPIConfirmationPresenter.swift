@@ -51,6 +51,8 @@ final class TrUAPIConfirmationPresenter: TrUAPIConfirmationPresenting, @unchecke
             await presentPermission(
                 promptMapper.makePermissionRequest(from: aliasReview)
             )
+        case .servicePersonhoodProof:
+            .deny
         default:
             .deny
         }
@@ -84,6 +86,9 @@ private extension TrUAPIConfirmationPresenter {
             try await confirmCreateProof(
                 promptMapper.makeCreateProofRequest(from: proofReview)
             )
+        case .servicePersonhoodProof:
+            // iOS has no personhood consent surface.
+            false
         case let .resourceAllocation(allocationReview):
             try await confirmAllowance(
                 promptMapper.makeAllowanceRequest(from: allocationReview)
