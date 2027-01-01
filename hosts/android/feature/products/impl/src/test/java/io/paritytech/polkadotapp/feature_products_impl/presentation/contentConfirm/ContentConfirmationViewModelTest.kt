@@ -5,7 +5,6 @@ import io.mockk.verify
 import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.feature_account_api.domain.derivation.DerivationIndex32
 import io.paritytech.polkadotapp.feature_products_api.model.ProductAccountId
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.ContentConfirmationContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIConfirmation
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIConfirmationContext
 import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningAccount
@@ -50,7 +49,7 @@ class ContentConfirmationViewModelTest {
     @After
     fun tearDown() = Dispatchers.resetMain()
 
-    private fun viewModel() = ContentConfirmationViewModel(router, context, ContentConfirmationContextHolder())
+    private fun viewModel() = ContentConfirmationViewModel(router, context)
 
     /** The sheet shows only what the core rendered, so nothing is left to decode or look up. */
     @Test

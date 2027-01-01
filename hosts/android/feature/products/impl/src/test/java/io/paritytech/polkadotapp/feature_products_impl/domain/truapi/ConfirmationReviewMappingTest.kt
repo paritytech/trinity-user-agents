@@ -22,10 +22,10 @@ import uniffi.truapi.CreateTransactionReview
 import uniffi.truapi.DerivationIndex
 import uniffi.truapi.HonourAction
 import uniffi.truapi.HonourDirection
-import uniffi.truapi.HonourVoteRemoval
 import uniffi.truapi.HonourReview
 import uniffi.truapi.HonourSheet
 import uniffi.truapi.HonourSubject
+import uniffi.truapi.HonourVoteRemoval
 import uniffi.truapi.HostAccountSignVrfRequest
 import uniffi.truapi.HostSignPayloadData
 import uniffi.truapi.HostSignPayloadRequest

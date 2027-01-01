@@ -6,7 +6,6 @@ import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
 import io.paritytech.polkadotapp.common.utils.flowOf
 import io.paritytech.polkadotapp.common.utils.launchUnit
 import io.paritytech.polkadotapp.common.utils.withLoading
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.ContentConfirmationContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIConfirmation
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIConfirmationContext
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
@@ -30,10 +29,13 @@ import javax.inject.Inject
 class ContentConfirmationViewModel @Inject constructor(
     private val router: ProductsRouter,
     private val context: TrUAPIConfirmationContext<TrUAPIConfirmation.Content>,
-    private val holder: ContentConfirmationContextHolder,
 ) : BaseViewModel(), TransactionSignContract {
     private val deciding = MutableStateFlow(false)
     private val showingDetails = MutableStateFlow(false)
+
+    init {
+        context.markShown()
+    }
 
     override val state: StateFlow<LoadingState<TransactionSignUiState>> =
         combine(deciding, showingDetails) { isDeciding, isShowingDetails ->
@@ -45,9 +47,9 @@ class ContentConfirmationViewModel @Inject constructor(
     /** The request's answer. The core gives it too, by withdrawing the request, so the sheet closes on it. */
     val answered = flowOf { context.await() }
 
-    override fun onApproveClicked() = decide { context.approve() }
+    override fun onApproveClicked() = decide { context.answer(true) }
 
-    override fun onRejectClicked() = decide { context.reject() }
+    override fun onRejectClicked() = decide { context.dismiss() }
 
     override fun onDetailsClicked() {
         showingDetails.value = true
@@ -67,9 +69,7 @@ class ContentConfirmationViewModel @Inject constructor(
     }
 
     override fun onCleared() {
-        // The core is still blocked if the sheet went away without an answer, so a dismissal is a refusal.
-        context.reject()
-        holder.clear(context)
+        context.dismiss()
         super.onCleared()
     }
 }

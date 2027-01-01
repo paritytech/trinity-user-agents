@@ -1,7 +1,9 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest
 
 import io.paritytech.polkadotapp.chains.network.binding.Balance
-import kotlinx.coroutines.CompletableDeferred
+import io.paritytech.polkadotapp.common.domain.prompt.HostPrompt
+import io.paritytech.polkadotapp.common.domain.prompt.HostPrompts
+import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import uniffi.truapi.ProductId
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -9,19 +11,11 @@ import javax.inject.Singleton
 /**
  * RFC-0006 top-ups claim silently — the prompt is shown only to acknowledge a problem (a failed
  * claim or a Coins amount mismatch). [acknowledgement] is what that prompt displays; the user can
- * only dismiss it, which unblocks the suspended host-API call via [awaitDismissed].
+ * only dismiss it.
  */
 class TopUpRequestContext(
     val acknowledgement: TopUpAcknowledgement,
-) {
-    private val dismissed = CompletableDeferred<Unit>()
-
-    fun deliverDismissed() {
-        dismissed.complete(Unit)
-    }
-
-    suspend fun awaitDismissed() = dismissed.await()
-}
+) : HostPrompt<Unit>(dismissed = Unit)
 
 /** What the top-up acknowledgement prompt displays. */
 sealed interface TopUpAcknowledgement {
@@ -39,16 +33,8 @@ sealed interface TopUpAcknowledgement {
 }
 
 @Singleton
-class TopUpRequestContextHolder @Inject constructor() {
-    private var context: TopUpRequestContext? = null
-
-    fun set(context: TopUpRequestContext) {
-        this.context = context
-    }
-
-    fun get(): TopUpRequestContext? = context
-
-    fun clear() {
-        context = null
-    }
+class TopUpRequestPrompts @Inject constructor(
+    private val productsRouter: ProductsRouter,
+) : HostPrompts<TopUpRequestContext>() {
+    override suspend fun open(prompt: TopUpRequestContext) = productsRouter.openTopUpRequestPrompt()
 }

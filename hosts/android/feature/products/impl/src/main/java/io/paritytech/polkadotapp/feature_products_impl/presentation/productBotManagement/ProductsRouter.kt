@@ -25,12 +25,17 @@ interface ProductsRouter : ReturnableRouter, TabRouter {
     fun leaveBrowser()
     fun openProductChat(productId: ProductId)
     fun openChat(chatId: ChatId)
-    suspend fun openPermissionPrompt(requestId: String)
-    suspend fun closePermissionPrompt(requestId: String?)
 
-    /** False when the sheet could not be shown, for example after the activity saved its state. */
+    suspend fun openPermissionPrompt(requestId: String): Boolean
+    suspend fun closePermissionPrompt(requestId: String?)
     suspend fun openPaymentRequestPrompt(): Boolean
-    suspend fun openTopUpRequestPrompt()
+
+    /** For the sheet to close itself, as [closeSignTransaction] is. */
+    fun closePaymentRequestPrompt()
+    suspend fun openTopUpRequestPrompt(): Boolean
+
+    /** For the sheet to close itself, as [closeSignTransaction] is. */
+    fun closeTopUpRequestPrompt()
 
     /**
      * Confirmation prompt for an action the TrUAPI Rust core is about to take. Returns whether the sheet is
@@ -51,11 +56,11 @@ interface ProductsRouter : ReturnableRouter, TabRouter {
     fun closeContentConfirmation()
 
     /** Picker for the one contact a product asked the user to name. */
-    suspend fun openTrUAPIContactPick()
+    suspend fun openTrUAPIContactPick(): Boolean
     suspend fun closeTrUAPIContactPick()
 
     /** Viewfinder for the one code a product asked the user to scan. */
-    suspend fun openTrUAPIProductScan()
+    suspend fun openTrUAPIProductScan(): Boolean
     suspend fun closeTrUAPIProductScan()
 
     suspend fun openFundingOverlay(intentId: FundingIntentId)
