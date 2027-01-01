@@ -21,7 +21,7 @@ actor TrUAPIWorkerBuilder: TrUAPIWorkerBuilding {
     private let productFileProvider: any ChatProductFileProviding
     private let contexts: ProductWorkerContexts
     private let services: ProductExecutionServices
-    private let appConfig: any AppConfigProviding
+    private let coreRemoteConfig: any CoreRemoteConfigStoreProtocol
 
     init(
         contentLoader: any ProductContentLoading,
@@ -29,18 +29,18 @@ actor TrUAPIWorkerBuilder: TrUAPIWorkerBuilding {
         productFileProvider: any ChatProductFileProviding,
         contexts: ProductWorkerContexts,
         services: ProductExecutionServices,
-        appConfig: any AppConfigProviding
+        coreRemoteConfig: any CoreRemoteConfigStoreProtocol
     ) {
         self.contentLoader = contentLoader
         self.dotNsResolver = dotNsResolver
         self.productFileProvider = productFileProvider
         self.contexts = contexts
         self.services = services
-        self.appConfig = appConfig
+        self.coreRemoteConfig = coreRemoteConfig
     }
 
     func makeRuntime(attempt: WorkerAttempt) async throws -> any TrUAPIWorkerRunning {
-        if appConfig.getRemoteConfig()?.scriptWorkersEnabled == true {
+        if coreRemoteConfig.isOn(.scriptWorkersEnabled) {
             try await makeCoreRuntime(attempt: attempt)
         } else {
             try await makeWebViewRuntime(attempt: attempt)

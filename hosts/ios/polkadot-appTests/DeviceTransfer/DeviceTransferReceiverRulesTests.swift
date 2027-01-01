@@ -265,7 +265,6 @@ private extension DeviceTransferReceiverRulesTests {
             chatStateApplier: DeviceSyncChatStateApplier(
                 databaseService: world.facade.databaseService,
                 remoteContactResolver: MockRemoteContactResolver(result: .success(nil)),
-                tldProvider: StubDotNsTldProvider(tld: "dot"),
                 logger: MockLogger()
             ),
             coinageStateApplier: EmptyCoinageStateApplier(),
@@ -275,7 +274,6 @@ private extension DeviceTransferReceiverRulesTests {
             notificationsCleaner: StubPushNotificationsCleaner(),
             storageFacade: world.facade,
             skippedEntityDiagnostic: diagnostic,
-            tldProvider: StubDotNsTldProvider(tld: "dot"),
             peerLogger: MockLogger()
         )
     }

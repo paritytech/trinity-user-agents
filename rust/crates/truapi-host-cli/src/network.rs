@@ -2,7 +2,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use clap::ValueEnum;
 use trinity_stack::Descriptor;
-use truapi::platform::{ChainExtensionVersion, ExtensionVersionMap, StackRefresh};
+use truapi::platform::StackRefresh;
 
 use crate::{
 	chain::{ChainAccess, ChainBackend, StackLightClient},
@@ -216,7 +216,7 @@ impl Stack {
 		Roles { people: people.genesis, asset_hub: asset_hub.genesis, bulletin: bulletin.genesis }
 	}
 
-	/// Each role's endpoint: its genesis hash and first RPC URL.
+	/// Each role's endpoint: its genesis hash and the RPC URL this run picked.
 	pub fn chains(&self) -> &Roles<ChainEndpoint> {
 		&self.chains
 	}
@@ -269,19 +269,6 @@ impl Stack {
 			refresh.start();
 		}
 		self
-	}
-
-	/// The chains this network builds as V5 general transactions: People and
-	/// Asset Hub, both on pipeline 1, the one that declares their authorizers.
-	/// The mobile apps read the same from remote config.
-	pub fn extension_versions(&self) -> ExtensionVersionMap {
-		let genesis = self.genesis();
-		ExtensionVersionMap {
-			chains: vec![
-				ChainExtensionVersion { genesis_hash: genesis.people, extension_version: 1 },
-				ChainExtensionVersion { genesis_hash: genesis.asset_hub, extension_version: 1 },
-			],
-		}
 	}
 }
 

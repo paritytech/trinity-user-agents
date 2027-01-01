@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, num::NonZeroU32, sync::Arc};
 
-use futures::executor::block_on;
+use futures::{executor::block_on, stream::BoxStream};
 use truapi::latest::GenericError;
 
 use super::{
@@ -28,13 +28,15 @@ use crate::{
 	},
 	encrypted_storage::MemoryEncryptedStorage,
 	host_internal::extrinsic::Sr25519Signer,
-	host_logic::root_entropy::RootEntropy,
-	installation::{InstallationId, InstallationIdProvider},
+	host_logic::{root_entropy::RootEntropy, session::SessionState},
+	installation::{InstallationId, InstallationProvider, InstallationStatus},
 	pgas_claims::{
 		BuiltClaim, ClaimBuildError, ClaimSlot, PgasClaimBuilder, PgasClaims, with_pgas_claims,
 	},
+	reported_value::ReportedValue,
 	runtime::AuthorityError,
 	store::Db,
+	test_support::session_info,
 };
 
 /// The installation every test ledger allocates under.
@@ -64,12 +66,13 @@ pub fn test_ledger_deps_with_engine(db: Db, durable: Arc<DurableTxEngine>) -> Nf
 	let entropy = Arc::new(FixedEntropy::new(TEST_ENTROPY));
 	NftLedgerDeps {
 		db,
-		installation: Arc::new(FixedInstallation(TEST_INSTALLATION)),
+		installation: Arc::new(TestInstallation::active(TEST_INSTALLATION)),
 		keys: entropy.clone(),
 		durable: durable.clone(),
 		secrets: entropy,
 		imported: ImportedSecretStore::new(Arc::new(MemoryEncryptedStorage::default())),
 		recovery: Arc::new(NftRecovery::off()),
+		session_state: signed_in_session(),
 		budget: Arc::new(FixedMoveBudget(MoveBudget::new(TEST_MAXIMUM_MOVES))),
 		claims: PgasClaims::new(durable),
 	}
@@ -122,13 +125,43 @@ impl SubmissionPolicy for NeverBuilds {
 	}
 }
 
-/// Always the same installation.
-pub struct FixedInstallation(pub InstallationId);
+/// The state of a user who is signed in.
+pub fn signed_in_session() -> Arc<SessionState> {
+	let session_state = SessionState::new();
+	session_state.set_session(session_info());
+	session_state
+}
+
+/// An installation whose id never changes and whose status the test reports.
+pub struct TestInstallation {
+	id: InstallationId,
+	status: ReportedValue<InstallationStatus>,
+}
+
+impl TestInstallation {
+	/// The installation `id`, active until [`Self::report`] changes that.
+	pub fn active(id: InstallationId) -> Self {
+		Self { id, status: ReportedValue::new(InstallationStatus::Active) }
+	}
+
+	/// Changes the status, like a report from a host.
+	pub fn report(&self, status: InstallationStatus) {
+		self.status.report(status);
+	}
+}
 
 #[async_trait::async_trait]
-impl InstallationIdProvider for FixedInstallation {
+impl InstallationProvider for TestInstallation {
 	async fn current_installation(&self) -> Result<InstallationId, GenericError> {
-		Ok(self.0)
+		Ok(self.id)
+	}
+
+	fn current_status(&self) -> InstallationStatus {
+		self.status.current()
+	}
+
+	fn active_installation_status(&self) -> BoxStream<'static, InstallationStatus> {
+		self.status.subscribe()
 	}
 }
 

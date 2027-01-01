@@ -99,7 +99,6 @@ actor DeviceSyncService {
             chatStateApplier: DeviceSyncChatStateApplier(
                 databaseService: storageFacade.databaseService,
                 remoteContactResolver: remoteContactResolver,
-                tldProvider: DotNsTldProviderFacade.shared,
                 logger: logger
             ),
             coinageStateCollector: DeviceSyncCoinageStateCollector(databaseService: storageFacade.databaseService),

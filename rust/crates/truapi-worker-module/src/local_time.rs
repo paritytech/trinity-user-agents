@@ -1,13 +1,11 @@
-//! Local time for the code linked into the module.
+//! `localtime_r` for the code linked into the module, whose C library knows no time zone.
 //!
-//! The module's C library knows no time zone and answers every local time in UTC.
-//! `build.rs` has the linker send each call of `localtime_r` to the function here, which
-//! asks the host for the offset. QuickJS finds the local time of a `Date` this way.
+//! `build.rs` lists it among the functions the crate overrides.
 
 // The function takes the place of a C one, so it reads and writes through C pointers.
 #![allow(unsafe_code)]
 
-use crate::imports::local_utc_offset_seconds;
+use crate::imports::Imports;
 
 /// # Safety
 ///
@@ -19,8 +17,8 @@ unsafe extern "C" fn __wrap_localtime_r(
 ) -> *mut libc::tm {
 	// SAFETY: the caller passes a `time` that is valid to read.
 	let time = unsafe { *time };
-	let offset = local_utc_offset_seconds(time);
-	let shifted = time.saturating_add(offset.into());
+	let offset = Imports::utc_offset_seconds(time);
+	let shifted = time.saturating_add(i64::from(offset));
 	// SAFETY: `shifted` lives through the call, and the caller passes a `local` that is
 	// valid to write.
 	let filled = unsafe { libc::gmtime_r(&raw const shifted, local) };

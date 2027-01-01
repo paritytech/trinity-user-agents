@@ -115,3 +115,6 @@ tmp/
 
 # Merge leftovers
 *.orig
+
+## Written by Runscripts/generate_stack_xcconfig.sh before each build
+Configs/stack.generated.xcconfig

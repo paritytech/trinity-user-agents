@@ -2,30 +2,69 @@
 
 use std::rc::Rc;
 
-use rquickjs::{Ctx, Exception, Function, Object, TypedArray};
+use rquickjs::{Ctx, Exception, Function, Null, Object, Persistent, TypedArray};
 
-use crate::{GuestHost, HttpRequest, LogLevel, TimeSettings, url_bindings};
+use truapi_worker_abi::{GuestHost, HttpFailure, HttpRequest, LogLevel, TimeSettings};
 
-/// The scripts that define the globals, in the order they run. A later one may use what
-/// an earlier one defined.
-const SCRIPTS: [&str; 5] = [
-	include_str!("environment.js"),
-	include_str!("events.js"),
-	include_str!("url.js"),
-	include_str!("fetch.js"),
-	include_str!("intl.js"),
-];
+use crate::url_bindings;
+
+const ENVIRONMENT: &str = include_str!("environment.js");
+const EVENTS: &str = include_str!("events.js");
+const URL: &str = include_str!("url.js");
+const FETCH: &str = include_str!("fetch.js");
+const INTL: &str = include_str!("intl.js");
 
 /// Most random bytes one call may ask for, the quota `crypto.getRandomValues` has on the
 /// web. The bytes are produced outside the script's heap limit.
 const MAX_RANDOM_BYTES: usize = 65536;
+
+/// The functions the guest runs the script's handlers through. The script cannot reach
+/// them.
+///
+/// They are QuickJS values, which QuickJS must release before the runtime ends.
+pub struct Entrypoints {
+	deliver: Persistent<Function<'static>>,
+	fire_timer: Persistent<Function<'static>>,
+	complete_request: Persistent<Function<'static>>,
+}
+
+impl Entrypoints {
+	/// Hand `frame` to the script's subscriber. `false` when the script has none.
+	pub fn deliver<'js>(
+		&self,
+		ctx: &Ctx<'js>,
+		frame: TypedArray<'js, u8>,
+	) -> rquickjs::Result<bool> {
+		self.deliver.clone().restore(ctx)?.call((frame,))
+	}
+
+	/// Run the callback of timer `id`, if the script has not cleared it.
+	pub fn fire_timer(&self, ctx: &Ctx<'_>, id: u32) -> rquickjs::Result<()> {
+		self.fire_timer.clone().restore(ctx)?.call((id,))
+	}
+
+	/// Settle the script's `fetch` of request `id` with `outcome`: a response as
+	/// `fetch.js` takes it, or why there is none.
+	pub fn complete_request<'js>(
+		&self,
+		ctx: &Ctx<'js>,
+		id: u32,
+		outcome: Result<Object<'js>, HttpFailure>,
+	) -> rquickjs::Result<()> {
+		let complete = self.complete_request.clone().restore(ctx)?;
+		match outcome {
+			Ok(answer) => complete.call((id, answer)),
+			Err(HttpFailure(reason)) => complete.call((id, Null, reason)),
+		}
+	}
+}
 
 /// Give the script its globals. The script cannot access the bindings afterwards.
 pub fn install<H: GuestHost + 'static>(
 	ctx: &Ctx<'_>,
 	host: &Rc<H>,
 	time: &TimeSettings,
-) -> rquickjs::Result<()> {
+) -> rquickjs::Result<Entrypoints> {
 	let bindings = Object::new(ctx.clone())?;
 	bindings.set("timeZone", time.time_zone.as_str())?;
 	bindings.set("hour12", time.hour12)?;
@@ -105,10 +144,21 @@ pub fn install<H: GuestHost + 'static>(
 	url_bindings::install(ctx, &bindings)?;
 
 	ctx.globals().set("__host", bindings)?;
-	for script in SCRIPTS {
-		ctx.eval::<(), _>(script)?;
-	}
-	ctx.globals().remove("__host")
+	// A later script may use what an earlier one defined.
+	let entrypoints: Object = ctx.eval(ENVIRONMENT)?;
+	ctx.eval::<(), _>(EVENTS)?;
+	ctx.eval::<(), _>(URL)?;
+	let complete_request: Function = ctx.eval(FETCH)?;
+	ctx.eval::<(), _>(INTL)?;
+	ctx.globals().remove("__host")?;
+
+	let deliver: Function = entrypoints.get("deliver")?;
+	let fire_timer: Function = entrypoints.get("fireTimer")?;
+	Ok(Entrypoints {
+		deliver: Persistent::save(ctx, deliver),
+		fire_timer: Persistent::save(ctx, fire_timer),
+		complete_request: Persistent::save(ctx, complete_request),
+	})
 }
 
 fn header_pairs(

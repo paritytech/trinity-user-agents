@@ -155,22 +155,6 @@ export interface BulletinCid {
 }
 
 /**
- * A chain the host builds as V5 general transactions, and the transaction
- * extension pipeline it uses there.
- */
-export interface ChainExtensionVersion {
-  /**
-   * Genesis hash of the chain.
-   */
-  genesisHash: Bytes32;
-
-  /**
-   * The pipeline's number in the chain's metadata.
-   */
-  extensionVersion: number;
-}
-
-/**
  * What a host did with one change to the messages of a room.
  *
  * It is the answer of the host, not an error, so a host returns it as it
@@ -434,7 +418,20 @@ export type CoreStorageKey =
    * resource delivers the registered allowance instead of spending
    * another of the person's slots.
    */
-  | { tag: "UndeliveredGrants"; value?: undefined };
+  | { tag: "UndeliveredGrants"; value?: undefined }
+  /**
+   * The `ProductStorageScope` that values under unscoped product storage
+   * keys belong to, SCALE-encoded. Set once: to the first wallet a pairing
+   * host restores or installs, or else by the first product call that finds
+   * such values, to the wallet signed in then or the confirmed signed-out
+   * state. A host that keeps product storage per user keeps this slot per
+   * user too.
+   */
+  | { tag: "UnscopedProductStorageOwner"; value?: undefined }
+  /**
+   * Device overrides set by a native debug menu, keyed by Remote Config name.
+   */
+  | { tag: "RemoteConfigOverrides"; value?: undefined };
 
 /**
  * Review shown before a product creates a ring-VRF proof (RFC 0004).
@@ -524,17 +521,6 @@ export type ExpandedCardTurnOutcome =
   | "UserMoving"
   | "Unsupported"
   | "NoBack";
-
-/**
- * The chains a host builds as V5 general transactions. A chain not listed is
- * built as V4.
- */
-export interface ExtensionVersionMap {
-  /**
-   * One entry per V5 chain.
-   */
-  chains: Array<ChainExtensionVersion>;
-}
 
 /**
  * Why an amount cannot go ahead.
@@ -1360,18 +1346,6 @@ export const BulletinCid: S.Codec<BulletinCid> = S.lazy(
 );
 
 /**
- * A chain the host builds as V5 general transactions, and the transaction
- * extension pipeline it uses there.
- */
-export const ChainExtensionVersion: S.Codec<ChainExtensionVersion> = S.lazy(
-  (): S.Codec<ChainExtensionVersion> =>
-    S.Struct({
-      genesisHash: Bytes32,
-      extensionVersion: S.u8,
-    }) as S.Codec<ChainExtensionVersion>,
-);
-
-/**
  * What a host did with one change to the messages of a room.
  *
  * It is the answer of the host, not an error, so a host returns it as it
@@ -1550,6 +1524,8 @@ export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy(
       SessionTimes: [18, S._void] as const,
       PendingSessionRotation: [19, S._void] as const,
       UndeliveredGrants: [20, S._void] as const,
+      UnscopedProductStorageOwner: [21, S._void] as const,
+      RemoteConfigOverrides: [22, S._void] as const,
     }),
 );
 
@@ -1629,17 +1605,6 @@ export const ExpandedCardCoverOutcome: S.Codec<ExpandedCardCoverOutcome> =
 export const ExpandedCardTurnOutcome: S.Codec<ExpandedCardTurnOutcome> = S.lazy(
   (): S.Codec<ExpandedCardTurnOutcome> =>
     S.Status("Applied", "NotPresented", "UserMoving", "Unsupported", "NoBack"),
-);
-
-/**
- * The chains a host builds as V5 general transactions. A chain not listed is
- * built as V4.
- */
-export const ExtensionVersionMap: S.Codec<ExtensionVersionMap> = S.lazy(
-  (): S.Codec<ExtensionVersionMap> =>
-    S.Struct({
-      chains: S.Vector(ChainExtensionVersion),
-    }) as S.Codec<ExtensionVersionMap>,
 );
 
 /**
@@ -2603,18 +2568,6 @@ export interface ExpandedCardHost {
 }
 
 /**
- * Which chains the host builds as V5 general transactions. The core builds
- * its own extrinsics the same way, so both agree on every chain.
- */
-export interface ExtrinsicVersionHost {
-  /**
-   * The chains the host builds as V5, each with its pipeline. A host that
-   * never builds V5 lists none.
-   */
-  transactionExtensionVersions?(): Promise<ExtensionVersionMap>;
-}
-
-/**
  * Feature-support probing. The host answers whether it can service a given
  * capability (currently scoped to per-chain support).
  */
@@ -2946,11 +2899,12 @@ export interface PreimageHost {
 /**
  * Product-scoped key-value storage.
  *
- * The core namespaces product keys before calling this trait, and the key
- * names the product that owns the value. Host implementations may treat
- * `key` as opaque in one shared store. A host that separates physical storage
- * by product must decode the owner with `ProductStorageKey` on read, since
- * that owner is another product on a granted foreign read.
+ * The core namespaces product keys before calling this trait: the key names
+ * the product that owns the value and the wallet it belongs to, as
+ * `ProductStorageKey` describes. Host implementations may treat `key` as
+ * opaque in one shared store. A host that separates physical storage by
+ * product must find the owner with `ProductStorageKey::owner_of` on read,
+ * since that owner is another product on a granted foreign read.
  * Storage errors are pinned to `v01` rather than taken from `truapi::latest`.
  * The read error gained a cross-product refusal in v0.2 that the core decides
  * before it ever calls a host, so a host has no way to produce it and should
@@ -2979,12 +2933,25 @@ export interface ProductStorage {
   clear(key: string): Promise<void>;
 
   /**
+   * Every stored key that starts with `prefix`, in any order.
+   *
+   * `prefix` starts with one product's `ProductStorageKey::owner_prefix`
+   * or `ProductStorageKey::unscoped_owner_prefix`, so a host that
+   * separates storage by product lists only that product's store. The core
+   * lists a product's unscoped keys, to move their values into a scope or to
+   * clear them.
+   */
+  keys(prefix: string): Promise<Array<string>>;
+
+  /**
    * Remove every value `product_id` owns. Idempotent.
    *
    * The core calls this when it clears the product's state. A host that
    * keeps one shared store removes every key starting with
-   * `ProductStorageKey::owner_prefix`; a host that separates storage by
-   * product drops that product's store. Values another product wrote stay.
+   * `ProductStorageKey::owner_prefix`, which covers every wallet's values;
+   * a host that separates storage by product drops that product's store.
+   * The core removes the product's unscoped keys itself, with
+   * `Self::keys` and `Self::clear`. Values another product wrote stay.
    * Every subscription to a removed key then sees it empty, as after
    * `Self::clear`.
    */
@@ -3102,7 +3069,6 @@ export interface HostCallbacks {
   notifications: Notifications;
   permissions: Permissions;
   features: Features;
-  extrinsicVersion: ExtrinsicVersionHost;
   productStorage: ProductStorage;
   coreStorage: CoreStorage;
   chain: ChainProvider;
@@ -3124,7 +3090,6 @@ export interface RequiredHostCallbacks {
   notifications: Required<Notifications>;
   permissions: Required<Permissions>;
   features: Required<Features>;
-  extrinsicVersion: Required<ExtrinsicVersionHost>;
   productStorage: Required<ProductStorage>;
   coreStorage: Required<CoreStorage>;
   chain: Required<ChainProvider>;

@@ -326,7 +326,6 @@ public extension CoinageService {
             coinOnChainQuery: coinOnChainQuery,
             transferSubmitter: transferSubmitter,
             snKeyFactory: SNKeyFactory(),
-            claimCoinsService: claimCoinsService,
             blockNumberProvider: blockNumberProvider,
             logger: logger
         )

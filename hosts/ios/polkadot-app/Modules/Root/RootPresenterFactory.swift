@@ -73,6 +73,7 @@ enum RootPresenterFactory: RootPresenterFactoryProtocol {
             initializer: AppSharedInitializer.shared,
             logger: Logger.shared,
             resolver: resolver,
+            launchReadiness: SequentialDecisionResolver.launchReadiness(),
             tokenManager: JWTTokenManager.shared,
             remoteConfigManager: FirebaseFacade.shared,
             productPrewarmer: productPrewarmer,

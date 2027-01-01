@@ -6062,7 +6062,7 @@ dependencies = [
 
 [[package]]
 name = "trinity-stack"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "base64",
  "blake2b_simd",
@@ -6083,7 +6083,7 @@ dependencies = [
 
 [[package]]
 name = "truapi"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -6109,6 +6109,7 @@ dependencies = [
  "hash-db",
  "hex",
  "hkdf",
+ "icu_properties",
  "imagesize",
  "itertools 0.14.0",
  "js-sys",
@@ -6176,7 +6177,7 @@ dependencies = [
 
 [[package]]
 name = "truapi-host-cli"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -6196,6 +6197,7 @@ dependencies = [
  "image",
  "parity-scale-codec",
  "qrcode",
+ "rand 0.8.7",
  "ratatui",
  "reqwest",
  "rqrr",
@@ -6290,8 +6292,15 @@ dependencies = [
  "getrandom 0.2.17",
  "libc",
  "tempfile",
+ "truapi-worker-abi",
  "truapi-worker-guest",
- "truapi-worker-module",
+]
+
+[[package]]
+name = "truapi-worker-abi"
+version = "0.1.0"
+dependencies = [
+ "derive_more 2.1.1",
 ]
 
 [[package]]
@@ -6299,6 +6308,7 @@ name = "truapi-worker-guest"
 version = "0.1.0"
 dependencies = [
  "rquickjs",
+ "truapi-worker-abi",
  "url",
 ]
 
@@ -6307,6 +6317,7 @@ name = "truapi-worker-module"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "truapi-worker-abi",
  "truapi-worker-guest",
 ]
 

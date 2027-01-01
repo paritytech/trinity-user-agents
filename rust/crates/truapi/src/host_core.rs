@@ -38,20 +38,29 @@ use truapi::{
 };
 
 use crate::{
-	Spawner, WorkerExecution,
+	CoreRemoteConfigTable, Spawner, WorkerExecution,
 	frame::ProtocolMessage,
 	host_logic::root_entropy::RootEntropy,
 	runtime::{
-		AccountHolder, ActionChannel, AuthorityError, DEFAULT_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
-		DevicePairingObserver, FundingProviderLink, HostAccounts, HostRole, HostSession,
-		LocalActivation, PairedSsoPeer, PairingHost, ProductConnection, ProductRuntimeAdmin,
-		ProductRuntimeHost, ResponderExit, ResumePairingError, RuntimeServices, SigningHost,
-		SsoAccountHolderService,
+		AccountHolder, ActionChannel, AnnouncedPairing, AuthorityError,
+		DEFAULT_REMOTE_AUTHORITY_RESPONSE_TIMEOUT, DevicePairingObserver, FundingProviderLink,
+		HostAccounts, HostRole, HostSession, LocalActivation, PairedSsoPeer, PairingError,
+		PairingHost, ProductConnection, ProductRuntimeAdmin, ProductRuntimeHost, ResponderExit,
+		ResumePairingError, RuntimeServices, SigningHost, SsoAccountHolderService,
 		worker_manager::{self, WorkerChatRooms, WorkerManager, WorkerOpenError},
 	},
 	subscription::HostInitiatedSubscriptionManager,
 	transport::Transport,
 	truapi_core::TrUApiCore,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{
+	device_transfer::{
+		CoreDeviceTransferBatch, CoreDeviceTransferEntityKey, DeviceTransferError,
+		TransferrableFeatures, apply_core_data, export_core_data,
+	},
+	installation::InstallationStatus,
+	nft::ReadDeviceTransferError,
 };
 
 /// Outgoing frame sink owned by a host adapter.
@@ -327,6 +336,15 @@ impl<Role> HostRuntime<Role> {
 		self.services.install_contacts_platform(platform)
 	}
 
+	/// Install the core's Remote Config values.
+	///
+	/// The host fills the table and the core reads it. Set-once: returns
+	/// whether this call installed them. A host that installs none runs with
+	/// every key at its fallback.
+	pub fn set_remote_config(&self, remote_config: Arc<CoreRemoteConfigTable>) -> bool {
+		self.services.install_remote_config(remote_config)
+	}
+
 	/// The stack this host runs.
 	pub fn stack(&self) -> &Stack {
 		self.services.stack()
@@ -592,8 +610,7 @@ impl HostRuntime<PairingHost> {
 	) -> Result<(), v01::GenericError> {
 		self.role.clear_product_state(product_id).await?;
 		self.services
-			.platform
-			.clear_product(product_id.clone())
+			.clear_product_storage(product_id)
 			.await
 			.map_err(|error| v01::GenericError { reason: error.to_string() })
 	}
@@ -674,6 +691,11 @@ impl HostRuntime<PairingHost> {
 	/// Success means decoding, replacement fencing, and connected-session
 	/// installation have completed. The session's usernames are looked up
 	/// afterwards.
+	///
+	/// A host that holds its session this way activates it before it opens
+	/// product connections. Until then a product's storage calls reach the
+	/// signed-out state's values, and the first product with unscoped values
+	/// gives them to the signed-out state.
 	#[instrument(skip_all, fields(runtime.method = "pairing_host_runtime.activate_external_session"))]
 	pub async fn activate_external_session(&self, blob: &[u8]) -> Result<(), v01::GenericError> {
 		self.role.session().activate_external_session(blob).await.map_err(Into::into)
@@ -851,9 +873,6 @@ impl HostRuntime<SigningHost> {
 			chat_platform,
 			contacts_platform,
 		);
-		if config.materials_enabled {
-			services.enable_materials();
-		}
 		let signing_host = SigningHost::new(services.clone());
 		Self::from_role(services, signing_host)
 	}
@@ -1096,7 +1115,7 @@ impl HostRuntime<SigningHost> {
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn set_installation_provider(
 		&self,
-		provider: Arc<dyn crate::installation::InstallationIdProvider>,
+		provider: Arc<dyn crate::installation::InstallationProvider>,
 	) -> bool {
 		self.services.install_installation_provider(provider)
 	}
@@ -1120,9 +1139,13 @@ impl HostRuntime<SigningHost> {
 	/// and [`Self::set_durable_work_observer`]. NFT transfers and purses need
 	/// the encrypted storage. A part whose inputs are missing
 	/// is skipped and logged. A second call does nothing.
+	///
+	/// If this phone is not the active installation, this saves that NFT
+	/// recovery needs a new scan before it returns. Await it before you report
+	/// this phone as active.
 	#[cfg(not(target_arch = "wasm32"))]
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.start_core_services"))]
-	pub fn start_core_services(&self) {
+	pub async fn start_core_services(&self) {
 		let Ok(db) = self.services.core_db() else {
 			tracing::warn!(
 				"no core database set, materials, durable transactions and NFT purses are off"
@@ -1139,7 +1162,49 @@ impl HostRuntime<SigningHost> {
 		let Some(engine) = start_durable_engine(&self.services, db.clone(), signers) else {
 			return;
 		};
-		self.start_nft_purses(db, engine);
+		self.start_nft_purses(db, engine).await;
+	}
+
+	/// Starts reading into the core database what
+	/// [`StackServices::chain_facts`] gives of the chains of `services`, the
+	/// services the host launched with: the payment asset's facts and each
+	/// chain's native token. Calls `changed` from the read's task when what it
+	/// keeps changes those facts.
+	///
+	/// Both run at once, each asking again on its own schedule: the payment
+	/// asset until it has the facts or a failure that is permanent, and a
+	/// chain's token until the chain answers. The read stops when the
+	/// returned task drops. Without a core database nothing is read and this
+	/// answers `None`. When `services` names no payment asset, only the tokens
+	/// are read.
+	///
+	/// [`StackServices::chain_facts`]: crate::platform::StackServices::chain_facts
+	#[cfg(not(target_arch = "wasm32"))]
+	#[must_use = "dropping the task stops the read"]
+	pub fn read_from_chains(
+		&self,
+		services: &crate::platform::StackServices,
+		changed: impl Fn() + Send + Sync + 'static,
+	) -> Option<crate::BackgroundTask> {
+		let db = self.services.core_db().ok()?;
+		let chain = &self.services.chain;
+		let payment_asset = crate::stack::IssuedPaymentAsset::of(services).map(|asset| {
+			(crate::stack::PaymentAssetReads { chain: chain.clone(), db: db.clone() }, asset)
+		});
+		let tokens = crate::stack::NativeTokenReads {
+			chain: chain.clone(),
+			timer: crate::time::RealTimer,
+			db,
+		};
+		let chains = services.chains.clone();
+		Some(self.services.spawner.create_task(async move {
+			let payment_asset = async {
+				if let Some((reads, asset)) = payment_asset {
+					reads.run(asset, &changed).await;
+				}
+			};
+			futures::join!(payment_asset, tokens.run(chains, &changed));
+		}))
 	}
 
 	/// Installs the NFT ledger over `db` and `durable`, whose new purses wait
@@ -1147,12 +1212,12 @@ impl HostRuntime<SigningHost> {
 	/// cheques with, then starts tracking its holdings. Does nothing without
 	/// an installation provider or encrypted storage.
 	#[cfg(not(target_arch = "wasm32"))]
-	fn start_nft_purses(
+	async fn start_nft_purses(
 		&self,
 		db: crate::store::Db,
 		durable: Arc<crate::durable::DurableTxEngine>,
 	) {
-		let recovery = Arc::new(self.nft_recovery(db.clone()));
+		let recovery = Arc::new(self.nft_recovery(db.clone()).await);
 		let Some(ledger) = self.nft_ledger(db, durable, recovery) else {
 			return;
 		};
@@ -1166,7 +1231,7 @@ impl HostRuntime<SigningHost> {
 	/// installation registry and an installation provider is set. Otherwise
 	/// there is nothing to recover and recovery is off.
 	#[cfg(not(target_arch = "wasm32"))]
-	fn nft_recovery(&self, db: crate::store::Db) -> crate::nft::NftRecovery {
+	async fn nft_recovery(&self, db: crate::store::Db) -> crate::nft::NftRecovery {
 		let registry = self.services.stack().account_data_store();
 		let installation = self.services.installation_provider();
 		let (Some(contract), Some(installation)) = (registry, installation) else {
@@ -1182,6 +1247,7 @@ impl HostRuntime<SigningHost> {
 			spawner: self.services.spawner.clone(),
 			scan_config: crate::nft::recovery_scan_config(),
 		})
+		.await
 	}
 
 	/// Recovery's reads on Asset Hub, with the installation registry at
@@ -1232,10 +1298,58 @@ impl HostRuntime<SigningHost> {
 			secrets,
 			imported,
 			recovery,
+			session_state: self.role.session_state(),
 			budget,
 			claims,
 		};
 		Some(crate::nft::NftLedger::new(deps))
+	}
+
+	/// Reads the core data that `key` names, for the phone that replaces this
+	/// one. Fails unless this installation is handing over.
+	#[cfg(not(target_arch = "wasm32"))]
+	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.export_device_transfer_data"))]
+	pub async fn export_device_transfer_data(
+		&self,
+		key: CoreDeviceTransferEntityKey,
+	) -> Result<CoreDeviceTransferBatch, DeviceTransferError> {
+		let (status, features) = self.installation_status_with_transferrable_features()?;
+		export_core_data(status, &features, key).await
+	}
+
+	/// Stores core data that the phone this one replaces sent. Fails while this
+	/// installation is active or handing over. Storing the same batch again
+	/// changes nothing.
+	#[cfg(not(target_arch = "wasm32"))]
+	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.apply_device_transfer_data"))]
+	pub async fn apply_device_transfer_data(
+		&self,
+		batch: CoreDeviceTransferBatch,
+	) -> Result<(), DeviceTransferError> {
+		let (status, features) = self.installation_status_with_transferrable_features()?;
+		apply_core_data(status, &features, batch).await
+	}
+
+	/// How many NFT moves are not final yet, including those not sent yet. A
+	/// device transfer does not carry them.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub async fn nft_moves_in_flight(&self) -> Result<u32, DeviceTransferError> {
+		let (_, features) = self.installation_status_with_transferrable_features()?;
+		let count = features.nft_purses.count_moves_in_flight().await;
+		Ok(count.map_err(ReadDeviceTransferError::from)?)
+	}
+
+	/// The status of this installation, and the features whose data a device
+	/// transfer carries.
+	#[cfg(not(target_arch = "wasm32"))]
+	fn installation_status_with_transferrable_features(
+		&self,
+	) -> Result<(InstallationStatus, TransferrableFeatures), DeviceTransferError> {
+		let installation = self.services.installation_provider();
+		let nft_purses = self.services.nft_purses();
+		let (installation, nft_purses) =
+			installation.zip(nft_purses).ok_or(DeviceTransferError::PursesOff)?;
+		Ok((installation.current_status(), TransferrableFeatures { nft_purses }))
 	}
 
 	/// Install the host observer told whether durable transactions are
@@ -1358,8 +1472,7 @@ impl HostRuntime<SigningHost> {
 	) -> Result<(), v01::GenericError> {
 		self.role.clear_product_state(product_id);
 		self.services
-			.platform
-			.clear_product(product_id.clone())
+			.clear_product_storage(product_id)
 			.await
 			.map_err(|error| v01::GenericError { reason: error.to_string() })
 	}
@@ -1390,16 +1503,6 @@ impl HostRuntime<SigningHost> {
 			.map_err(|err| v01::GenericError { reason: err.to_string() })
 	}
 
-	/// Answer a pairing host's handshake deeplink and serve the resulting SSO
-	/// session until it ends.
-	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.respond_to_pairing"))]
-	pub async fn respond_to_pairing(
-		&self,
-		deeplink: &str,
-	) -> Result<ResponderExit, v01::GenericError> {
-		self.role.sso_responder().respond_to_pairing(deeplink).await.map_err(Into::into)
-	}
-
 	/// Tell a pairing host that allowance allocation is under way, so it leaves
 	/// its QR screen while the allocation runs.
 	///
@@ -1409,12 +1512,8 @@ impl HostRuntime<SigningHost> {
 	pub async fn notify_pairing_allowance_allocation(
 		&self,
 		deeplink: &str,
-	) -> Result<crate::runtime::AnnouncedPairing, v01::GenericError> {
-		self.role
-			.sso_responder()
-			.notify_pairing_allowance_allocation(deeplink)
-			.await
-			.map_err(Into::into)
+	) -> Result<AnnouncedPairing, PairingError> {
+		self.role.sso_responder().notify_pairing_allowance_allocation(deeplink).await
 	}
 
 	/// Tell a pairing host that pairing failed, so it reports `reason` and
@@ -1428,7 +1527,7 @@ impl HostRuntime<SigningHost> {
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.notify_pairing_failed"))]
 	pub async fn notify_pairing_failed(
 		&self,
-		announced: &crate::runtime::AnnouncedPairing,
+		announced: &AnnouncedPairing,
 		reason: String,
 	) -> Result<(), v01::GenericError> {
 		self.role
@@ -1440,8 +1539,8 @@ impl HostRuntime<SigningHost> {
 
 	/// Answer a pairing host's handshake without entering its long-lived serve loop.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.establish_pairing"))]
-	pub async fn establish_pairing(&self, deeplink: &str) -> Result<(), v01::GenericError> {
-		self.role.sso_responder().establish_pairing(deeplink).await.map_err(Into::into)
+	pub async fn establish_pairing(&self, deeplink: &str) -> Result<(), PairingError> {
+		self.role.sso_responder().establish_pairing(deeplink).await
 	}
 
 	/// Resume a previously paired host from its persisted public peer keys.

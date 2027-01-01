@@ -29,9 +29,6 @@ extension ServiceCoordinator {
     func startInteractive() {
         guard interactiveStart == nil else { return }
 
-        // Keep the cached TLD warm on each launch without blocking.
-        tldProvider.refresh()
-
         chatCoordinator.setup()
         chatExtensionsRegistry.discover()
         chatRequestCoordinator.setup()
@@ -40,6 +37,7 @@ extension ServiceCoordinator {
         notificationBadgeSyncService.setup()
         messageExpansionService.start()
         statementRenewalLoop.setup()
+        stackNotices.setup()
 
         interactiveStart = Task { [self] in
             await ProductNotificationScheduler.shared.start()
@@ -103,6 +101,7 @@ private extension ServiceCoordinator {
         attachmentDownloadService.throttle()
         notificationBadgeSyncService.throttle()
         statementRenewalLoop.throttle()
+        stackNotices.throttle()
 
         messageExpansionService.stop()
     }

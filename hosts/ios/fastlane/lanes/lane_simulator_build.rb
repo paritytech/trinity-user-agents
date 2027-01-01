@@ -61,7 +61,8 @@ lane :build_app_simulator do |options|
       "ARCHS=arm64",
       "ONLY_ACTIVE_ARCH=NO",
       # E2E_TEST gates the simulator-only onboarding enablers (attest /
-      # jailbreak / LocalAuth / WebView inspection). It lives ONLY here, in
+      # jailbreak / LocalAuth / WebView inspection) and leaves out the app
+      # update prompt. It lives ONLY here, in
       # the triangle-e2e build lane — never in an xcconfig — so it can never
       # reach a device or Release/Nightly App Store build. A plain simulator
       # build (local dev, or a Nightly sim build without this lane) keeps the

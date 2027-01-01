@@ -9,3 +9,9 @@ sealed interface InstallationStatus {
 
     data object Unreadable : InstallationStatus
 }
+
+val InstallationStatus.isNotThisInstallation: Boolean
+    get() = when (this) {
+        is InstallationStatus.Inactive, InstallationStatus.Unreadable -> true
+        InstallationStatus.Active, InstallationStatus.Unknown -> false
+    }

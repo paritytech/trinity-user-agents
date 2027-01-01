@@ -88,7 +88,7 @@ impl SourceRevision {
 
 /// An instance at one revision. Every move of the instance raises its
 /// revision, so an instance found past this revision has moved since.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, uniffi::Record)]
 pub struct InstanceRevision {
 	/// The instance.
 	pub instance: u64,

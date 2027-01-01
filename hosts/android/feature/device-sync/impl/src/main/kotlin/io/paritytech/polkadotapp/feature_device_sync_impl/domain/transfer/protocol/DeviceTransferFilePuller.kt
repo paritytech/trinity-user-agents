@@ -9,6 +9,7 @@ import io.paritytech.polkadotapp.feature_device_sync_api.domain.SiblingFile
 import io.paritytech.polkadotapp.feature_device_sync_api.domain.SiblingFileOutcome
 import io.paritytech.polkadotapp.feature_device_sync_api.domain.SiblingFileRequest
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.fileTransfer.FileAvailability
+import io.paritytech.polkadotapp.feature_device_sync_impl.domain.fileTransfer.SyncFileRequestRetrier
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.fileTransfer.SyncFileRequester
 import timber.log.Timber
 import java.util.concurrent.atomic.AtomicLong
@@ -16,6 +17,7 @@ import javax.inject.Inject
 
 class DeviceTransferFilePuller @Inject constructor(
     private val missingAttachmentFilesUseCase: MissingAttachmentFilesUseCase,
+    private val retrier: SyncFileRequestRetrier,
 ) {
     private class AvailableFile(val file: MissingAttachmentFile, val size: InformationSize)
 
@@ -70,7 +72,7 @@ class DeviceTransferFilePuller @Inject constructor(
         onBytes: (InformationSize) -> Unit,
     ): Int {
         val requests = batch.map { SiblingFileRequest(it.file.toSiblingFile(), it.file.destination) }
-        val completed = batch.zip(requester.request(requests, onBytes))
+        val completed = batch.zip(retrier.request(requester, requests, onBytes))
             .filter { (_, outcome) -> outcome == SiblingFileOutcome.Completed }
             .map { (available, _) -> available.file }
 

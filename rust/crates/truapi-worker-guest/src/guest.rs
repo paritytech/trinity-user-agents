@@ -3,20 +3,25 @@
 use std::rc::Rc;
 
 use rquickjs::{
-	CatchResultExt, CaughtError, Context, Ctx, Function, Module, Null, Object, Promise, Runtime,
-	TypedArray, promise::PromiseState,
+	CatchResultExt, CaughtError, Context, Ctx, Function, Module, Object, Promise, Runtime,
+	TypedArray, Value, function::This, promise::PromiseState,
+};
+
+use truapi_worker_abi::{
+	GuestHost, GuestLimits, HttpFailure, HttpResponse, LogLevel, StartError, TimeSettings,
 };
 
 use crate::{
-	GuestHost, GuestLimits, HttpFailure, HttpResponse, LogLevel, StartError, TimeSettings,
-	environment,
+	environment::{self, Entrypoints},
 	modules::{self, HostLoader, ModuleResolver},
-	rejections::UnhandledRejections,
+	rejections::{self, UnhandledRejections},
 };
 
 /// A started worker's JavaScript state and the host it calls.
 pub struct Guest<H> {
-	// Fields drop in declaration order, and the context must drop before its runtime.
+	// Fields drop in declaration order: QuickJS values before the context, and the
+	// context before its runtime.
+	entrypoints: Entrypoints,
 	context: Context,
 	_runtime: Runtime,
 	host: Rc<H>,
@@ -29,8 +34,9 @@ impl<H: GuestHost + 'static> Guest<H> {
 	///
 	/// Returns once the entry and the promise jobs it queued have run, and logs each
 	/// promise they left rejected without a handler, as every later turn does. An entry still
-	/// awaiting at its top level has started. The guest shares `host` with the callbacks
-	/// QuickJS keeps for as long as the guest lives.
+	/// awaiting at its top level has started, and the host hears through
+	/// [`GuestHost::entry_failed`] if it then throws. The guest shares `host` with the
+	/// callbacks QuickJS keeps for as long as the guest lives.
 	pub fn start(
 		host: Rc<H>,
 		limits: &GuestLimits,
@@ -50,30 +56,35 @@ impl<H: GuestHost + 'static> Guest<H> {
 		rejections.track(&runtime);
 		let context = Context::full(&runtime).map_err(engine_error)?;
 
-		context.with(|ctx| {
+		let entrypoints = context.with(|ctx| {
 			let started = evaluate_entry(&ctx, &host, time, &rejections, &entry);
 			rejections.report(&ctx, &*host);
 			started
 		})?;
-		Ok(Self { context, _runtime: runtime, host, rejections })
+		Ok(Self { entrypoints, context, _runtime: runtime, host, rejections })
 	}
 
 	/// Hand one frame from the core to the script, then run the promise jobs it queued.
+	///
+	/// A frame is dropped, and a warning logged, while the script has no subscriber on the
+	/// transport.
 	pub fn deliver_frame(&self, frame: Vec<u8>) {
 		self.call(|ctx| {
 			// The copy lives in QuickJS's heap, so the memory limit counts frames a script keeps.
 			let bytes: TypedArray<u8> = TypedArray::new_copy(ctx.clone(), frame)?;
-			let deliver: Function = ctx.globals().get("__truapi_deliver")?;
-			deliver.call((bytes,))
+			if !self.entrypoints.deliver(ctx, bytes)? {
+				self.host.log(
+					LogLevel::Warn,
+					"a frame was dropped: the script has no subscriber on the transport",
+				);
+			}
+			Ok(())
 		});
 	}
 
 	/// Run the callback of timer `id`, then the promise jobs it queued.
 	pub fn fire_timer(&self, id: u32) {
-		self.call(|ctx| {
-			let fire: Function = ctx.globals().get("__truapi_fire_timer")?;
-			fire.call((id,))
-		});
+		self.call(|ctx| self.entrypoints.fire_timer(ctx, id));
 	}
 
 	/// Give the script the outcome of request `id`, then run the promise jobs it queued.
@@ -82,16 +93,12 @@ impl<H: GuestHost + 'static> Guest<H> {
 	/// has no room for.
 	pub fn complete_request(&self, id: u32, outcome: Result<HttpResponse, HttpFailure>) {
 		self.call(|ctx| {
-			let complete: Function = ctx.globals().get("__truapi_complete_request")?;
 			let answer = outcome.and_then(|response| {
 				answer_object(ctx, response).catch(ctx).map_err(|error| {
 					HttpFailure(format!("the response could not be read: {error}"))
 				})
 			});
-			match answer {
-				Ok(answer) => complete.call((id, answer)),
-				Err(HttpFailure(reason)) => complete.call((id, Null, reason)),
-			}
+			self.entrypoints.complete_request(ctx, id, answer)
 		});
 	}
 
@@ -126,8 +133,8 @@ fn evaluate_entry<H: GuestHost + 'static>(
 	time: &TimeSettings,
 	rejections: &UnhandledRejections,
 	entry: &str,
-) -> Result<(), StartError> {
-	environment::install(ctx, host, time)
+) -> Result<Entrypoints, StartError> {
+	let entrypoints = environment::install(ctx, host, time)
 		.catch(ctx)
 		.map_err(|error| StartError::Engine(error.to_string()))?;
 	let imported = Module::import(ctx, format!("/{entry}"))
@@ -135,7 +142,24 @@ fn evaluate_entry<H: GuestHost + 'static>(
 		.map_err(|error| StartError::Entry(error.to_string()))?;
 	run_jobs(ctx, &**host);
 	rejections.forget(ctx, imported.as_value());
-	entry_outcome(ctx, &imported)
+	entry_outcome(ctx, &imported)?;
+	report_later_failure(ctx, host, &imported)
+		.catch(ctx)
+		.map_err(|error| StartError::Engine(error.to_string()))?;
+	Ok(entrypoints)
+}
+
+/// Have `imported` tell `host` if it rejects in a later turn.
+fn report_later_failure<'js, H: GuestHost + 'static>(
+	ctx: &Ctx<'js>,
+	host: &Rc<H>,
+	imported: &Promise<'js>,
+) -> rquickjs::Result<()> {
+	let host = host.clone();
+	let report = Function::new(ctx.clone(), move |reason: Value<'_>| {
+		host.entry_failed(&rejections::thrown(reason).to_string());
+	})?;
+	imported.catch()?.call((This(imported.clone()), report))
 }
 
 /// Run queued promise jobs until none is left or the host says to stop.

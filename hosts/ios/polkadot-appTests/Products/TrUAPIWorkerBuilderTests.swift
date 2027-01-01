@@ -13,7 +13,7 @@ struct TrUAPIWorkerBuilderTests {
         let archive = try ProductId("worker.provider.dot")
         let loader = StubProductContentLoader(product: Self.product(id, worker: Self.worker(archive)))
         let resolver = StubDotNsResolver()
-        let builder = Self.makeBuilder(loader: loader, resolver: resolver, files: NoChatProductFiles())
+        let builder = try Self.makeBuilder(loader: loader, resolver: resolver, files: NoChatProductFiles())
 
         let source = try await builder.workerSource(for: id)
 
@@ -31,7 +31,7 @@ struct TrUAPIWorkerBuilderTests {
         let archive = try ProductId("worker.provider.dot")
         let loader = StubProductContentLoader(product: Self.product(id, worker: Self.worker(archive)))
         let resolver = StubDotNsResolver()
-        let builder = Self.makeBuilder(loader: loader, resolver: resolver, files: NoChatProductFiles())
+        let builder = try Self.makeBuilder(loader: loader, resolver: resolver, files: NoChatProductFiles())
 
         let script = try await builder.workerScript(for: id)
 
@@ -45,7 +45,7 @@ struct TrUAPIWorkerBuilderTests {
         let id = try ProductId("provider.dot")
         let loader = StubProductContentLoader(product: Self.product(id, worker: nil))
         let files = InstalledScriptFiles()
-        let builder = Self.makeBuilder(loader: loader, resolver: StubDotNsResolver(), files: files)
+        let builder = try Self.makeBuilder(loader: loader, resolver: StubDotNsResolver(), files: files)
 
         let script = try await builder.workerScript(for: id)
 
@@ -74,14 +74,14 @@ private extension TrUAPIWorkerBuilderTests {
         loader: StubProductContentLoader,
         resolver: StubDotNsResolver,
         files: any ChatProductFileProviding
-    ) -> TrUAPIWorkerBuilder {
-        TrUAPIWorkerBuilder(
+    ) throws -> TrUAPIWorkerBuilder {
+        try TrUAPIWorkerBuilder(
             contentLoader: loader,
             dotNsResolver: resolver,
             productFileProvider: files,
             contexts: ProductWorkerContexts(presentationFallback: { nil }),
             services: ProductExecutionServices(
-                hostProvider: StubProductHostProvider(syncHostResult: nil, asyncHostResult: .success(nil)),
+                hostProvider: StubProductHostProvider(labelHost: nil),
                 gameReminders: nil,
                 logger: Logger.shared,
                 chainRegistry: MockChainRegistry(),
@@ -89,13 +89,9 @@ private extension TrUAPIWorkerBuilderTests {
                 ipfsFetcher: IpfsFetcher(ipfsBaseURL: .temporaryDirectory),
                 themeManager: MockThemeManager()
             ),
-            appConfig: NoAppConfig()
+            coreRemoteConfig: TestCoreStorage().open()
         )
     }
-}
-
-private struct NoAppConfig: AppConfigProviding {
-    func getRemoteConfig() -> RemoteAppConfig? { nil }
 }
 
 private struct InstalledScriptFiles: ChatProductFileProviding {

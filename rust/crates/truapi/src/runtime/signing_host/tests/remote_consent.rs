@@ -37,7 +37,7 @@ fn remote_account_access_reuses_shared_decisions_and_preserves_their_lifetime() 
 			});
 			cache_grant(&platform, "peopl.dot", "{}");
 			let (_, authority) =
-				signing_runtime_with_ring_resolver(platform.clone(), full_person_ring_resolver());
+				signing_runtime_with_membership(platform.clone(), full_person_membership());
 			futures::executor::block_on(
 				authority.activate_local_session(RootEntropy::new(ENTROPY)),
 			)
@@ -102,7 +102,8 @@ fn remote_account_access_reuses_shared_decisions_and_preserves_their_lifetime() 
 					_ => panic!("unexpected account response"),
 				});
 			}
-			let expected = (expected_status != PermissionAuthorizationStatus::Denied).ok_or(RingVrfError::Rejected);
+			let expected = (expected_status != PermissionAuthorizationStatus::Denied)
+				.ok_or(RingVrfError::Rejected);
 			assert_eq!(
 				(
 					outcomes,
@@ -133,7 +134,7 @@ fn a_relayed_caller_the_stack_does_not_serve_is_refused() {
 	let platform = Arc::new(StubPlatform::default());
 	cache_grant(&platform, "peopl.dot", "{}");
 	let (_, authority) =
-		signing_runtime_with_ring_resolver(platform.clone(), full_person_ring_resolver());
+		signing_runtime_with_membership(platform.clone(), full_person_membership());
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.unwrap();
 	let session = authority.accounts().current_session().unwrap();
@@ -189,7 +190,7 @@ fn a_relayed_request_naming_an_unserved_product_is_refused() {
 	});
 	cache_grant(&platform, "peopl.dot", "{}");
 	let (_, authority) =
-		signing_runtime_with_ring_resolver(platform.clone(), full_person_ring_resolver());
+		signing_runtime_with_membership(platform.clone(), full_person_membership());
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.unwrap();
 	let session = authority.accounts().current_session().unwrap();

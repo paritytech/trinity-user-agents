@@ -41,6 +41,7 @@ void truapi_worker_sandbox_clear_timer(void* context, uint32_t id);
 double truapi_worker_sandbox_now_ms(void* context);
 void truapi_worker_sandbox_fill_random(void* context, uint8_t* bytes, size_t len);
 void truapi_worker_sandbox_log(void* context, uint32_t level, const uint8_t* message, size_t len);
+void truapi_worker_sandbox_entry_failed(void* context, const uint8_t* message, size_t len);
 uint32_t truapi_worker_sandbox_should_interrupt(void* context);
 void truapi_worker_sandbox_start_error(void* context, const uint8_t* message, size_t len);
 void truapi_worker_sandbox_start_request(void* context, uint32_t id, const uint8_t* request, size_t len);
@@ -86,6 +87,10 @@ void w2c_host_log(struct w2c_host* host, uint32_t level, uint32_t message, uint3
   truapi_worker_sandbox_log(host->context, level, range(host, message, len), len);
 }
 
+void w2c_host_entry_failed(struct w2c_host* host, uint32_t message, uint32_t len) {
+  truapi_worker_sandbox_entry_failed(host->context, range(host, message, len), len);
+}
+
 uint32_t w2c_host_should_interrupt(struct w2c_host* host) {
   return truapi_worker_sandbox_should_interrupt(host->context);
 }
@@ -94,7 +99,6 @@ void w2c_host_start_error(struct w2c_host* host, uint32_t message, uint32_t len)
   truapi_worker_sandbox_start_error(host->context, range(host, message, len), len);
 }
 
-// The guest's local time is this process's, which the C library here knows.
 uint32_t w2c_host_utc_offset_seconds(struct w2c_host* host, uint64_t time) {
   (void)host;
   int64_t asked = (int64_t)time;

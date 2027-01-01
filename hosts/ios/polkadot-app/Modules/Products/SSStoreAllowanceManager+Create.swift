@@ -20,7 +20,6 @@ extension SSStoreAllowanceManager {
         substrateStorageFacade: StorageFacadeProtocol = SubstrateDataStorageFacade.shared,
         entropyManager: RootEntropyManaging = RootEntropyManager.shared,
         walletRepo: WalletManagerRepositoryProtocol = .shared,
-        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared,
         stack: Stack? = TrUAPIBundledStack.opened
     ) -> SSStoreAllowanceManager? {
         let operationQueue = OperationManagerFacade.sharedDefaultQueue
@@ -46,7 +45,7 @@ extension SSStoreAllowanceManager {
             wallet: wallet,
             keyResolver: keyResolver,
             chainRegistry: chainRegistry,
-            networkSuffixProvider: tldProvider,
+            networkSuffixProvider: StackNetworkSuffix(stack: stack),
             signerResolver: DerivationPathSignerResolver(entropyManager: entropyManager)
         )
 
@@ -58,8 +57,7 @@ extension SSStoreAllowanceManager {
 
         guard
             let chatChain = chainRegistry.getChain(for: AppConfig.Chains.chatChain),
-            let monitorFactory = try? extrinsicFacade.createMonitorFactory(chain: chatChain),
-            let operationFactory = try? extrinsicFacade.createOperationFactory(chain: chatChain)
+            let monitorFactory = try? extrinsicFacade.createMonitorFactory(chain: chatChain, building: .statementStore)
         else {
             return nil
         }
@@ -80,7 +78,7 @@ extension SSStoreAllowanceManager {
             chainId: chatChain.chainId,
             chainRegistry: chainRegistry,
             storageRequestFactory: storageRequestFactory,
-            networkSuffixProvider: tldProvider,
+            networkSuffixProvider: StackNetworkSuffix(stack: stack),
             resourcesParameters: ResourcesParametersFacade.shared,
             chainTimeProvider: timeProvider,
             originPersonProvider: ChainOriginPersonProvider(
@@ -106,7 +104,7 @@ extension SSStoreAllowanceManager {
                 slotInfoProvider: slotInfoProvider,
                 replacementValidator: makeReplacementValidator(
                     chain: chatChain,
-                    operationFactory: operationFactory,
+                    extrinsicFacade: extrinsicFacade,
                     chainRegistry: chainRegistry,
                     operationQueue: operationQueue,
                     logger: Logger.shared
@@ -143,13 +141,13 @@ extension SSStoreAllowanceManager {
 private extension SSStoreAllowanceManager {
     static func makeReplacementValidator(
         chain: ChainModel,
-        operationFactory: ExtrinsicOperationFactoryProtocol,
+        extrinsicFacade: ExtrinsicSubmissionMonitorFacade,
         chainRegistry: ChainRegistryProtocol,
         operationQueue: OperationQueue,
         logger: LoggerProtocol
     ) -> SlotReplacementValidator {
         SlotReplacementValidator(
-            operationFactory: operationFactory,
+            factoryProvider: StatementStoreDryRunFactoryProvider(chain: chain, extrinsicFacade: extrinsicFacade),
             validationApi: TaggedTransactionQueueApi(chainRegistry: chainRegistry, operationQueue: operationQueue),
             blockInfoProvider: BlockInfoProvider(
                 chainRegistry: chainRegistry,

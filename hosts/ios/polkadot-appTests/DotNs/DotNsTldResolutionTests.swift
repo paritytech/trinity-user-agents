@@ -4,17 +4,21 @@ import Foundation
 import KeyDerivation
 import Products
 
-/// The cached DotNs TLD guard, and the stack guard that personhood derivation sits behind.
+/// The bundled stack's TLD, and the stack guard that personhood derivation sits behind.
 @Suite("DotNs TLD resolution")
 struct DotNsTldResolutionTests {
-    /// `currentTldOrError()` is the guard that stops derivation against an unknown TLD: it returns
-    /// the cached value when present and throws otherwise, instead of silently assuming `.dot`.
+    /// Accounts and product names hang off the TLD, so the app takes it from the stack its build bundles,
+    /// which is the stack the core runs, and from nowhere else.
     @Test
-    func currentTldOrErrorReturnsCachedValueOrThrows() throws {
-        #expect(try StubDotNsTldProvider(tld: "ksm").currentTldOrError() == "ksm")
-        #expect(throws: DotNsTldError.self) {
-            try StubDotNsTldProvider(tld: nil).currentTldOrError()
+    func theTldIsTheBundledStacksOwn() throws {
+        let bundled = try TrUAPIBundledStack.load().descriptor
+        var plain = bundled
+        if let payload = try JSONDecoder().decode(StackDocument.self, from: bundled).payload {
+            plain = try #require(Data(base64Encoded: payload))
         }
+        let descriptor = try JSONDecoder().decode(DescriptorTld.self, from: plain)
+
+        #expect(TrUAPIBundledStack.stack.networkSuffix() == Data(descriptor.tld.utf8))
     }
 
     /// The repositories must refuse to vend personhood wallets/keys without a stack, which names
@@ -62,4 +66,12 @@ private extension DotNsTldResolutionTests {
             entropyManager: entropyManager
         ).getMemberKey()
     }
+}
+
+private struct StackDocument: Decodable {
+    let payload: String?
+}
+
+private struct DescriptorTld: Decodable {
+    let tld: String
 }

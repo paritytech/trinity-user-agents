@@ -195,9 +195,17 @@ Firebase services the app uses, so you can enable them in that project:
 ### 4.1 Remote Config keys
 
 `tools/remoteconfig/impl` ships an **empty** defaults file, so every value below has to
-exist in your Firebase project's Remote Config; an unset key reads back as an empty
-string. The chain list is the first thing the app loads after start-up, and it fails
-without it. JSON values are stored as Remote Config strings.
+exist in your Firebase project's Remote Config; an unset key reads back as off, `0` or
+an empty string, by its type. The chain list is the first thing the app loads after
+start-up, and it fails without it. JSON values are stored as Remote Config strings.
+
+The TrUAPI core declares the keys and gives each one type: on/off, whole number or
+text. The app hands the core the string Remote Config holds for each declared key, at
+start from what an earlier launch activated, after the first sync and whenever Remote
+Config reports a change, and both the app and the core read the values from the core.
+An on/off key is on only for `true` and off only for `false`, and a number key takes a
+whole number, each with spaces around it allowed. A value that is not of its key's
+type reads as unset. Text and JSON pass through unchanged.
 
 | Key | Type | Needed for | Read by | Description |
 |-----|------|------------|---------|-------------|
@@ -207,21 +215,28 @@ without it. JSON values are stored as Remote Config strings.
 | `identity_backend_url` | string (URL) | username registration, Proof-of-Unique-Device | `app` — `RemoteConfigIdentityBackendUrlProvider` | Base URL of your deployment of [device-uniqueness-backend-community](https://github.com/paritytech/device-uniqueness-backend-community). Every identity-backend request is rewritten to this host at runtime. |
 | `transaction_extension_versions` | JSON object | signing on People Chain / Asset Hub | `feature/transactions` | Map `chainId → transaction extension version` (number). A chain missing from the map uses version `0`. |
 | `funding_config` | JSON object | funding overlay providers | `feature/products` — `RemoteConfigFundingProvidersConfig` | `{ "providers": ["ramp.dot", "other.dot"] }` — dotNS names of the funding providers the overlay offers; the host lists only these, and the core resolves each one's manifest and Worker from dotNS. Missing or empty means no published provider. A name that is not a valid product id is skipped. Other fields in the object (`onrampUrl`, `offrampUrl`) are not read by Android. |
-| `cross_chain_transfers` | JSON object | cross-chain transfers | `feature/cross-chain-transfers` | `{ "chains": [...], "customTeleports": [...] }` — XCM transfer directions. Schema: `feature/cross-chain-transfers/impl/.../data/model/DynamicCrossChainConfigRemote.kt`. |
 | `coinage_instance_id` | string (unsigned integer) | Coinage | `feature/coinage` | Instance id of the Coinage deployment. |
 | `account_data_store_config` | JSON object | Coinage | `feature/coinage` | `{ "contractAddress": "0x…" }` — the account data store contract. |
 | `coinage_privacy_config` | JSON object | Coinage voucher readiness (optional) | `feature/coinage` — `RemoteConfigCoinagePrivacyConfigProvider` | `{"balanced":{"ringFillPercent":20,"anonymityMinutes":10,"anonymityMembers":8},"maxPrivacy":{"ringFillPercent":90,"anonymityMinutes":10,"anonymityMembers":16}}` (the bundled defaults) — when a Balanced or Max privacy voucher becomes spendable. `ringFillPercent` (0–100) releases it once the ring reaches `ceil(capacity × ringFillPercent / 100)` members; `0` releases it as soon as it lands in a ring. `anonymityMinutes` × `anonymityMembers` (both > 0) is the member-minutes budget of the slower route: ready once minutes since inclusion × (members − unloaded) reaches it, so under the Balanced defaults 8 members wait 10 min and 16 wait 5 min, while a 400-member ring under the Max defaults waits about 24 s. That route stays shut until the inclusion time and the ring's unloaded count have been read, which is where a restored install starts, and it closes again whenever that count cannot be re-read. Every field is optional: a missing or out-of-range field takes its own default, while a value that cannot be parsed (`7.5`, `"abc"`) drops the whole key to the defaults. A published value is activated by the first sync that succeeds after start, so it normally takes effect at the next start; until then the last activated value applies, or the bundled defaults on a new install. Minimum privacy is not configurable. |
 | `payment_asset_config` | JSON object | payment asset branding (optional) | `feature/tokens` — `RealPaymentAssetBrandProvider` | `{ "symbol": "CASH", "iconSquareUrl": "https://…/square.svg", "iconWideUrl": "https://…/wide.svg" }` — the payment asset's symbol and logos: a square mark for amounts and chat payments, a wide mark-plus-wordmark for the balance card, as absolute `http(s)` URLs (SVG or PNG). Every field is optional; anything missing or failing to load falls back to `CURRENCY_SYMBOL` and the built-in mark. The last activated value applies at start-up and the object is re-read right after the first sync; logos load on display through the app image loader and are cached by URL, so publish a changed logo under a new URL. |
 | `collectibles_enabled` | boolean | collectibles (optional) | `feature/wallet` | Feature gate for the Collectibles card on the Pocket tab. The card opens the `stash` product on the network's dotNS suffix. |
-| `materials_enabled` | boolean | Pocket card materials (optional) | `feature/products` | Lets the TrUAPI core draw shader materials on Pocket cards. Read from the last activated values when the core runtime starts, so a change applies at the next app start; unset or unreadable reads as off. |
+| `materials_enabled` | boolean | Pocket card materials (optional) | TrUAPI core | Lets the TrUAPI core draw shader materials on Pocket cards. The core reads it from the values the app hands it; unset reads as off. |
 | `app_update_minimum_build_android` | number | update prompt (optional) | `feature/app-update` — `RealAppUpdatePromptService` | A build whose `versionCode` is below it has to update before it can be used. |
 | `app_update_latest_build_android` | number | update prompt (optional) | `feature/app-update` — `RealAppUpdatePromptService` | A build below it, but not below the minimum, is offered the update. |
 | `app_update_url_android` | string | update prompt (optional) | `feature/app-update` — `RealAppUpdatePromptService` | Where "Update" goes. Without a web link the prompt has no "Update" button. |
 
-`debug`, `nightly` and `safetynet` builds have a Feature flags screen in the debug menu. It lists
-every value Remote Config serves as `true` or `false`. A flag switched there is saved on the device and
-read in place of the Firebase value until it is switched back. The screen also shows the Firebase
-installation ID and the environment signal the build sends, which Remote Config conditions match on.
+`debug`, `nightly` and `safetynet` builds have a Remote Config screen in the debug menu. It lists
+every key the TrUAPI core declares, the iOS ones included, whether or not Remote Config holds a value
+for it. An on/off key has a switch, and a number or text key opens an editor. Rust stores the
+overrides together in the host's encrypted preferences. It restores them at launch, before the
+first read. A device override takes precedence over the activated Firebase value and the default.
+"Use Firebase value" removes one override. "Clear all overrides" restores Firebase values or
+defaults for every key on this device. A reader that follows its key, such as the
+update prompt, sees the change at once. One that read the key once keeps that value until it reads
+again, which for some is the next app start. The value of `issue_proxy_api_key` is shown as dots and
+its editor starts empty. Save stays disabled until you enter a nonblank key. The screen also shows
+the Firebase installation ID and the environment signal the build sends, which Remote Config
+conditions match on.
 
 A chain descriptor in `chains` / `chains_v2` is a JSON object deserialised into
 `chains/src/main/java/io/paritytech/polkadotapp/chains/multiNetwork/chain/remote/model/ChainRemote.kt`
@@ -353,9 +368,9 @@ or a `BuildConfig` field. Mandatory ones have no fallback; optional ones list th
 |-----------------------------|-------------------------------|----------|--------------------------------|-----------------------------------------------------------------------------|
 | `APPLICATION_ID`            | `app`                         | yes      | —                              | Installed application ID; build types append `.debug` / `.nightly` / `.safetynet` |
 | `APPLICATION_NAME`          | `app`                         | yes      | —                              | Base/release launcher name                                                   |
-| `DEBUG_APPLICATION_NAME`    | `app` debug build             | no       | `[Debug] <APPLICATION_NAME>`   | Debug launcher name                                                          |
-| `NIGHTLY_APPLICATION_NAME`  | `app` nightly build           | no       | `<APPLICATION_NAME> (Nightly)` | Nightly launcher name                                                        |
-| `SAFETYNET_APPLICATION_NAME`| `app` safetynet build         | no       | `[Safetynet] <APPLICATION_NAME>` | Safetynet launcher name                                                    |
+| `DEBUG_APPLICATION_NAME`    | `app` debug build             | no       | `Debug Parity` on CI, `Local` elsewhere | Debug launcher name                                                          |
+| `NIGHTLY_APPLICATION_NAME`  | `app` nightly build           | no       | `Nightly Parity`               | Nightly launcher name                                                        |
+| `SAFETYNET_APPLICATION_NAME`| `app` safetynet build         | no       | `Safetynet`                      | Safetynet launcher name                                                    |
 | `IOS_BUNDLE_ID`             | `tools/push-notifications/impl` | yes    | —                              | Bundle ID of the iOS app, sent as the APNs topic for chat pushes to iOS peers; debug appends `.develop`, safetynet `.safety` |
 | `PRIVACY_POLICY_URL`        | `app`                         | yes      | —                              | Privacy-policy destination                                                   |
 | `TERMS_OF_USE_URL`          | `app`                         | yes      | —                              | Terms-of-use destination                                                     |

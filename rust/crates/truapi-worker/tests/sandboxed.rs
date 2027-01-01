@@ -2,7 +2,9 @@
 
 use std::io;
 
-use truapi_worker::{ScriptWorker, Trap, WorkerHost, WorkerLimits, WorkerScript, WorkerStop};
+use truapi_worker::{
+	LogLevel, ScriptWorker, Trap, WorkerHost, WorkerLimits, WorkerScript, WorkerStop,
+};
 
 fn start_worker<H: WorkerHost>(
 	script: WorkerScript,
@@ -76,5 +78,25 @@ fn a_worker_reports_how_far_its_memory_grew_and_how_deep_its_calls_nested() {
 		),
 		(true, 8000, true, 44 << 20),
 		"the readings were {readings:?}"
+	);
+}
+
+/// A panic inside the sandbox reaches the host as a trap that names no cause, and the
+/// module has no standard error to print to. The log line is all that tells one bug in
+/// the engine from another.
+#[test]
+fn a_panic_in_the_engine_is_logged_before_its_worker_ends() {
+	let running = script_worker::run(&[("worker.js", "")], script_worker::limits());
+	// The guest's 32-bit address space cannot hold a buffer of this size, so allocating
+	// one for the frame panics. The host's copy is never read, so its pages stay unused.
+	let frame_past_the_guest_address_space = vec![0; 1 << 31];
+
+	running.worker.deliver(frame_past_the_guest_address_space);
+
+	let (level, line) = running.next_log();
+	assert_eq!(
+		(level, line.starts_with("the worker engine panicked at "), running.stop_reason()),
+		(LogLevel::Error, true, WorkerStop::Trapped(Trap::Unreachable)),
+		"the engine logged {line:?}"
 	);
 }

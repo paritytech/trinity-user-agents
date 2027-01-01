@@ -232,7 +232,7 @@ fn stale_secret_allocations_cannot_persist_after_reset_and_same_owner_reactivati
 		"the stale allocation must not restore durable AutoSigning authority"
 	);
 	assert!(
-		platform.local_storage.lock().expect("local storage mutex poisoned").is_empty(),
+		stored_besides_the_product_storage_owner(&platform).is_empty(),
 		"stale allowance completions must not restore durable slot secrets"
 	);
 	assert!(
@@ -495,7 +495,7 @@ fn identity_replacement_clears_all_stale_wallet_capabilities() {
 			.contains_key(&core_storage_test_key(CoreStorageKey::AutoSigningKeys))
 	);
 	assert!(
-		platform.local_storage.lock().expect("local storage mutex poisoned").is_empty(),
+		stored_besides_the_product_storage_owner(&platform).is_empty(),
 		"a replacement wallet must not leave the prior session's durable allowance secrets"
 	);
 	assert!(
@@ -692,4 +692,19 @@ async fn register_vrf_key(
 
 fn cache_sizes(pairing_host: &PairingHost) -> (usize, usize, usize, usize) {
 	pairing_host.accounts().grants.capability_cache_sizes_for_tests()
+}
+
+/// What `platform` stores besides the owner of unscoped product storage
+/// values, which a pairing host records when it installs a session and keeps
+/// with product storage after the session ends.
+fn stored_besides_the_product_storage_owner(platform: &StubPlatform) -> Vec<String> {
+	let owner = core_storage_test_key(CoreStorageKey::UnscopedProductStorageOwner);
+	platform
+		.local_storage
+		.lock()
+		.expect("local storage mutex poisoned")
+		.keys()
+		.filter(|key| **key != owner)
+		.cloned()
+		.collect()
 }

@@ -7,6 +7,7 @@ import javax.inject.Inject
 
 class RealSiblingFileFetcher @Inject constructor(
     private val registry: SyncFileChannelRegistry,
+    private val retrier: SyncFileRequestRetrier,
 ) : SiblingFileFetcher {
     private companion object {
         const val MAX_FILES_PER_REQUEST = 64
@@ -16,6 +17,6 @@ class RealSiblingFileFetcher @Inject constructor(
         val requester = registry.openRequester()
             ?: return requests.map { SiblingFileOutcome.Unavailable(SiblingFileOutcome.Unavailable.Reason.NOT_STORED) }
 
-        return requests.chunked(MAX_FILES_PER_REQUEST).flatMap { requester.request(it, onBytes = {}) }
+        return requests.chunked(MAX_FILES_PER_REQUEST).flatMap { retrier.request(requester, it, onBytes = {}) }
     }
 }

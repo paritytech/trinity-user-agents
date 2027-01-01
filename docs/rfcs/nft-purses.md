@@ -57,7 +57,7 @@ RFC must state what the host is and is not obliged to recover.
 - Products cannot sign arbitrary transactions with purse items, because the host could then not track item status.
   `transfer_item` covers the one external transfer products need.
 - Backup recovery restores assets only. In-use statuses and purse-to-product ownership are not guaranteed to survive,
-  see [Backup recovery](#backup-recovery).
+  see [Backup recovery](#backup-recovery). A device transfer carries them, see [Device transfer](#device-transfer).
 
 ### API placement
 
@@ -723,6 +723,35 @@ The host's only obligation during backup recovery is to recover all assets. In a
 - The host MAY recover the cheque records `list_cheques` returns. A cheque whose record is not recovered is no longer
   listed.
 
+Every call that reads or changes purses SHOULD wait until recovery has finished. Otherwise a product could see only some
+of its purses. If the user signs out during the wait, the call returns `Denied`. `static_receive_key` and
+`listen_payment_inbox` use no purse, so they do not wait.
+
+### Device transfer
+
+A device transfer moves the user's purses to a new phone while the old one is at hand. The old phone SHOULD send:
+
+- every purse with its id, name and owning product;
+- the highest item index of each purse under each installation. The new phone derives every key up to it and watches them;
+- the items handed off in cheques. They stay `InUse` on the new phone, and `revoke_cheque` still finds them;
+- the records that `list_cheques` returns.
+
+It does not send the secrets of one-time receive keys or the history of operations. A cheque sent to a receive key of
+the old phone cannot be deposited on the new one, and an operation started on the old phone cannot be observed or
+refunded there. A move that is not final yet can still finish, but the new phone does not know about it. The host SHOULD
+warn the user about such moves before the transfer.
+
+Purses belong to one active phone at a time:
+
+- Once the user confirms the transfer, purse calls on the old phone wait. Its purses then cannot change after their data
+  was read. If the transfer fails, the calls continue.
+- Purse calls on the new phone wait until it is the active one and has finished backup recovery. Recovery finds the NFTs
+  that the purses hold.
+- A phone that becomes active again runs backup recovery again, because the other phone can have received NFTs since.
+
+When both phones have a purse with the same id, the new phone keeps the received name and owner. If the received purse has
+no owner, the new phone keeps its own name and owner.
+
 ## Drawbacks
 
 - Products cannot sign arbitrary transactions with purse items. Any external use of an item beyond `transfer_item`
@@ -730,7 +759,7 @@ The host's only obligation during backup recovery is to recover all assets. In a
 - `revoke_cheque` relies on the product's claim that the recipient never saw the cheque. A wrong claim lets both
   sides attempt to claim the same items; the mandatory key rotation limits but does not remove that race.
 - Since `InUse` statuses may be lost on backup recovery, items handed off in an undeposited cheque come back as `Idle`
-  and can be spent again by the sender, racing the recipient's deposit.
+  and can be spent again by the sender, racing the recipient's deposit. A device transfer keeps those statuses.
 - Recovered purses without metadata become root-owned, so the product that created them loses default access and has
   to go through the permission flow.
 - A paid move spends one of the user's daily PGAS claim slots without asking. A user without personhood cannot move an
@@ -754,8 +783,6 @@ The host's only obligation during backup recovery is to recover all assets. In a
 
 ## Future Directions
 
-- A device transfer feature, which changes the user's primary device and moves local data to the new one, could also
-  transfer handoff marks and purse metadata (owning product and name). Unlike backup recovery, purses would then keep
-  their owners and names, and items handed off in undeposited cheques would stay `InUse`.
+- A device transfer could also carry one-time receive keys and the history of operations.
 - Showing the fee of a paid move, which needs a fee estimate and a field in `Status`.
 - `create_cheque` moving items with no fee-less move left into fresh keys itself, instead of refusing them.

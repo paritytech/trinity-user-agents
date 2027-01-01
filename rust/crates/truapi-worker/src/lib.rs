@@ -32,6 +32,6 @@ mod session;
 pub use engine_usage::EngineUsage;
 pub use script_worker::{ScriptWorker, Trap, WorkerHost, WorkerLimits, WorkerScript, WorkerStop};
 pub use session::RequestAnswer;
-pub use truapi_worker_guest::{
+pub use truapi_worker_abi::{
 	HttpFailure, HttpRequest, HttpResponse, LogLevel, StartError, TimeSettings,
 };

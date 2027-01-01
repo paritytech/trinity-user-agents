@@ -40,7 +40,6 @@ import {
   ChatRoomState,
   CoreStorageKey,
   DevicePermissionStatus,
-  ExtensionVersionMap,
   HostContactPick,
   HostContactUsernames,
   HostScan,
@@ -103,7 +102,6 @@ export interface RawCallbacks {
   readCoreStorage(key: Uint8Array): Promise<Uint8Array | null | undefined>;
   writeCoreStorage(key: Uint8Array, value: Uint8Array): Promise<void>;
   clearCoreStorage(key: Uint8Array): Promise<void>;
-  transactionExtensionVersions(): Promise<Uint8Array>;
   featureSupported(request: Uint8Array): Promise<Uint8Array>;
   scheduleGameReminder?(
     product: Uint8Array,
@@ -140,6 +138,7 @@ export interface RawCallbacks {
   read(key: string): Promise<Uint8Array | null | undefined>;
   write(key: string, value: Uint8Array): Promise<void>;
   clear(key: string): Promise<void>;
+  keys(prefix: string): Promise<string[]>;
   clearProduct(productId: ProductId): Promise<void>;
   subscribeStorage(
     key: string,
@@ -260,10 +259,6 @@ export function createWasmRawCallbacks(
       ),
     clearCoreStorage: async (key) =>
       await callbacks.coreStorage.clearCoreStorage(CoreStorageKey.dec(key)),
-    transactionExtensionVersions: async () =>
-      ExtensionVersionMap.enc(
-        await callbacks.extrinsicVersion.transactionExtensionVersions(),
-      ),
     featureSupported: async (request) =>
       HostFeatureSupportedResponse.enc(
         await callbacks.features.featureSupported(
@@ -347,6 +342,7 @@ export function createWasmRawCallbacks(
     write: async (key, value) =>
       await callbacks.productStorage.write(key, value),
     clear: async (key) => await callbacks.productStorage.clear(key),
+    keys: async (prefix) => await callbacks.productStorage.keys(prefix),
     clearProduct: async (productId) =>
       await callbacks.productStorage.clearProduct(productId),
     subscribeStorage: (key, sendItem, sendError) =>

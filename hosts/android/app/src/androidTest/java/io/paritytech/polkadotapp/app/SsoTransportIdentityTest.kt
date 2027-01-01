@@ -8,7 +8,6 @@ import io.mockk.mockk
 import io.novasama.substrate_sdk_android.encrypt.EncryptionType
 import io.novasama.substrate_sdk_android.encrypt.mnemonic.MnemonicCreator
 import io.parity.truapi.HostBridge
-import io.parity.truapi.HostCoreStorage
 import io.parity.truapi.HostStorage
 import io.parity.truapi.TrUAPIHostRuntime
 import io.paritytech.polkadotapp.common.utils.X25519KeyGenerator
@@ -22,9 +21,12 @@ import io.paritytech.polkadotapp.feature_sso_impl.data.encryption.SsoDerivationD
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
+import uniffi.truapi.CoreRemoteConfigStore
+import uniffi.truapi.HostCoreStorage
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.InstallationStatus
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.RemotePermission
@@ -69,8 +71,10 @@ class SsoTransportIdentityTest {
                 hostName = "Instrumented test host",
                 stack = TrUAPIStack.bundled(context),
                 databaseDirectory = createTempDirectory(context.cacheDir.toPath(), "truapi").toString(),
+                installationStatus = InstallationStatus.Active,
                 localSessionSecret = mnemonic.entropy,
             ),
+            CoreRemoteConfigStore.open(storage = null),
             NoWorkers,
         )
     }
@@ -88,12 +92,13 @@ class SsoTransportIdentityTest {
             override suspend fun read(key: String): ByteArray? = null
             override suspend fun write(key: String, value: ByteArray) = Unit
             override suspend fun clear(key: String) = Unit
+            override suspend fun keys(prefix: String): List<String> = emptyList()
         }
 
         override val coreStorage = object : HostCoreStorage {
-            override suspend fun read(key: ByteArray): ByteArray? = null
-            override suspend fun write(key: ByteArray, value: ByteArray) = Unit
-            override suspend fun clear(key: ByteArray) = Unit
+            override fun read(key: ByteArray): ByteArray? = null
+            override fun write(key: ByteArray, value: ByteArray) = Unit
+            override fun clear(key: ByteArray) = Unit
         }
 
         override suspend fun navigateTo(url: String) = Unit

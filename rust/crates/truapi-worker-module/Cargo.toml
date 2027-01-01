@@ -7,14 +7,12 @@ description = "The product worker guest as a WebAssembly module, whose host is i
 publish = false
 
 [lib]
-crate-type = ["cdylib", "rlib"]
-
-[dependencies]
-truapi-worker-guest = { path = "../truapi-worker-guest", default-features = false }
+crate-type = ["cdylib"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 libc = { workspace = true }
-truapi-worker-guest = { path = "../truapi-worker-guest", default-features = false, features = ["quickjs"] }
+truapi-worker-abi = { path = "../truapi-worker-abi" }
+truapi-worker-guest = { path = "../truapi-worker-guest" }
 
 [lints]
 workspace = true

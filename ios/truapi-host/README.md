@@ -94,12 +94,13 @@ manifest PR to keep `main` current. SPM pins the resolved revision in the app's
 `Package.resolved`; update it with File > Packages > Update in Xcode or
 `xcodebuild -resolvePackageDependencies` after the tag is published.
 
-`HostRuntimeConfig.stack` is required. It is the Trinity stack the build runs,
-as a `BundledStack` of two byte arrays, each a file the build ships as is:
+`HostRuntimeConfig.stack` is required. It is the Trinity stack the app runs,
+as a `BundledStack` of two byte arrays, each a file the build ships as is, and
+an optional link:
 
 - `config` is the build config, a `*.build.json` file. It names the stack's
-  link and the build's policy on reserved values, and the core reads both from
-  it. `BuildConfig` in
+  link, the build's policy on reserved values and the ids the app keeps the
+  stack's chains under, and the core reads them from it. `BuildConfig` in
   [build_config.rs](../../rust/crates/truapi/src/stack/build_config.rs) has the
   format, and `truapi-host stack verify --config` checks a config against its
   descriptor before a build ships them.
@@ -107,12 +108,109 @@ as a `BundledStack` of two byte arrays, each a file the build ships as is:
   served. When the config's link carries a key, the core verifies the copy
   under it. Only a config that does not allow reserved values may name an
   unsigned stack.
+- `imported` is the link of a stack the person imported, or `nil` to run the
+  bundled stack. Only a build whose config sets `imports` runs another stack.
 
 The core takes every chain it uses from the descriptor, and answers products'
 chain info queries from its `chains` and `network`. The descriptor's TLD is the
 one the wallet's reserved identities derive under. An invalid stack makes
-`TrUAPIHostRuntime(bridge:runtimeConfig:workerEngine:)` throw
-`NativeRuntimeConfigError.Invalid(reason:)`.
+`TrUAPIHostRuntime(bridge:runtimeConfig:remoteConfig:workerEngine:)` throw
+`NativeRuntimeConfigError.Invalid(reason:)`. With `imported` set it throws
+`NotImported` when there is no stored copy of that stack the core can run, and
+`ImportsNotAccepted` when the build does not accept imports.
+
+The app calls `BundledStack.importStack(databaseDirectory:fetcher:)` before an
+imported stack's first run. The call fetches the stack's descriptor through a
+`NativeStackFetcher`, saves it in that stack's database directory and returns
+what to show in the confirmation prompt. If the import fails, the
+`StackImportError` says why.
+
+`BundledStack.storageName()` gives the directory's name. The app creates it
+before the import, and deletes it when the person declines a stack they never
+confirmed. [RUNTIME.md](../../rust/crates/truapi/RUNTIME.md#imported-stacks) has
+the import rules.
+
+`HostRuntimeConfig.installationStatus` is required. It says whether this phone is the user's active installation. Only the
+active phone can use NFT purses. Pass the status the app last saved, or `.unknown` if it saved none. Report each change with
+`notifyInstallationStatusChanged(status:)`:
+
+| Status | When the app reports it | What the core does |
+| --- | --- | --- |
+| `.unknown` | It has not read which phone is active yet. | Product purse calls wait. |
+| `.active` | This phone is the active one. | Runs NFT recovery, then serves purse calls. |
+| `.handingOver` | The user confirmed a transfer to another phone. | Purse calls wait, and the data can be exported. |
+| `.inactive(active:)` | Another phone is the active one. | Purse calls wait, and NFT recovery scans every other installation again once this phone is active. |
+
+Create the runtime before the app makes this phone the active one. A runtime that starts as `.inactive` saves the need for that
+scan before its constructor returns.
+
+In a device transfer, the old phone first reports `.handingOver`. It then calls `exportDeviceTransferData(key:)` once for each
+kind of core data. The new phone passes what it receives to `applyDeviceTransferData(batch:)` before it becomes the active one.
+The app may split a batch into several messages. Each purse must arrive before or together with its cheques. Applying a
+batch twice changes nothing.
+
+`nftMovesInFlight()` counts the NFT moves that a transfer does not carry. Warn the user about them before it starts.
+
+Install a `StackHostBridge` with `runtime.setStack(_:)` to follow the
+descriptor the stack's operator publishes. The runtime fetches the descriptor
+again on the core's schedule and whenever the app returns to the foreground.
+It passes the bridge a `StackStatus` when the bridge is installed and each time
+the status changes. A `StackNoticeTracker` made for users or testers turns each
+status into what the app's stack banner shows. Without a bridge, the runtime
+keeps the copy it started from. `StackStatus` in
+[source.rs](../../rust/crates/truapi/src/stack/source.rs) documents its fields.
+
+Before building the runtime, read the chains, services and contracts the app's
+own features use, such as the stack's chains, the DUB and the dotNS contracts,
+with `BundledStack.launchServices(databaseDirectory:)`, and pass them to each
+runtime as `HostRuntimeConfig.launchServices`. Both are documented in
+[config.rs](../../rust/crates/truapi/src/native/config.rs).
+`StackServices.chainFacts(databaseDirectory:bundled:)` gives what the core read
+from the stack's chains, each one's native token and the payment asset, as
+[chain_facts.rs](../../rust/crates/truapi/src/stack/chain_facts.rs) describes.
+Pass the directory the runtime keeps its database in, and as `bundled` the file
+`truapi-host stack chain-facts` wrote for the build config the app ships. That
+file gives each chain's address prefix and fills in what the core has not read
+yet, or everything when its database does not open. When the facts change, the
+bridge's `chainFactsChanged()` asks the app to take them again.
+`staleChainCaches(chains:record:)` names the chains whose cached data the app drops, and
+`BundledStack.chainId(role:)` gives the id of a role's chain before the app reads its launch services. Both are documented in
+[host_chain.rs](../../rust/crates/truapi/src/stack/host_chain.rs) and config.rs.
+
+`CoreRemoteConfigStore.open(storage:)` creates an in-memory store before runtime
+startup. Pass the host's `HostCoreStorage` in builds with a debug menu.
+Rust restores the override map from one host-global slot before the first read.
+An unreadable slot leaves Firebase values and defaults available. Pass `nil` in
+other builds to skip storage and reject edits. Forward activated Firebase values
+at launch, then pass the same store as `remoteConfig` to `TrUAPIHostRuntime`.
+
+The runtime opens its database in `HostRuntimeConfig.databaseDirectory`, an
+existing writable directory excluded from backups. Start it off the main thread.
+After a failed open, retry runtime creation with the same Remote Config store.
+
+Each `CoreRemoteConfig` case names a Firebase key in snake case. Its
+`CoreRemoteConfigValue` is a `.bool`, `.number` or `.text`.
+
+- `value(key:)` answers what a key reads, from any thread:
+  its override, else the value Firebase holds, else its fallback (off, 0 or
+  empty text). Reads wait while the store saves an override.
+- `setRemoteValues(values:)` takes the string Remote Config holds for each key
+  `states()` lists, at each launch and after each activation. It replaces what
+  the store held. Leave out a key Firebase lacks. A string that is not of its
+  key's type is dropped.
+- `states()` lists each key with its Firebase value, its override, what it
+  reads and whether it is sensitive, for a debug menu.
+- Call `observeChanges(observer:)` before the first `states()` read. Read again
+  when `onChange()` signals a change to a key's Firebase value or override.
+  Keep the returned subscription until the screen closes, then call `cancel()`.
+- `clearOverrides()` clears the host storage slot and every in-memory override.
+  It keeps the activated Firebase values. The iOS app also calls it during factory reset.
+- `setOverride(key:value:)` stores an override that wins over Firebase
+  until an edit returns the key to the value it has without one. A value that
+  is not of the key's type throws `NativeRemoteConfigOverrideError.WrongType`.
+  A failed save or clear throws `NativeRemoteConfigOverrideError.NotStored`
+  and leaves the visible values unchanged. With no storage, edits throw
+  `NativeRemoteConfigOverrideError.NotAccepted`.
 
 Run the package tests in their UIKit host on an iOS simulator (the xcframework has no macOS slice). The helper installs pinned XcodeGen under `.agent/tools`, generates the project, and selects an available simulator:
 
@@ -254,7 +352,7 @@ card has one to show while its worker is down and at cold start.
 
 ## Materials
 
-With `HostRuntimeConfig.materialsEnabled`, the core resolves the `Materials`
+With the `materialsEnabled` key on, the core resolves the `Materials`
 nodes of any tree: for each, in order, whether it loads, draws its layers (each with
 its Metal shaders and where each value and texture goes) or draws plain and
 why. Pass the execution that drew a worker body so the runtime can report material
@@ -289,44 +387,19 @@ cannot check are the host's to keep: send a render context only for a surface
 the product's manifest `includes`, and publish a renderer action only from the
 current tree of an open render stream.
 
-The runtime answers other devices pairing with it:
-`notifyPairingAllowanceAllocation(deeplink:)` and
-`notifyPairingFailed(announced:reason:)` are the two notices a peer gets before
-the answer, `establishPairing(deeplink:)` is the answer,
-`resumePairing(peer:)` serves the session for its whole life and belongs in its
-own task, and `disconnectPairedHost(peer:)` ends it. Only
-`.peerDisconnected` from `resumePairing` authorises dropping the stored
-pairing. The host persists the peer between answering and serving, which is why
-those are separate calls.
+The runtime answers other devices pairing with it.
+[Inter-host SSO](../../rust/crates/truapi/RUNTIME.md#inter-host-sso) lists the
+steps to pair a device, what to undo when one fails, and how to end a pairing.
+The method names there are the Rust ones, which are camelCase here. In Swift:
 
-Two steps around them are the host's. `establishPairing` signs its answer with
-this host's own SSO statement identity, so `.walletSso` has to be allocated
-before it runs, and the peer's device statement account has to be tracked
-alongside it for the peer to author into the session:
-`parsePairingDeeplink(deeplink:)` reads that account out of the deeplink before
-any notice goes out, and a pairing that then fails untracks it again unless the
-device was already paired. `disconnectPairedHost` submits the notice and nothing more, so ending
-a pairing also means cancelling that peer's `resumePairing` task and untracking
-its renewal account; dropping the stored pairing alone leaves both running.
-
-Which undo a failure owes is the thrown case, not the message: `.rejected`
-means the peer may already have been reached and its target tracked, while
-`.undecodableDeeplink` is refused before either happens and leaves nothing to
-undo.
-
-The core prompts for nothing along the way, so asking the user is the host's
-too. `parsePairingDeeplink` returns the peer's `metadata` alongside it for that
-prompt: the host name, version, icon and platform the peer put in its QR,
-trimmed and stripped of the control characters and bidirectional overrides that
-would otherwise rewrite the prompt's own text around them, capped at 512
-characters, and `nil` where nothing renderable was sent. Safe to render is not
-verified: nothing signs that metadata, so a prompt built from it says what the
-peer calls itself, never who it is.
-
-The handle `notifyPairingAllowanceAllocation` returns holds the responder
-statement secret its notice was signed with, and nothing consumes it, so drop
-the last reference once the pairing settles rather than holding it for the life
-of the session.
+- `Stack.openBundled(stack:databaseDirectory:)` opens the stack whose
+  `checkPairingDeeplink(deeplink:)` reads the peer to prompt for.
+- When the `refusal` of a `PairingError.StackRefused` is
+  `.otherStack(name:link:)`, show its `name` and `link`.
+- `notifyPairingAllowanceAllocation(deeplink:)` returns a handle that nothing
+  consumes. Drop the last reference to it once the pairing succeeds or fails.
+- `resumePairing(peer:)` runs for the life of the session, so give it its own
+  task.
 
 `devicePaired` on the runtime bridge reports a device that finished pairing
 with this signing host, carrying the `PairedSsoPeer` the pairing produced. The
@@ -616,18 +689,15 @@ An account id must be exactly 32 bytes. Anything else is rejected where the bind
 
 ## Example
 
-> **Threading:** the Rust core invokes every `HostCallbacks` method on a
-> background thread it owns, never the main thread. Hop to the main thread
-> (`MainActor` / `DispatchQueue.main`) before touching UIKit, WebKit, or the
-> `WKWebView`. The `async` callbacks (`navigateTo`, `pushNotification`,
-> `devicePermission`, `remotePermission`, `featureSupported`,
-> `confirmUserAction`, `confirmPermission`, `lookupPreimage`) are awaited by the core, so an
-> implementation may suspend for as long as the user takes to decide (e.g.
-> `await MainActor.run { ... }` or an `withCheckedContinuation` around a
-> prompt); other TrUAPI traffic keeps flowing while you wait. The remaining
-> sync callbacks (auth state, storage, core storage, chain, theme,
-> `cancelNotification`) run inline on the dispatcher thread and must return
-> promptly without blocking.
+> **Threading.** The runtime and each product execution read `HostBridge.coreStorage`
+> once on the thread that creates them, which may be the main thread. Return
+> an existing backend without doing I/O. Rust adapts its synchronous methods
+> to the runtime's async storage interface.
+>
+> Bridge callbacks can run on background threads. Use `MainActor` or
+> `DispatchQueue.main` before touching UIKit or WebKit. An async callback
+> can suspend while a prompt is open. Synchronous callbacks such as
+> `authStateChanged` must return promptly.
 
 ```swift
 import Foundation
@@ -640,9 +710,10 @@ final class MyStorage: HostStorageBackend, @unchecked Sendable {
     func read(key: String) throws -> Data? { values[key] }
     func write(key: String, value: Data) throws { values[key] = value }
     func clear(key: String) throws { values.removeValue(forKey: key) }
+    func keys(prefix: String) throws -> [String] { values.keys.filter { $0.hasPrefix(prefix) } }
 }
 
-final class MyCoreStorage: HostCoreStorageBackend, @unchecked Sendable {
+final class MyCoreStorage: HostCoreStorage, @unchecked Sendable {
     private var values: [Data: Data] = [:]
 
     func read(key: Data) throws -> Data? { values[key] }
@@ -652,7 +723,7 @@ final class MyCoreStorage: HostCoreStorageBackend, @unchecked Sendable {
 
 final class MyBridge: HostBridge, @unchecked Sendable {
     let storage: HostStorageBackend = MyStorage()
-    let coreStorage: HostCoreStorageBackend = MyCoreStorage()
+    let coreStorage: HostCoreStorage = MyCoreStorage()
 
     func onCoreLog(marker: String, detail: String) { /* log */ }
 
@@ -746,9 +817,14 @@ let runtimeConfig = HostRuntimeConfig(
     stack: BundledStack(
         config: try Data(contentsOf: configURL),
         descriptor: try Data(contentsOf: descriptorURL)
-    )
+    ),
+    databaseDirectory: coreDatabaseDirectory.path,
+    installationStatus: savedInstallationStatus
 )
-let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: runtimeConfig, workerEngine: NoWorkers())
+let remoteConfig = CoreRemoteConfigStore.open(storage: nil)
+let runtime = try TrUAPIHostRuntime(
+    bridge: bridge, runtimeConfig: runtimeConfig, remoteConfig: remoteConfig, workerEngine: NoWorkers()
+)
 try runtime.activateLocalSession(secret: entropyBytes, liteUsername: nil)
 let execution = try runtime.openAppExecution(
     bridge: bridge,

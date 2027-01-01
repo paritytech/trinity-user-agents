@@ -7,6 +7,7 @@ import {
   mockTestStack,
   type TestStack,
 } from "../web/create-mock-host.js";
+import { DEV_ACCOUNTS } from "./dev-accounts.js";
 import { wasmArtifact, wasmIsBuilt } from "./require-wasm.js";
 
 const suite = wasmIsBuilt("testing/truapi_server.js")
@@ -19,7 +20,11 @@ async function seedingHelpers() {
     pathToFileURL(wasmArtifact("testing/truapi_server.js")).href
   )) as {
     default: (init: { module_or_path: Uint8Array }) => Promise<unknown>;
-    productStorageKey(productId: string, key: string): string;
+    productStorageKey(
+      productId: string,
+      key: string,
+      rootEntropy?: Uint8Array,
+    ): string;
     testStackServedProductId(testStack: TestStack, productId: string): string;
   };
   await glue.default({
@@ -33,8 +38,13 @@ async function seedingHelpers() {
 async function productStorageKey(
   productId: string,
   key: string,
+  rootEntropy?: Uint8Array,
 ): Promise<string> {
-  return (await seedingHelpers()).productStorageKey(productId, key);
+  return (await seedingHelpers()).productStorageKey(
+    productId,
+    key,
+    rootEntropy,
+  );
 }
 
 suite("the key a seeded product storage entry is stored under", () => {
@@ -42,8 +52,25 @@ suite("the key a seeded product storage entry is stored under", () => {
     // The format is the host callback ABI, so a seed that rebuilt it any other
     // way would land where the core never looks.
     expect(await productStorageKey("localhost:5173", "browse:labels")).toBe(
-      "truapi:product-storage:v1:14:localhost:5173:browse:labels",
+      "truapi:product-storage:v2:14:localhost:5173:anonymous:browse:labels",
     );
+  });
+
+  it("names the wallet signed in, so each account keeps its own values", async () => {
+    const alice = await productStorageKey(
+      "calc.dot",
+      "mykey",
+      DEV_ACCOUNTS.alice,
+    );
+    const bob = await productStorageKey("calc.dot", "mykey", DEV_ACCOUNTS.bob);
+    expect(alice).toMatch(
+      /^truapi:product-storage:v2:8:calc.dot:[0-9a-f]{64}:mykey$/,
+    );
+    expect(bob).not.toBe(alice);
+    expect([coreProductStorageKey(alice), coreProductStorageKey(bob)]).toEqual([
+      "mykey",
+      "mykey",
+    ]);
   });
 
   it("reads back as the product's own key", async () => {

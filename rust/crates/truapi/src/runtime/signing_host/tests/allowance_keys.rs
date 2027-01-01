@@ -132,8 +132,8 @@ fn an_existing_allowance_is_served_without_touching_the_ring() {
 		})
 		.collect();
 
-	// `find_including_rings` opens with `chain_getFinalizedHead`, so none of
-	// these means no ring was resolved.
+	// Reading a ring starts with the People chain's heads, which reads
+	// `chain_getFinalizedHead`, so none of these means no ring was read.
 	assert_eq!(
 		methods.iter().filter(|method| *method == "chain_getFinalizedHead").count(),
 		0,

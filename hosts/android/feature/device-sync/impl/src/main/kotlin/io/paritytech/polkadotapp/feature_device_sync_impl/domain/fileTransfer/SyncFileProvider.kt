@@ -1,11 +1,14 @@
 package io.paritytech.polkadotapp.feature_device_sync_impl.domain.fileTransfer
 
+import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.common.utils.InformationSize
 import io.paritytech.polkadotapp.common.utils.InformationSize.Companion.bytes
 import io.paritytech.polkadotapp.common.utils.InformationSize.Companion.kilobytes
 import io.paritytech.polkadotapp.common.utils.logFailure
+import io.paritytech.polkadotapp.common.utils.requireNotNull
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
+import io.paritytech.polkadotapp.common.utils.sha256
 import io.paritytech.polkadotapp.feature_device_sync_api.domain.SiblingFileOutcome
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.fileTransfer.SyncFileMessageTransport
 import kotlinx.coroutines.CoroutineScope
@@ -14,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
+import java.io.IOException
 import java.io.InputStream
 
 class SyncFileProvider(
@@ -104,15 +108,36 @@ class SyncFileProvider(
         when (val location = locator.locate(item.file)) {
             is SyncFileLocation.Unavailable -> sendUnavailable(location.reason, fileIndex, requestId)
 
-            is SyncFileLocation.Stored -> {
-                transport.send(SyncFileMessage.FilesResponse.Header(requestId, fileIndex, location.size))
-
-                val isComplete = streamChunks(location, item.offset, fileIndex, requestId)
-                if (!isComplete && !isCancelled(requestId)) {
-                    sendUnavailable(SiblingFileOutcome.Unavailable.Reason.NOT_STORED, fileIndex, requestId)
-                }
-            }
+            is SyncFileLocation.Stored -> fileHashOf(location)
+                .logFailure("SyncFileProvider: failed to hash file $fileIndex of request $requestId from $peerLogId")
+                .fold(
+                    onSuccess = { fileHash -> serveStored(location, fileHash, item.offset, fileIndex, requestId) },
+                    onFailure = { sendUnavailable(SiblingFileOutcome.Unavailable.Reason.NOT_STORED, fileIndex, requestId) },
+                )
         }
+    }
+
+    private suspend fun serveStored(
+        file: SyncFileLocation.Stored,
+        fileHash: DataByteArray,
+        from: InformationSize,
+        fileIndex: Int,
+        requestId: SyncFileRequestId,
+    ) {
+        if (isCancelled(requestId)) return
+
+        transport.send(SyncFileMessage.FilesResponse.Header(requestId, fileIndex, file.size, fileHash))
+
+        val isComplete = streamChunks(file, from, fileIndex, requestId)
+        if (!isComplete && !isCancelled(requestId)) {
+            sendUnavailable(SiblingFileOutcome.Unavailable.Reason.NOT_STORED, fileIndex, requestId)
+        }
+    }
+
+    private fun fileHashOf(file: SyncFileLocation.Stored): Result<DataByteArray> {
+        return runCatching { file.open() }
+            .requireNotNull { IOException("The stored file could not be opened") }
+            .mapCatching { stream -> stream.use { it.sha256() }.toDataByteArray() }
     }
 
     private suspend fun streamChunks(

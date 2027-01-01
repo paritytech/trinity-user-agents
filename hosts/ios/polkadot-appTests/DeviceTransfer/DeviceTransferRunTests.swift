@@ -489,7 +489,6 @@ private extension DeviceTransferRunTests {
             chatStateApplier: DeviceSyncChatStateApplier(
                 databaseService: facade.databaseService,
                 remoteContactResolver: MockRemoteContactResolver(result: .success(nil)),
-                tldProvider: StubDotNsTldProvider(tld: "dot"),
                 orderAllocator: orderAllocator,
                 logger: MockLogger()
             ),
@@ -498,7 +497,6 @@ private extension DeviceTransferRunTests {
             contactsStorageService: ContactsLocalStorageService(storageFacade: facade, logger: MockLogger()),
             notificationsCleaner: StubPushNotificationsCleaner(),
             storageFacade: facade,
-            tldProvider: StubDotNsTldProvider(tld: "dot"),
             peerLogger: MockLogger()
         )
         return DeviceTransferReceiverClient(

@@ -10,13 +10,21 @@ rust/crates/
                          (canonical), plus the runtime hosts implement (default `runtime`
                          feature); ships as WASM (browser/node); its `platform` module
                          holds the host syscall traits (storage, navigation, consent, ...),
+                         its `core_remote_config` module declares the Remote Config keys the
+                         core and the apps read (`CoreRemoteConfig`), each holding an on/off
+                         value, a whole number or text decided from its Firebase value and its
+                         debug-menu override, which native hosts read through the
+                         `CoreRemoteConfigStore` they open at launch,
                          its `privileged_product` module names the products every host trusts
                          (Humanity, Jollity, Collectibles) and what a host uses each for
                          (placed chat, pinned Pocket card, Collectibles slot),
                          its `stack` module resolves the Trinity stack the host runs, the
                          core's only chain configuration, from the descriptor its build
-                         bundles or from one it imports by link, and reads the host build
-                         configs (`*.build.json`) that name a bundled one, its `chain` module
+                         bundles or from one it imports by link, reads the host build
+                         configs (`*.build.json`) that name a bundled one, and gives a native
+                         host's own features the stack's chains under the ids the apps
+                         keep, with what the core read of them from the chains
+                         themselves, its `chain` module
                          builds the core's own extrinsics through
                          `ExtrinsicService`, decodes the calls products hand over
                          with `DecodedCall` for the `Content` confirmation review,
@@ -36,9 +44,19 @@ rust/crates/
                          and receive cheques over the statement store; recovery reads the
                          seed's installations through `installation_registry` and scans
                          keys with the generic `gap_scan`, which coinage can reuse; its
+                         `installation` module holds the installation's id and whether it is
+                         the user's active one, which NFT recovery and purse calls wait for,
+                         and its `device_transfer` module exports and applies the core data a
+                         host carries to the user's next phone; its
                          `pgas_claims` module claims PGAS as deferred durable transactions
                          for NFT transfers to depend on, at most one active claim per
                          destination, each built from the signed-in session;
+                         its `membership` module finds the members-pallet ring that holds
+                         a ring-VRF key, in any collection on any chain, and proves through
+                         a `RingVrfSigner` that keeps the secret; its `personhood` module
+                         holds the People and LitePeople collections and the personhood
+                         prover over `membership`, which finds the collections a person
+                         can prove in with one wallet session's keys or fixed keys;
                          its `product_transactions` module keeps the durable transactions
                          products hand over through `Signing`, on Asset Hub and People,
                          signed and retried with a product account's key, or tracked as signed,
@@ -84,15 +102,18 @@ rust/crates/
                          `build.rs` compiles the translation from the ignored `generated/`,
                          which `make worker-module` writes. `tests/suites/` runs once per
                          engine
+  truapi-worker-abi/     what a worker guest and the code that runs it agree on: the
+                         `GuestHost` trait, where a sandbox can enforce its boundary, and the
+                         values that cross it, with the numbers a wasm guest exchanges for
+                         them and the bytes it exchanges for a `fetch` request and its
+                         outcome. It links no QuickJS, and is all of the guest that a build for
+                         a phone links outside the sandbox
   truapi-worker-guest/   QuickJS and the worker's JavaScript environment; everything else they
-                         use comes through the `GuestHost` trait, where a sandbox can enforce
-                         its boundary, but for the local time QuickJS asks its C library for. Without its default `quickjs` feature it is that
-                         trait alone, which is what a build for a phone links
+                         use comes through `GuestHost`, but for the local time QuickJS asks
+                         its C library for
   truapi-worker-module/  truapi-worker-guest built for wasm32-wasip1: `GuestHost` is the
                          imports of the wasm module `host` and the guest's methods are
-                         exports; its `localtime_r` is linked to an import, since its C
-                         library has no time zones; on other targets only `abi`, the
-                         numbers and the request encoding both sides share
+                         exports; empty on other targets
   truapi-host-cli/       CLI pairing/signing hosts; Bun scripts share the container web API gates
   trinity-stack/         Trinity stack descriptors (parse, verify, sign, links, reader state, when
                          a reader refreshes); no I/O, the caller fetches and
@@ -159,7 +180,9 @@ hosts/imports.json         source repository and imported revision per host,
 hosts/dotli/               dotli submodule
 stacks/                    generated copies, which host builds bundle, of each signed known stack's
                            link and descriptor, and in `light-specs/` the light specs truapi-host
-                           ships for its built-ins; `scripts/update-stacks.sh` writes them from
+                           ships for its built-ins, and in `chain-facts/` each chain's address
+                           prefix, and the native tokens and payment asset the iOS app uses
+                           until the core has read them from the chains; `scripts/update-stacks.sh` writes them from
                            `rust/crates/trinity-stack/known-stacks.json`. Beside them, Parity's
                            host build configs (`*.build.json`), each naming one of those stacks,
                            in the format the core reads and `truapi-host stack verify --config` checks
@@ -192,6 +215,9 @@ scripts/worker-replay-fixtures.ts
                            sandbox at the commit the script pins
 scripts/install-wabt.sh    download the WABT release `make worker-module` translates with and
                            check it against the checksums pinned in the script
+scripts/install-wasi-sdk.sh
+                           download the WASI SDK release `make worker-module` compiles QuickJS
+                           with and check it against the checksums pinned in the script
 scripts/truapi-host-installer.sh
                            one-liner installer for the prebuilt truapi-host CLI
 scripts/build-cli-runner.ts
@@ -551,9 +577,14 @@ or Android. `make xcframework` builds the iOS core that way and runs that target
 first. It translates with WABT at
 the version the Makefile pins as `WABT_VERSION`: the installed one when it is that
 version, and otherwise a download that `scripts/install-wabt.sh` checks against its
-pinned checksums. Rerun it after changing `truapi-worker-guest` or
+pinned checksums. Rerun it after changing `truapi-worker-abi`, `truapi-worker-guest` or
 `truapi-worker-module`. To move the version, change it in the Makefile and the
 checksums in that script.
+
+`make worker-module` compiles QuickJS with the WASI SDK the Makefile pins as
+`WASI_SDK_VERSION`. `scripts/install-wasi-sdk.sh` downloads it and checks it against
+its pinned checksums. Set `WASI_SDK` to use an installed SDK. Build
+`truapi-worker-module` for `wasm32-wasip1` only with that target.
 
 ### TypeScript client
 

@@ -26,7 +26,6 @@ export const CALLBACK_NAMES = [
   "readCoreStorage",
   "writeCoreStorage",
   "clearCoreStorage",
-  "transactionExtensionVersions",
   "featureSupported",
   "scheduleGameReminder",
   "cancelGameReminder",
@@ -40,6 +39,7 @@ export const CALLBACK_NAMES = [
   "read",
   "write",
   "clear",
+  "keys",
   "clearProduct",
   "scanCode",
   "confirmPermission",
@@ -80,7 +80,6 @@ function rawCallbacks(
     | "readCoreStorage"
     | "writeCoreStorage"
     | "clearCoreStorage"
-    | "transactionExtensionVersions"
     | "featureSupported"
     | "navigateTo"
     | "pushNotification"
@@ -90,6 +89,7 @@ function rawCallbacks(
     | "read"
     | "write"
     | "clear"
+    | "keys"
     | "clearProduct"
     | "confirmPermission"
     | "confirmUserAction"
@@ -109,10 +109,6 @@ function rawCallbacks(
     clearCoreStorage: (key) =>
       bridge.callbackRequest("clearCoreStorage", [key]) as ReturnType<
         Required<RawCallbacks>["clearCoreStorage"]
-      >,
-    transactionExtensionVersions: () =>
-      bridge.callbackRequest("transactionExtensionVersions", []) as ReturnType<
-        Required<RawCallbacks>["transactionExtensionVersions"]
       >,
     featureSupported: (request) =>
       bridge.callbackRequest("featureSupported", [request]) as ReturnType<
@@ -151,6 +147,10 @@ function rawCallbacks(
     clear: (key) =>
       bridge.callbackRequest("clear", [key]) as ReturnType<
         Required<RawCallbacks>["clear"]
+      >,
+    keys: (prefix) =>
+      bridge.callbackRequest("keys", [prefix]) as ReturnType<
+        Required<RawCallbacks>["keys"]
       >,
     clearProduct: (productId) =>
       bridge.callbackRequest("clearProduct", [productId]) as ReturnType<

@@ -111,12 +111,6 @@ public protocol CoinageServicing: Actor {
     /// The current installation once its on-chain registration has completed, as allocations get it.
     nonisolated var backedUpInstallationProvider: any CoinageBackedUpInstallationProviding { get }
 
-    /// See `TransferClaimServicing.transferCoinsFromSecretKeys`.
-    func transferCoinsFromSecretKeys(
-        secretKeys: [Data],
-        transferCoins: Bool
-    ) async throws -> BigUInt
-
     /// Recover spent coins by re-sweeping them back into the user's balance.
     /// Enumerates locally spent coins and delegates to
     /// `OngoingTransferServicing.recoverSpentCoins(spentCoins:context:)`, which transfers
@@ -348,18 +342,6 @@ extension CoinageService: CoinageServicing {
     }
 
     // MARK: Coinage Transfers
-
-    public func transferCoinsFromSecretKeys(
-        secretKeys: [Data],
-        transferCoins: Bool
-    ) async throws -> BigUInt {
-        let context = try await requireContext()
-        return try await ongoingTransferService.transferCoinsFromSecretKeys(
-            secretKeys: secretKeys,
-            transferCoins: transferCoins,
-            context: context
-        )
-    }
 
     public func previewTransfer(for amount: BigUInt) async throws -> TransferPreview {
         guard let denominationContext = breakdownContext else {

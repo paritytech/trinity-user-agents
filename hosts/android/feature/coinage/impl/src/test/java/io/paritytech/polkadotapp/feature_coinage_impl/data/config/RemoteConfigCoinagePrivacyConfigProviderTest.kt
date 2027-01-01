@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import uniffi.truapi.CoreRemoteConfig
 import kotlin.time.Duration.Companion.minutes
 
 class RemoteConfigCoinagePrivacyConfigProviderTest {
@@ -36,7 +37,7 @@ class RemoteConfigCoinagePrivacyConfigProviderTest {
     @Test
     fun `the first update is the activated value, without waiting for a sync`() = runBlocking<Unit> {
         withRemote(Result.success(null))
-        coEvery { remoteConfigService.getSyncedJsonObject<CoinagePrivacyConfigRemote?>(CONFIG_KEY) } coAnswers {
+        coEvery { remoteConfigService.getSyncedJsonObject<CoinagePrivacyConfigRemote?>(CoreRemoteConfig.COINAGE_PRIVACY_CONFIG) } coAnswers {
             CompletableDeferred<Nothing>().await()
         }
 
@@ -67,16 +68,14 @@ class RemoteConfigCoinagePrivacyConfigProviderTest {
     }
 
     private fun withSynced(result: Result<CoinagePrivacyConfigRemote?>) {
-        coEvery { remoteConfigService.getSyncedJsonObject<CoinagePrivacyConfigRemote?>(CONFIG_KEY) } returns result
+        coEvery { remoteConfigService.getSyncedJsonObject<CoinagePrivacyConfigRemote?>(CoreRemoteConfig.COINAGE_PRIVACY_CONFIG) } returns result
     }
 
     private fun withRemote(result: Result<CoinagePrivacyConfigRemote?>) {
-        coEvery { remoteConfigService.getJsonObject<CoinagePrivacyConfigRemote?>(CONFIG_KEY) } returns result
+        coEvery { remoteConfigService.getJsonObject<CoinagePrivacyConfigRemote?>(CoreRemoteConfig.COINAGE_PRIVACY_CONFIG) } returns result
     }
 
     private companion object {
-        const val CONFIG_KEY = "coinage_privacy_config"
-
         val PUBLISHED = CoinagePrivacyConfigRemote(
             balanced = PrivacyModeRemote(ringFillPercent = 30, anonymityMinutes = 5, anonymityMembers = 4),
             maxPrivacy = PrivacyModeRemote(ringFillPercent = 80, anonymityMinutes = 7, anonymityMembers = 12),

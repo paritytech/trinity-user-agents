@@ -75,8 +75,9 @@ describe("createMockHost callbacks", () => {
     const host = createMockHost();
     const storage = host.callbacks.productStorage;
     // The second id starts with the first, so a bare prefix match would hit it.
-    const cleared = "truapi:product-storage:v1:9:myapp.dot:theme";
-    const neighbour = "truapi:product-storage:v1:16:myapp.dotapp.dot:theme";
+    const cleared = "truapi:product-storage:v2:9:myapp.dot:anonymous:theme";
+    const neighbour =
+      "truapi:product-storage:v2:16:myapp.dotapp.dot:anonymous:theme";
     await storage.write(cleared, new Uint8Array([1]));
     await storage.write(neighbour, new Uint8Array([2]));
     const updates = storage.subscribeStorage(cleared)[Symbol.asyncIterator]();
@@ -90,6 +91,53 @@ describe("createMockHost callbacks", () => {
     ]).toEqual([undefined, new Uint8Array([2])]);
     // A running product following the key must not keep the deleted value.
     expect(await drain(updates, 1)).toEqual([ok({ value: undefined })]);
+  });
+
+  it("lists the keys under a prefix, for one product only", async () => {
+    const host = createMockHost();
+    const storage = host.callbacks.productStorage;
+    const owned = "truapi:product-storage:v1:9:myapp.dot:";
+    await storage.write(`${owned}theme`, new Uint8Array([1]));
+    await storage.write(
+      "truapi:product-storage:v1:16:myapp.dotapp.dot:theme",
+      new Uint8Array([2]),
+    );
+
+    expect(await storage.keys(owned)).toEqual([`${owned}theme`]);
+  });
+
+  it("reads back what the product reads: the signed-in wallet's values", async () => {
+    // The core keeps each wallet's values apart, so a reader that answered
+    // another wallet's value would report one the product cannot see.
+    const host = createMockHost();
+    const storage = host.callbacks.productStorage;
+    const alice = "a".repeat(64);
+    const bob = "b".repeat(64);
+    const scoped = (scope: string) =>
+      `truapi:product-storage:v2:9:myapp.dot:${scope}:theme`;
+    const signIn = (publicKey: string) =>
+      host.callbacks.auth.authStateChanged({
+        tag: "Connected",
+        value: { publicKey: `0x${publicKey}` },
+      });
+    await storage.write(scoped("anonymous"), new TextEncoder().encode("plain"));
+    await storage.write(scoped(alice), new TextEncoder().encode("dark"));
+    await storage.write(scoped(bob), new TextEncoder().encode("light"));
+
+    const signedOut = host.getProductStorageValue("theme");
+    signIn(alice);
+    const asAlice = host.getProductStorageValue("theme");
+    signIn(bob);
+    const asBob = host.getProductStorageValue("theme");
+    host.callbacks.auth.authStateChanged({ tag: "Authenticating" });
+    const whileLoggingIn = host.getProductStorageValue("theme");
+    expect(Object.keys(host.getProductStorage())).toEqual([scoped(bob)]);
+    host.callbacks.auth.authStateChanged({ tag: "Disconnected" });
+    const signedOutAgain = host.getProductStorageValue("theme");
+
+    expect([signedOut, asAlice, asBob, whileLoggingIn, signedOutAgain]).toEqual(
+      ["plain", "dark", "light", "light", "plain"],
+    );
   });
 
   it("core storage round-trips per slot", async () => {

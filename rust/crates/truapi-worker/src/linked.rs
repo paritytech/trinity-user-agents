@@ -2,7 +2,8 @@
 
 use std::rc::Rc;
 
-use truapi_worker_guest::{Guest, GuestHost, GuestLimits, HttpFailure, HttpResponse, TimeSettings};
+use truapi_worker_abi::{GuestHost, GuestLimits, HttpFailure, HttpResponse, TimeSettings};
+use truapi_worker_guest::Guest;
 
 use crate::{
 	Trap, WorkerStop,

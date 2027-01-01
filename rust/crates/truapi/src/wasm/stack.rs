@@ -1,7 +1,9 @@
 //! The stack a browser host runs, and the JS callbacks that refresh it.
 //!
-//! [`stack_from_js`] resolves `runtimeConfig.stack`, and [`start_refresh`]
-//! keeps its descriptor current through the host's callbacks.
+//! [`stack_from_js`] resolves `runtimeConfig.stack`, [`import_stack_from_js`]
+//! imports a stack a person picked before a runtime runs it, and
+//! [`start_refresh`] keeps its descriptor current through the host's
+//! callbacks.
 
 use std::sync::Arc;
 
@@ -11,8 +13,8 @@ use truapi::latest::GenericError;
 use wasm_bindgen::{JsCast, JsValue};
 
 use super::{
-	await_optional_promise, call_js_function, get_optional_function, get_optional_string_at,
-	get_required_object, js_to_string,
+	await_optional_promise, call_js_function, get_function, get_optional_function,
+	get_optional_property, get_optional_string_at, get_required_object, js_to_string,
 };
 #[cfg(feature = "test-host")]
 use super::{
@@ -25,21 +27,19 @@ use crate::{
 	Spawner,
 	chain_runtime::encode_hex,
 	platform::{
-		BuildConfig, CoreStorage, CoreStorageRecords, Stack, StackFetchRequest, StackFetchResponse,
-		StackHost, StackMismatch, StackRefresh, StackRefreshOutcome, StackStatus,
+		BuildConfig, CoreStorage, CoreStorageRecords, Stack, StackFetchAnswer, StackFetchRequest,
+		StackFetcher, StackHost, StackImportError, StackImportPrompt, StackMismatch, StackRefresh,
+		StackRefreshOutcome, StackStatus,
 	},
-	time::{RealTimer, SystemClock},
 };
 
-/// The stack `runtimeConfig` names, and the refresh of its descriptor, not
-/// started yet: `stack`, the bytes of the build config and descriptor copy a
-/// host build bundles, or, in a test-host build only, `testStack`, built from
-/// its parts because a test host has no descriptor to bundle. A test stack has
-/// no refresh.
+/// The stack `runtimeConfig` names and its descriptor refresh, not yet started.
 ///
-/// The core keeps the last descriptor it verified in `storage`, and starts
-/// from it when it passes the checks a fetched copy has to pass and
-/// [`trinity_stack::StackReader::load`] picks it over the bundled copy.
+/// `runtimeConfig.stack` holds the build config, the bundled descriptor copy and
+/// optionally the `imported` link. It opens from `storage` as
+/// [`BuildConfig::open`] describes. A test-host build can pass `testStack`
+/// instead, built from its parts because a test host has no descriptor to bundle.
+/// A test stack has no refresh.
 pub async fn stack_from_js(
 	runtime_config: &JsValue,
 	storage: Arc<dyn CoreStorage>,
@@ -51,24 +51,100 @@ pub async fn stack_from_js(
 		return Ok((test_stack_from_js(&test_stack)?, None));
 	}
 	let stack = get_required_object(runtime_config, "stack", "runtimeConfig.stack")?;
-	refuse_unknown_fields(&stack, "runtimeConfig.stack", &["config", "descriptor"])?;
-	let config = bytes_at(&stack, "config")?
+	let RuntimeStack { config, descriptor, imported } = runtime_stack_from_js(&stack)?;
+	let imported = config
+		.imported_pointer(imported.as_deref())
+		.map_err(|error| JsValue::from_str(&format!("runtimeConfig.stack.imported: {error}")))?;
+	let records = Box::new(CoreStorageRecords::new(storage));
+	let refresh = config
+		.open(&descriptor, imported, records)
+		.await
+		.map_err(|error| JsValue::from_str(&format!("runtimeConfig.stack: {error}")))?;
+	Ok((refresh.stack(), Some(refresh)))
+}
+
+/// Imports the stack `stack.imported` links to, before a host first runs it.
+///
+/// `stack` is `runtimeConfig.stack`. The host's `fetchStackDescriptor` fetches
+/// the descriptor, and `storage`, the runtime's core storage, keeps it.
+///
+/// Resolves to `{ kind: "imported", prompt }`, with `prompt` from
+/// [`prompt_to_js`], or to `{ kind: "bundled" }`, which stores nothing.
+/// [`StackImport`](crate::platform::StackImport) says what the host does with
+/// each. Rejects with what [`import_error`] gives, and [`BuildConfig::import`]
+/// says when it refuses a stack.
+pub async fn import_stack_from_js(
+	storage: Arc<dyn CoreStorage>,
+	callbacks: &JsValue,
+	stack: &JsValue,
+) -> Result<JsValue, JsValue> {
+	let invalid =
+		|error: JsValue| import_error(&StackImportError::Invalid { reason: js_to_string(error) });
+	let RuntimeStack { config, descriptor, imported } =
+		runtime_stack_from_js(stack).map_err(invalid)?;
+	let pointer = config
+		.imported_pointer(imported.as_deref())
+		.map_err(|error| import_error(&error.into()))?;
+	let Some(pointer) = pointer else {
+		return Ok(object(&[("kind", JsValue::from_str("bundled"))]));
+	};
+	let fetch = get_function(callbacks, "fetchStackDescriptor").map_err(invalid)?;
+	let fetcher = JsStackHost { fetch: SendWrapper::new(fetch), changed: None };
+	let prompt = config
+		.import(&descriptor, pointer, &CoreStorageRecords::new(storage), &fetcher)
+		.await
+		.map_err(|error| import_error(&error))?;
+	Ok(object(&[("kind", JsValue::from_str("imported")), ("prompt", prompt_to_js(&prompt))]))
+}
+
+/// What `importStack` rejects with: an `Error` whose message is
+/// `importStack: <reason>` and whose `kind` is the case of `error` in
+/// camelCase, such as `importsNotAccepted`. For `expired`, its `renewal` is the
+/// [`RenewalFailure`](crate::platform::RenewalFailure) in camelCase.
+pub fn import_error(error: &StackImportError) -> JsValue {
+	let rejection = js_sys::Error::new(&format!("importStack: {error}"));
+	let set = |property: &str, value: &str| {
+		// Setting a property on a fresh Error cannot fail.
+		let _ = Reflect::set(&rejection, &JsValue::from_str(property), &JsValue::from_str(value));
+	};
+	set("kind", error.into());
+	if let StackImportError::Expired { renewal } = error {
+		set("renewal", renewal.into());
+	}
+	rejection.into()
+}
+
+/// The parsed `runtimeConfig.stack`: the build config, the bundled descriptor
+/// copy, and the `imported` link, if any.
+struct RuntimeStack {
+	config: BuildConfig,
+	descriptor: Vec<u8>,
+	imported: Option<String>,
+}
+
+/// Reads `stack`, a `runtimeConfig.stack` object.
+fn runtime_stack_from_js(stack: &JsValue) -> Result<RuntimeStack, JsValue> {
+	refuse_unknown_fields(stack, "runtimeConfig.stack", &["config", "descriptor", "imported"])?;
+	let config = bytes_at(stack, "config")?
 		.ok_or_else(|| JsValue::from_str("runtimeConfig.stack.config must be a Uint8Array"))?;
 	let config = BuildConfig::parse(&config)
 		.map_err(|error| JsValue::from_str(&format!("runtimeConfig.stack.config: {error}")))?;
-	let descriptor = bytes_at(&stack, "descriptor")?
+	let descriptor = bytes_at(stack, "descriptor")?
 		.ok_or_else(|| JsValue::from_str("runtimeConfig.stack.descriptor must be a Uint8Array"))?;
-	let refresh = StackRefresh::load(
-		config.pointer().clone(),
-		&descriptor,
-		config.reserved_values().clone(),
-		Box::new(CoreStorageRecords::new(storage)),
-		Arc::new(RealTimer),
-		Box::new(SystemClock),
-	)
-	.await
-	.map_err(|error| JsValue::from_str(&format!("runtimeConfig.stack: {error}")))?;
-	Ok((refresh.stack(), Some(refresh)))
+	let imported = get_optional_string_at(stack, "imported", "runtimeConfig.stack.imported")?;
+	Ok(RuntimeStack { config, descriptor, imported })
+}
+
+/// `{ name, unsigned, localUnencrypted, sharesBundledTld }`, the fields of a
+/// [`StackImportPrompt`].
+fn prompt_to_js(prompt: &StackImportPrompt) -> JsValue {
+	let StackImportPrompt { name, unsigned, local_unencrypted, shares_bundled_tld } = prompt;
+	object(&[
+		("name", JsValue::from_str(name)),
+		("unsigned", JsValue::from(*unsigned)),
+		("localUnencrypted", JsValue::from(*local_unencrypted)),
+		("sharesBundledTld", JsValue::from(*shares_bundled_tld)),
+	])
 }
 
 /// Starts keeping `refresh` current through the host's `fetchStackDescriptor`
@@ -247,19 +323,21 @@ struct JsStackHost {
 }
 
 #[async_trait::async_trait]
-impl StackHost for JsStackHost {
+impl StackFetcher for JsStackHost {
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
-	) -> Result<StackFetchResponse, GenericError> {
+	) -> Result<StackFetchAnswer, GenericError> {
 		let fetch = self.fetch.clone();
 		let answer = SendWrapper::new(async move {
 			let returned = call_js_function(&fetch, &[request_to_js(&request)])?;
-			response_from_js(&await_optional_promise(returned).await?)
+			answer_from_js(&await_optional_promise(returned).await?)
 		});
 		Ok(answer.await?)
 	}
+}
 
+impl StackHost for JsStackHost {
 	fn stack_changed(&self, status: StackStatus) {
 		if let Some(changed) = &self.changed {
 			report_status(changed, &status);
@@ -294,24 +372,31 @@ fn request_to_js(request: &StackFetchRequest) -> JsValue {
 	])
 }
 
-/// `{ status: "document", bytes, etag? }` or `{ status: "notModified" }`.
-fn response_from_js(response: &JsValue) -> Result<StackFetchResponse, String> {
+/// `{ status, etag?, location?, body? }`, what the server answered as the
+/// host read it. A missing `body` is an empty one.
+fn answer_from_js(answer: &JsValue) -> Result<StackFetchAnswer, String> {
 	const PATH: &str = "fetchStackDescriptor result";
+	let property = |name: &str| get_optional_property(answer, name).map_err(js_to_string);
 	let string_at = |name: &str| {
-		get_optional_string_at(response, name, &format!("{PATH}.{name}")).map_err(js_to_string)
+		get_optional_string_at(answer, name, &format!("{PATH}.{name}")).map_err(js_to_string)
 	};
-	let status = string_at("status")?.ok_or_else(|| format!("{PATH}.status is required"))?;
-	match status.as_str() {
-		"document" => {
-			let bytes = Reflect::get(response, &JsValue::from_str("bytes"))
-				.ok()
-				.and_then(|bytes| bytes.dyn_into::<Uint8Array>().ok())
-				.ok_or_else(|| format!("{PATH}.bytes must be a Uint8Array"))?;
-			Ok(StackFetchResponse::Document { bytes: bytes.to_vec(), etag: string_at("etag")? })
-		},
-		"notModified" => Ok(StackFetchResponse::NotModified),
-		other => Err(format!("{PATH}.status must be document or notModified, got {other:?}")),
-	}
+	let status = property("status")?
+		.and_then(|status| status.as_f64())
+		.filter(|status| status.fract() == 0.0 && (0.0..=f64::from(u16::MAX)).contains(status))
+		.ok_or_else(|| format!("{PATH}.status must be an HTTP status code"))?;
+	let body = match property("body")? {
+		Some(body) => body
+			.dyn_into::<Uint8Array>()
+			.map_err(|_| format!("{PATH}.body must be a Uint8Array"))?
+			.to_vec(),
+		None => Vec::new(),
+	};
+	Ok(StackFetchAnswer {
+		status: status as u16,
+		etag: string_at("etag")?,
+		location: string_at("location")?,
+		body,
+	})
 }
 
 /// `{ descriptor, generation, stale, expired, restartRequired,

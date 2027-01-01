@@ -8,6 +8,7 @@ import ExtrinsicService
 import KeyDerivation
 import Coinage
 import DurableTransactions
+import EventCenter
 import Products
 import SubstrateSdk
 import SubstrateOperation
@@ -72,7 +73,7 @@ final class ServiceCoordinator {
     let networkStatusService: NetworkStatusProviding
     let chainStatusProvider: ChainStatusProviding
     let truapiRuntimeProvider: TrUAPIHostRuntimeProviding
-    let tldProvider: DotNsTldProviding
+    let stackNotices: StackNoticePresenter
     /// Held rather than looked up, so the session that started the Pocket is
     /// the one that stops it. Nil in a build without the products feature.
     let pocket: ProductPocketService
@@ -120,7 +121,7 @@ final class ServiceCoordinator {
         networkStatusService: NetworkStatusProviding,
         chainStatusProvider: ChainStatusProviding,
         truapiRuntimeProvider: TrUAPIHostRuntimeProviding,
-        tldProvider: DotNsTldProviding,
+        stackNotices: StackNoticePresenter,
         pocket: ProductPocketService,
         logger: LoggerProtocol
     ) {
@@ -152,7 +153,7 @@ final class ServiceCoordinator {
         self.networkStatusService = networkStatusService
         self.chainStatusProvider = chainStatusProvider
         self.truapiRuntimeProvider = truapiRuntimeProvider
-        self.tldProvider = tldProvider
+        self.stackNotices = stackNotices
         self.pocket = pocket
         self.logger = logger
         self.paymentsSupport = paymentsSupport
@@ -165,11 +166,10 @@ extension ServiceCoordinator: ServiceCoordinatorProtocol {}
 extension ServiceCoordinator {
     @MainActor
     // swiftlint:disable:next function_body_length
-    static func createDefault(spaFlowState: SPAFlowState) -> ServiceCoordinator? {
+    static func createDefault(spaFlowState: SPAFlowState, stackNotices: StackNoticeModule) -> ServiceCoordinator? {
         let walletRepo: WalletManagerRepositoryProtocol = .shared
 
-        // The dashboard is only reachable after onboarding cached the TLD, so built-in accounts
-        // resolve synchronously here.
+        // The dashboard is only reachable when the build has a TLD, which built-in accounts derive under.
         guard let mainWallet = try? walletRepo.main() else {
             return nil
         }
@@ -234,7 +234,7 @@ extension ServiceCoordinator {
             productFileProvider: productFileProvider,
             contexts: contexts,
             services: workerServices,
-            appConfig: AppConfigProvider.shared
+            coreRemoteConfig: FirebaseApplicationService.shared.coreRemoteConfig
         )
         let fundingService = FundingService(logger: logger)
         // The root locator lets the SPA factory and product updates reach
@@ -250,7 +250,11 @@ extension ServiceCoordinator {
             confirmationRouterFacade: confirmationRouter,
             workerEngine: ProductWorkerHost(builder: workerBuilder),
             fundingHandler: fundingService,
+            coreRemoteConfig: FirebaseApplicationService.shared.coreRemoteConfig,
             remoteConfig: FirebaseFacade.shared,
+            launchServices: TrUAPIBundledStack.openedServices?.services,
+            stackNotices: stackNotices.statuses,
+            eventCenter: EventCenter.shared,
             logger: logger
         )
         let workerRuntimeProvider = ProductWorkerRuntimeProvider(host: truapiRuntimeProvider)
@@ -436,7 +440,7 @@ extension ServiceCoordinator {
             networkStatusService: networkStatusService,
             chainStatusProvider: chainStatusProvider,
             truapiRuntimeProvider: truapiRuntimeProvider,
-            tldProvider: DotNsTldProviderFacade.shared,
+            stackNotices: stackNotices.presenter,
             pocket: pocket,
             logger: logger
         )

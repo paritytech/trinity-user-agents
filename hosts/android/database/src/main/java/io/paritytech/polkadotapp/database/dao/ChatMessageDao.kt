@@ -68,6 +68,7 @@ abstract class ChatMessageDao {
                 val sortOrder = getSortOrder(placement.messageId) ?: return allocateLatest()
                 associate { it.id to sortOrder }
             }
+            is Placement.AtSortOrder -> associate { it.id to placement.sortOrder }
         }
     }
 
@@ -280,6 +281,19 @@ abstract class ChatMessageDao {
     @Query("SELECT * FROM chat_messages WHERE type = 'RICH_TEXT' ORDER BY timestamp DESC")
     abstract suspend fun getRichTextMessages(): List<ChatMessageLocal>
 
+    @Query("SELECT * FROM chat_messages WHERE type = 'PAYMENT'")
+    abstract suspend fun getPayments(): List<ChatMessageLocal>
+
+    @Query(
+        """
+        SELECT m.* FROM chat_messages m
+        INNER JOIN chat_message_processing p ON p.messageId = m.id AND p.middlewareId = :extensionId
+        WHERE m.type = 'PAYMENT'
+          AND (:processedAfter IS NULL OR p.processedAt > :processedAfter)
+        """
+    )
+    abstract suspend fun getPaymentsProcessedAfter(extensionId: String, processedAfter: Long?): List<ChatMessageLocal>
+
     @Query("DELETE FROM chat_messages WHERE chatId = :chatId")
     abstract suspend fun deleteAllMessageRows(chatId: ByteArray)
 
@@ -320,6 +334,8 @@ abstract class ChatMessageDao {
         data object ByTimestamp : Placement
 
         data class SameAs(val messageId: String) : Placement
+
+        data class AtSortOrder(val sortOrder: Long) : Placement
     }
 
     data class MessageStatusProjection(
@@ -338,9 +354,4 @@ abstract class ChatMessageDao {
         val type: ChatMessageLocal.Type,
         val updatedAt: Long
     )
-
-    companion object {
-        // SQLITE_MAX_VARIABLE_NUMBER of the SQLite shipped with API 29 and 30
-        private const val SQLITE_VARIABLE_LIMIT = 999
-    }
 }

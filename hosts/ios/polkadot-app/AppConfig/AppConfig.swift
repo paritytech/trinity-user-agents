@@ -1,6 +1,5 @@
 import Foundation
 import SubstrateSdk
-import ChainRegistry
 
 enum AppConfig {
     static var termsOfUseLink: URL { Brand.termsURL }
@@ -29,47 +28,5 @@ enum AppConfig {
         #else
             static let dimAsset = SupportedAssets.pasPPL
         #endif
-    }
-
-    enum Chains {
-        static var chatChain: ChainModel.Id {
-            #if UNSTABLE
-                KnownChainId.previewNetPeople
-            #elseif NIGHTLY || SAFETYNET
-                KnownChainId.paseoPeople
-            #else
-                KnownChainId.releasePeople
-            #endif
-        }
-
-        static var peopleChain: ChainModel.Id {
-            #if UNSTABLE
-                KnownChainId.previewNetPeople
-            #elseif NIGHTLY || SAFETYNET
-                KnownChainId.paseoPeople
-            #else
-                KnownChainId.releasePeople
-            #endif
-        }
-
-        static var bulletInChain: ChainModel.Id {
-            #if UNSTABLE
-                KnownChainId.previewNetBulletIn
-            #elseif NIGHTLY || SAFETYNET
-                KnownChainId.paseoBulletIn
-            #else
-                KnownChainId.releaseBulletIn
-            #endif
-        }
-
-        static var assethubChain: ChainModel.Id {
-            #if UNSTABLE
-                KnownChainId.previewAH
-            #elseif NIGHTLY || SAFETYNET
-                KnownChainId.paseoAH
-            #else
-                KnownChainId.releaseAH
-            #endif
-        }
     }
 }

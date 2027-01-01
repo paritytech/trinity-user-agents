@@ -6,15 +6,10 @@ license.workspace = true
 description = "QuickJS and the product worker environment, which use their host through one interface"
 publish = false
 
-[features]
-default = ["quickjs"]
-# QuickJS and the worker environment. Without it the crate is the `GuestHost` interface
-# alone.
-quickjs = ["dep:rquickjs", "dep:url"]
-
 [dependencies]
-rquickjs = { workspace = true, optional = true }
-url = { workspace = true, optional = true }
+rquickjs.workspace = true
+truapi-worker-abi = { path = "../truapi-worker-abi" }
+url.workspace = true
 
 [lints]
 workspace = true

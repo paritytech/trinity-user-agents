@@ -6,9 +6,12 @@
 use core::cell::RefCell;
 use std::rc::Rc;
 
-use truapi_worker_guest::{Guest, GuestLimits, HttpFailure, StartError, TimeSettings};
+use truapi_worker_abi::{
+	GuestLimits, HttpFailure, LogLevel, StartError, StartOutcome, TimeSettings, http,
+};
+use truapi_worker_guest::Guest;
 
-use crate::{abi, imports::Imports};
+use crate::imports::Imports;
 
 thread_local! {
 	/// The one guest of this instance. A host makes an instance per worker.
@@ -35,7 +38,7 @@ fn owned(bytes: *mut u8, len: usize) -> Vec<u8> {
 /// whose time zone is named by the `time_zone_len` bytes at `time_zone` and which counts
 /// twelve hours when `hour12` is not zero.
 ///
-/// Returns one of the `START` numbers in [`abi`].
+/// Returns the number of a [`StartOutcome`].
 #[unsafe(no_mangle)]
 pub extern "C" fn guest_start(
 	heap_bytes: usize,
@@ -46,32 +49,37 @@ pub extern "C" fn guest_start(
 	time_zone: *mut u8,
 	time_zone_len: usize,
 ) -> u32 {
+	use truapi_worker_abi::GuestHost;
+
+	// Standard error goes nowhere, so without this a panic reaches the host as a trap
+	// alone.
+	std::panic::set_hook(Box::new(|panic| {
+		Imports.log(LogLevel::Error, &format!("the worker engine {panic}"));
+	}));
 	let entry = String::from_utf8(owned(entry, len));
 	let time_zone = String::from_utf8(owned(time_zone, time_zone_len));
 	let Ok(entry) = entry else {
-		return abi::START_INVALID_ENTRY;
+		return StartOutcome::InvalidEntry as u32;
 	};
 	let Ok(time_zone) = time_zone else {
 		Imports::start_error("the name of the time zone is not text");
-		return abi::START_ENGINE;
+		return StartOutcome::Engine as u32;
 	};
 	let limits = GuestLimits { heap_bytes, stack_bytes };
 	let time = TimeSettings { time_zone, hour12: hour12 != 0 };
-	match Guest::start(Rc::new(Imports), &limits, &time, &entry) {
+	let outcome = match Guest::start(Rc::new(Imports), &limits, &time, &entry) {
 		Ok(guest) => {
 			GUEST.with(|slot| slot.replace(Some(guest)));
-			abi::STARTED
+			StartOutcome::Started
 		},
-		Err(StartError::InvalidEntry) => abi::START_INVALID_ENTRY,
-		Err(StartError::Engine(error)) => {
-			Imports::start_error(&error);
-			abi::START_ENGINE
+		Err(error) => {
+			if let StartError::Engine(text) | StartError::Entry(text) = &error {
+				Imports::start_error(text);
+			}
+			StartOutcome::from(&error)
 		},
-		Err(StartError::Entry(error)) => {
-			Imports::start_error(&error);
-			abi::START_ENTRY
-		},
-	}
+	};
+	outcome as u32
 }
 
 /// Hand the script the frame in the `len` bytes at `frame`.
@@ -90,7 +98,7 @@ pub extern "C" fn guest_fire_timer(id: u32) {
 /// Give the script the outcome of request `id`, encoded in the `len` bytes at `outcome`.
 #[unsafe(no_mangle)]
 pub extern "C" fn guest_complete_request(id: u32, outcome: *mut u8, len: usize) {
-	let outcome = abi::http::decode_outcome(&owned(outcome, len))
+	let outcome = http::decode_outcome(&owned(outcome, len))
 		.unwrap_or_else(|| Err(HttpFailure("the host's answer could not be read".to_string())));
 	with_guest(|guest| guest.complete_request(id, outcome));
 }

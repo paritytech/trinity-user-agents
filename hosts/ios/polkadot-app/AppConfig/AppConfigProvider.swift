@@ -1,15 +1,9 @@
 import Foundation
 
-protocol AppConfigProviding: Sendable {
-    /// Nil until a remote config has been applied.
-    func getRemoteConfig() -> RemoteAppConfig?
-}
-
-final class AppConfigProvider: AppConfigProviding, @unchecked Sendable {
+final class AppConfigProvider {
     static let shared = AppConfigProvider()
     private let lock = NSLock()
     private var remote: RemoteAppConfig?
-    private init() {}
 
     func apply(_ config: RemoteAppConfig) {
         lock.lock()

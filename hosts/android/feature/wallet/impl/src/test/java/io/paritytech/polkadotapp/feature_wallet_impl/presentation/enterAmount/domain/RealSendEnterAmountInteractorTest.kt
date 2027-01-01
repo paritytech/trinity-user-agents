@@ -121,9 +121,7 @@ class RealSendEnterAmountInteractorTest {
         handoffCommit: CoinageHandoffCommit,
     ) = RealSendEnterAmountInteractor(
         chainAssetProvider = mockk(),
-        transfersTypeRegistry = mockk(),
         sendRecipientRepository = mockk(),
-        freeTransactionOrigins = mockk(),
         chatMessageSender = chatMessageSender(),
         peerLeftChatRepository = mockk<PeerLeftChatRepository> { every { subscribeIsPeerLeft(any()) } returns flowOf(false) },
         prepareCoinageTransferUseCase = prepareUseCase(handoffCommit),

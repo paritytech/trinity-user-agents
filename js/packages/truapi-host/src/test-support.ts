@@ -27,13 +27,11 @@ export function makeHostCallbacks(
     features: {
       featureSupported: async () => ({ supported: false }),
     },
-    extrinsicVersion: {
-      transactionExtensionVersions: async () => ({ chains: [] }),
-    },
     productStorage: {
       read: async () => undefined,
       write: async () => {},
       clear: async () => {},
+      keys: async () => [],
       clearProduct: async () => {},
       async *subscribeStorage() {},
     },
@@ -72,10 +70,6 @@ export function makeHostCallbacks(
       ...overrides.permissions,
     },
     features: { ...defaults.features, ...overrides.features },
-    extrinsicVersion: {
-      ...defaults.extrinsicVersion,
-      ...overrides.extrinsicVersion,
-    },
     productStorage: {
       ...defaults.productStorage,
       ...overrides.productStorage,
@@ -167,16 +161,30 @@ export function settle(): Promise<void> {
   return new Promise<void>((resolve) => setImmediate(resolve));
 }
 
+const stacks = new URL("../../../../stacks/", import.meta.url);
+
 /**
  * The stack the preview build bundles: its config and the signed copy the
  * config names, in the repository's `stacks/`.
  */
 export function bundledTestStack(): BundledStack {
-  const stacks = new URL("../../../../stacks/", import.meta.url);
   const config = readFileSync(new URL("preview.build.json", stacks));
   const { name } = JSON.parse(config.toString("utf8")) as { name: string };
   return {
     config: new Uint8Array(config),
     descriptor: new Uint8Array(readFileSync(new URL(`${name}.json`, stacks))),
+  };
+}
+
+/** A stack the preview build does not bundle, so it can import it: its link and signed copy. */
+export function importableTestStack(): {
+  link: string;
+  descriptor: Uint8Array;
+} {
+  return {
+    link: readFileSync(new URL("paseo-next-v2.link", stacks), "utf8").trim(),
+    descriptor: new Uint8Array(
+      readFileSync(new URL("paseo-next-v2.json", stacks)),
+    ),
   };
 }

@@ -1,6 +1,9 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
+import io.mockk.every
+import io.mockk.mockk
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
@@ -8,6 +11,8 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.truapi.HostLocalStorageReadException
@@ -56,7 +61,7 @@ class EncryptedTrUAPIStorageTest {
     /** The core addresses a granted foreign read with the owner's key. */
     @Test
     fun `a foreign read reaches the owner's storage`() = runTest {
-        val key = "truapi:product-storage:v1:13:counter.paseo:count"
+        val key = "truapi:product-storage:v2:13:counter.paseo:anonymous:count"
         EncryptedHostStorage(prefs, ProductId.parse("counter.paseo").getOrThrow()).write(key, byteArrayOf(7))
 
         assertArrayEquals(byteArrayOf(7), EncryptedHostStorage(prefs, ProductId.parse("oracle.paseo").getOrThrow()).read(key))
@@ -65,7 +70,7 @@ class EncryptedTrUAPIStorageTest {
     /** Only reads follow the owner in the key, so another product's store can never be written or cleared. */
     @Test
     fun `writes and clears stay in the caller's namespace`() = runTest {
-        val key = "truapi:product-storage:v1:13:counter.paseo:count"
+        val key = "truapi:product-storage:v2:13:counter.paseo:anonymous:count"
         val owner = EncryptedHostStorage(prefs, ProductId.parse("counter.paseo").getOrThrow())
         val other = EncryptedHostStorage(prefs, ProductId.parse("oracle.paseo").getOrThrow())
         owner.write(key, byteArrayOf(1))
@@ -78,38 +83,114 @@ class EncryptedTrUAPIStorageTest {
 
     @Test
     fun `own keys keep their physical key`() = runTest {
-        val key = "truapi:product-storage:v1:13:counter.paseo:count"
+        val key = "truapi:product-storage:v2:13:counter.paseo:anonymous:count"
         EncryptedHostStorage(prefs, ProductId.parse("counter.paseo").getOrThrow()).write(key, byteArrayOf(1))
 
         assertNotNull(prefs.getDecryptedString("truapi/product/counter.paseo/$key"))
     }
 
+    /**
+     * The core lists a product's unscoped keys to move or clear their values, so a listing holds only the
+     * caller's own keys.
+     */
     @Test
-    fun `the owner is read from the core key format`() {
-        assertEquals(ProductId.parse("counter.paseo").getOrThrow(), productStorageKeyOwner("truapi:product-storage:v1:13:counter.paseo:a:b"))
-        listOf(
-            "truapi:product-storage:v1:7:caf\u00e9.p:k",
-            "truapi:product-storage:v1:13:counter.paseo",
-            "truapi:product-storage:v1:12:counter.paseo:k",
-            "truapi:product-storage:v1:99:counter.paseo:k",
-            "truapi:product-storage:v1:x:counter.paseo:k",
-            "truapi:product-storage:v1:4:caf\u00e9.p:k",
-            "k",
-        ).forEach { assertNull(it, productStorageKeyOwner(it)) }
+    fun `keys list only the caller's keys under the prefix`() = runTest {
+        val prefix = "truapi:product-storage:v1:13:counter.paseo:"
+        val storage = EncryptedHostStorage(prefs, ProductId.parse("counter.paseo").getOrThrow())
+        storage.write("${prefix}count", byteArrayOf(1))
+        storage.write("truapi:product-storage:v2:13:counter.paseo:anonymous:count", byteArrayOf(2))
+        EncryptedHostStorage(prefs, ProductId.parse("oracle.paseo").getOrThrow()).write("${prefix}total", byteArrayOf(3))
+
+        assertEquals(listOf("${prefix}count"), storage.keys(prefix))
+    }
+
+    @Test
+    fun `both core storage callers read the same tagged bytes and clear the same slot`() = runTest {
+        val runtime = EncryptedHostCoreStorage.forRuntime(prefs)
+        val overrides = EncryptedHostCoreStorage.forRemoteConfig { prefs }
+        val key = byteArrayOf(0x15, -1)
+
+        assertNull(overrides.read(key))
+        runtime.write(key, byteArrayOf(42, -1))
+        assertEquals("v1:2aff", prefs.getDecryptedString("truapi/core/15ff"))
+        assertArrayEquals(byteArrayOf(42, -1), overrides.read(key))
+        overrides.write(key, ByteArray(0))
+        assertArrayEquals(ByteArray(0), runtime.read(key))
+        overrides.clear(key)
+        assertNull(runtime.read(key))
+    }
+
+    @Test
+    fun `an unreadable slot is a runtime miss but cannot be mistaken for an empty override map`() = runTest {
+        val runtime = EncryptedHostCoreStorage.forRuntime(prefs)
+        val overrides = EncryptedHostCoreStorage.forRemoteConfig { prefs }
+        val key = byteArrayOf(1)
+        overrides.write(key, byteArrayOf(1))
+        prefs.corrupt()
+
+        assertNull(runtime.read(key))
+        assertThrows(HostRejection::class.java) { overrides.read(key) }
+    }
+
+    @Test
+    fun `a missing override slot needs no decryption`() {
+        val storage = mockk<EncryptedPreferences> {
+            every { hasKey(any()) } returns false
+            every { getDecryptedString(any()) } throws IllegalStateException("decryption unavailable")
+        }
+
+        assertNull(EncryptedHostCoreStorage.forRemoteConfig { storage }.read(byteArrayOf(1)))
+    }
+
+    @Test
+    fun `the runtime bridge handles cancellation while a synchronous read reports a host rejection`() = runTest {
+        val cancelled = CancellationException()
+        val storage = mockk<EncryptedPreferences> {
+            every { hasKey(any()) } returns true
+            every { getDecryptedString(any()) } throws cancelled
+        }
+        val runtime = EncryptedHostCoreStorage.forRuntime(storage)
+        val overrides = EncryptedHostCoreStorage.forRemoteConfig { storage }
+        val key = byteArrayOf(1)
+
+        assertSame(cancelled, runCatching { runtime.read(key) }.exceptionOrNull())
+        assertThrows(HostRejection::class.java) { overrides.read(key) }
+    }
+
+    @Test
+    fun `only overrides require a disk commit for writes and clears`() = runTest {
+        val storage = prefs.failingCommits()
+        val runtime = EncryptedHostCoreStorage.forRuntime(storage)
+        val overrides = EncryptedHostCoreStorage.forRemoteConfig { storage }
+        val key = byteArrayOf(1)
+
+        runtime.write(key, byteArrayOf(1))
+        runtime.clear(key)
+        assertThrows(HostRejection::class.java) { overrides.write(key, byteArrayOf(1)) }
+        assertThrows(HostRejection::class.java) { overrides.clear(key) }
+    }
+
+    @Test
+    fun `a runtime write must still detect a swallowed encryption failure`() = runTest {
+        val runtime = EncryptedHostCoreStorage.forRuntime(prefs.swallowingWrites())
+
+        val failure = runCatching { runtime.write(byteArrayOf(1), byteArrayOf(42)) }.exceptionOrNull()
+
+        assertTrue(failure is HostRejection)
     }
 
     @Test
     fun `core storage is shared across products by design`() = runTest {
-        val first = EncryptedHostCoreStorage(prefs)
+        val first = EncryptedHostCoreStorage.forRuntime(prefs)
         first.write(byteArrayOf(1), byteArrayOf(42))
 
-        assertArrayEquals(byteArrayOf(42), EncryptedHostCoreStorage(prefs).read(byteArrayOf(1)))
+        assertArrayEquals(byteArrayOf(42), EncryptedHostCoreStorage.forRuntime(prefs).read(byteArrayOf(1)))
     }
 
     /** Secrets must not collide with, or be cleared as, a core storage slot of the same key. */
     @Test
     fun `encrypted values stay apart from core storage`() = runTest {
-        val core = EncryptedHostCoreStorage(prefs)
+        val core = EncryptedHostCoreStorage.forRuntime(prefs)
         val encrypted = EncryptedHostValues(prefs)
 
         core.write(byteArrayOf(1), byteArrayOf(10))
@@ -173,14 +254,16 @@ private class FakeEncryptedPreferences(
         values[field] = if (dropWrites) "" else value
     }
 
-    override fun putEncryptedStringNow(field: String, value: String): Boolean {
-        putEncryptedString(field, value)
+    override fun putEncryptedStringNow(field: String, value: String?): Boolean {
+        if (value == null) removeKey(field) else putEncryptedString(field, value)
         return !failCommits
     }
 
     override fun getDecryptedString(field: String): String? = values[field]
 
     override fun hasKey(field: String): Boolean = values.containsKey(field)
+
+    override fun keysStartingWith(prefix: String): List<String> = values.keys.filter { it.startsWith(prefix) }
 
     override fun removeKey(field: String) {
         values.remove(field)

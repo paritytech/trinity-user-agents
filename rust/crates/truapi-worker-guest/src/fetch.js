@@ -1,5 +1,6 @@
 // `fetch` with `Headers`, `Request` and `Response`. A request leaves through the host
-// bindings, and the guest completes it with `__truapi_complete_request`. What this
+// bindings, and the guest completes it with the function this script evaluates to,
+// which the worker's code cannot reach. What this
 // script checks about a request is for the script's own benefit: the core checks again.
 (() => {
   const host = globalThis.__host;
@@ -308,7 +309,7 @@
       host.requestStart(id, request.method, request.url, [...request.headers], copyBody(request) ?? new Uint8Array(0));
     });
 
-  globalThis.__truapi_complete_request = (id, response, failure) => {
+  const completeRequest = (id, response, failure) => {
     const request = pending.get(id);
     if (!request) return;
     pending.delete(id);
@@ -322,4 +323,6 @@
   };
 
   Object.assign(globalThis, { Headers, Request, Response });
+
+  return completeRequest;
 })();

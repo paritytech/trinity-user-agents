@@ -31,7 +31,7 @@ class CoinageInstallationRegistrationOracleTest {
     private val repository = mockk<AccountDataStoreRepository>()
 
     private val oracle = CoinageInstallationRegistrationOracle(
-        knownChains = KnownChains(people = "people", assetHub = "asset-hub", bulletIn = "bullet-in", hydration = null),
+        knownChains = KnownChains(people = "people", assetHub = "asset-hub", bulletIn = "bullet-in"),
         dataStoreRepository = repository,
     )
 

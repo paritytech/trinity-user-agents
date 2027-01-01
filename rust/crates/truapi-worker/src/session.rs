@@ -2,6 +2,7 @@
 
 use core::{
 	cell::{Cell, RefCell},
+	convert::Infallible,
 	sync::atomic::Ordering,
 	time::Duration,
 };
@@ -12,7 +13,7 @@ use std::{
 	time::Instant,
 };
 
-use truapi_worker_guest::{
+use truapi_worker_abi::{
 	GuestHost, GuestLimits, HttpFailure, HttpRequest, HttpResponse, LogLevel, TimeSettings,
 };
 
@@ -21,13 +22,14 @@ use crate::{
 	cpu_time::thread_cpu_time, engine_usage::EngineUsage, script_worker::Signals,
 };
 
-/// Deepest the JavaScript stack may grow before QuickJS throws a `RangeError`, on the
-/// linked engine. Inside wasm QuickJS cannot measure its stack, and the sandbox ends a
-/// guest whose calls nest past the `MAX_CALL_DEPTH` of `build.rs`.
+/// Deepest the JavaScript stack may grow before QuickJS throws a `RangeError`.
+///
+/// QuickJS ignores it in the sandbox, which ends a worker whose calls nest too deep with
+/// [`Trap::StackExhausted`].
 const SCRIPT_STACK_BYTES: usize = 1 << 20;
 
 /// Most timers a script may have pending. The table lives outside the script's heap
-/// limit, and no worker needs more.
+/// limit, and no worker needs more. One more ends the worker.
 const MAX_PENDING_TIMERS: usize = 10_000;
 
 /// Most requests a script may have unanswered, counting those it stopped waiting for.
@@ -35,8 +37,10 @@ const MAX_PENDING_TIMERS: usize = 10_000;
 /// past this fails at once. The owner bounds the size of each.
 const MAX_PENDING_REQUESTS: usize = 16;
 
-/// Where a log line is cut. The host receives at most this many bytes of it, then `…`.
-const MAX_LOG_LINE_BYTES: usize = 64 << 10;
+/// Most bytes the host keeps of one text a script wrote.
+///
+/// A log line is cut here, and the host receives `…` after it.
+pub const MAX_TEXT_BYTES: usize = 64 << 10;
 
 /// What the worker's owner asks of its thread.
 pub enum Command {
@@ -147,9 +151,11 @@ pub fn run<E: GuestEngine<Session<H>>, H: WorkerHost>(
 		budget: limits.turn_budget,
 		cpu_deadline: Cell::new(None),
 		over_budget: Cell::new(false),
+		entry_failure: RefCell::new(None),
+		too_many_timers: Cell::new(false),
 		signals,
 	});
-	let reason = session.clone().serve::<E>(script, limits.heap_bytes, commands);
+	let Err(reason) = session.clone().serve::<E>(script, limits.heap_bytes, commands);
 	session.host.stopped(reason);
 }
 
@@ -167,6 +173,8 @@ pub struct Session<H> {
 	/// The thread's CPU time at which the current turn is over its budget.
 	cpu_deadline: Cell<Option<Duration>>,
 	over_budget: Cell<bool>,
+	entry_failure: RefCell<Option<String>>,
+	too_many_timers: Cell<bool>,
 	signals: Arc<Signals>,
 }
 
@@ -176,7 +184,7 @@ impl<H: WorkerHost> Session<H> {
 		script: &WorkerScript,
 		heap_bytes: usize,
 		commands: &mpsc::Receiver<Command>,
-	) -> WorkerStop {
+	) -> Result<Infallible, WorkerStop> {
 		let limits = GuestLimits { heap_bytes, stack_bytes: SCRIPT_STACK_BYTES };
 		self.begin_turn();
 		let started = E::start(self.clone(), &limits, &script.time, &script.entry);
@@ -186,17 +194,16 @@ impl<H: WorkerHost> Session<H> {
 			Ok(guest) => guest,
 			Err(failed) => {
 				self.report_usage(failed.usage, &mut reported);
-				return ended.err().unwrap_or(failed.reason);
+				ended?;
+				return Err(failed.reason);
 			},
 		};
-		if let Err(reason) = ended {
-			self.report_usage(guest.usage(), &mut reported);
-			return reason;
-		}
-		self.host.started();
-		let reason = self.serve_commands(&guest, commands, &mut reported);
+		let served = ended.and_then(|()| {
+			self.host.started();
+			self.serve_commands(&guest, commands, &mut reported)
+		});
 		self.report_usage(guest.usage(), &mut reported);
-		reason
+		served
 	}
 
 	/// Hand the host `usage` if it is more than the host last had in `reported`.
@@ -213,31 +220,32 @@ impl<H: WorkerHost> Session<H> {
 		guest: &E,
 		commands: &mpsc::Receiver<Command>,
 		reported_usage: &mut Option<EngineUsage>,
-	) -> WorkerStop {
+	) -> Result<Infallible, WorkerStop> {
 		loop {
-			if let Err(reason) = self.fire_due_timers(guest) {
-				return reason;
-			}
+			self.fire_due_timers(guest)?;
 			self.report_usage(guest.usage(), reported_usage);
 			// The session holds a sender for request outcomes, so the queue never
 			// disconnects, and an owner that goes away stops the worker through `Signals`.
 			let command = match self.next_timer() {
 				Some(due) => {
-					commands.recv_timeout(due.saturating_duration_since(Instant::now())).ok()
+					match commands.recv_timeout(due.saturating_duration_since(Instant::now())) {
+						Ok(command) => Some(command),
+						Err(mpsc::RecvTimeoutError::Timeout) => None,
+						Err(mpsc::RecvTimeoutError::Disconnected) => {
+							return Err(WorkerStop::Stopped);
+						},
+					}
 				},
-				None => commands.recv().ok(),
+				None => Some(commands.recv().map_err(|mpsc::RecvError| WorkerStop::Stopped)?),
 			};
-			let served = match command {
-				Some(Command::Stop) => return WorkerStop::Stopped,
-				Some(Command::Frame(frame)) => self.turn(|| guest.deliver_frame(frame)),
+			match command {
+				Some(Command::Stop) => return Err(WorkerStop::Stopped),
+				Some(Command::Frame(frame)) => self.turn(|| guest.deliver_frame(frame))?,
 				Some(Command::RequestOutcome(id, outcome)) => {
 					self.pending_requests.set(self.pending_requests.get().saturating_sub(1));
-					self.turn(|| guest.complete_request(id, outcome))
+					self.turn(|| guest.complete_request(id, outcome))?;
 				},
-				None => Ok(()),
-			};
-			if let Err(reason) = served {
-				return reason;
+				None => {},
 			}
 		}
 	}
@@ -267,8 +275,12 @@ impl<H: WorkerHost> Session<H> {
 			Err(WorkerStop::Stopped)
 		} else if self.signals.queue_full.load(Ordering::Relaxed) {
 			Err(WorkerStop::QueueFull)
+		} else if self.too_many_timers.get() {
+			Err(WorkerStop::TooManyTimers)
 		} else if self.over_budget.get() {
 			Err(WorkerStop::BudgetExceeded)
+		} else if let Some(error) = self.entry_failure.take() {
+			Err(WorkerStop::EntryFailed(error))
 		} else {
 			Ok(())
 		}
@@ -317,10 +329,7 @@ impl<H: WorkerHost> GuestHost for Session<H> {
 			return;
 		};
 		if timers.len() >= MAX_PENDING_TIMERS && !timers.contains_key(&id) {
-			let refusal = format!(
-				"a timer was not set: {MAX_PENDING_TIMERS} are pending, the most a worker may have"
-			);
-			self.log(LogLevel::Error, &refusal);
+			self.too_many_timers.set(true);
 			return;
 		}
 		timers.insert(id, due);
@@ -356,9 +365,14 @@ impl<H: WorkerHost> GuestHost for Session<H> {
 		self.host.start_request(request, answer);
 	}
 
+	fn entry_failed(&self, error: &str) {
+		self.entry_failure.replace(Some(error.to_string()));
+	}
+
 	fn should_interrupt(&self) -> bool {
 		if self.signals.stopping.load(Ordering::Relaxed) ||
-			self.signals.queue_full.load(Ordering::Relaxed)
+			self.signals.queue_full.load(Ordering::Relaxed) ||
+			self.too_many_timers.get()
 		{
 			return true;
 		}
@@ -371,11 +385,11 @@ impl<H: WorkerHost> GuestHost for Session<H> {
 }
 
 /// `message` as the host may log it: the script chose its content, so control characters
-/// other than tab and line feed are replaced and a line past [`MAX_LOG_LINE_BYTES`] is cut.
+/// other than tab and line feed are replaced and a line past [`MAX_TEXT_BYTES`] is cut.
 fn printable_line(message: &str) -> String {
-	let mut line = String::with_capacity(message.len().min(MAX_LOG_LINE_BYTES));
+	let mut line = String::with_capacity(message.len().min(MAX_TEXT_BYTES));
 	for character in message.chars() {
-		if line.len() + character.len_utf8() > MAX_LOG_LINE_BYTES {
+		if line.len() + character.len_utf8() > MAX_TEXT_BYTES {
 			line.push('…');
 			break;
 		}

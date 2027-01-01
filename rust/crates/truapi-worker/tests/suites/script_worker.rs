@@ -5,6 +5,7 @@
 use std::{
 	fs, io,
 	path::Path,
+	process::Command,
 	sync::mpsc,
 	time::{Duration, Instant},
 };
@@ -54,7 +55,7 @@ impl WorkerHost for RecordingHost {
 }
 
 pub struct Running {
-	worker: ScriptWorker,
+	pub worker: ScriptWorker,
 	starts: mpsc::Receiver<()>,
 	frames: mpsc::Receiver<Vec<u8>>,
 	logs: mpsc::Receiver<(LogLevel, String)>,
@@ -81,6 +82,10 @@ impl Running {
 	pub fn into_usages(self) -> Vec<EngineUsage> {
 		drop(self.worker);
 		self.usages.iter().collect()
+	}
+
+	pub fn next_log(&self) -> (LogLevel, String) {
+		self.logs.recv_timeout(WAIT).expect("a log line from the worker")
 	}
 
 	pub fn stop_reason(&self) -> WorkerStop {
@@ -218,10 +223,41 @@ fn a_worker_reports_that_it_started_only_when_its_entry_ran() {
 		.recv_timeout(WAIT)
 		.expect("the worker whose entry ran reports it");
 	std::assert_matches!(failed.stop_reason(), WorkerStop::StartFailed(_));
+	// The worker's thread drops its host a moment after it reports the stop.
 	assert_eq!(
-		failed.starts.try_recv(),
-		Err(mpsc::TryRecvError::Disconnected),
+		failed.starts.recv_timeout(WAIT),
+		Err(mpsc::RecvTimeoutError::Disconnected),
 		"a worker whose entry threw never started"
+	);
+}
+
+/// An entry that awaits the core's answer at its top level has started, since the answer
+/// reaches it as a frame. When it then throws, the rest of the module never runs, and the
+/// core can only start the worker again if it learns that.
+#[test]
+fn an_entry_that_throws_after_awaiting_a_frame_ends_the_worker() {
+	let running = run(
+		&[(
+			"worker.js",
+			r#"
+			const transport = globalThis.__HOST_API_TRANSPORT__;
+			await new Promise((answered) => transport.subscribe(answered));
+			throw new Error("bad stored state");
+			"#,
+		)],
+		limits(),
+	);
+	running
+		.starts
+		.recv_timeout(WAIT)
+		.expect("an entry waiting for a frame has started");
+
+	running.worker.deliver(vec![1]);
+
+	let reason = running.stop_reason();
+	assert!(
+		matches!(&reason, WorkerStop::EntryFailed(error) if error.contains("bad stored state")),
+		"the worker must end with the entry's error, got {reason:?}"
 	);
 }
 
@@ -294,9 +330,23 @@ fn a_timer_too_far_away_to_represent_harms_nothing() {
 }
 
 /// Pending timers are kept outside the script's heap limit, so a script must not be able
-/// to set them without limit. The worker reports each one it refuses and keeps working.
+/// to set them without limit. A timer past the limit could only be dropped, and a script
+/// waiting on a dropped timer waits forever, so the worker ends there and its owner learns
+/// why.
 #[test]
-fn timers_past_the_most_a_worker_may_have_are_refused_and_reported() {
+fn a_timer_past_the_most_a_worker_may_have_ends_the_worker() {
+	let running = run(
+		&[("worker.js", "for (let i = 0; i < 10001; i++) setTimeout(() => {}, 1e9);")],
+		limits(),
+	);
+
+	assert_eq!(running.stop_reason(), WorkerStop::TooManyTimers);
+}
+
+/// The limit is on timers pending at once. A worker that clears its timers, or repeats
+/// one on an interval, never runs out of them.
+#[test]
+fn timers_a_script_cleared_or_repeats_do_not_count_against_the_most_it_may_have() {
 	let running = run(
 		&[
 			("report.js", REPORT),
@@ -305,28 +355,26 @@ fn timers_past_the_most_a_worker_may_have_are_refused_and_reported() {
 				r#"
 				import { report } from "./report.js";
 				const never = () => {};
-				const pending = [];
-				for (let i = 0; i < 50000; i++) pending.push(setTimeout(never, 1e9));
-				setTimeout(() => report("a refused timer fired"), 1);
-				pending.forEach(clearTimeout);
-				setTimeout(() => report("timers work again"), 30);
+				for (let round = 0; round < 3; round++) {
+					const pending = [];
+					for (let i = 0; i < 9999; i++) pending.push(setTimeout(never, 1e9));
+					pending.forEach(clearTimeout);
+				}
+				for (let i = 0; i < 9999; i++) setTimeout(never, 1e9);
+				let ticks = 0;
+				const repeating = setInterval(() => {
+					if (++ticks === 3) {
+						clearInterval(repeating);
+						report("the interval ticked at the limit");
+					}
+				}, 1);
 				"#,
 			),
 		],
 		limits(),
 	);
 
-	assert_eq!(running.next_report(), "timers work again");
-	let logs: Vec<(LogLevel, String)> = running.logs.try_iter().collect();
-	let unexpected: Vec<&(LogLevel, String)> = logs
-		.iter()
-		.filter(|(level, line)| *level != LogLevel::Error || !line.contains("timer"))
-		.collect();
-	assert!(
-		!logs.is_empty() && unexpected.is_empty(),
-		"every refusal must be reported as an error about timers, got {} lines, unexpected: {unexpected:?}",
-		logs.len()
-	);
+	assert_eq!(running.next_report(), "the interval ticked at the limit");
 }
 
 /// A handler that never returns must not keep the worker's thread. The turn budget ends
@@ -453,56 +501,6 @@ fn a_worker_may_have_only_so_many_requests_unanswered() {
 	assert_eq!(reached.last().map(String::as_str), Some("https://api.example/after"));
 }
 
-/// Set for the copy of this test binary that runs in another time zone.
-const IN_ANOTHER_ZONE: &str = "TRUAPI_WORKER_TEST_IN_ANOTHER_ZONE";
-
-/// A card shows when a game starts in the user's own time, so a `Date` must read the
-/// zone of the process, with its summer time, on whichever engine runs the script. The
-/// sandboxed guest has no time zones of its own and would answer in UTC. A process has
-/// one zone for its whole life, so the check runs in a copy of this binary started in
-/// US Pacific time, where it prints what the worker read.
-#[test]
-fn a_worker_reads_local_time_in_the_zone_of_its_process() {
-	if std::env::var_os(IN_ANOTHER_ZONE).is_some() {
-		let running = run(
-			&[
-				("report.js", REPORT),
-				(
-					"worker.js",
-					r#"
-					import { report } from "./report.js";
-					const winter = new Date(Date.UTC(2026, 0, 15, 12));
-					const summer = new Date(Date.UTC(2026, 6, 15, 12));
-					const formatted = new Intl.DateTimeFormat("en-US", { hour: "numeric", timeZoneName: "short" }).format(summer);
-					report([
-						winter.getTimezoneOffset(), winter.getHours(), summer.getTimezoneOffset(),
-						new Date(2026, 6, 15, 9).toISOString(), formatted,
-					].join(" | "));
-					"#,
-				),
-			],
-			limits(),
-		);
-		println!("local time: {}", running.next_report());
-		return;
-	}
-
-	let this_binary = std::env::current_exe().expect("the path of this test binary");
-	let copy = std::process::Command::new(this_binary)
-		.args(["a_worker_reads_local_time_in_the_zone_of_its_process", "--nocapture"])
-		.env("TZ", "PST8PDT,M3.2.0,M11.1.0")
-		.env(IN_ANOTHER_ZONE, "1")
-		.output()
-		.expect("run this test binary again");
-	let printed = String::from_utf8_lossy(&copy.stdout);
-	let read = printed
-		.lines()
-		.find_map(|line| line.split_once("local time: "))
-		.map(|(_, read)| read);
-
-	assert_eq!(read, Some("480 | 4 | 420 | 2026-07-15T16:00:00.000Z | 5 AM GMT-7"), "{printed}");
-}
-
 /// A worker whose app is suspended in the middle of a turn, or whose host is slow to take
 /// a call, has used none of that time. The budget must count only what the script ran.
 #[test]
@@ -594,8 +592,8 @@ fn a_log_line_reaches_the_host_without_control_characters_and_cut_to_size() {
 		limits(),
 	);
 
-	let escaped = running.logs.recv_timeout(WAIT).expect("the first line");
-	let oversized = running.logs.recv_timeout(WAIT).expect("the second line");
+	let escaped = running.next_log();
+	let oversized = running.next_log();
 
 	assert_eq!(escaped, (LogLevel::Info, "a\u{fffd}[2Jb\tc\u{fffd}".to_string()));
 	let logged = "é".repeat(40000);
@@ -657,4 +655,61 @@ fn dropping_the_handle_stops_the_worker() {
 	drop(worker);
 
 	assert_eq!(stops.recv_timeout(WAIT).expect("the worker ends"), WorkerStop::Stopped);
+}
+
+/// Set, to any value, for the second run of this test binary. The time zone of that run
+/// is in `TZ`.
+const SECOND_RUN: &str = "TRUAPI_WORKER_TEST_SECOND_RUN";
+
+/// A script shows times to the user, so its `Date` must read the local time of the
+/// device, daylight saving included, on whichever engine runs it. A process keeps one
+/// time zone for its whole life, so the test runs this binary a second time in another.
+#[test]
+fn a_worker_reads_local_time_in_the_zone_of_its_process() {
+	if std::env::var_os(SECOND_RUN).is_some() {
+		let running = run(
+			&[
+				("report.js", REPORT),
+				(
+					"worker.js",
+					r#"
+					import { report } from "./report.js";
+					const winter = new Date(Date.UTC(2026, 0, 15, 12));
+					const summer = new Date(Date.UTC(2026, 6, 15, 12));
+					const formatted = new Intl.DateTimeFormat("en-US", { hour: "numeric", timeZoneName: "short" }).format(summer);
+					report([
+						winter.getTimezoneOffset(), winter.getHours(), summer.getTimezoneOffset(),
+						new Date(2026, 6, 15, 9).toISOString(), summer.toString(), formatted,
+					].join(" | "));
+					"#,
+				),
+			],
+			limits(),
+		);
+		println!("local time: {}", running.next_report());
+		return;
+	}
+
+	let this_binary = std::env::current_exe().expect("the path of this test binary");
+	let second_run = Command::new(this_binary)
+		.args(["a_worker_reads_local_time_in_the_zone_of_its_process", "--nocapture"])
+		.env("TZ", "PST8PDT,M3.2.0,M11.1.0")
+		.env(SECOND_RUN, "1")
+		.output()
+		.expect("run this test binary again");
+	let printed = String::from_utf8_lossy(&second_run.stdout);
+	let read = printed
+		.lines()
+		.find_map(|line| line.split_once("local time: "))
+		.map(|(_, read)| read);
+
+	assert_eq!(
+		read,
+		Some(
+			"480 | 4 | 420 | 2026-07-15T16:00:00.000Z | Wed Jul 15 2026 05:00:00 GMT-0700 | 5 AM GMT-7"
+		),
+		"the second run ended with {} and wrote {}",
+		second_run.status,
+		String::from_utf8_lossy(&second_run.stderr)
+	);
 }

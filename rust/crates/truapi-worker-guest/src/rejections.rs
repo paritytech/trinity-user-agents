@@ -4,7 +4,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use rquickjs::{CaughtError, Ctx, Exception, Persistent, Runtime, Value};
 
-use crate::{GuestHost, LogLevel};
+use truapi_worker_abi::{GuestHost, LogLevel};
 
 struct Rejection {
 	promise: Persistent<Value<'static>>,
@@ -53,15 +53,19 @@ impl UnhandledRejections {
 	pub fn report(&self, ctx: &Ctx<'_>, host: &impl GuestHost) {
 		for rejection in self.pending.take() {
 			let Ok(reason) = rejection.reason.restore(ctx) else { continue };
-			let thrown = match reason.as_object().cloned().and_then(Exception::from_object) {
-				Some(exception) => CaughtError::Exception(exception),
-				None => CaughtError::Value(reason),
-			};
-			host.log(LogLevel::Error, &format!("unhandled promise rejection: {thrown}"));
+			host.log(LogLevel::Error, &format!("unhandled promise rejection: {}", thrown(reason)));
 		}
 		// Reading an error's message can run the script's getters, and a promise one of
 		// them rejects is recorded while the loop runs.
 		self.pending.borrow_mut().clear();
+	}
+}
+
+/// What a promise was rejected with, in the form that prints an error's message and stack.
+pub fn thrown(reason: Value<'_>) -> CaughtError<'_> {
+	match reason.as_object().cloned().and_then(Exception::from_object) {
+		Some(exception) => CaughtError::Exception(exception),
+		None => CaughtError::Value(reason),
 	}
 }
 

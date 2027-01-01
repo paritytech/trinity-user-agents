@@ -1,7 +1,7 @@
 use std::{
-	collections::{HashMap, VecDeque},
+	collections::VecDeque,
 	sync::{
-		atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+		atomic::{AtomicU64, AtomicUsize, Ordering},
 		mpsc::{Receiver, RecvTimeoutError, Sender, channel},
 	},
 	time::Instant,
@@ -20,12 +20,13 @@ use crate::{
 		services::RuntimeServices,
 		statement_allowance::{self, ChainClient, StatementAllowanceError, slot::SlotError},
 	},
-	stack::{ReplaceCheck, StackMismatch, StackRefreshOutcome},
+	stack::{StackFetchAnswer, StackMismatch, StackRefreshOutcome},
 	test_support::{
-		StubPlatform, TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, finish, on_testnet,
-		published_test_descriptor, published_test_descriptor_at, recorded_rpc_method_count,
-		redeployed_reserved_test_descriptor, refused_for_its_tld, reserved_test_descriptor,
-		sign_test_descriptor, stack_status, stored_test_record, wait_until, without_bulletin,
+		MemoryStackRecords, StubPlatform, TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, finish,
+		on_testnet, published_test_descriptor, published_test_descriptor_at,
+		recorded_rpc_method_count, redeployed_reserved_test_descriptor, refused_for_its_tld,
+		reserved_test_descriptor, sign_test_descriptor, stack_status, stored_test_record,
+		wait_until, with_host_services, without_bulletin,
 	},
 	time::ManualTimer,
 };
@@ -48,19 +49,26 @@ fn manual_clock() -> Arc<ManualClock> {
 	Arc::new(ManualClock(AtomicU64::new(START)))
 }
 
-fn published(descriptor: &serde_json::Value) -> Result<StackFetchResponse, GenericError> {
-	Ok(StackFetchResponse::Document { bytes: sign_test_descriptor(descriptor).1, etag: None })
-}
-
-/// `descriptor` served with an `ETag`, which the core keeps with the copy.
-fn published_with_etag(descriptor: &serde_json::Value) -> Result<StackFetchResponse, GenericError> {
-	Ok(StackFetchResponse::Document {
-		bytes: sign_test_descriptor(descriptor).1,
-		etag: Some("\"held\"".to_string()),
+fn published(descriptor: &serde_json::Value) -> Result<StackFetchAnswer, GenericError> {
+	Ok(StackFetchAnswer {
+		status: 200,
+		etag: None,
+		location: None,
+		body: sign_test_descriptor(descriptor).1,
 	})
 }
 
-fn unreachable() -> Result<StackFetchResponse, GenericError> {
+/// `descriptor` served with an `ETag`, which the core keeps with the copy.
+fn published_with_etag(descriptor: &serde_json::Value) -> Result<StackFetchAnswer, GenericError> {
+	Ok(StackFetchAnswer {
+		status: 200,
+		etag: Some("\"held\"".to_string()),
+		location: None,
+		body: sign_test_descriptor(descriptor).1,
+	})
+}
+
+fn unreachable() -> Result<StackFetchAnswer, GenericError> {
 	Err("connection refused".to_string().into())
 }
 
@@ -68,60 +76,20 @@ fn unreachable_because(reason: &str) -> Option<StackRefreshOutcome> {
 	Some(StackRefreshOutcome::Unreachable { reason: reason.to_string() })
 }
 
-#[derive(Default)]
-struct MemoryRecords {
-	records: Mutex<HashMap<String, Vec<u8>>>,
-	/// Whether a write fails, as a full disk makes it.
-	disk_full: AtomicBool,
-	/// Whether a write never finishes.
-	stuck: AtomicBool,
-	/// Whether a read never finishes.
-	read_stuck: AtomicBool,
-}
-
-#[async_trait::async_trait]
-impl StackRecords for Arc<MemoryRecords> {
-	async fn read_stack_record(&self, stack_id: &str) -> Result<Option<Vec<u8>>, GenericError> {
-		if self.read_stuck.load(Ordering::SeqCst) {
-			return core::future::pending().await;
-		}
-		Ok(self.records.lock().expect("records mutex poisoned").get(stack_id).cloned())
-	}
-
-	async fn write_stack_record(
-		&self,
-		stack_id: &str,
-		record: Vec<u8>,
-		check: ReplaceCheck,
-	) -> Result<(), GenericError> {
-		if self.stuck.load(Ordering::SeqCst) {
-			return core::future::pending().await;
-		}
-		if self.disk_full.load(Ordering::SeqCst) {
-			return Err("disk full".to_string().into());
-		}
-		let mut records = self.records.lock().expect("records mutex poisoned");
-		if records.get(stack_id).is_none_or(|existing| check.replaces(existing)) {
-			records.insert(stack_id.to_string(), record);
-		}
-		Ok(())
-	}
-}
-
 /// A host that answers each fetch with the next queued response, never
 /// answers once the queue is empty, and passes on every status it is told.
 struct QueuedHost {
 	fetches: Arc<AtomicUsize>,
-	responses: Mutex<VecDeque<Result<StackFetchResponse, GenericError>>>,
+	responses: Mutex<VecDeque<Result<StackFetchAnswer, GenericError>>>,
 	statuses: Mutex<Sender<StackStatus>>,
 }
 
 #[async_trait::async_trait]
-impl StackHost for QueuedHost {
+impl StackFetcher for QueuedHost {
 	async fn fetch_stack_descriptor(
 		&self,
 		_request: StackFetchRequest,
-	) -> Result<StackFetchResponse, GenericError> {
+	) -> Result<StackFetchAnswer, GenericError> {
 		self.fetches.fetch_add(1, Ordering::SeqCst);
 		let response = self.responses.lock().expect("responses mutex poisoned").pop_front();
 		match response {
@@ -129,7 +97,9 @@ impl StackHost for QueuedHost {
 			None => core::future::pending().await,
 		}
 	}
+}
 
+impl StackHost for QueuedHost {
 	fn stack_changed(&self, status: StackStatus) {
 		let _ = self.statuses.lock().expect("statuses mutex poisoned").send(status);
 	}
@@ -197,18 +167,12 @@ fn stack_id() -> String {
 }
 
 /// A store that holds `record` for the test stack.
-fn holding(record: Vec<u8>) -> Arc<MemoryRecords> {
-	let records = Arc::<MemoryRecords>::default();
-	records
-		.records
-		.lock()
-		.expect("records mutex poisoned")
-		.insert(stack_id(), record);
-	records
+fn holding(record: Vec<u8>) -> Arc<MemoryStackRecords> {
+	MemoryStackRecords::holding(stack_id(), record)
 }
 
 /// The record `records` holds for the test stack.
-fn stored(records: &MemoryRecords) -> Option<Vec<u8>> {
+fn stored(records: &MemoryStackRecords) -> Option<Vec<u8>> {
 	records
 		.records
 		.lock()
@@ -218,7 +182,7 @@ fn stored(records: &MemoryRecords) -> Option<Vec<u8>> {
 }
 
 fn load(
-	records: Arc<MemoryRecords>,
+	records: Arc<MemoryStackRecords>,
 	timer: Arc<ManualTimer>,
 	clock: Arc<ManualClock>,
 ) -> StackRefresh {
@@ -229,7 +193,7 @@ fn load(
 fn load_stack(
 	bundled: &serde_json::Value,
 	reserved_values: ReservedValuesPolicy,
-	records: Arc<MemoryRecords>,
+	records: Arc<MemoryStackRecords>,
 	timer: Arc<ManualTimer>,
 	clock: Arc<ManualClock>,
 ) -> StackRefresh {
@@ -238,6 +202,7 @@ fn load_stack(
 		Pointer::from_link(&link).expect("test link is a stack link"),
 		&bundled,
 		reserved_values,
+		AppIds::default(),
 		Box::new(records),
 		timer,
 		Box::new(clock),
@@ -247,8 +212,8 @@ fn load_stack(
 
 /// A core on the bundled copy whose host answers fetches with `responses`.
 fn start(
-	records: Arc<MemoryRecords>,
-	responses: Vec<Result<StackFetchResponse, GenericError>>,
+	records: Arc<MemoryStackRecords>,
+	responses: Vec<Result<StackFetchAnswer, GenericError>>,
 ) -> Started {
 	start_stack(&bundled(), ReservedValuesPolicy::default(), records, responses)
 }
@@ -258,8 +223,8 @@ fn start(
 fn start_stack(
 	bundled: &serde_json::Value,
 	reserved_values: ReservedValuesPolicy,
-	records: Arc<MemoryRecords>,
-	responses: Vec<Result<StackFetchResponse, GenericError>>,
+	records: Arc<MemoryStackRecords>,
+	responses: Vec<Result<StackFetchAnswer, GenericError>>,
 ) -> Started {
 	let timer = Arc::new(ManualTimer::default());
 	let clock = manual_clock();
@@ -271,8 +236,8 @@ fn start_stack(
 /// `responses`. The host was told the status at start and after the fetch,
 /// and the loop waits for the copy to be an hour old.
 fn start_fetched(
-	records: Arc<MemoryRecords>,
-	responses: Vec<Result<StackFetchResponse, GenericError>>,
+	records: Arc<MemoryStackRecords>,
+	responses: Vec<Result<StackFetchAnswer, GenericError>>,
 ) -> Started {
 	let started = start(records, responses);
 	let _at_start = started.next_status();
@@ -287,7 +252,7 @@ fn start_loaded(
 	refresh: StackRefresh,
 	timer: Arc<ManualTimer>,
 	clock: Arc<ManualClock>,
-	responses: Vec<Result<StackFetchResponse, GenericError>>,
+	responses: Vec<Result<StackFetchAnswer, GenericError>>,
 ) -> Started {
 	let (told, statuses) = channel();
 	let fetches = Arc::<AtomicUsize>::default();
@@ -331,7 +296,8 @@ fn a_policy_fault_is_reported_before_the_pointer() {
 		crate::test_support::test_stack_pointer(None),
 		b"not a descriptor",
 		policy,
-		Box::new(Arc::<MemoryRecords>::default()),
+		AppIds::default(),
+		Box::new(Arc::<MemoryStackRecords>::default()),
 		Arc::new(ManualTimer::default()),
 		Box::new(manual_clock()),
 	));
@@ -359,7 +325,7 @@ fn an_offline_host_starts_from_the_bundled_copy() {
 /// without a new build.
 #[test]
 fn a_newer_sequence_is_reported_and_starts_the_next_runtime() {
-	let records = Arc::<MemoryRecords>::default();
+	let records = Arc::<MemoryStackRecords>::default();
 	let started = start(
 		records.clone(),
 		vec![published(&published_test_descriptor(2, "second", TEST_STACK_WIPED_PEOPLE))],
@@ -381,11 +347,36 @@ fn a_newer_sequence_is_reported_and_starts_the_next_runtime() {
 	);
 }
 
+/// Pairing compares two hosts' stacks by the pointers they were read through,
+/// so a stack has to keep its pointer whether it came from the bundled copy or
+/// from a newer stored one.
+#[test]
+fn a_refreshed_stack_keeps_the_pointer_it_was_read_through() {
+	let records = Arc::<MemoryStackRecords>::default();
+	let started = start(
+		records.clone(),
+		vec![published(&published_test_descriptor(2, "second", TEST_STACK_WIPED_PEOPLE))],
+	);
+	let _at_start = started.next_status();
+	let _after_fetch = started.next_status();
+	let restarted = load(records, Arc::default(), manual_clock());
+	let stack_id_of = |stack: &Stack| stack.pointer().map(Pointer::stack_id);
+
+	assert_eq!(
+		(
+			stack_id_of(&started.refresh.stack()),
+			restarted.status().generation.as_str(),
+			stack_id_of(&restarted.stack()),
+		),
+		(Some(stack_id()), "second", Some(stack_id()))
+	);
+}
+
 /// A restart only helps once the new copy is on disk. While the store fails
 /// the host is not told to restart, and the next fetch stores the copy again.
 #[test]
 fn a_copy_that_could_not_be_stored_asks_for_no_restart() {
-	let records = Arc::<MemoryRecords>::default();
+	let records = Arc::<MemoryStackRecords>::default();
 	records.disk_full.store(true, Ordering::SeqCst);
 	let wiped = published_test_descriptor(2, "second", TEST_STACK_WIPED_PEOPLE);
 	let started = start(records.clone(), vec![published(&wiped), published(&wiped)]);
@@ -412,7 +403,7 @@ fn a_copy_that_could_not_be_stored_asks_for_no_restart() {
 /// refused, nothing is stored, and the next start runs the same stack.
 #[test]
 fn a_fetched_copy_on_another_tld_is_refused_and_not_stored() {
-	let records = Arc::<MemoryRecords>::default();
+	let records = Arc::<MemoryStackRecords>::default();
 	let started =
 		start(records.clone(), vec![published(&on_testnet(published_test_descriptor_at(2)))]);
 
@@ -448,7 +439,7 @@ fn a_refused_or_failed_fetch_is_reported_as_such_whatever_the_store_does() {
 	let fetches = [(published(&moved), true), (published(&moved), false), (unreachable(), true)];
 
 	let told_and_stored = fetches.map(|(answer, disk_full)| {
-		let records = Arc::<MemoryRecords>::default();
+		let records = Arc::<MemoryStackRecords>::default();
 		let started = start(records.clone(), vec![published_with_etag(&held), answer]);
 		let _at_start = started.next_status();
 		let _held = started.next_status();
@@ -471,7 +462,7 @@ fn a_refused_or_failed_fetch_is_reported_as_such_whatever_the_store_does() {
 #[test]
 fn a_copy_whose_store_failed_is_stored_when_the_next_fetch_fails() {
 	let wiped = published_test_descriptor(2, "second", TEST_STACK_WIPED_PEOPLE);
-	let records = Arc::<MemoryRecords>::default();
+	let records = Arc::<MemoryStackRecords>::default();
 	records.disk_full.store(true, Ordering::SeqCst);
 	let started = start(records.clone(), vec![published_with_etag(&wiped), unreachable()]);
 	let _at_start = started.next_status();
@@ -602,7 +593,7 @@ fn a_record_that_changes_a_reserved_pin_does_not_keep_a_newer_copy_out() {
 /// wait on it for ever: the core starts from the bundled copy.
 #[test]
 fn a_record_read_that_never_finishes_starts_from_the_bundled_copy() {
-	let records = Arc::<MemoryRecords>::default();
+	let records = Arc::<MemoryStackRecords>::default();
 	records.read_stuck.store(true, Ordering::SeqCst);
 	let timer = Arc::new(ManualTimer::default());
 	let (link, bundled) =
@@ -611,6 +602,7 @@ fn a_record_read_that_never_finishes_starts_from_the_bundled_copy() {
 		Pointer::from_link(&link).expect("test link is a stack link"),
 		&bundled,
 		ReservedValuesPolicy::default(),
+		AppIds::default(),
 		Box::new(records),
 		timer.clone(),
 		Box::new(manual_clock()),
@@ -631,7 +623,7 @@ fn a_record_read_that_never_finishes_starts_from_the_bundled_copy() {
 /// start and a wipe would never reach the host.
 #[test]
 fn a_store_that_never_finishes_does_not_hold_the_loop() {
-	let records = Arc::<MemoryRecords>::default();
+	let records = Arc::<MemoryStackRecords>::default();
 	records.stuck.store(true, Ordering::SeqCst);
 	let wiped = published_test_descriptor(2, "second", TEST_STACK_WIPED_PEOPLE);
 	let started = start(records, vec![published(&wiped)]);
@@ -687,7 +679,7 @@ fn a_host_that_never_answers_counts_as_unreachable() {
 	let _at_start = started.next_status();
 
 	started.wait_for_sleeps(1);
-	started.advance(FETCH_TIMEOUT);
+	started.advance(fetcher::FETCH_TIMEOUT);
 
 	assert_eq!(started.next_status().last_refresh, unreachable_because("no answer within 30s"));
 }
@@ -704,11 +696,11 @@ fn requests_made_during_a_fetch_lead_to_one_more_fetch() {
 	for _ in 0..3 {
 		started.refresh.refresh_now();
 	}
-	started.advance(FETCH_TIMEOUT);
+	started.advance(fetcher::FETCH_TIMEOUT);
 	// The first fetch gave up; the loop waited, woke for the requests and
 	// started the second.
 	started.wait_for_sleeps(3);
-	started.advance(FETCH_TIMEOUT);
+	started.advance(fetcher::FETCH_TIMEOUT);
 	started.wait_for_sleeps(4);
 	std::thread::sleep(Duration::from_millis(50));
 
@@ -719,17 +711,35 @@ fn requests_made_during_a_fetch_lead_to_one_more_fetch() {
 /// ignores `max_bytes` cannot make the core parse an unbounded body.
 #[test]
 fn a_document_past_the_size_cap_is_not_read() {
-	let oversized = Ok(StackFetchResponse::Document {
-		bytes: vec![b' '; usize::try_from(MAX_DESCRIPTOR_BYTES).expect("fits usize") + 1],
+	let oversized = Ok(StackFetchAnswer {
+		status: 200,
 		etag: None,
+		location: None,
+		body: vec![b' '; usize::try_from(MAX_DESCRIPTOR_BYTES).expect("fits usize") + 1],
 	});
 	let started = start(Arc::default(), vec![oversized]);
 	let _at_start = started.next_status();
 
 	assert_eq!(
 		started.next_status().last_refresh,
-		unreachable_because("1048577 bytes is larger than 1048576")
+		unreachable_because("larger than 1048576 bytes")
 	);
+}
+
+/// An unchanged descriptor costs no body: the core sends the `ETag` it holds,
+/// and a `304` to it keeps the copy current. A `304` to a request without
+/// that `ETag` vouches for nothing, so the `ETag` has to reach the host.
+#[test]
+fn a_not_modified_answer_to_the_held_etag_keeps_the_copy_current() {
+	let not_modified =
+		StackFetchAnswer { status: 304, etag: None, location: None, body: Vec::new() };
+	let (host, _) = fetching_host(vec![published_with_etag(&bundled()), Ok(not_modified)]);
+	let refresh = load(Arc::default(), Arc::default(), manual_clock());
+
+	let outcomes =
+		[(); 2].map(|()| futures::executor::block_on(refresh.fetch_now(&host)).last_refresh);
+
+	assert_eq!(outcomes, [Some(StackRefreshOutcome::Current), Some(StackRefreshOutcome::Current)]);
 }
 
 /// A core that woke every minute to ask whether a fetch is due would keep a
@@ -857,7 +867,7 @@ fn a_chain_that_restarted_is_reported_before_the_fetch_it_brings_forward() {
 
 	assert_eq!(
 		(once_told.mismatches, started.timer.remaining().last()),
-		(people_gave(TEST_STACK_WIPED_PEOPLE), Some(&FETCH_TIMEOUT))
+		(people_gave(TEST_STACK_WIPED_PEOPLE), Some(&fetcher::FETCH_TIMEOUT))
 	);
 }
 
@@ -885,7 +895,7 @@ fn a_chain_found_wrong_during_a_fetch_is_reported_while_it_is_out() {
 /// whose store may still fail. A chain's answer meanwhile still shows.
 #[test]
 fn a_fetched_copy_is_not_shown_as_current_while_its_record_is_stored() {
-	let records = Arc::<MemoryRecords>::default();
+	let records = Arc::<MemoryStackRecords>::default();
 	records.stuck.store(true, Ordering::SeqCst);
 	let newer = published_test_descriptor_at(2);
 	let started = start(records, vec![published(&newer)]);
@@ -965,7 +975,7 @@ fn the_host_is_told_when_a_chain_answers_as_named_again() {
 /// as it starts.
 #[test]
 fn a_wrong_answer_before_the_refresh_starts_brings_its_first_fetch_forward() {
-	let records = Arc::<MemoryRecords>::default();
+	let records = Arc::<MemoryStackRecords>::default();
 	let unchanged = published_test_descriptor(1, "first", TEST_STACK_PEOPLE);
 	let first_run = start_fetched(records.clone(), vec![published(&unchanged)]);
 	first_run.advance(FIVE_MINUTES);
@@ -1226,9 +1236,7 @@ fn a_people_suffix_of_the_wrong_length_leaves_the_listing_as_it_was() {
 
 	std::assert_matches!(
 		read,
-		Some(Err(StatementAllowanceError::Slot(SlotError::InvalidNetworkSuffixLength {
-			len: 0
-		}))),
+		Some(Err(StatementAllowanceError::Slot(SlotError::InvalidNetworkSuffixLength { len: 0 }))),
 		"the empty suffix fails the read: {read:?}"
 	);
 	assert_eq!(listed, testnet_suffix_listed());
@@ -1241,7 +1249,8 @@ fn a_people_suffix_that_is_missing_leaves_the_listing_as_it_was() {
 	let (read, listed) = read_after_testnet_was_listed(None);
 
 	std::assert_matches!(
-		read, Some(Err(StatementAllowanceError::Slot(SlotError::MissingNetworkSuffix))),
+		read,
+		Some(Err(StatementAllowanceError::Slot(SlotError::MissingNetworkSuffix))),
 		"the missing suffix fails the read: {read:?}"
 	);
 	assert_eq!(listed, testnet_suffix_listed());
@@ -1333,25 +1342,19 @@ fn the_host_is_told_of_a_people_suffix_that_is_not_the_tld() {
 /// refreshed stack still equals one built on the bundled copy.
 #[test]
 fn the_refreshed_stack_equals_the_bundled_one() {
-	let (link, bundled) =
-		sign_test_descriptor(&published_test_descriptor(1, "first", TEST_STACK_PEOPLE));
+	let bundled = crate::test_support::test_stack_reading(
+		&published_test_descriptor(1, "first", TEST_STACK_PEOPLE),
+		&crate::test_support::test_stack_pointer(Some(&crate::test_support::TEST_STACK_SECRET)),
+	);
 	let refresh = load(Arc::default(), Arc::default(), manual_clock());
 
-	assert_eq!(
-		refresh.stack(),
-		Stack::bundled(
-			&Pointer::from_link(&link).expect("test link is a stack link"),
-			&bundled,
-			&ReservedValuesPolicy::default()
-		)
-		.expect("bundled copy is valid")
-	);
+	assert_eq!(refresh.stack(), bundled);
 }
 
 /// A host for [`StackRefresh::import`] and [`StackRefresh::fetch_now`] that
 /// answers fetches with `responses`, and the count of fetches it was asked for.
 fn fetching_host(
-	responses: Vec<Result<StackFetchResponse, GenericError>>,
+	responses: Vec<Result<StackFetchAnswer, GenericError>>,
 ) -> (QueuedHost, Arc<AtomicUsize>) {
 	let (told, _statuses) = channel();
 	let fetches = Arc::<AtomicUsize>::default();
@@ -1365,7 +1368,7 @@ fn fetching_host(
 
 fn import(
 	link: &str,
-	records: Arc<MemoryRecords>,
+	records: Arc<MemoryStackRecords>,
 	host: &QueuedHost,
 ) -> Result<StackRefresh, StackError> {
 	futures::executor::block_on(StackRefresh::import(
@@ -1382,7 +1385,7 @@ fn import(
 /// and is stored so the next start does not wait on its server.
 #[test]
 fn an_imported_stack_with_no_stored_copy_is_fetched_first_and_stored() {
-	let records = Arc::<MemoryRecords>::default();
+	let records = Arc::<MemoryStackRecords>::default();
 	let (host, fetches) = fetching_host(vec![published(&bundled())]);
 	let (link, _) = sign_test_descriptor(&bundled());
 
@@ -1391,6 +1394,104 @@ fn an_imported_stack_with_no_stored_copy_is_fetched_first_and_stored() {
 	assert_eq!(
 		(refresh.status(), fetches.load(Ordering::SeqCst), stored(&records).is_some()),
 		(stack_status(&bundled(), Some(StackRefreshOutcome::Current)), 1, true)
+	);
+}
+
+/// Later starts open the copy the import stored without a fetch, so a stack
+/// whose server is down still runs. With no copy stored they fail rather than
+/// run a stack the person never confirmed. A record that cannot be read, or not
+/// in time, does not say whether the person imported the stack, so it fails
+/// with an error of its own and the host does not ask for another import.
+#[test]
+fn an_opened_imported_stack_runs_only_from_its_stored_copy() {
+	let timer = Arc::new(ManualTimer::default());
+	let open = |records: Arc<MemoryStackRecords>| {
+		let (link, _) = sign_test_descriptor(&bundled());
+		let mut open = Box::pin(StackRefresh::open_imported(
+			Pointer::from_link(&link).expect("test link is a stack link"),
+			ReservedValuesPolicy::default(),
+			AppIds::default(),
+			Box::new(records),
+			timer.clone(),
+			Box::new(manual_clock()),
+		));
+		if let Some(opened) = open.as_mut().now_or_never() {
+			return opened.map(|refresh| refresh.status());
+		}
+		timer.advance(RECORD_READ_TIMEOUT);
+		open.now_or_never()
+			.expect("the open ends once the wait is over")
+			.map(|refresh| refresh.status())
+	};
+	let stored_copy = stored_test_record(&published_test_descriptor_at(2), START as i64);
+	let unreadable = holding(stored_copy.clone());
+	unreadable.read_fails.store(true, Ordering::SeqCst);
+	let stuck = holding(stored_copy.clone());
+	stuck.read_stuck.store(true, Ordering::SeqCst);
+
+	assert_eq!(
+		[open(holding(stored_copy)), open(Arc::default()), open(unreadable), open(stuck)],
+		[
+			Ok(stack_status(&published_test_descriptor_at(2), None)),
+			Err(StackError::NotImported),
+			Err(StackError::RecordUnreadable { reason: "database is corrupt".to_owned() }),
+			Err(StackError::RecordUnreadable { reason: "no answer within 5s".to_owned() }),
+		]
+	);
+}
+
+/// An app launches only on a copy that names every service its own features
+/// need, and an imported stack has no bundled copy to take a missing one from.
+/// A newer copy that drops one would make the host restart into a launch that
+/// fails. The refresh therefore refuses it, and the next start still launches.
+/// The CLI needs none of those services, so a stack it imported follows its
+/// publisher.
+#[test]
+fn a_host_keeps_its_imported_stack_when_a_newer_copy_drops_a_service() {
+	let held = with_host_services(published_test_descriptor_at(2));
+	let mut without_gateway = with_host_services(published_test_descriptor_at(3));
+	without_gateway["services"]
+		.as_array_mut()
+		.expect("the test descriptor lists services")
+		.retain(|service| service["kind"] != "ipfs-gateway");
+	let (link, _) = sign_test_descriptor(&held);
+	let hour_ago = START as i64 - 3600;
+	let open = |records: Arc<MemoryStackRecords>| {
+		futures::executor::block_on(StackRefresh::open_imported(
+			Pointer::from_link(&link).expect("test link is a stack link"),
+			ReservedValuesPolicy::default(),
+			AppIds::default(),
+			Box::new(records),
+			Arc::new(ManualTimer::default()),
+			Box::new(manual_clock()),
+		))
+		.expect("the stored copy opens")
+	};
+	let after_the_fetch = |refresh: StackRefresh, records: Arc<MemoryStackRecords>| {
+		let served = vec![published(&without_gateway)];
+		let started = start_loaded(refresh, Arc::default(), manual_clock(), served);
+		let _at_start = started.next_status();
+		let StackStatus { restart_required, last_refresh, .. } = started.next_status();
+		let next_start = open(records);
+		(restart_required, last_refresh, next_start.launch_services().is_ok())
+	};
+	let hosts = holding(stored_test_record(&held, hour_ago));
+	let clis = holding(stored_test_record(&held, hour_ago));
+	let cli = import(&link, clis.clone(), &fetching_host(vec![]).0).expect("the stored copy runs");
+
+	assert_eq!(
+		[after_the_fetch(open(hosts.clone()), hosts), after_the_fetch(cli, clis)],
+		[
+			(
+				false,
+				Some(StackRefreshOutcome::Refused {
+					reason: StackError::MissingService { service: "ipfs-gateway service" }
+						.to_string(),
+				}),
+				true
+			),
+			(true, Some(StackRefreshOutcome::Current), false),
+		]
 	);
 }
 
@@ -1426,10 +1527,12 @@ fn an_imported_stack_that_cannot_be_fetched_is_refused_with_the_reason() {
 /// its URL, which its record is stored under too.
 #[test]
 fn an_unsigned_stack_is_imported_under_the_id_of_its_url() {
-	let records = Arc::<MemoryRecords>::default();
-	let unsigned = Ok(StackFetchResponse::Document {
-		bytes: serde_json::to_vec(&bundled()).unwrap(),
+	let records = Arc::<MemoryStackRecords>::default();
+	let unsigned = Ok(StackFetchAnswer {
+		status: 200,
 		etag: None,
+		location: None,
+		body: serde_json::to_vec(&bundled()).unwrap(),
 	});
 	let (host, _) = fetching_host(vec![unsigned]);
 	let link = crate::test_support::test_stack_link(None);
@@ -1489,7 +1592,7 @@ fn a_stored_copy_that_needs_reserved_values_is_refused_without_them_and_kept() {
 /// rather than never start.
 #[test]
 fn an_imported_stack_whose_record_read_never_finishes_is_fetched() {
-	let records = Arc::<MemoryRecords>::default();
+	let records = Arc::<MemoryStackRecords>::default();
 	records.read_stuck.store(true, Ordering::SeqCst);
 	let timer = Arc::new(ManualTimer::default());
 	let (host, fetches) = fetching_host(vec![published(&bundled())]);
@@ -1518,7 +1621,7 @@ fn an_imported_stack_whose_record_read_never_finishes_is_fetched() {
 /// that changes the stack is run from the next start.
 #[test]
 fn fetch_now_stores_a_newer_copy_and_asks_for_a_restart() {
-	let records = Arc::<MemoryRecords>::default();
+	let records = Arc::<MemoryStackRecords>::default();
 	let refresh = load(records.clone(), Arc::default(), manual_clock());
 	let wiped = published_test_descriptor(2, "second", TEST_STACK_WIPED_PEOPLE);
 	let (host, _) = fetching_host(vec![published(&wiped)]);
@@ -1549,9 +1652,9 @@ fn fetch_now_keeps_the_copy_when_the_fetch_fails() {
 fn an_unsigned_copy_with_a_lower_sequence_is_taken_and_kept() {
 	let unsigned = |sequence: u32| {
 		let bytes = serde_json::to_vec(&published_test_descriptor_at(sequence)).unwrap();
-		Ok(StackFetchResponse::Document { bytes, etag: None })
+		Ok(StackFetchAnswer { status: 200, etag: None, location: None, body: bytes })
 	};
-	let records = Arc::<MemoryRecords>::default();
+	let records = Arc::<MemoryStackRecords>::default();
 	let link = crate::test_support::test_stack_link(None);
 	let (first, _) = fetching_host(vec![unsigned(5)]);
 	let refresh = import(&link, records.clone(), &first).expect("an unsigned copy is imported");
@@ -1574,20 +1677,23 @@ fn an_unsigned_copy_with_a_lower_sequence_is_taken_and_kept() {
 fn an_unsigned_server_below_the_bundled_copy_asks_for_one_restart() {
 	let unsigned = |descriptor: &serde_json::Value| serde_json::to_vec(descriptor).unwrap();
 	let serving = |descriptor: &serde_json::Value| {
-		fetching_host(vec![Ok(StackFetchResponse::Document {
-			bytes: unsigned(descriptor),
+		fetching_host(vec![Ok(StackFetchAnswer {
+			status: 200,
 			etag: None,
+			location: None,
+			body: unsigned(descriptor),
 		})])
 		.0
 	};
 	let bundled = unsigned(&published_test_descriptor(5, "first", TEST_STACK_PEOPLE));
 	let served = published_test_descriptor(4, "second", TEST_STACK_WIPED_PEOPLE);
-	let records = Arc::<MemoryRecords>::default();
+	let records = Arc::<MemoryStackRecords>::default();
 	let launch = || {
 		futures::executor::block_on(StackRefresh::load(
 			crate::test_support::test_stack_pointer(None),
 			&bundled,
 			ReservedValuesPolicy::default(),
+			AppIds::default(),
 			Box::new(records.clone()),
 			Arc::new(ManualTimer::default()),
 			Box::new(manual_clock()),
@@ -1609,7 +1715,7 @@ fn an_unsigned_server_below_the_bundled_copy_asks_for_one_restart() {
 /// next start fetches again.
 #[test]
 fn an_imported_copy_that_could_not_be_stored_is_reported() {
-	let records = Arc::<MemoryRecords>::default();
+	let records = Arc::<MemoryStackRecords>::default();
 	records.disk_full.store(true, Ordering::SeqCst);
 	let (host, _) = fetching_host(vec![published(&bundled())]);
 	let (link, _) = sign_test_descriptor(&bundled());

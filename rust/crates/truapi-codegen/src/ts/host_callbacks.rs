@@ -892,6 +892,7 @@ fn raw_ok_ts(
 		TypeRef::Vec(inner) | TypeRef::Array(inner, _) if matches!(inner.as_ref(), TypeRef::Primitive(p) if p == "u8") => {
 			"Uint8Array".to_string()
 		},
+		TypeRef::Vec(inner) if is_string_payload(inner) => "string[]".to_string(),
 		TypeRef::Option(inner) => {
 			format!("{} | null | undefined", raw_ok_ts(inner, codec_types, local_codec_types))
 		},
