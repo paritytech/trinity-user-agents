@@ -5,7 +5,7 @@ import SnapKit
 import SwiftUI
 import UIKit
 
-/// The Balance card opened onto a screen of its own, titled Purse, pushed on the Wallet stack above the Pocket.
+/// The Balance card opened onto a screen of its own, titled Cash, pushed on the Wallet stack above the Pocket.
 ///
 /// The scene stays with the Wallet, so sending and adding money push onto the Wallet stack above this screen. The
 /// screen draws the card's opened face. The Pocket draws the card while it flies between its stack and this screen.
@@ -67,7 +67,7 @@ extension AssetDetailsScreenViewController: PocketFlightScreen {
         .balance
     }
 
-    var statusStripTitle: String {
+    var topBarTitle: String {
         String(localized: .walletMainPurse)
     }
 

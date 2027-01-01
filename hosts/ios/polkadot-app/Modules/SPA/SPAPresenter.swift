@@ -4,12 +4,15 @@ import Products
 import UIKit
 import UIKitExt
 
+@MainActor
 final class SPAPresenter {
     weak var view: SPAViewProtocol?
     let interactor: SPAInteractorInputProtocol
     let wireframe: SPAWireframeProtocol
     let configuration: SPAConfiguration
     let hostProvider: ProductHostProviding
+
+    private let connectionStatusViewModel = ConnectionStatusSheetViewModel()
 
     init(
         interactor: SPAInteractorInputProtocol,
@@ -109,6 +112,10 @@ extension SPAPresenter: SPAPresenterProtocol {
         wireframe.shareURL(url, from: view)
     }
 
+    func didTapStatusButton() {
+        wireframe.showNetworks(connectionStatusViewModel, from: view)
+    }
+
     func didInterceptNavigation(to url: URL) {
         guard let productHost = hostProvider.host(url: url) else { return }
 
@@ -148,6 +155,7 @@ extension SPAPresenter: SPAInteractorOutputProtocol {
 
     func didReceiveChainStatus(_ rows: [ChainConnectionStatusViewModel]) {
         view?.showChainStatus(rows)
+        connectionStatusViewModel.rows = rows
     }
 
     func didFail(error: Error) {

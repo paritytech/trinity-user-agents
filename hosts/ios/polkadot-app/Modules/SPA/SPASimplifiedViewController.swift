@@ -3,7 +3,6 @@ import FoundationExt
 import PolkadotUI
 import Products
 import func TrUAPIHost.productContentScheme
-import SwiftUI
 import UIKit
 import UIKitExt
 import WebKit
@@ -21,7 +20,6 @@ final class SPASimplifiedViewController: UIViewController, ViewHolder {
 
     private var titleObservation: NSKeyValueObservation?
     private var didSetupWebViewLayout = false
-    private lazy var chainStatusHost = UIHostingController(rootView: ChainConnectionStatusBarView(models: []))
     private var loadFailure: ErrorContent?
     private var loadingStartedAt: Date?
     private var pendingFailureTask: Task<Void, Never>?
@@ -71,6 +69,13 @@ final class SPASimplifiedViewController: UIViewController, ViewHolder {
         setupTitleObservation()
         setupJSEngine()
         setContentScrollView(rootView.webView.scrollView, for: .top)
+        rootView.topBar.onStatusBarStyleChange = { [weak self] in
+            self?.setNeedsStatusBarAppearanceUpdate()
+        }
+    }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        rootView.topBar.pageStatusBarStyle ?? super.preferredStatusBarStyle
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -204,30 +209,18 @@ private extension SPASimplifiedViewController {
     }
 
     func setupFullScreenLayout() {
-        additionalSafeAreaInsets.top = ChainConnectionStatusBarView.preferredHeight
-        addChild(chainStatusHost)
-        chainStatusHost.view.backgroundColor = .clear
-        rootView.setupFullScreenLayout(chainStatusView: chainStatusHost.view)
-        chainStatusHost.didMove(toParent: self)
+        additionalSafeAreaInsets.top = TopBarView.safeAreaHeight
+        rootView.setupFullScreenLayout()
+        statusButton.addAction(UIAction { [weak self] _ in
+            self?.presenter.didTapStatusButton()
+        }, for: .touchUpInside)
 
-        refreshStatusStrip()
+        refreshTopBar()
     }
 
-    func refreshStatusStrip() {
-        rootView.statusBarTitleButton.bind(viewModel: StatusBarTitleViewModel(
-            title: navigationItem.title ?? configuration.page.host.name,
-            showsLogo: true,
-            menu: makeStatusBarMenu(),
-            backAction: nil
-        ))
-    }
-
-    func makeStatusBarMenu() -> UIMenu {
-        UIMenu(children: [
-            UIDeferredMenuElement.uncached { [weak self] completion in
-                completion(self?.presenter.makeMenuElements() ?? [])
-            }
-        ])
+    func refreshTopBar() {
+        let title = navigationItem.title ?? configuration.page.host.name
+        rootView.topBar.bind(presenter.makeTopBarItem(title: title))
     }
 
     // MARK: - Actions
@@ -261,12 +254,11 @@ extension SPASimplifiedViewController: SPAViewProtocol {
 
     func updateTitle(_ title: String) {
         navigationItem.title = title
-        refreshStatusStrip()
+        refreshTopBar()
     }
 
     func showChainStatus(_ rows: [ChainConnectionStatusViewModel]) {
-        chainStatusHost.rootView = ChainConnectionStatusBarView(models: rows)
-        rootView.setChainStatusWidth(ChainConnectionStatusBarView.ringsWidth(count: rows.count))
+        statusButton.bind(NetworksSummary(rows: rows))
     }
 
     func reload() {
@@ -309,6 +301,12 @@ extension SPASimplifiedViewController: SPAViewProtocol {
     func updateLoadPhase(_ phase: ProductLoadPhase) {
         loadIndicator.update(phase)
     }
+}
+
+// MARK: - StatusButtonOwning
+
+extension SPASimplifiedViewController: StatusButtonOwning {
+    var statusButton: TopBarStatusButton { rootView.statusButton }
 }
 
 // MARK: - RootScreen

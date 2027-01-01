@@ -8,6 +8,14 @@ protocol NavigationBarHiding: AnyObject {
     var hidesNavigationBar: Bool { get }
 }
 
+extension UIViewController {
+    /// Whether an `AppNavigationController` shows its navigation bar above this screen. A screen without it has the
+    /// Top bar when it is in the tab container.
+    var showsSystemNavigationBar: Bool {
+        !(self is HiddableBarWhenPushed) && (self as? NavigationBarHiding)?.hidesNavigationBar != true
+    }
+}
+
 protocol NavigationDependable: AnyObject {
     var navigationControlling: NavigationControlling? { get set }
 }
@@ -52,6 +60,16 @@ class AppNavigationController: UINavigationController {
         }
     }
 
+    /// What the Top bar adds to the top safe area of each screen that has it. Zero in a stack outside the tab
+    /// container. Each screen carries its own inset, so both screens of a transition keep theirs.
+    var topBarSafeAreaHeight: CGFloat = 0 {
+        didSet {
+            viewControllers.forEach(applyTopBarSafeArea)
+        }
+    }
+
+    private var contentBackSwipeDelegate: UIGestureRecognizerDelegate?
+
     override func viewDidLoad() {
         super.viewDidLoad()
 
@@ -92,8 +110,16 @@ class AppNavigationController: UINavigationController {
     }
 
     override func setViewControllers(_ viewControllers: [UIViewController], animated: Bool) {
-        viewControllers.forEach { setupBackButtonItem(for: $0) }
+        viewControllers.forEach {
+            setupBackButtonItem(for: $0)
+            applyTopBarSafeArea(to: $0)
+        }
         super.setViewControllers(viewControllers, animated: animated)
+    }
+
+    override func pushViewController(_ viewController: UIViewController, animated: Bool) {
+        applyTopBarSafeArea(to: viewController)
+        super.pushViewController(viewController, animated: animated)
     }
 
     func pushViewControllerWithCloseButton(_ viewController: UIViewController, animated: Bool) {
@@ -172,9 +198,7 @@ private extension AppNavigationController {
     }
 
     func updateNavigationBarState(in viewController: UIViewController) {
-        let isHidden = viewController is HiddableBarWhenPushed
-            || (viewController as? NavigationBarHiding)?.hidesNavigationBar == true
-        setNavigationBarHidden(isHidden, animated: true)
+        setNavigationBarHidden(!viewController.showsSystemNavigationBar, animated: true)
 
         guard
             let navigationDependable = viewController as? NavigationDependable
@@ -182,6 +206,21 @@ private extension AppNavigationController {
             return
         }
         navigationDependable.navigationControlling = self
+    }
+
+    func applyTopBarSafeArea(to viewController: UIViewController) {
+        guard topBarSafeAreaHeight > 0, !viewController.showsSystemNavigationBar else { return }
+
+        viewController.additionalSafeAreaInsets.top = topBarSafeAreaHeight
+    }
+
+    func updateContentBackSwipe() {
+        guard #available(iOS 26, *), topBarSafeAreaHeight > 0 else { return }
+
+        let swipeDelegate = contentBackSwipeDelegate as? HiddenBarBackSwipeDelegate
+            ?? HiddenBarBackSwipeDelegate(navigationController: self)
+        contentBackSwipeDelegate = swipeDelegate
+        swipeDelegate.followNavigationBar()
     }
 
     func setupBackButtonItem(for viewController: UIViewController) {
@@ -243,6 +282,7 @@ extension AppNavigationController: UINavigationControllerDelegate {
         didShow viewController: UIViewController,
         animated: Bool
     ) {
+        updateContentBackSwipe()
         transitionObserver?.appNavigationController(
             self,
             didShow: viewController,

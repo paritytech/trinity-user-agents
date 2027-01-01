@@ -29,6 +29,7 @@ protocol ChatPresenterProtocol: AnyObject {
     func makeTransfer()
     func showAttachmentSelection()
     func startCall(_ callType: ChatCallType)
+    func goBack()
     func onReply(for messageId: String)
     func onScrollToBottom()
     func onScrollToReaction()
@@ -107,6 +108,9 @@ protocol ChatWireframeProtocol: AnyObject, AlertPresentable, ErrorPresentable {
         from view: ControllerBackedProtocol?,
         messageId: String
     )
+
+    /// Returns to the previous screen, unless a push or a pop is already running.
+    func goBack(from view: ControllerBackedProtocol?)
 
     func dismissChat(from view: ControllerBackedProtocol?)
 

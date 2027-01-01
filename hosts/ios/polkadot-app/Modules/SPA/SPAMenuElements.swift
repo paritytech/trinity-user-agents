@@ -1,7 +1,15 @@
+import PolkadotUI
 import UIKit
 
 @MainActor
 extension SPAPresenterProtocol {
+    func makeTopBarItem(title: String) -> TopBarItem {
+        let menuElements = UIDeferredMenuElement.uncached { [weak self] completion in
+            completion(self?.makeMenuElements() ?? [])
+        }
+        return TopBarItem(title: title, image: .logo, menu: UIMenu(children: [menuElements]))
+    }
+
     func makeMenuElements() -> [UIMenuElement] {
         var elements: [UIMenuElement] = []
 

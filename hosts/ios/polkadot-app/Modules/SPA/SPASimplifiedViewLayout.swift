@@ -11,10 +11,9 @@ final class SPASimplifiedViewLayout: UIView {
 
     let activityIndicatorView = PolkadotLogoLoadingView()
 
-    let statusBarTitleButton = StatusBarTitleButton()
-    private let statusStrip = StatusStripContainerView()
-    private let chainStatusAnchorGuide = UILayoutGuide()
-    private var chainStatusAnchorWidth: Constraint?
+    /// On screen in the full-screen layout only.
+    let topBar = TopBarView(logo: UIImage(resource: .polkadotLogoLoading))
+    let statusButton = TopBarStatusButton()
 
     let loadProgressView: UIProgressView = {
         let progressView = UIProgressView(progressViewStyle: .bar)
@@ -95,51 +94,26 @@ final class SPASimplifiedViewLayout: UIView {
         setNeedsLayout()
     }
 
-    /// The strip floats over the top of the edge-to-edge web view. The controller adds the strip to the safe area,
+    /// The Top bar floats over the top of the edge-to-edge web view. The controller adds the bar to the safe area,
     /// which the page reads as `env(safe-area-inset-top)`.
-    func setupFullScreenLayout(chainStatusView: UIView) {
+    func setupFullScreenLayout() {
         addSubview(webView)
         webView.snp.makeConstraints { make in
             make.edges.equalToSuperview()
         }
         webView.scrollView.contentInsetAdjustmentBehavior = .never
 
-        addSubview(statusStrip)
-        statusStrip.snp.makeConstraints { make in
+        addSubview(topBar)
+        topBar.snp.makeConstraints { make in
             make.leading.trailing.top.equalToSuperview()
             make.bottom.equalTo(safeAreaLayoutGuide.snp.top)
         }
 
-        statusStrip.addSubview(chainStatusView)
-        chainStatusView.snp.makeConstraints { make in
-            make.leading.trailing.bottom.equalToSuperview()
-        }
-
-        statusStrip.addLayoutGuide(chainStatusAnchorGuide)
-        chainStatusAnchorGuide.snp.makeConstraints { make in
-            make.trailing.equalToSuperview().offset(-ChainConnectionStatusBarView.horizontalPadding)
-            make.top.bottom.equalTo(chainStatusView)
-            chainStatusAnchorWidth = make.width.equalTo(1).constraint
-        }
-
-        statusStrip.addSubview(statusBarTitleButton)
-        statusBarTitleButton.snp.makeConstraints { make in
-            make.leading.equalToSuperview().offset(ChainConnectionStatusBarView.horizontalPadding)
-            make.centerY.equalTo(chainStatusView.snp.bottom).offset(
-                -(ChainConnectionStatusBarView.bottomPadding + ChainConnectionStatusBarView.preferredHeight / 2)
-            )
-            make.height.equalTo(ChainConnectionStatusBarView.preferredHeight)
-            make.trailing.lessThanOrEqualTo(chainStatusAnchorGuide.snp.leading).offset(-DSSpacings.small)
-        }
+        topBar.accessoryView = statusButton
 
         setupActivityIndicatorLayout()
-        setupLoadProgressLayout(top: statusStrip.snp.bottom)
-        statusStrip.bindScrollEdge(to: webView.scrollView)
-    }
-
-    /// Sizes the space the status title leaves for the rings, `ringsWidth` wide at the trailing end.
-    func setChainStatusWidth(_ ringsWidth: CGFloat) {
-        chainStatusAnchorWidth?.update(offset: ringsWidth)
+        setupLoadProgressLayout()
+        topBar.bindScrollEdge(to: webView.scrollView)
     }
 }
 
@@ -159,10 +133,10 @@ private extension SPASimplifiedViewLayout {
         }
     }
 
-    func setupLoadProgressLayout(top: ConstraintItem? = nil) {
+    func setupLoadProgressLayout() {
         addSubview(loadProgressView)
         loadProgressView.snp.makeConstraints { make in
-            make.top.equalTo(top ?? safeAreaLayoutGuide.snp.top)
+            make.top.equalTo(safeAreaLayoutGuide.snp.top)
             make.leading.trailing.equalToSuperview()
         }
     }

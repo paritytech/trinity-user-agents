@@ -42,6 +42,6 @@ extension PocketOrigin {
 protocol PocketItemScreen: UIViewController {
     var pocketItem: PocketItem { get }
 
-    /// The title the status strip shows while this screen is up.
-    var statusStripTitle: String { get }
+    /// The title the Top bar shows while this screen is up.
+    var topBarTitle: String { get }
 }

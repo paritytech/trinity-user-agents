@@ -26,19 +26,19 @@
       }
     },
     "chainStatus.message": {
-      "comment": "Message of the tip pointing at the chain status strip",
+      "comment": "Message of the tip pointing at the Status button in the Top bar",
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "These rings track your connection to each chain."
+            "value": "See how each network is doing. Tap for details."
           }
         }
       }
     },
     "chainStatus.title": {
-      "comment": "Title of the tip pointing at the chain status strip",
+      "comment": "Title of the tip pointing at the Status button in the Top bar",
       "extractionState": "manual",
       "localizations": {
         "en": {

@@ -47,6 +47,10 @@ extension MainTabBarPresenter: MainTabBarPresenterProtocol {
         wireframe.showConnectionStatus(connectionStatusViewModel, from: view)
     }
 
+    func didRequestNetworks() {
+        wireframe.showNetworks(connectionStatusViewModel, from: view)
+    }
+
     func didRequestSettings() {
         wireframe.showSettings(from: view)
     }

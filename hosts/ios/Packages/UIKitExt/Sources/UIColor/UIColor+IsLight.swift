@@ -1,6 +1,6 @@
 import UIKit
 
-extension UIColor {
+public extension UIColor {
     var isLight: Bool {
         var red: CGFloat = 0
         var green: CGFloat = 0

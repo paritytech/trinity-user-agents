@@ -21,6 +21,7 @@ protocol MainTabBarPresenterProtocol: AnyObject {
     func setup()
     func configureViews()
     func didRequestConnectionStatus()
+    func didRequestNetworks()
     func didRequestSettings()
     func didRequestBackupSettings()
     func didFindChat(_ model: ChatOpenModel)
@@ -53,7 +54,7 @@ protocol MainTabBarInteractorOutputProtocol: AnyObject {
 }
 
 @MainActor
-protocol MainTabBarWireframeProtocol: AnyObject {
+protocol MainTabBarWireframeProtocol: AnyObject, NetworksPopoverPresentable {
     func showPolkadotSignIn(with url: URL, view: MainTabBarViewProtocol?)
     func showPaymentsSetupNotice(isVisible: Bool)
     func openProduct(productId: ProductId)

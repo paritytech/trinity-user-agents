@@ -2,7 +2,7 @@ import SwiftUI
 import DesignSystem
 
 /// The single place that says how an indication is drawn. A normal chain is monochrome — a filled
-/// `.fgPrimary` disc with the icon knocked out — so anything muted on the strip reads as a chain
+/// `.fgPrimary` disc with the icon knocked out — so anything muted reads as a chain
 /// the app cannot reach.
 enum ChainStatusRingStyle {
     static func isFilled(for indication: ChainStatusIndication) -> Bool {
@@ -35,18 +35,18 @@ enum ChainStatusRingStyle {
         }
     }
 
-    static func arcColor(for indication: ChainStatusIndication, palette: ChainStatusRingPalette) -> Color {
+    static func arcColor(for indication: ChainStatusIndication) -> Color {
         switch indication {
         case .normal:
-            palette.primary
+            .fgPrimary
         case let .outage(liveness):
-            color(for: arcBand(forLiveness: liveness), palette: palette)
+            color(for: arcBand(forLiveness: liveness))
         case .dead:
-            palette.tertiary
+            .fgTertiary
         }
     }
 
-    private static func color(for band: ArcBand, palette: ChainStatusRingPalette) -> Color {
+    private static func color(for band: ArcBand) -> Color {
         switch band {
         case .critical:
             .bgStatusError
@@ -55,44 +55,29 @@ enum ChainStatusRingStyle {
         case .fair:
             .bgStatusSuccess
         case .nearNormal:
-            palette.primary
+            .fgPrimary
         }
     }
 
-    static func trackColor(for indication: ChainStatusIndication, palette: ChainStatusRingPalette) -> Color {
+    static func trackColor(for indication: ChainStatusIndication) -> Color {
         switch indication {
         case .normal:
-            palette.primary.opacity(0.2)
+            .fgPrimary.opacity(0.2)
         case .outage:
-            palette.primary.opacity(0.2)
+            .fgPrimary.opacity(0.2)
         case .dead:
-            palette.tertiary
+            .fgTertiary
         }
     }
 
-    static func iconColor(for indication: ChainStatusIndication, palette: ChainStatusRingPalette) -> Color {
+    static func iconColor(for indication: ChainStatusIndication) -> Color {
         switch indication {
         case .normal:
-            palette.surface
+            .bgSurfaceMain
         case .outage:
-            palette.tertiary
+            .fgTertiary
         case .dead:
-            palette.tertiary
+            .fgTertiary
         }
     }
-}
-
-/// The neutral colours a ring is drawn in. The status strip draws over any page, so it takes `monochrome`.
-struct ChainStatusRingPalette: Hashable {
-    let primary: Color
-    let tertiary: Color
-    let surface: Color
-
-    static let themed = ChainStatusRingPalette(primary: .fgPrimary, tertiary: .fgTertiary, surface: .bgSurfaceMain)
-
-    static let monochrome = ChainStatusRingPalette(
-        primary: .monochrome(.fgPrimary),
-        tertiary: .monochrome(.fgTertiary),
-        surface: .monochrome(.bgSurfaceMain)
-    )
 }

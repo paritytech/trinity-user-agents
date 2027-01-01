@@ -51,6 +51,7 @@ private extension MainTabBarViewController {
         )
 
         guard animated, let coordinator = navigationController.transitionCoordinator else {
+            endTopBarFade(in: navigationController)
             applyChrome(incoming)
             return
         }
@@ -60,9 +61,7 @@ private extension MainTabBarViewController {
         }
 
         applyWidgetLayout(for: incoming, animatingAlongside: coordinator)
-        if !coordinator.isInteractive {
-            crossfadeStatusBarTitle(showing: target, duration: coordinator.transitionDuration)
-        }
+        fadeTopBar(in: navigationController, showing: target, alongside: coordinator)
 
         let targetState = chromeController.resolvedState(for: incoming)
         let currentState = chromeController.foldController.state
@@ -90,7 +89,9 @@ private extension MainTabBarViewController {
             applyChrome(staying ?? incoming)
         }
     }
+}
 
+extension MainTabBarViewController {
     /// Runs `changes` so they follow the transition, off the main thread unless the user drives it.
     func animateWithTransition(
         _ coordinator: UIViewControllerTransitionCoordinator,
@@ -272,11 +273,12 @@ extension MainTabBarViewController: AppNavigationControllerTransitionObserving {
         willShow viewController: UIViewController,
         animated: Bool
     ) {
+        observeTopBarItem(of: viewController)
         track(of: navigationController, showing: viewController, animated: animated)
-        guard navigationController === container.selectedController else {
+        guard navigationController === container.selectedController, !viewController.showsSystemNavigationBar else {
             return
         }
-        bindScrollEdgeInteraction()
+        bindTopBarScrollEdge(to: viewController)
     }
 
     func appNavigationController(
@@ -292,6 +294,6 @@ extension MainTabBarViewController: AppNavigationControllerTransitionObserving {
         guard navigationController === container.selectedController else {
             return
         }
-        bindScrollEdgeInteraction()
+        bindTopBarScrollEdge(to: viewController)
     }
 }

@@ -1,6 +1,5 @@
 // swiftlint:disable file_length
 import UIKit
-import SwiftUI
 import PolkadotUI
 import SnapKit
 import DesignSystem
@@ -21,26 +20,25 @@ final class MainTabBarViewController: UIViewController {
         updateWidgetLayout(for: chromeContext(for: container.selectedController))
     }
 
-    private lazy var statusBarHost = UIHostingController(rootView: ChainConnectionStatusBarView(models: []))
+    let statusButton = TopBarStatusButton()
 
-    /// The rings sit at the trailing end of the full-width strip, so the tip anchors here
-    /// rather than at the host view, whose centre is empty. Inset from the trailing edge so the
-    /// popover is not clamped against the screen edge.
-    private let chainStatusAnchorGuide = UILayoutGuide()
+    let topBar = TopBarView(logo: UIImage(resource: .polkadotLogoLoading))
+    /// Whether the Top bar is on screen and is not fading in or out.
+    var isTopBarShown = false {
+        didSet {
+            guard isTopBarShown != oldValue else {
+                return
+            }
+            TabBarTips.isTopBarShown = isTopBarShown
+        }
+    }
 
-    private static let chainStatusAnchorInset: CGFloat = 26
-    private static let statusTitleSpacing = DSSpacings.small
-
-    private var chainStatusAnchorWidth: Constraint?
-    private var statusTitleLeading: Constraint?
-    private var statusTitleCenterY: Constraint?
-
-    private let statusBarTitleButton = StatusBarTitleButton()
-    private let statusStripContainer = StatusStripContainerView()
+    /// The navigation transition that fades the Top bar. Nil while none runs.
+    var topBarTransitionID: UUID?
 
     lazy var container = TabBarContainer(hostController: self)
 
-    private var tabs: [TabBarItem] = []
+    private(set) var tabs: [TabBarItem] = []
     private var controllerByItem: [TabBarItem: UIViewController] = [:]
     var spaChipViewModels: [SPATabChipViewModel] = []
     var productGamePill: ProductGamePillViewModel?
@@ -81,12 +79,17 @@ final class MainTabBarViewController: UIViewController {
 
         view.backgroundColor = .bgSurfaceMain
 
-        installStatusBar()
+        installTopBar()
 
         installChromeController()
         installWidgets()
 
-        chromeController.statusStripAnchorProvider = { [weak self] in self?.chainStatusAnchorGuide }
+        chromeController.topBarAnchorProvider = { [weak self] in
+            guard let self, isTopBarShown else {
+                return nil
+            }
+            return statusButton
+        }
         chromeController.makeCenterContent = { [weak self] in self?.makeScanPanel() }
         chromeController.contentHeightForCenterPanel = { [weak self] panelWidth in
             let unfocusedHeight = ScanPanelViewLayout.declaredHeight(forPanelWidth: panelWidth)
@@ -143,7 +146,7 @@ final class MainTabBarViewController: UIViewController {
                 return
             }
             applyWidgetLayout(for: chromeContext(for: container.selectedController))
-            bindScrollEdgeInteraction()
+            followMountedController()
         }
 
         chromeController.onBottomClearanceInvalidated = { [weak self] in
@@ -163,8 +166,6 @@ final class MainTabBarViewController: UIViewController {
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
 
-        statusTitleLeading?.update(offset: ChainConnectionStatusBarView.horizontalPadding)
-        statusTitleCenterY?.update(offset: -Self.statusTitleCenterInset)
         applyWidgetLayout(for: chromeContext(for: container.selectedController))
     }
 
@@ -174,7 +175,11 @@ final class MainTabBarViewController: UIViewController {
     }
 
     override var childForStatusBarStyle: UIViewController? {
-        container.selectedController
+        topBar.pageStatusBarStyle == nil ? container.selectedController : nil
+    }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        topBar.pageStatusBarStyle ?? super.preferredStatusBarStyle
     }
 
     override var childForHomeIndicatorAutoHidden: UIViewController? {
@@ -189,102 +194,11 @@ final class MainTabBarViewController: UIViewController {
 // MARK: - Private
 
 private extension MainTabBarViewController {
-    func installStatusBar() {
-        additionalSafeAreaInsets.top = ChainConnectionStatusBarView.preferredHeight
-
-        view.addSubview(statusStripContainer)
-        statusStripContainer.snp.makeConstraints { make in
-            make.leading.trailing.top.equalToSuperview()
-            make.bottom.equalTo(view.safeAreaLayoutGuide.snp.top)
-        }
-
-        addChild(statusBarHost)
-        statusBarHost.view.backgroundColor = .clear
-        statusStripContainer.addSubview(statusBarHost.view)
-        statusBarHost.view.snp.makeConstraints { make in
-            make.leading.trailing.equalToSuperview()
-            make.bottom.equalTo(view.safeAreaLayoutGuide.snp.top)
-        }
-
-        statusBarHost.view.addLayoutGuide(chainStatusAnchorGuide)
-        chainStatusAnchorGuide.snp.makeConstraints { make in
-            make.trailing.equalTo(statusBarHost.view).offset(-Self.chainStatusAnchorInset)
-            make.top.bottom.equalTo(statusBarHost.view)
-            chainStatusAnchorWidth = make.width.equalTo(1).constraint
-        }
-
-        statusStripContainer.addSubview(statusBarTitleButton)
-        statusBarTitleButton.snp.makeConstraints { make in
-            statusTitleLeading = make.leading.equalTo(statusBarHost.view)
-                .offset(ChainConnectionStatusBarView.horizontalPadding).constraint
-            statusTitleCenterY = make.centerY.equalTo(statusBarHost.view.snp.bottom)
-                .offset(-Self.statusTitleCenterInset).constraint
-            make.trailing.lessThanOrEqualTo(chainStatusAnchorGuide.snp.leading)
-                .offset(-Self.statusTitleSpacing)
-            make.height.equalTo(ChainConnectionStatusBarView.preferredHeight)
-        }
-
-        statusBarHost.didMove(toParent: self)
-    }
-
-    static var statusTitleCenterInset: CGFloat {
-        ChainConnectionStatusBarView.bottomPadding + ChainConnectionStatusBarView.preferredHeight / 2
-    }
-
-    func makeStatusBarTitleViewModel(showing screen: UIViewController?) -> StatusBarTitleViewModel {
-        switch container.selection {
-        case let .spa(tabId):
-            let provider = container.selectedController as? StatusBarTitleProviding
-            return StatusBarTitleViewModel(
-                title: provider?.statusBarTitle ?? spaChipViewModels.first { $0.id == tabId }?.name ?? "",
-                showsLogo: true,
-                menu: provider?.makeStatusBarMenu(),
-                backAction: nil
-            )
-        case let .tab(index):
-            guard tabs.indices.contains(index) else {
-                return StatusBarTitleViewModel(title: "", showsLogo: false, menu: nil, backAction: nil)
-            }
-            let item = tabs[index]
-            if item == .wallet, let navigation = container.selectedController as? UINavigationController {
-                return makeWalletStatusBarTitleViewModel(navigation: navigation, showing: screen)
-            }
-            return StatusBarTitleViewModel(
-                title: Self.statusBarTitle(for: item),
-                showsLogo: false,
-                menu: nil,
-                backAction: nil
-            )
-        }
-    }
-
-    func makeWalletStatusBarTitleViewModel(
-        navigation: UINavigationController,
-        showing screen: UIViewController?
-    ) -> StatusBarTitleViewModel {
-        let shown = screen ?? navigation.topViewController
-        let openItem = shown as? PocketItemScreen
-        let backAction: (() -> Void)? = openItem == nil
-            ? nil
-            : { [weak navigation] in navigation?.popViewController(animated: true) }
-        return StatusBarTitleViewModel(
-            title: (openItem ?? navigation.nearestPocketItem)?.statusStripTitle ?? Self.statusBarTitle(for: .wallet),
-            showsLogo: false,
-            menu: nil,
-            backAction: backAction
-        )
-    }
-
-    static func statusBarTitle(for item: TabBarItem) -> String {
-        switch item {
-        case .chat: String(localized: .chatMainTitle)
-        case .wallet,
-             .browse,
-             .settings: String(localized: item.title)
-        }
-    }
-
     func installChromeController() {
+        // An open panel ends below the Top bar. On a screen without one it ends below the system navigation bar, which
+        // is about as tall, so the room does not change during a push or a pop.
+        chromeController.additionalSafeAreaInsets.top = TopBarView.safeAreaHeight
+
         addChild(chromeController)
         view.addSubview(chromeController.view)
 
@@ -409,7 +323,11 @@ extension MainTabBarViewController: MainTabBarViewProtocol {
         }
         content.forEach { entry in
             controllerByItem[entry.item] = entry.controller
-            (entry.controller as? AppNavigationController)?.transitionObserver = self
+            guard let navigation = entry.controller as? AppNavigationController else {
+                return
+            }
+            navigation.transitionObserver = self
+            navigation.topBarSafeAreaHeight = TopBarView.safeAreaHeight
         }
 
         tabs = content.map(\.item)
@@ -448,13 +366,10 @@ extension MainTabBarViewController: MainTabBarViewProtocol {
     func showSPATabs(_ viewModels: [SPATabChipViewModel]) {
         spaChipViewModels = viewModels
         applyChips()
-        refreshStatusBarTitle()
     }
 
     func showChainStatus(_ models: [ChainConnectionStatusViewModel]) {
-        statusBarHost.rootView = ChainConnectionStatusBarView(models: models)
-        let width = max(1, ChainConnectionStatusBarView.ringsWidth(count: models.count))
-        chainStatusAnchorWidth?.update(offset: width)
+        statusButton.bind(NetworksSummary(rows: models))
         #if !FEATURE_PRODUCTS
             chromeController.setChainStatus(models)
         #endif
@@ -469,6 +384,10 @@ extension MainTabBarViewController: MainTabBarViewProtocol {
         chromeController.setSettingsAttention(isVisible)
     }
 }
+
+// MARK: - StatusButtonOwning
+
+extension MainTabBarViewController: StatusButtonOwning {}
 
 // MARK: - Scan panel
 
@@ -543,10 +462,6 @@ private extension MainTabBarViewController {
 }
 
 extension MainTabBarViewController {
-    func bindScrollEdgeInteraction() {
-        statusStripContainer.bindScrollEdge(toContentOf: container.selectedController)
-    }
-
     func refreshChrome() {
         applyChrome(chromeContext(for: container.selectedController))
         applyChips()
@@ -555,32 +470,7 @@ extension MainTabBarViewController {
     func applyChrome(_ context: TabBarChromeContext) {
         chromeController.apply(context)
         applyWidgetLayout(for: context)
-        refreshStatusBarTitle(showing: context.screen)
-    }
-
-    /// `screen` is the screen being shown. Nil reads the top of the selected Wallet stack.
-    func refreshStatusBarTitle(showing screen: UIViewController? = nil) {
-        statusBarTitleButton.bind(viewModel: makeStatusBarTitleViewModel(showing: screen))
-    }
-
-    /// Crossfades the title to `screen`'s over `duration`, so it changes with the transition rather than after it.
-    func crossfadeStatusBarTitle(showing screen: UIViewController, duration: TimeInterval) {
-        UIView.transition(
-            with: statusBarTitleButton,
-            duration: duration,
-            options: [.transitionCrossDissolve, .allowUserInteraction]
-        ) {
-            self.refreshStatusBarTitle(showing: screen)
-        }
-    }
-}
-
-// MARK: - Navigation Stack
-
-private extension UINavigationController {
-    /// The topmost Pocket item on the stack, at the top or below a deeper screen.
-    var nearestPocketItem: PocketItemScreen? {
-        viewControllers.reversed().lazy.compactMap { $0 as? PocketItemScreen }.first
+        applyTopBar(for: context)
     }
 }
 

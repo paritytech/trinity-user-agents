@@ -152,7 +152,7 @@ private extension SPAViewFactory {
         }
     }
 
-    /// Only the full-screen product shows the chain status strip, so only it gets the provider.
+    /// Only the full-screen product has a Top bar of its own, so only it gets the provider.
     @MainActor
     static func chainStatusProvider(for configuration: SPAConfiguration) -> ChainStatusProviding? {
         guard

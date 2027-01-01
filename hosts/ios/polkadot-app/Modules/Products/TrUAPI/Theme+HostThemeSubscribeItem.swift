@@ -1,6 +1,7 @@
 import DesignSystem
 import TrUAPIHost
 import UIKit
+import UIKitExt
 
 extension Theme {
     var hostThemeSubscribeItem: HostThemeSubscribeItem {

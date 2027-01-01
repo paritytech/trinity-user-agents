@@ -97,7 +97,7 @@ final class TabBarBottomChromeController: UIViewController {
         host: self,
         sequence: TabBarTipOrderedSequence(steps: TabBarTips.steps),
         centerButtonAnchor: centerButtonAnchorGuide,
-        statusStripAnchor: { [weak self] in self?.statusStripAnchorProvider?() },
+        topBarAnchor: { [weak self] in self?.topBarAnchorProvider?() },
         docklet: .init(
             edgeGlowAnchor: edgeGlowView,
             edgeGlowArrowDirection: foldController.edge.popoverArrowDirection,
@@ -171,9 +171,9 @@ final class TabBarBottomChromeController: UIViewController {
     /// host lays out for that context itself.
     var onDockletStateCommitted: (() -> Void)?
 
-    /// The chain-status strip is installed by `MainTabBarViewController`, not by the chrome,
+    /// The Top bar is installed by `MainTabBarViewController`, not by the chrome,
     /// so its tip anchor is handed down rather than reached for.
-    var statusStripAnchorProvider: (() -> (any UIPopoverPresentationControllerSourceItem)?)?
+    var topBarAnchorProvider: (() -> (any UIPopoverPresentationControllerSourceItem)?)?
 
     deinit {
         MainActor.assumeIsolated {

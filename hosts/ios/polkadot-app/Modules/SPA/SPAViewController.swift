@@ -17,8 +17,7 @@ final class SPAViewController: UIViewController, ViewHolder {
     private let schemeHandlerProxy: SchemeHandlerProxy
     private let logger: LoggerProtocol
 
-    private(set) var statusBarTitle: String?
-    var onStatusBarTitleChanged: (() -> Void)?
+    var onTopBarItemChanged: (() -> Void)?
 
     private var titleObservation: NSKeyValueObservation?
     private var didSetupWebViewLayout = false
@@ -218,8 +217,7 @@ extension SPAViewController: SPAViewProtocol {
 
     func updateTitle(_ title: String) {
         navigationItem.title = title
-        statusBarTitle = title
-        onStatusBarTitleChanged?()
+        onTopBarItemChanged?()
     }
 
     func reload() {
@@ -267,18 +265,14 @@ extension SPAViewController: SPAViewProtocol {
 // MARK: - NavigationBarHiding
 
 extension SPAViewController: NavigationBarHiding {
-    /// The Browse tab's root shows no bar. The status strip carries the tab's name.
+    /// The Browse tab's root shows no bar. The Top bar carries the tab's name.
     var hidesNavigationBar: Bool { configuration.isRootScreen }
 }
 
-// MARK: - StatusBarTitleProviding
+// MARK: - TopBarItemProviding
 
-extension SPAViewController: StatusBarTitleProviding {
-    func makeStatusBarMenu() -> UIMenu {
-        UIMenu(children: [
-            UIDeferredMenuElement.uncached { [weak self] completion in
-                completion(self?.presenter.makeMenuElements() ?? [])
-            }
-        ])
+extension SPAViewController: TopBarItemProviding {
+    var topBarItem: TopBarItem {
+        presenter.makeTopBarItem(title: navigationItem.title ?? configuration.page.host.name)
     }
 }

@@ -98,7 +98,7 @@ final class ChatWireframe: ChatWireframeProtocol, ApplicationSettingsPresentable
     ) -> UIMenu {
         let elements: [UIMenuElement] = actions.compactMap { action in
             switch action {
-            // Call actions are surfaced as dedicated bar buttons, not menu items.
+            // Call actions are surfaced as Top bar buttons, not menu items.
             case .audioCall,
                  .videoCall:
                 nil
@@ -139,6 +139,13 @@ final class ChatWireframe: ChatWireframeProtocol, ApplicationSettingsPresentable
     ) {
         let editHistoryView = EditHistoryViewFactory.createView(messageId: messageId)
         view?.controller.present(editHistoryView, animated: true)
+    }
+
+    func goBack(from view: ControllerBackedProtocol?) {
+        guard view?.controller.navigationController?.transitionCoordinator == nil else {
+            return
+        }
+        dismissChat(from: view)
     }
 
     func dismissChat(from view: ControllerBackedProtocol?) {

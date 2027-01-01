@@ -2,7 +2,7 @@
 
 The bottom tab bar is SwiftUI inside a thin UIKit shell. SwiftUI draws the bar row, the center control, the center panel and the shelf. UIKit keeps the three jobs that need a `UIViewControllerTransitionCoordinator` or a `UIView` hit test: the fold, the passthrough hit testing, and the Clearance that content is inset by.
 
-`MainTabBarViewController` is a plain `UIViewController`. It mounts one child at a time, owns the top status strip, and writes the bottom insets on the tab and content controllers.
+`MainTabBarViewController` is a plain `UIViewController`. It mounts one child at a time, owns the Top bar, and writes the bottom insets on the tab and content controllers.
 
 ## Model in brief
 
@@ -14,9 +14,11 @@ The bottom tab bar is SwiftUI inside a thin UIKit shell. SwiftUI draws the bar r
 ## Ownership
 
 ```
-MainTabBarViewController            container, status strip, widget and inset layout, SPAHosting
+MainTabBarViewController            container, Top bar, widget and inset layout, SPAHosting
 ├── TabBarContainer                 mounts one tab or one SPA
-├── ChainConnectionStatusBarView    20 pt strip, informational only
+├── TopBarView                      scroll edge effect behind the status bar
+│   └── TopBarControlsView          Status button as the trailing accessory
+│       └── TopBarContentView       Back, name pill and buttons of one item
 └── TabBarBottomChromeController    bar, panels, fold, outside tap, bar items
     ├── dimHost                     UIHostingController<TabBarDimView>, full-screen scrim below the surface
     ├── TabBarFoldController        visibility state, auto-hide, hide progress via DockletMotion,
@@ -80,7 +82,14 @@ MainTabBarViewController            container, status strip, widget and inset la
 | Colours and type | `DSTabBarStyle.Palette` (token-less values only) in `DSTabBarStyle+Palette.swift` and `DSTabBarStyle.swift`. Themed colours and type come from DesignSystem tokens |
 | Bar item and chip models | `polkadot-app/Modules/MainTabBar/Chrome/TabBarBarItem.swift` (`TabBarBarItem`), `TabBarShelfChip.swift` (`TabBarShelfChip`) |
 | Bar icons | `Packages/PolkadotUI/Sources/Components/DSTabBarShell/DSTabBarConnectionGlyph.swift`, `DSTabBarTabsGlyphView.swift` |
-| Top status strip | `Packages/PolkadotUI/Sources/Modules/MainTabBar/ChainConnectionStatusBarView.swift` |
+| Top bar in the container: content, visibility | `polkadot-app/Modules/MainTabBar/MainTabBarViewController+TopBar.swift` |
+| Top bar: view, item, content, name pill, round button, control, glass | `Packages/PolkadotUI/Sources/Modules/TopBar/` |
+| Status button and its indicator | `TopBarStatusButton.swift`, `NetworksIndicatorView.swift` in `Packages/PolkadotUI/Sources/Modules/TopBar/` |
+| Top bar scroll edge effect and page colour | `TopBarView.swift`, `TopBarPageSampler.swift`, `TopBarThemeWashView.swift` in `Packages/PolkadotUI/Sources/Modules/TopBar/` |
+| Networks popover, shared with the Presented product | `NetworksPopoverPresentable.swift`, `NetworksPopoverViewFactory.swift` in `polkadot-app/Modules/MainTabBar/`, `NetworksPopoverView.swift` in `Packages/PolkadotUI/Sources/Modules/TopBar/` |
+| Top bar content of an open chat | `topBarItem` in `polkadot-app/Modules/Chat/ChatViewController.swift` |
+| Top bar content of a product | `polkadot-app/Modules/MainTabBar/TopBarItemProviding.swift`, `makeTopBarItem(title:)` in `polkadot-app/Modules/SPA/SPAMenuElements.swift` |
+| Top bar of a full-screen Presented product | `polkadot-app/Modules/SPA/SPASimplifiedViewLayout.swift` |
 | SPA tab store and controller pool | `polkadot-app/Modules/Browser/SPABrowserCoordinator.swift`, `polkadot-app/Modules/Browser/Pool/SPAControllerPool.swift` |
 | SPA chip view models | `polkadot-app/Modules/MainTabBar/SPATabChipViewModel.swift` |
 | `topmostViewController` | `Packages/UIKitExt/Sources/UIWindow/UIWindow+keyWindow.swift` |
@@ -118,7 +127,7 @@ The center control, `DSTabBarCenterControl`, sits in the hole and shows the cent
 
 - **Morph shape** (`DSTabBarMorphShape`). One outline for the resting button and the open panel. Its body rounds into a lobe under the bottom edge. Below the card width the outline eases toward a circle, so the resting button is a circle.
 - **Glyph** (`DSTabBarCenterGlyph`, in `DSTabBarCenterGlyph.swift`). The viewfinder brackets (`DSTabBarScanFrameShape`) sit in the lobe in both states. The glyph shrinks and drops as the panel opens. It applies the content fade itself (see Fold).
-- **Materials** (`DSTabBarBarMaterial`, `DSTabBarCenterMaterial`). On iOS 26 and later both are Liquid Glass: the bar in its notch-less rounded rect, the control in the morph shape. On iOS 27 the glass is untinted. On iOS 26 it is tinted with `bgSurfaceMain` at 50%. Earlier systems use the variable blur. The bar and the control are separate surfaces, so each tunes its own intensity. Dark themes add the grey wash and the open fill. Light themes (read from `colorScheme`, which the app sets from the theme) use a stronger blur with neither.
+- **Materials** (`DSTabBarBarMaterial`, `DSTabBarCenterMaterial`). Both draw `DSDockletGlass`, the glass shared by everything that has to match the Docklet: the bar in its notch-less rounded rect, the control in the morph shape. On iOS 26 and later it is frost under clear Liquid Glass, filled with `bgSurfaceMain` at 65%. It does not clip itself, so the caller does. Earlier systems use the variable blur, where the control has its own material. The bar and the control are separate surfaces, so each tunes its own intensity. Dark themes add the grey wash and the open fill. Light themes (read from `colorScheme`, which the app sets from the theme) use a stronger blur with neither.
 - **Rim** (`DSTabBarCenterRim`). A hairline along the morph shape's edge.
 - **Dim layer** (`DSTabBarDimLayer`, hosted by `TabBarDimView`). Dims the whole screen behind an opening center panel. It follows `centerProgress`.
 - **Grabber** (`DSTabBarCenterGrabber`). A handle on the open panel. It shows with the content.
@@ -145,7 +154,7 @@ Scan and Search change the layout with the same open motion. A Scan ↔ Search c
 **Panel height.** The panel declares its height rather than measuring the content. `ScanPanelViewController.declaredContentHeight()` returns a `TabBarCenterContentHeight`:
 
 - `.fits(CGFloat)` for a fixed height. `ScanPanelViewLayout.declaredHeight` owns the layout constants.
-- `.fill` while search has focus. The chrome caps the panel at `availablePanelHeight`, the room between the bar row and the bottom of the status strip.
+- `.fill` while search has focus. The chrome caps the panel at `availablePanelHeight`, the room between the bar row and the chrome's top safe area, which ends 8 pt below the Top bar.
 
 The chrome takes the width from `DSTabBarStyle.rowWidth(inAvailableWidth:)` of its own view width, not from the hosting view. The hosting view is laid out after the chrome. The chrome recomputes the height on layout and whenever the content reports a change. Measuring a live camera would start a second capture session, so the height is never measured from it.
 
@@ -301,7 +310,7 @@ The shared code keeps the release rules, the settles, the haptics, Auto-hide, th
 
 ## Tips
 
-Onboarding tips are TipKit tips. `TabBarTipController` is the only presenter, and it shows one popover at a time. The R1 tips point at the center button and the status strip. The Docklet tips point at the Edge glow. R1 tips need the bar shown and laid out, with no tab-root check. Docklet tips need the bar tucked. So the two groups are never eligible together.
+Onboarding tips are TipKit tips. `TabBarTipController` is the only presenter, and it shows one popover at a time. The R1 tips point at the center button and the Status button in the Top bar. The Docklet tips point at the Edge glow. R1 tips need the Docklet shown and laid out, with no tab-root check. The chain status tip also needs the Top bar shown. Docklet tips need the bar tucked. So the two groups are never eligible together.
 
 `TabBarTips.steps` lists the steps in order. `TabBarTipOrderedSequence` shows the first step whose tip should display.
 
@@ -378,15 +387,48 @@ A `UIHostingController` hands SwiftUI a new safe area without animation, so a Sw
 
 Adopters: `WalletMainViewController` and `ThemeSelectionHostingController` (Settings theme screen, inside the tab container only in builds without `FEATURE_PRODUCTS`). Scroll-only, modal and window-root screens use a plain `UIHostingController`. A SwiftUI `ScrollView` takes the inset on SwiftUI's own animation, so the bottom pin leaves it alone.
 
-## Top Status Strip
+## Top Bar
 
-A fixed-height strip sits at the top of the container. It shows one ring per connection row. Each ring's accessibility label is the chain title and its state. No chain name is drawn. The strip has no tap handling, does not fold, and does not hide.
+`TopBarView` sits right under the system status bar on every Tab, Mounted product, Pocket item and open chat. It is one view owned by the container, so it stays still while the screens under it change. It does not fold. A screen that shows the system navigation bar has no Top bar, so the two never show together.
 
-- `installStatusBar()` sets `additionalSafeAreaInsets.top` to the strip height once, in `viewDidLoad`. Every mounted navigation controller passes that inset to the screens it pushes, so a pushed screen's top safe area already includes the strip.
-- The strip paints no fill. The container's background shows behind the system status bar and the strip.
-- `installStatusBar()` runs before `installChromeController()`, so the bar stays above the strip. Mounted children insert at index 0, so they sit below it.
+**Layout.** The bar is 44 pt tall, with 40 pt controls and 10 pt side margins. The name pill is at the leading end, 8 pt after the Back button when there is one. The Status button is at the trailing end, as the bar's `accessoryView`, and the item's buttons sit before it, 8 pt apart. A long name ends in an ellipsis at least 8 pt before the first of them. The buttons keep their width.
 
-A Presented product covers the container, so it draws its own strip with the same parts: the `StatusBarTitleButton` menu, built by the shared `SPAMenuElements.swift`, and the `ChainConnectionStatusBarView` rings.
+**Which screens have it.** `UIViewController.showsSystemNavigationBar` (`AppNavigationController.swift`) decides. It is false for a screen whose `NavigationBarHiding.hidesNavigationBar` is true, and such a screen has the Top bar. The navigation controller reads the same property to show or hide its own bar. A Mounted product always has the Top bar.
+
+**Safe area.** Each screen with the Top bar carries the inset in its own `additionalSafeAreaInsets.top`: `TopBarView.safeAreaHeight`, 52 pt, the bar and an 8 pt gap. The container has no inset of its own. A push or a pop shows two screens at once, and each keeps the inset it had.
+
+- `AppNavigationController.topBarSafeAreaHeight` puts the inset on the screens of its stack that have the Top bar, before they load. `show(slots:selecting:)` sets it on each tab's stack. It is zero in every other stack, such as the Settings sheet.
+- `mountSPA(for:)` puts it on a product. The product reads it through `env(safe-area-inset-top)`.
+- `chromeController` always has it, so an open panel ends below the Top bar. On a screen without the Top bar the panel ends below the system navigation bar, which is about as tall, so the panel's room never changes during a transition.
+
+**Showing and hiding.** `fadeTopBar(in:showing:alongside:)` fades `TopBarView`, the controls with their background, when only one of the two screens has the bar. It follows the finger during a back swipe. The bar keeps its content while it fades out. The end of the transition settles the bar for the screen that stays, so a cancelled swipe hides it again. `applyTopBar(for:)` settles it at once for a Tab switch or an unanimated change. A hidden bar takes no touches, VoiceOver skips it, and the chain status tip waits (`TabBarTips.isTopBarShown`).
+
+**Content.** `makeTopBarItem(showing:)` describes the bar with a `TopBarItem`: a title, and optionally an image (the logo or an avatar), a menu, Back and buttons. A screen above the root of its stack supplies its own item through `TopBarItemProviding`, and calls `onTopBarItemChanged` when the item changes while it is open.
+
+- A Tab shows its name. A tap on it does nothing, and VoiceOver reads it as text.
+- A Mounted product shows the logo and its name. A tap opens its menu, and the pill stays lit while the menu is open.
+- A Pocket item shows Back and its title. Back pops the item with its own close animation, and does nothing while a transition runs. The title is text, as on a Tab.
+- An open chat shows Back, the avatar and name, then Video and Call when the chat supports them. `ChatViewController` builds the item from the view models its presenter gives it. A tap on the name opens the contact menu. A chat without a menu shows plain text. During the push only Back shows. The name and buttons fade in after the push ends and the chat's data loads.
+
+**Title changes.** The title fades over 324 ms, or over the length of the transition for a timed push or pop. While the bar is hidden or fades as a whole, the title changes at once. The pill's glass follows the width of the new title. Back slides and fades in or out over the same time, and the pill moves over with it. A name that appears where none was shown slides in from the left as it fades. With Reduce Motion they fade in place. Buttons fade in place. An avatar that loads under the same name replaces its letter without a fade of the pill. An item change during a push or a pop waits for the end of the transition, which binds the item again.
+
+**Back swipe between two screens with the bar.** The content crossfades under the finger, and the Status button stays still. `beginCrossfade(to:)` lays a second `TopBarContentView` over the current one, `showCrossfadeTarget()` swaps their opacity alongside the transition, and `endCrossfade(isCancelled:)` drops one of them. The outgoing content is never changed, so a cancelled swipe shows it as it was. While a crossfade runs, `bind` does nothing, and the end of the transition binds the screen that stays. A Pocket item is the exception: its title stays until the finger lets go.
+
+The left-edge swipe works on these screens although the system navigation bar is hidden, because `AppNavigationController` clears the delegate of `interactivePopGestureRecognizer`. UIKit's delegate refuses the swipe while the bar is hidden. It still refuses the iOS 26 swipe that starts anywhere on the content (`interactiveContentPopGestureRecognizer`).
+
+**Glass.** Every control is a `TopBarButton` on `TopBarGlassView`, which draws the system's regular glass in a capsule, without a colour of the theme. The glass is light or dark with its context, and the content on it uses `monochrome` colours to match. Before iOS 26 it is a thin system blur with a hairline outline. A press swells the glass by 3 pt and brightens it. With Reduce Motion it only brightens.
+
+**Touches.** Only a control takes a touch. Every other touch reaches the content under the bar.
+
+**Status button.** `TopBarStatusButton` draws a `NetworksSummary`, which [Chain Status](chain-status.md#networks-summary) describes. VoiceOver reads "Networks" and any network in trouble. The chain status tip points at the button.
+
+**Networks popover.** A tap on the Status button goes through the presenter to the wireframe, which gets `showNetworks(_:from:)` from `NetworksPopoverPresentable`. The container and the Presented product both use it, and each gives its own button as `StatusButtonOwning`. It is a system popover on iPhone too, with the size of its content, and it scrolls when the content does not fit. Like the bar's system menus it has no arrow, sits under its button, is light or dark with the bar and uses `monochrome` colours. It is not a `UIMenu`, which cannot show the signal bars. Before iOS 26 UIKit keeps it further from the screen's edge than its button. The presenter writes each update into a `ConnectionStatusSheetViewModel`, so an open popover stays current. The button stays lit while the popover is on screen.
+
+**Background.** `TopBarView` holds its controls in a `TopBarControlsView`, internal to `PolkadotUI`, and is clear, so content shows between the controls. The scroll edge effect, or a wash before iOS 26, tints the system status bar and the first 20 pt of the bar. The effect grows to cover everything in the view of its interaction, so it has a view of its own without the controls in it. iOS 26 draws the effect only around labels, images and controls, so there that view holds a blank label. Over a product page it samples the page's colour. The bar turns light or dark with that colour, and elsewhere it follows the theme. From iOS 26 the web view takes the colour as its background, which tints the edge effect. Before that the wash has the theme's colour. Over a page that is dark in a light theme, or light in a dark one, the wash takes the page's colour and the bar's controller sets the system status bar's style to match.
+
+**Order.** `installTopBar()` runs before `installChromeController()`, so the Docklet and its panels stay above the Top bar. Mounted children insert at index 0, so they sit below it.
+
+**Presented product.** A full-screen Presented product covers the container, so `SPASimplifiedViewController` holds a second `TopBarView`. It shows the same logo, name, menu and Status button as a Mounted product, and adds the same `TopBarView.safeAreaHeight` to its top safe area. Close app in the menu dismisses the product.
 
 ## Mounting and Re-tap
 
@@ -425,7 +467,7 @@ Product sheets from `presentProduct(page:)` are not `.fullScreen`, so the alert 
 
 `ProductOpener.open(productId:)`, used by the game alarm and reminder auto-open, treats a Presented product like a Mounted product. It calls `uncover(_:)` and returns true only when something covered it. An auto-open therefore does not present a second copy or reload the product. If nothing covers it, `open(productId:)` returns false and does nothing else.
 
-It never enters the tab store, so there is no Mounted product, no chip and no Selection pill move. Its strip's Close app item dismisses it through `SPAWireframe.dismiss(view:)`.
+It never enters the tab store, so there is no Mounted product, no chip and no Selection pill move. The Close app item in its Top bar menu dismisses it through `SPAWireframe.dismiss(view:)`.
 
 **Chips.** `MainTabBarInteractor` sends the open tabs to the presenter (`didReceiveSPATabs`). The presenter maps them through `SPATabChipViewModelFactory`, and the view passes them to the chrome as `TabBarShelfChip`. `applyChips()` runs on every mount and unmount, so the selected chip follows the mounted product.
 

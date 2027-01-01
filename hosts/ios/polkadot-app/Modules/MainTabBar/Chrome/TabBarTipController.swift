@@ -6,7 +6,7 @@ import UIKitExt
 @MainActor
 final class TabBarTipController: NSObject {
     private let centerButtonAnchor: any UIPopoverPresentationControllerSourceItem
-    private let statusStripAnchor: () -> (any UIPopoverPresentationControllerSourceItem)?
+    private let topBarAnchor: () -> (any UIPopoverPresentationControllerSourceItem)?
     private let sequence: any TabBarTipSequenceProtocol
     private let docklet: DockletHooks
 
@@ -24,13 +24,13 @@ final class TabBarTipController: NSObject {
         host: UIViewController,
         sequence: any TabBarTipSequenceProtocol,
         centerButtonAnchor: any UIPopoverPresentationControllerSourceItem,
-        statusStripAnchor: @escaping () -> (any UIPopoverPresentationControllerSourceItem)?,
+        topBarAnchor: @escaping () -> (any UIPopoverPresentationControllerSourceItem)?,
         docklet: DockletHooks
     ) {
         self.host = host
         self.sequence = sequence
         self.centerButtonAnchor = centerButtonAnchor
-        self.statusStripAnchor = statusStripAnchor
+        self.topBarAnchor = topBarAnchor
         self.docklet = docklet
         super.init()
     }
@@ -167,7 +167,7 @@ private extension TabBarTipController {
 
         switch step.anchor {
         case .centerButton,
-             .statusStrip:
+             .topBar:
             popover?.permittedArrowDirections = [.up, .down]
         case .edgeGlow:
             popover?.permittedArrowDirections = [docklet.edgeGlowArrowDirection]
@@ -181,8 +181,8 @@ private extension TabBarTipController {
         switch anchor {
         case .centerButton:
             centerButtonAnchor
-        case .statusStrip:
-            statusStripAnchor()
+        case .topBar:
+            topBarAnchor()
         case .edgeGlow:
             docklet.edgeGlowAnchor
         }

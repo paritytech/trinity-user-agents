@@ -161,7 +161,7 @@ extension ExpandedPocketCardViewController: PocketFlightScreen {
         .card(card.key)
     }
 
-    var statusStripTitle: String {
+    var topBarTitle: String {
         card.title
     }
 
