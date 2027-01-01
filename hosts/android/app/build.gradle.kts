@@ -87,6 +87,9 @@ android {
 
             signingConfig = signingConfigs.getByName("dev")
             applicationIdSuffix = ".nightly"
+            versionNameSuffix = providers.environmentVariable("PREVIEW_COMMIT").orNull
+                ?.takeIf { Regex("^[0-9a-f]{40}$").matches(it) }
+                ?.let { "+$it" }
             manifestPlaceholders["appName"] = localProperties.readSecretOrNull("NIGHTLY_APPLICATION_NAME")
                 ?: "Nightly Parity"
         }
