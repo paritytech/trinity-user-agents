@@ -2,16 +2,8 @@ import UIKit
 import PolkadotUI
 import SwiftUI
 
-final class SettingsViewController: UIHostingController<SettingsViewLayout>, RootScreen, NavigationBarHiding {
+final class SettingsViewController: UIHostingController<SettingsViewLayout> {
     let presenter: SettingsPresenterProtocol
-
-    var hidesNavigationBar: Bool {
-        #if FEATURE_PRODUCTS
-            false
-        #else
-            true
-        #endif
-    }
 
     init(presenter: SettingsPresenterProtocol) {
         self.presenter = presenter
@@ -26,7 +18,7 @@ final class SettingsViewController: UIHostingController<SettingsViewLayout>, Roo
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .bgSurfaceMain
-        setTitle(String(localized: .settingsMainTitle))
+        title = String(localized: .settingsMainTitle)
         presenter.setup()
     }
 }

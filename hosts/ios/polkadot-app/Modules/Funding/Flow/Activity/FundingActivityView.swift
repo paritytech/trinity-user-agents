@@ -9,7 +9,6 @@ struct FundingHistoryView: View {
     /// What a session list's rows and buttons do, the pending list's too.
     struct Actions {
         let open: (FundingActivityItem) -> Void
-        let showHistory: () -> Void
         let startNew: () -> Void
     }
 
@@ -35,7 +34,6 @@ struct FundingHistoryView: View {
                 }
             }
         }
-        .navigationTitle(String(localized: .Funding.historyTitle))
     }
 
     @ViewBuilder
@@ -58,8 +56,8 @@ struct FundingHistoryView: View {
 }
 
 /// What is in flight in one direction, shown when Get or Send money out is
-/// tapped while a session is still running: the sessions, a way to the
-/// history, and a button to start another.
+/// tapped while a session is still running: the sessions and a button to
+/// start another.
 struct FundingPendingView: View {
     let direction: FundingDirection
     let model: FundingActivityViewModel
@@ -81,23 +79,10 @@ struct FundingPendingView: View {
 
             DSButton(buttonTitle, expands: true, action: actions.startNew)
         }
-        .navigationTitle(title)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(action: actions.showHistory) {
-                    Image(systemName: "clock.arrow.circlepath")
-                }
-                .accessibilityLabel(Text(.Funding.historyTitle))
-            }
-        }
     }
 
     private var items: [FundingActivityItem] {
         model.state.inFlight
-    }
-
-    private var title: String {
-        direction == .in ? String(localized: .Funding.activityToppingUp) : String(localized: .transferStatusSending)
     }
 
     private var buttonTitle: String {

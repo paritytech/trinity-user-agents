@@ -23,7 +23,6 @@ protocol DocumentPreviewPresenting: AnyObject {
 final class DocumentPreviewAdapter: NSObject, DocumentPreviewPresenting {
     private weak var presenter: ControllerBackedProtocol!
 
-    private var existingTintColor: UIColor?
     private let documentInteractionControllerClass: UIDocumentInteractionController.Type
 
     init(
@@ -47,10 +46,8 @@ final class DocumentPreviewAdapter: NSObject, DocumentPreviewPresenting {
 extension DocumentPreviewAdapter: @MainActor UIDocumentInteractionControllerDelegate {
     func documentInteractionControllerViewControllerForPreview(_: UIDocumentInteractionController)
         -> UIViewController {
-        existingTintColor = presenter.controller.navigationController?.navigationBar.tintColor
-        presenter.controller.navigationController?.toolbar.tintColor = .systemBlue
-        presenter.controller.navigationController?.navigationBar.tintColor = .systemBlue
-        return presenter.controller.navigationController ?? presenter.controller
+        // A navigation controller would push the preview onto a stack that hides the navigation bar.
+        presenter.controller
     }
 
     func documentInteractionControllerViewForPreview(_: UIDocumentInteractionController) -> UIView? {
@@ -59,10 +56,5 @@ extension DocumentPreviewAdapter: @MainActor UIDocumentInteractionControllerDele
 
     func documentInteractionControllerRectForPreview(_: UIDocumentInteractionController) -> CGRect {
         presenter.controller.view.bounds
-    }
-
-    func documentInteractionControllerDidEndPreview(_: UIDocumentInteractionController) {
-        presenter.controller.navigationController?.toolbar.tintColor = existingTintColor
-        presenter.controller.navigationController?.navigationBar.tintColor = existingTintColor
     }
 }

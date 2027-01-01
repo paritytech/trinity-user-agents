@@ -82,7 +82,7 @@ MainTabBarViewController            container, Top bar, widget and inset layout,
 | Colours and type | `DSTabBarStyle.Palette` (token-less values only) in `DSTabBarStyle+Palette.swift` and `DSTabBarStyle.swift`. Themed colours and type come from DesignSystem tokens |
 | Bar item and chip models | `polkadot-app/Modules/MainTabBar/Chrome/TabBarBarItem.swift` (`TabBarBarItem`), `TabBarShelfChip.swift` (`TabBarShelfChip`) |
 | Bar icons | `Packages/PolkadotUI/Sources/Components/DSTabBarShell/DSTabBarConnectionGlyph.swift`, `DSTabBarTabsGlyphView.swift` |
-| Top bar in the container: content, visibility | `polkadot-app/Modules/MainTabBar/MainTabBarViewController+TopBar.swift` |
+| Top bar in the container: content, transitions | `polkadot-app/Modules/MainTabBar/MainTabBarViewController+TopBar.swift` |
 | Top bar: view, item, content, name pill, round button, control, glass | `Packages/PolkadotUI/Sources/Modules/TopBar/` |
 | Status button and its indicator | `TopBarStatusButton.swift`, `NetworksIndicatorView.swift` in `Packages/PolkadotUI/Sources/Modules/TopBar/` |
 | Top bar scroll edge effect and page colour | `TopBarView.swift`, `TopBarPageSampler.swift`, `TopBarThemeWashView.swift` in `Packages/PolkadotUI/Sources/Modules/TopBar/` |
@@ -310,7 +310,7 @@ The shared code keeps the release rules, the settles, the haptics, Auto-hide, th
 
 ## Tips
 
-Onboarding tips are TipKit tips. `TabBarTipController` is the only presenter, and it shows one popover at a time. The R1 tips point at the center button and the Status button in the Top bar. The Docklet tips point at the Edge glow. R1 tips need the Docklet shown and laid out, with no tab-root check. The chain status tip also needs the Top bar shown. Docklet tips need the bar tucked. So the two groups are never eligible together.
+Onboarding tips are TipKit tips. `TabBarTipController` is the only presenter, and it shows one popover at a time. The R1 tips point at the center button and the Status button in the Top bar. The Docklet tips point at the Edge glow. R1 tips need the Docklet shown and laid out, with no tab-root check. Docklet tips need the bar tucked. So the two groups are never eligible together.
 
 `TabBarTips.steps` lists the steps in order. `TabBarTipOrderedSequence` shows the first step whose tip should display.
 
@@ -389,19 +389,19 @@ Adopters: `WalletMainViewController` and `ThemeSelectionHostingController` (Sett
 
 ## Top Bar
 
-`TopBarView` sits right under the system status bar on every Tab, Mounted product, Pocket item and open chat, and on the message requests list, Send Payment and the amount screen. It is one view owned by the container, so it stays still while the screens under it change. It does not fold. A screen that shows the system navigation bar has no Top bar, so the two never show together.
+`TopBarView` sits right under the system status bar on every Tab, Mounted product, Pocket item and open chat, and on the message requests list, Send Payment and the amount screen. It is one view owned by the container, so it stays still while the screens under it change. It does not fold. Only debug screens and Apple's own screens show the system navigation bar.
 
 **Layout.** The bar is 44 pt tall, with 40 pt controls and 10 pt side margins. The name pill is at the leading end, 8 pt after the Back button when there is one. The Status button is at the trailing end, as the bar's `accessoryView`, and the item's buttons sit before it, 8 pt apart. A long name ends in an ellipsis at least 8 pt before the first of them. The buttons keep their width.
 
-**Which screens have it.** `UIViewController.showsSystemNavigationBar` (`AppNavigationController.swift`) decides. It is false for a screen whose `NavigationBarHiding.hidesNavigationBar` is true, and such a screen has the Top bar. The navigation controller reads the same property to show or hide its own bar. A Mounted product always has the Top bar.
+**Which screens have it.** `AppNavigationController.bar` decides for every screen of a stack. The container sets it to `containerTopBar` on each tab's stack. The default, `stackTopBar`, gives the stack a Top bar of its own. `system` keeps the system navigation bar and is for debug stacks. A screen has no say in it. A Mounted product always has the Top bar.
 
 **Safe area.** Each screen with the Top bar carries the inset in its own `additionalSafeAreaInsets.top`: `TopBarView.safeAreaHeight`, 52 pt, the bar and an 8 pt gap. The container has no inset of its own. A push or a pop shows two screens at once, and each keeps the inset it had.
 
-- `AppNavigationController.topBarSafeAreaHeight` puts the inset on the screens of its stack that have the Top bar, before they load. `show(slots:selecting:)` sets it on each tab's stack. It is zero in every other stack, such as the Settings sheet.
+- `AppNavigationController.applyTopBarSafeArea(to:)` puts the inset on the screens of a stack as they are pushed or set, before they load. In a page sheet the inset is 62 pt, because the bar starts 10 pt lower. In a `system` stack it is zero.
 - `mountSPA(for:)` puts it on a product. The product reads it through `env(safe-area-inset-top)`.
-- `chromeController` always has it, so an open panel ends below the Top bar. On a screen without the Top bar the panel ends below the system navigation bar, which is about as tall, so the panel's room never changes during a transition.
+- `chromeController` always has it, so an open panel ends below the Top bar.
 
-**Showing and hiding.** `fadeTopBar(in:showing:alongside:)` fades `TopBarView`, the controls with their background, when only one of the two screens has the bar. It follows the finger during a back swipe. The bar keeps its content while it fades out. The end of the transition settles the bar for the screen that stays, so a cancelled swipe hides it again. `applyTopBar(for:)` settles it at once for a Tab switch or an unanimated change. A hidden bar takes no touches, VoiceOver skips it, and the chain status tip waits (`TabBarTips.isTopBarShown`).
+**Changes.** The container's bar is always on screen, and only its content changes. `changeTopBar(in:showing:alongside:)` changes it with an animated push or pop, and `applyTopBar(for:)` changes it for a Tab switch or an unanimated change. The container loads a pushed screen's view before it observes the screen's item, so an item set in `viewDidLoad` arrives with the transition. An item change during a push or a pop waits for the end of the transition, which binds the item again.
 
 **Content.** `makeTopBarItem(showing:)` describes the bar with a `TopBarItem`: a title, and optionally an image (the logo or an avatar), a menu, Back and buttons. For a screen above the root of its stack it uses `UIViewController.resolvedTopBarItem`, unless the screen is a Pocket item. A screen that needs a menu, an image, buttons or its own Back supplies an item through `TopBarItemProviding`, and calls `onTopBarItemChanged` when the item changes while it is open. Any other screen gets the default item: the title from its `navigationItem` and `topBarBack`. The default item loads the view first, because screens set their title in `viewDidLoad`. The bar does not follow a later change of that title.
 
@@ -410,12 +410,12 @@ Adopters: `WalletMainViewController` and `ThemeSelectionHostingController` (Sett
 - A Pocket item shows Back and its title. Back pops the item with its own close animation, and does nothing while a transition runs. The title is text, as on a Tab.
 - The message requests list has the default item, so it shows Back and its title. `topBarBack` pops the screen, and does nothing while a transition runs or when the screen is not on top. It is nil for the first screen of a stack.
 - Send Payment shows Back, its title and the Scan button, which opens the scanner.
-- The amount screen shows Back and its title. While a payment is being sent it has no Back and both system back swipes are off. It turns them off again in `viewDidAppear`, because the stack turns them on when the user returns to the Tab. As the first screen of a presented stack it keeps the system navigation bar.
+- The amount screen shows Back and its title. As the first screen of a presented stack it has Close in place of Back. The screen is locked (`NavigationLocking`) from the start of a payment until it is submitted, not until it settles. While locked, it has no Back or Close, both system back swipes are off, a page sheet cannot be dragged down, and a re-tap does nothing. `CustomTransitionNavigationController` keeps the swipes off when the stack returns to the screen. The user can still switch Tabs, and a failed submission unlocks the screen.
 - An open chat shows Back, the avatar and name, then Video and Call when the chat supports them. `ChatViewController` builds the item from the view models its presenter gives it. A tap on the name opens the contact menu. A chat without a menu shows plain text. During the push only Back shows. The name and buttons fade in after the push ends and the chat's data loads.
 
-**Title changes.** The title fades over 324 ms, or over the length of the transition for a timed push or pop. While the bar is hidden or fades as a whole, the title changes at once. The pill's glass follows the width of the new title. Back slides and fades in or out over the same time, and the pill moves over with it. A name that appears where none was shown slides in from the left as it fades. With Reduce Motion they fade in place. Buttons fade in place. An avatar that loads under the same name replaces its letter without a fade of the pill. An item change during a push or a pop waits for the end of the transition, which binds the item again.
+**Title changes.** The title fades over 324 ms, or over the length of the transition for a timed push or pop. The pill's glass follows the width of the new title. Back slides and fades in or out over the same time, and the pill moves over with it. A name that appears where none was shown slides in from the left as it fades. With Reduce Motion they fade in place. Buttons fade in place. An avatar that loads under the same name replaces its letter without a fade of the pill.
 
-**Back swipe between two screens with the bar.** The content crossfades under the finger, and the Status button stays still. `beginCrossfade(to:)` lays a second `TopBarContentView` over the current one, `showCrossfadeTarget()` swaps their opacity alongside the transition, and `endCrossfade(isCancelled:)` drops one of them. The outgoing content is never changed, so a cancelled swipe shows it as it was. While a crossfade runs, `bind` does nothing, and the end of the transition binds the screen that stays. A Pocket item is the exception: its title stays until the finger lets go.
+**Back swipe.** The content crossfades under the finger, and the Status button stays still. `beginCrossfade(to:)` lays a second `TopBarContentView` over the current one, `showCrossfadeTarget()` swaps their opacity alongside the transition, and `endCrossfade(isCancelled:)` drops one of them. The outgoing content is never changed, so a cancelled swipe shows it as it was. While a crossfade runs, `bind` does nothing, and the end of the transition binds the screen that stays. A Pocket item is the exception: its title stays until the finger lets go.
 
 The left-edge swipe works on these screens although the system navigation bar is hidden, because `AppNavigationController` clears the delegate of `interactivePopGestureRecognizer`. UIKit's delegate refuses the swipe while the bar is hidden. From iOS 26 `HiddenBarBackSwipeDelegate` allows the swipe that starts anywhere on the content (`interactiveContentPopGestureRecognizer`) in the same way. The navigation controller installs it at the end of each transition.
 
@@ -431,6 +431,15 @@ The left-edge swipe works on these screens although the system navigation bar is
 
 **Order.** `installTopBar()` runs before `installChromeController()`, so the Docklet and its panels stay above the Top bar. Mounted children insert at index 0, so they sit below it.
 
+**Stacks outside the container.** The `AppNavigationController` of a sheet or a full-screen flow owns a `StackTopBar` (`AppNavigationController+TopBar.swift`): the same `TopBarView`, without the Status button. Its content changes with a push, a pop or a back swipe as in the container.
+
+- A screen needs only its title. It adopts `TopBarItemProviding` for buttons, a title that changes while it is open, or its own way out. SwiftUI's `navigationTitle` and `toolbar` do not reach the bar.
+- The first screen of a presented stack has Close, which dismisses the stack. A first screen with no title, buttons or Close, as in onboarding, has no bar and no inset.
+- In a page sheet the bar starts 10 pt below the top and has no tint behind it.
+- Set `modalPresentationStyle` and `bar` before presenting the stack. It makes its bar and corrects the insets in `viewWillAppear`, when it knows how it is presented.
+- `AppNavigationController.scanner(root:title:)` makes a scanner's stack, whose bar is dark in every theme.
+- To turn off the back swipes, call `setSystemBackSwipesEnabled(false)`. Funding does, because its Back runs the presenter's `back`, which can do more than pop.
+
 **Presented product.** A full-screen Presented product covers the container, so `SPASimplifiedViewController` holds a second `TopBarView`. It shows the same logo, name, menu and Status button as a Mounted product, and adds the same `TopBarView.safeAreaHeight` to its top safe area. Close app in the menu dismisses the product.
 
 ## Mounting and Re-tap
@@ -439,7 +448,7 @@ The left-edge swipe works on these screens although the system navigation bar is
 
 A tap on the selected tab is a re-tap. `TabBarReselectionPolicy.action(for:)` checks these cases in order:
 
-1. A modal is presented from the target, or there is no target: ignore.
+1. A modal is presented from the target, the target is locked (`NavigationLocking`), or there is no target: ignore.
 2. The navigation stack is deeper than its root: pop to root.
 3. Otherwise: scroll to top.
 

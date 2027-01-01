@@ -10,7 +10,6 @@ final class FundingProgressPresenter: FundingScreenPresenter {
     private let viewModelFactory: FundingViewModelFactoryProtocol
     private let logger: LoggerProtocol
     private var hasAcknowledged = false
-    private var hasShownDeposit = false
 
     init(
         flowState: FundingFlowState,
@@ -53,11 +52,11 @@ private extension FundingProgressPresenter {
     /// reports no address, so only its screen opens.
     func showDepositOnceReported() {
         let current = model
-        guard !hasShownDeposit, current.direction == .in, !current.hasReached(.received),
+        guard !flowState.hasShownDeposit, current.direction == .in, !current.hasReached(.received),
               case .crypto? = current.progress?.deposit
         else { return }
 
-        hasShownDeposit = true
+        flowState.hasShownDeposit = true
         wireframe.show(.deposit)
     }
 

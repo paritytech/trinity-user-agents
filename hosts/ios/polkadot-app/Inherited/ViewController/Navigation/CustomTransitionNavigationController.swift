@@ -19,6 +19,11 @@ extension NavigationTransitionAnimating {
     }
 }
 
+/// A screen that the user must not pop or dismiss while `isNavigationLocked` is true.
+protocol NavigationLocking: UIViewController {
+    var isNavigationLocked: Bool { get }
+}
+
 /// A stack whose screens may draw their own push and pop (`NavigationTransitionAnimating`).
 ///
 /// A swipe from the left edge scrubs such a screen's pop when its animator is a `BackSwipeScrubbing`. The system
@@ -110,7 +115,8 @@ private extension CustomTransitionNavigationController {
     }
 
     func matchSystemBackSwipesToTopScreen() {
-        setSystemBackSwipesEnabled(!(topViewController is NavigationTransitionAnimating))
+        let isLocked = (topViewController as? NavigationLocking)?.isNavigationLocked == true
+        setSystemBackSwipesEnabled(!isLocked && !(topViewController is NavigationTransitionAnimating))
     }
 }
 

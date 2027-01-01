@@ -210,7 +210,6 @@ final class ChatWireframe: ChatWireframeProtocol, ApplicationSettingsPresentable
         }
 
         let navigationController = AppNavigationController(rootViewController: previewView.controller)
-        navigationController.barSettings = NavigationBarSettings(style: .defaultStyle, shouldSetCloseButton: false)
         navigationController.modalPresentationStyle = .fullScreen
         view?.controller.present(navigationController, animated: true)
     }

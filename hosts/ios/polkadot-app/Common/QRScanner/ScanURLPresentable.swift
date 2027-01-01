@@ -23,9 +23,7 @@ extension ScanURLPresentable {
             return
         }
 
-        let navigationController = AppNavigationController(rootViewController: scanView.controller)
-        navigationController.barSettings = .scannerSettings
-
+        let navigationController = AppNavigationController.scanner(root: scanView.controller)
         navigationController.modalPresentationStyle = .fullScreen
 
         view?.controller.present(navigationController, animated: true)

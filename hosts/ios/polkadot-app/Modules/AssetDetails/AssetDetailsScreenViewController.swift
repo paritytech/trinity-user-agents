@@ -109,14 +109,6 @@ extension AssetDetailsScreenViewController: PocketFlightScreen {
     }
 }
 
-// MARK: - NavigationBarHiding
-
-extension AssetDetailsScreenViewController: NavigationBarHiding {
-    var hidesNavigationBar: Bool {
-        true
-    }
-}
-
 // MARK: - NavigationTransitionAnimating
 
 extension AssetDetailsScreenViewController: NavigationTransitionAnimating {

@@ -5,6 +5,9 @@ import WebKit
 
 internal import SnapKit
 
+/// A screen, such as a camera, over which the theme's colour must not show behind the system status bar.
+public protocol TopBarThemeWashHiding: AnyObject {}
+
 /// The app's bar, from the top edge of the screen to the content below it. It is clear, so the content shows between
 /// its controls. Only the system status bar has a tint behind it: the top scroll edge effect of the bound scroll view
 /// on iOS 26 and later, or a wash before that.
@@ -19,6 +22,7 @@ public final class TopBarView: UIView {
     private static let tintReach: CGFloat = 20
 
     private let controls: TopBarControlsView
+    private let tintsStatusBar: Bool
     /// The edge effect grows to cover all that is in the view of its interaction, so the controls stay out of this one.
     private let statusBarTint = UIView()
     private var scrollEdgeInteraction: UIInteraction?
@@ -43,36 +47,15 @@ public final class TopBarView: UIView {
         set { controls.accessoryView = newValue }
     }
 
-    /// `logo` is drawn as a template beside the title of an item that shows it.
-    public init(logo: UIImage) {
+    /// `logo` is drawn as a template beside the title of an item that shows it. Pass false for `tintsStatusBar` where
+    /// the bar is not under the system status bar, as in a page sheet.
+    public init(logo: UIImage, tintsStatusBar: Bool = true) {
         controls = TopBarControlsView(logo: logo)
+        self.tintsStatusBar = tintsStatusBar
         super.init(frame: .zero)
 
-        statusBarTint.isUserInteractionEnabled = false
-        addSubview(statusBarTint)
-        statusBarTint.snp.makeConstraints { make in
-            make.leading.trailing.top.equalToSuperview()
-            make.bottom.equalToSuperview().inset(Self.safeAreaHeight - Self.tintReach)
-        }
-
-        statusBarTint.addSubview(themeWash)
-        themeWash.snp.makeConstraints { make in
-            make.leading.trailing.top.equalToSuperview()
-            make.bottom.equalToSuperview().offset(TopBarThemeWashView.overhang)
-        }
-        themeWash.isHidden = !Self.needsThemeWash
-        if Self.needsThemeWash {
-            registerForTraitChanges([DSThemeTrait.self]) { (view: Self, _) in
-                view.tintWash()
-            }
-        }
-
-        if #available(iOS 26.0, *) {
-            let interaction = UIScrollEdgeElementContainerInteraction()
-            interaction.edge = .top
-            statusBarTint.addInteraction(interaction)
-            scrollEdgeInteraction = interaction
-            addEdgeEffectShape()
+        if tintsStatusBar {
+            setupStatusBarTint()
         }
 
         addSubview(controls)
@@ -102,9 +85,12 @@ public final class TopBarView: UIView {
     public func bindScrollEdge(toContentOf controller: UIViewController?) {
         let content = (controller as? UINavigationController)?.topViewController ?? controller
         bindScrollEdge(to: content?.contentScrollView(for: .top))
+        themeWash.isHidden = !Self.needsThemeWash || content is TopBarThemeWashHiding
     }
 
     public func bindScrollEdge(to scrollView: UIScrollView?) {
+        guard tintsStatusBar else { return }
+
         followPageColor(of: scrollView?.superview as? WKWebView)
 
         guard
@@ -145,6 +131,35 @@ public extension TopBarView {
 }
 
 private extension TopBarView {
+    func setupStatusBarTint() {
+        statusBarTint.isUserInteractionEnabled = false
+        addSubview(statusBarTint)
+        statusBarTint.snp.makeConstraints { make in
+            make.leading.trailing.top.equalToSuperview()
+            make.bottom.equalToSuperview().inset(Self.safeAreaHeight - Self.tintReach)
+        }
+
+        statusBarTint.addSubview(themeWash)
+        themeWash.snp.makeConstraints { make in
+            make.leading.trailing.top.equalToSuperview()
+            make.bottom.equalToSuperview().offset(TopBarThemeWashView.overhang)
+        }
+        themeWash.isHidden = !Self.needsThemeWash
+        if Self.needsThemeWash {
+            registerForTraitChanges([DSThemeTrait.self]) { (view: Self, _) in
+                view.tintWash()
+            }
+        }
+
+        if #available(iOS 26.0, *) {
+            let interaction = UIScrollEdgeElementContainerInteraction()
+            interaction.edge = .top
+            statusBarTint.addInteraction(interaction)
+            scrollEdgeInteraction = interaction
+            addEdgeEffectShape()
+        }
+    }
+
     /// iOS 26 draws the edge effect only around labels, images and controls. iOS 27 draws it for an empty view too.
     func addEdgeEffectShape() {
         if #available(iOS 27.0, *) {

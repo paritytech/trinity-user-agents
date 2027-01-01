@@ -3,7 +3,7 @@ import UIKit
 
 internal import SnapKit
 
-/// The controls of one `TopBarItem`: Back, the name, and the item's buttons at the trailing end.
+/// The controls of one `TopBarItem`: Back or Close, the name, and the item's buttons at the trailing end.
 final class TopBarContentView: UIView {
     private let backButton = TopBarCircleButton(glyphSize: Constants.backGlyphSize)
     private let namePill: TopBarNamePill
@@ -34,10 +34,10 @@ final class TopBarContentView: UIView {
 
         if let back = item.back {
             backButton.bind(TopBarItem.Button(
-                image: Self.backGlyph,
+                image: back.style == .close ? Self.closeGlyph : Self.backGlyph,
                 accessibilityLabel: back.accessibilityLabel,
                 action: back.action
-            ))
+            ), fadeDuration: showsBack ? duration : 0)
         }
         if changesBack {
             showsBack.toggle()
@@ -75,6 +75,7 @@ private extension TopBarContentView {
     }
 
     static let backGlyph = UIImage(resource: .iconChevronRight).withHorizontallyFlippedOrientation()
+    static let closeGlyph = UIImage(resource: .buttonClose)
 
     func setupLayout() {
         addSubview(backButton)

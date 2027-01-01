@@ -10,10 +10,6 @@ enum TabBarTips {
     @Parameter(.transient)
     static var isBarLaidOut: Bool = false
 
-    /// Transient: false while the Top bar fades or is hidden, so no tip points at a control of it.
-    @Parameter(.transient)
-    static var isTopBarShown: Bool = false
-
     /// Transient: set by the Docklet when a user tuck lands, and cleared when the bar leaves the tucked state.
     @Parameter(.transient)
     static var isUserTuckLanded: Bool = false

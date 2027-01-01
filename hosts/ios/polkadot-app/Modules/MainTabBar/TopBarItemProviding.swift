@@ -18,10 +18,10 @@ extension UIViewController {
         return TopBarItem(title: navigationItem.title ?? "", back: topBarBack)
     }
 
-    /// Pops the screen. Nil for the first screen of a stack.
+    /// Pops the screen, or closes the stack from the first screen of a presented one. Nil for any other first screen.
     var topBarBack: TopBarItem.Back? {
         guard navigationController?.viewControllers.first !== self else {
-            return nil
+            return (navigationController as? AppNavigationController)?.topBarClose
         }
         return TopBarItem.Back(accessibilityLabel: String(localized: .Common.back)) { [weak self] in
             self?.popFromTopBar()

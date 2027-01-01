@@ -20,6 +20,7 @@ enum CurrencyPickerViewFactory {
         let layout = CurrencyPickerViewLayout(viewModel: viewModel)
         let hostingController = UIHostingController(rootView: layout)
         hostingController.view.backgroundColor = .bgSurfaceMain
+        hostingController.title = String(localized: .settingsCellCurrency)
 
         return hostingController
     }

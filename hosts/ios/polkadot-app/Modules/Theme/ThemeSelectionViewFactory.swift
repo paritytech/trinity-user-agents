@@ -25,6 +25,7 @@ enum ThemeSelectionViewFactory {
         )
         let controller = ThemeSelectionHostingController(content: ThemeSelectionView(model: model))
         controller.view.backgroundColor = .bgSurfaceMain
+        controller.title = String(localized: .settingsCellTheme)
         controller.onLeaving = { model.back() }
         return controller
     }

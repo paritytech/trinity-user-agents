@@ -13,7 +13,7 @@ final class TransferAmountViewController: UIViewController, ViewHolder {
     var keyboardHandler: KeyboardHandler?
     var onTopBarItemChanged: (() -> Void)?
     private var isAmountInputEnabled = true
-    private var isNavigationLocked = false
+    private(set) var isNavigationLocked = false
     private var paymentAssetViewModel: PaymentAssetViewModelProtocol?
 
     init(presenter: TransferAmountPresenterProtocol) {
@@ -57,11 +57,6 @@ final class TransferAmountViewController: UIViewController, ViewHolder {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
 
-        // The tab's stack turns the swipes back on when it returns to the screen, as after a Tab switch.
-        if isNavigationLocked {
-            navigationController?.setSystemBackSwipesEnabled(false)
-        }
-
         if isAmountInputEnabled {
             rootView.amountInputView.textField.becomeFirstResponder()
         }
@@ -86,14 +81,12 @@ final class TransferAmountViewController: UIViewController, ViewHolder {
 
     func setNavigationLocked(_ isLocked: Bool) {
         isNavigationLocked = isLocked
-        navigationItem.leftBarButtonItem?.isHidden = isLocked
-        navigationItem.hidesBackButton = isLocked
         navigationController?.setSystemBackSwipesEnabled(!isLocked)
+        navigationController?.isModalInPresentation = isLocked
         onTopBarItemChanged?()
     }
 
     func setupLocalization() {
-        title = String(localized: .transferMainTitle)
         rootView.balanceView.titleLabel.text = String(localized: .transferBalanceViewTitle)
     }
 
@@ -265,14 +258,9 @@ extension TransferAmountViewController: TransferAmountViewProtocol {
     #endif
 }
 
-// MARK: - NavigationBarHiding
+// MARK: - NavigationLocking
 
-extension TransferAmountViewController: NavigationBarHiding {
-    /// The first screen of a presented stack keeps the system navigation bar.
-    var hidesNavigationBar: Bool {
-        navigationController?.viewControllers.first !== self
-    }
-}
+extension TransferAmountViewController: NavigationLocking {}
 
 // MARK: - TopBarItemProviding
 

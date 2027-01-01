@@ -262,13 +262,6 @@ extension SPAViewController: SPAViewProtocol {
     }
 }
 
-// MARK: - NavigationBarHiding
-
-extension SPAViewController: NavigationBarHiding {
-    /// The Browse tab's root shows no bar. The Top bar carries the tab's name.
-    var hidesNavigationBar: Bool { configuration.isRootScreen }
-}
-
 // MARK: - TopBarItemProviding
 
 extension SPAViewController: TopBarItemProviding {

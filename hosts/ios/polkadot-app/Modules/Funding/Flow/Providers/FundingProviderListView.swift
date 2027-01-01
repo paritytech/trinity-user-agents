@@ -28,7 +28,6 @@ struct FundingProviderListView: View {
             Spacer(minLength: 0)
         }
         .fundingScreen()
-        .navigationTitle(String(localized: .Funding.providersTitle))
     }
 }
 

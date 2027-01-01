@@ -16,6 +16,10 @@ enum TabBarReselectionPolicy {
             return .ignore
         }
 
+        guard (target as? NavigationLocking)?.isNavigationLocked != true else {
+            return .ignore
+        }
+
         if let navigation, navigation.viewControllers.count > 1 {
             return .popToRoot(navigation)
         }

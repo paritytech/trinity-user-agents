@@ -116,6 +116,7 @@ extension FundingViewModelFactory {
         let isSlow = progress.map { [.retrying, .delayed].contains($0.band) } ?? false
 
         return FundingProgressViewModel(
+            title: summaryTitle(for: model),
             figure: cashAmount.map(cashFigure),
             symbol: cashSymbol,
             isSlow: isSlow,

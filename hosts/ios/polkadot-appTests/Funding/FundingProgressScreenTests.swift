@@ -22,6 +22,18 @@ struct FundingProgressScreenTests {
     }
 
     @Test
+    func theDepositAddressStaysClosedWhenTheFlowOpenedOnIt() {
+        let harness = FundingScreenHarness(entry: cryptoTopUp(reached: [.started]))
+        let deposit = harness.deposit()
+        deposit.setup()
+        let progress = harness.progress()
+
+        progress.setup()
+
+        #expect(harness.wireframe.calls.isEmpty)
+    }
+
+    @Test
     func theDepositAddressStaysClosedOnceTheFundsArrived() {
         let harness = FundingScreenHarness(entry: cryptoTopUp(reached: [.started, .received]))
         let presenter = harness.progress()

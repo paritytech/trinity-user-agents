@@ -223,12 +223,6 @@ extension SearchAccountViewController: SearchAccountViewProtocol {
     }
 }
 
-// MARK: - NavigationBarHiding
-
-extension SearchAccountViewController: NavigationBarHiding {
-    var hidesNavigationBar: Bool { true }
-}
-
 // MARK: - TopBarItemProviding
 
 extension SearchAccountViewController: TopBarItemProviding {

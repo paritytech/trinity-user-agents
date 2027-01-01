@@ -24,7 +24,6 @@ struct FundingFeesView: View {
             DSButton(.Common.back, style: .secondary, expands: true, action: actions.back)
         }
         .fundingScreen()
-        .navigationTitle(String(localized: .Funding.feesTitle))
     }
 }
 

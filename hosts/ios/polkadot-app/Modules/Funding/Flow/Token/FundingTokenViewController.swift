@@ -8,7 +8,12 @@ final class FundingTokenViewController: FundingScreenController<FundingTokenView
 
     init(presenter: FundingTokenPresenterProtocol) {
         self.presenter = presenter
-        super.init(screen: .token, onLoad: presenter.setup, onBack: presenter.back)
+        super.init(
+            screen: .token,
+            title: String(localized: .Funding.tokenTitle),
+            onLoad: presenter.setup,
+            onBack: presenter.back
+        )
     }
 
     @available(*, unavailable)

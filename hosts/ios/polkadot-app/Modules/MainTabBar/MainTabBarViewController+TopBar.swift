@@ -27,8 +27,11 @@ extension MainTabBarViewController {
 
 extension MainTabBarViewController {
     /// `screen` is the screen being shown. Nil reads the top of the selected stack.
-    func refreshTopBar(showing screen: UIViewController? = nil) {
-        changeTopBarContent(showing: screen, duration: TopBarView.titleFadeDuration)
+    func refreshTopBar(
+        showing screen: UIViewController? = nil,
+        fadeDuration: TimeInterval = TopBarView.titleFadeDuration
+    ) {
+        topBar.bind(makeTopBarItem(showing: screen ?? selectedScreen), fadeDuration: fadeDuration)
     }
 
     /// Follows the changes `screen` makes to its item while it is open.
@@ -44,17 +47,6 @@ extension MainTabBarViewController {
 }
 
 private extension MainTabBarViewController {
-    /// Changes the content to `screen`'s over `duration`, so it changes with the transition rather than after it.
-    /// While the bar is hidden or fades as a whole, the content changes at once. A screen without the bar leaves the
-    /// content as it is, so the bar fades out whole.
-    func changeTopBarContent(showing screen: UIViewController?, duration: TimeInterval) {
-        let screen = screen ?? selectedScreen
-        guard showsTopBar(on: screen) else {
-            return
-        }
-        topBar.bind(makeTopBarItem(showing: screen), fadeDuration: isTopBarShown ? duration : 0)
-    }
-
     var selectedScreen: UIViewController? {
         (container.selectedController as? UINavigationController)?.topViewController ?? container.selectedController
     }
@@ -100,26 +92,19 @@ private extension MainTabBarViewController {
     }
 }
 
-// MARK: - Visibility
+// MARK: - Transitions
 
 extension MainTabBarViewController {
-    /// Shows or hides the bar for the screen in `context`, with its content. A transition that fades the bar settles
-    /// it when it ends, so until then only the content changes.
+    /// Gives the bar the content of the screen in `context`.
     func applyTopBar(for context: TabBarChromeContext) {
         guard context.tabController === container.selectedController else {
             return
         }
         refreshTopBar(showing: context.screen)
-
-        guard topBarTransitionID == nil else {
-            return
-        }
-        settleTopBar(showing: context.screen)
     }
 
-    /// Fades the bar in or out with a push or a pop, or only its content when both screens have the bar. Both follow
-    /// the finger when the user drives the transition.
-    func fadeTopBar(
+    /// Changes the bar's content with a push or a pop. It follows the finger when the user drives the transition.
+    func changeTopBar(
         in navigationController: UINavigationController,
         showing target: UIViewController,
         alongside coordinator: UIViewControllerTransitionCoordinator
@@ -133,18 +118,11 @@ extension MainTabBarViewController {
         let transitionID = UUID()
         topBarTransitionID = transitionID
 
-        let showsBar = showsTopBar(on: target)
         changeTopBarContent(showing: target, alongside: coordinator)
-        if showsBar {
-            topBar.isHidden = false
-        } else {
-            isTopBarShown = false
-        }
 
         animateWithTransition(
             coordinator,
             changes: { [weak self] in
-                self?.topBar.alpha = showsBar ? 1 : 0
                 self?.topBar.showCrossfadeTarget()
             },
             completion: { [weak self] context in
@@ -155,33 +133,26 @@ extension MainTabBarViewController {
                 topBar.endCrossfade(isCancelled: context.isCancelled)
                 let landedScreen = context.isCancelled ? context.viewController(forKey: .from) : target
                 refreshTopBar(showing: landedScreen)
-                settleTopBar(showing: landedScreen)
                 if context.isCancelled {
-                    bindTopBarScrollEdge(to: landedScreen)
+                    topBar.bindScrollEdge(toContentOf: landedScreen)
                 }
             }
         )
     }
 
-    /// Drops a fade that an unanimated change of its stack overtakes, so its end does not settle the bar for a screen
-    /// that is gone.
-    func endTopBarFade(in navigationController: UINavigationController) {
+    /// Drops a transition that an unanimated change of its stack overtakes, so its end does not give the bar the
+    /// content of a screen that is gone.
+    func dropTopBarTransition(in navigationController: UINavigationController) {
         guard navigationController === container.selectedController else {
             return
         }
         dropTopBarTransition()
     }
 
-    /// Follows a new Tab or product, and drops a fade that belongs to the one it replaces.
+    /// Follows a new Tab or product, and drops a transition that belongs to the one it replaces.
     func followMountedController() {
         dropTopBarTransition()
-        bindTopBarScrollEdge(to: container.selectedController)
-    }
-
-    /// Draws the scroll edge effect under the bar for `controller`'s content, and none where the bar is hidden.
-    func bindTopBarScrollEdge(to controller: UIViewController?) {
-        let screen = (controller as? UINavigationController)?.topViewController ?? controller
-        topBar.bindScrollEdge(toContentOf: showsTopBar(on: screen) ? screen : nil)
+        topBar.bindScrollEdge(toContentOf: container.selectedController)
     }
 }
 
@@ -191,12 +162,12 @@ private extension MainTabBarViewController {
         showing target: UIViewController,
         alongside coordinator: UIViewControllerTransitionCoordinator
     ) {
-        guard coordinator.isInteractive, isTopBarShown else {
-            changeTopBarContent(showing: target, duration: coordinator.transitionDuration)
+        guard coordinator.isInteractive else {
+            refreshTopBar(showing: target, fadeDuration: coordinator.transitionDuration)
             return
         }
         // A Pocket item keeps its title until the finger lets go.
-        guard showsTopBar(on: target), !(coordinator.viewController(forKey: .from) is PocketItemScreen) else {
+        guard !(coordinator.viewController(forKey: .from) is PocketItemScreen) else {
             return
         }
         topBar.beginCrossfade(to: makeTopBarItem(showing: target))
@@ -205,18 +176,5 @@ private extension MainTabBarViewController {
     func dropTopBarTransition() {
         topBarTransitionID = nil
         topBar.endCrossfade(isCancelled: true)
-    }
-
-    /// A Mounted product always has the bar. A native screen has it unless it shows the system navigation bar.
-    func showsTopBar(on screen: UIViewController?) -> Bool {
-        container.selection.isSPA || screen?.showsSystemNavigationBar != true
-    }
-
-    /// Hidden rather than only clear, so VoiceOver skips it.
-    func settleTopBar(showing screen: UIViewController?) {
-        let showsBar = showsTopBar(on: screen)
-        topBar.isHidden = !showsBar
-        topBar.alpha = showsBar ? 1 : 0
-        isTopBarShown = showsBar
     }
 }

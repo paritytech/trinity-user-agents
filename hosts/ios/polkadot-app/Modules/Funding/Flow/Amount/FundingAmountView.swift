@@ -9,7 +9,6 @@ struct FundingAmountView: View {
         let selectRail: (FundingRail) -> Void
         let changeAmount: (String) -> Void
         let proceed: () -> Void
-        let showHistory: () -> Void
     }
 
     let viewModel: FundingAmountViewModel
@@ -46,33 +45,10 @@ struct FundingAmountView: View {
                 .disabled(!viewModel.canContinue)
         }
         .fundingScreen()
-        .navigationTitle(viewModel.title)
-        .toolbar {
-            if viewModel.history != .hidden {
-                ToolbarItem(placement: .topBarTrailing) { historyButton }
-            }
-        }
     }
 }
 
 private extension FundingAmountView {
-    /// Opens the history over the flow; the dot, ringed in the sheet's
-    /// colour, says a session is still running.
-    var historyButton: some View {
-        Button(action: actions.showHistory) {
-            Image(systemName: "clock.arrow.circlepath")
-                .overlay(alignment: .topTrailing) {
-                    if viewModel.history == .running {
-                        Circle()
-                            .fill(Color.fgError)
-                            .frame(width: 8, height: 8)
-                            .offset(x: 3, y: -3)
-                    }
-                }
-        }
-        .accessibilityLabel(Text(.Funding.historyTitle))
-    }
-
     var amountFigure: some View {
         DSAmount(
             amount: viewModel.figure,

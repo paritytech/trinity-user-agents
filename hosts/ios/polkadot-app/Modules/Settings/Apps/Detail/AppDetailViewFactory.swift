@@ -24,6 +24,7 @@ enum AppDetailViewFactory {
         )
 
         let view = AppDetailViewController(presenter: presenter)
+        view.title = productId.rawValue
 
         presenter.view = view
         interactor.presenter = presenter
