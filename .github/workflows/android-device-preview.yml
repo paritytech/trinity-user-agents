@@ -71,7 +71,7 @@ jobs:
           GOOGLE_PROJECT_ID: ${{ secrets.GOOGLE_PROJECT_ID }}
           CONTACT_EMAIL: preview@example.invalid
           LOG_COLLECTION_EMAIL: preview@example.invalid
-          NIGHTLY_FUNDING_MNEMONIC: ${{ secrets.NIGHTLY_FUNDING_MNEMONIC }}
+          NIGHTLY_FUNDING_MNEMONIC: preview
           PASSKEY_RP_ID: ${{ vars.PASSKEY_RP_ID }}
           PRIVACY_POLICY_URL: https://example.invalid/privacy
           SENTRY_ORG: preview
@@ -80,7 +80,6 @@ jobs:
           CI_KEYSTORE_PASS: ${{ secrets.CI_KEYSTORE_PASS }}
           CI_KEYSTORE_KEY_ALIAS: ${{ secrets.CI_KEYSTORE_KEY_ALIAS }}
           CI_KEYSTORE_KEY_PASS: ${{ secrets.CI_KEYSTORE_KEY_PASS }}
-          NIGHTLY_APPLICATION_NAME: "Polkadot Paseo · Test"
           # Goes into the version name, so the installed app can say which
           # commit it came from. Verified below rather than assumed.
           PREVIEW_COMMIT: ${{ github.event.pull_request.head.sha }}
@@ -97,11 +96,7 @@ jobs:
           done &
           sampler=$!
           trap 'kill "${sampler}" 2>/dev/null || true' EXIT
-          # This draft's qualification uses the real Paseo stack and the existing
-          # app test hooks. Produce an Actions artifact only, not a distribution.
-          echo "rust.targets=x86_64" > local.properties
-          ./gradlew :app:assembleGpNightly --no-daemon \
-            --init-script "${GITHUB_WORKSPACE}/e2e/host-playground/android/e2e.init.gradle.kts" \
+          ./gradlew assembleGpDebug --no-daemon \
             "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g" \
             "-Pkotlin.daemon.jvmargs=-Xmx4g"
 
@@ -114,7 +109,7 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
 
-          apks=("app/build/outputs/apk/gp/nightly"/*.apk)
+          apks=("app/build/outputs/apk/gp/debug"/*.apk)
           if [ ${#apks[@]} -ne 1 ]; then
             echo "::error::Expected exactly one APK, found ${#apks[@]}"
             exit 1
@@ -186,8 +181,8 @@ jobs:
           adb install polkadot-app-${SHORT}.apk
           \`\`\`
 
-          This is a Paseo test APK with the host-playground test hooks, for a fresh
-          Android x86_64 emulator. It is not distributed by Firebase. Kept for 5 days.
+          Signed with the shared develop key, so it installs over an existing
+          debug build rather than asking to be uninstalled. Kept for 5 days.
           EOF
 
       - uses: ./.github/actions/upsert-pr-comment
