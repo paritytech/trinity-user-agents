@@ -5,6 +5,7 @@ import Testing
 final class ChatDateSeparatorFormatterTests {
     private var formatter: ChatDateSeparatorFormatter!
     private let now = Date()
+    private let midYear = Calendar.current.date(from: DateComponents(year: 2_025, month: 6, day: 15, hour: 12))!
 
     init() {
         formatter = ChatDateSeparatorFormatter()
@@ -27,8 +28,8 @@ final class ChatDateSeparatorFormatterTests {
     @Test("Returns date format without year for 2 days ago")
     func twoDaysAgo() {
         let calendar = Calendar.current
-        let date = calendar.date(byAdding: .day, value: -2, to: now)!
-        let result = formatter.string(for: date, now: now)
+        let date = calendar.date(byAdding: .day, value: -2, to: midYear)!
+        let result = formatter.string(for: date, now: midYear)
 
         #expect(result.contains(","), "Expected comma separator, got: \(result)")
         #expect(!result.contains("202"), "Should not contain year, got: \(result)")
@@ -37,8 +38,8 @@ final class ChatDateSeparatorFormatterTests {
     @Test("Returns date format without year for 1 week ago")
     func oneWeekAgo() {
         let calendar = Calendar.current
-        let date = calendar.date(byAdding: .day, value: -7, to: now)!
-        let result = formatter.string(for: date, now: now)
+        let date = calendar.date(byAdding: .day, value: -7, to: midYear)!
+        let result = formatter.string(for: date, now: midYear)
 
         #expect(!result.contains("202"), "Should not contain year, got: \(result)")
     }

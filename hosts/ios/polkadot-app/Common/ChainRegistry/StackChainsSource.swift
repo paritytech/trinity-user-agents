@@ -19,7 +19,8 @@ struct StackChain: Equatable {
 }
 
 /// The chains of the stack the app launched on, so the wallet reaches each one on the nodes the core uses. The entry
-/// Remote Config has under a chain's id says how the chain looks, such as its name and assets. What the core says of the
+/// Remote Config has under a chain's id says how the chain looks, such as its name and assets. What the core says of
+/// the
 /// chain, its native token, its address prefix and the payment asset, replaces what the entry says of it.
 final class StackChainsSource: StackChainsSourceProtocol {
     private let launchServices: () -> StackServices?

@@ -345,7 +345,7 @@ private extension StackChainsSourceTests {
             options: ["testnet"],
             externalApi: nil,
             explorers: [ChainModel.Explorer(name: "Explorer", account: nil, extrinsic: nil, event: nil)],
-            additional: .dictionaryValue(["defaultBlockTime": .unsignedIntValue(6000)])
+            additional: .dictionaryValue(["defaultBlockTime": .unsignedIntValue(6_000)])
         )
         return ChainMock.makeChainModel(from: remote, order: 0)
     }
