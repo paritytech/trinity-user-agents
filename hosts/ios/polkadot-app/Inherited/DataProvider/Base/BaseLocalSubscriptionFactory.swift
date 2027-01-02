@@ -1,4 +1,5 @@
 import Foundation
+import Foundation_iOS
 
 class BaseLocalSubscriptionFactory {
     private var providers: [String: WeakWrapper] = [:]
