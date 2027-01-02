@@ -8,14 +8,27 @@ protocol RecentContactsSubscriptionFactoryProtocol {
     func getAllRecentContacts(for chainAssetID: ChainAssetId) throws -> StreamableProvider<RecentContactModel>
 }
 
-final class RecentContactsSubscriptionFactory: SubstrateLocalSubscriptionFactory,
+final class RecentContactsSubscriptionFactory: BaseLocalSubscriptionFactory,
     RecentContactsSubscriptionFactoryProtocol {
     static let shared = RecentContactsSubscriptionFactory(
-        chainRegistry: ChainRegistryFacade.sharedRegistry,
         storageFacade: UserDataStorageFacade.shared,
         operationQueue: OperationManagerFacade.sharedDefaultQueue,
         logger: Logger.shared
     )
+
+    private let storageFacade: StorageFacadeProtocol
+    private let operationQueue: OperationQueue
+    private let logger: LoggerProtocol
+
+    init(
+        storageFacade: StorageFacadeProtocol,
+        operationQueue: OperationQueue,
+        logger: LoggerProtocol
+    ) {
+        self.storageFacade = storageFacade
+        self.operationQueue = operationQueue
+        self.logger = logger
+    }
 
     func getAllRecentContacts() throws -> StreamableProvider<RecentContactModel> {
         let cacheKey = "all-recent-contacts"
