@@ -89,9 +89,9 @@ private extension ExtrinsicVersionProvider {
     func appVersion(of version: ExtrinsicVersion) -> Extrinsic.Version {
         switch version {
         case .v4:
-            return .V4
+            .V4
         case let .v5(extensionVersion):
-            return .V5(extensionVersion: extensionVersion)
+            .V5(extensionVersion: extensionVersion)
         }
     }
 }

@@ -7,7 +7,8 @@ import SubstrateSdk
 import Keystore_iOS
 
 enum ChainRegistryFactory {
-    /// - Parameter settings: Where the registry keeps the cache keys of the stack's chains, which describe the caches in
+    /// - Parameter settings: Where the registry keeps the cache keys of the stack's chains, which describe the caches
+    /// in
     ///   `repositoryFacade`.
     static func createDefaultRegistry(
         from repositoryFacade: StorageFacadeProtocol = SubstrateDataStorageFacade.shared,

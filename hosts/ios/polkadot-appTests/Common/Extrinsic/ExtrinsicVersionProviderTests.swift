@@ -66,9 +66,9 @@ struct ExtrinsicVersionProviderTests {
         )
         let signed = HostTransaction.installationRegistration
 
-        let beforeUpgrade = [
-            try await provider.getExtrinsicVersion(for: chainId, building: signed),
-            try await provider.getExtrinsicVersion(for: chainId, building: signed)
+        let beforeUpgrade = try await [
+            provider.getExtrinsicVersion(for: chainId, building: signed),
+            provider.getExtrinsicVersion(for: chainId, building: signed)
         ]
         runtime.specVersion = 2
         items.item = metadataItem(version: 2, metadata: Data([0x02]))

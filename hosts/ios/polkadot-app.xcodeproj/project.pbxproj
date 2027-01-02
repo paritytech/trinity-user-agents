@@ -129,7 +129,6 @@
 				Common/UserDefaults/InstallationKeyIdStore.swift,
 				Common/UserDefaults/SettingsExtension.swift,
 				"Common/Wallet/DynamicDerivedWallet+Init.swift",
-				Common/Wallet/LegacyWalletId.swift,
 				Common/Wallet/SelectedWallet.swift,
 				Common/Wallet/WalletDerivationPath.swift,
 				Configs/SharedContainerGroup.swift,
